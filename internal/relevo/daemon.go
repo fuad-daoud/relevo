@@ -73,6 +73,10 @@ type Daemon struct {
 	// per server no matter how many bindings share it.
 	tickGen uint64
 
+	// remoteNames is this tick's live remote bindings per server, in tick
+	// order: the ring a suspected server's one dial rotates over.
+	remoteNames map[string][]string
+
 	// archived is the archived mirror's progress: the first tick's pass is
 	// full, and every later tick lists only records archived since the pass
 	// before. It is daemon state on purpose: a restart heals through a full
@@ -369,8 +373,7 @@ func (d *Daemon) Tick(ctx context.Context) error {
 		return nil
 	}
 
-	d.tickGen++
-	gen := d.tickGen
+	gen := d.nextGen(bindings)
 	for _, b := range bindings {
 		if err := d.tickOne(ctx, b, gen); err != nil {
 			slog.Error("reconcile failed", "binding", b.Name, "err", err)

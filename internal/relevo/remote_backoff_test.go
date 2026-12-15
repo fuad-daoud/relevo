@@ -50,6 +50,21 @@ func saveRemoteBindings(t *testing.T, st *store.Store, server string, n int) {
 	}
 }
 
+// assertStamped checks that the bindings api<first> to api<n-1> carry the
+// outage stamp want.
+func assertStamped(t *testing.T, st *store.Store, first, n int, want time.Time) {
+	t.Helper()
+	for i := first; i < n; i++ {
+		b, err := st.Load(fmt.Sprintf("api%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !b.RemoteUnreachableSince.Equal(want) {
+			t.Errorf("%s stamp = %v, want the first failure's time %v", b.Name, b.RemoteUnreachableSince, want)
+		}
+	}
+}
+
 func unreachableRemote() *fakeRemote {
 	return &fakeRemote{getBindingErr: fmt.Errorf("%w: connection refused", client.ErrUnreachable)}
 }
@@ -130,6 +145,53 @@ func TestBackoffSuccessBetweenFailuresNeverArms(t *testing.T) {
 	}
 	if rb.skip("zen") {
 		t.Fatal("skip = true with successes between failures, want no backoff")
+	}
+}
+
+func TestBackoffSuccessClearsTheSuspicionOnAMovingClock(t *testing.T) {
+	t.Parallel()
+
+	// On a still clock no second failure can confirm, whatever the success did.
+	// Each run below would confirm if the failures before its success counted.
+	hard := fmt.Errorf("%w: connection refused", client.ErrUnreachable)
+	soft := fmt.Errorf("%w: %w", client.ErrUnreachable, context.DeadlineExceeded)
+	cases := []struct {
+		name    string
+		err     error
+		before  []time.Duration
+		success time.Duration
+		after   time.Duration
+	}{
+		{"refused", hard, []time.Duration{0}, 2 * time.Second, 5 * time.Second},
+		{"slow", soft, []time.Duration{0, 15 * time.Second}, 20 * time.Second, 30 * time.Second},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := baseTime
+			rb := testBackoffAt(&clock)
+			var gen uint64
+			fail := func(at time.Duration) {
+				t.Helper()
+				clock = baseTime.Add(at)
+				gen++
+				if rep := rb.recordFailure("zen", c.err, gen); rep.confirmed || rep.inEpisode {
+					t.Fatalf("failure at %v reports %+v, want suspicion only", at, rep)
+				}
+			}
+			for _, at := range c.before {
+				fail(at)
+			}
+			clock = baseTime.Add(c.success)
+			if rep := rb.recordSuccess("zen"); rep.ended {
+				t.Fatalf("clearing a suspicion ended an episode: %+v", rep)
+			}
+			fail(c.after)
+			if rb.skip("zen") {
+				t.Fatal("skip = true after a success between the failures, want no backoff")
+			}
+		})
 	}
 }
 
@@ -413,22 +475,16 @@ func TestTickDialsFailedServerOncePerTick(t *testing.T) {
 	if n := countCalls(fr, "GetBinding:"); n != 2 {
 		t.Fatalf("GetBinding calls = %d, want 2: suspicion then hard confirmation", n)
 	}
-	for i := 0; i < 4; i++ {
-		name := fmt.Sprintf("api%d", i)
-		b, err := st.Load(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !b.RemoteUnreachableSince.Equal(baseTime) {
-			t.Errorf("%s stamp = %v, want the first failure's time %v", name, b.RemoteUnreachableSince, baseTime)
-		}
-	}
+	// The second tick's dial is api2's, so the bindings ordered before it had
+	// already been passed when the outage confirmed.
+	assertStamped(t, st, 2, 4, baseTime)
 	if err := d.Tick(context.Background()); err != nil {
 		t.Fatalf("Tick: %v", err)
 	}
 	if n := countCalls(fr, "GetBinding:"); n != 2 {
 		t.Fatalf("GetBinding calls = %d, want still 2: the armed episode skips every dial", n)
 	}
+	assertStamped(t, st, 0, 4, baseTime)
 	if n := strings.Count(logged.String(), "level=WARN"); n != 1 {
 		t.Errorf("WARN lines = %d, want exactly one per episode, got:\n%s", n, logged.String())
 	}
@@ -623,9 +679,12 @@ func TestTickSilentServerStampsAndHaltsEveryOpenRound(t *testing.T) {
 		}
 	}
 	// The first tick suspects with one dial; the next tick past one prefetch
-	// bound confirms, and the same tick's skips stamp every binding.
+	// bound confirms on api2's dial, and the tick after it stamps the bindings
+	// ordered before api2.
 	tick()
 	clock = clock.Add(hardConfirmSpan)
+	tick()
+	assertStamped(t, st, 2, n, baseTime)
 	tick()
 	if got := countCalls(fr, "GetBinding:"); got != 2 {
 		t.Fatalf("GetBinding calls = %d, want the suspicion and the confirmation only", got)
@@ -809,6 +868,9 @@ func TestTickEpisodeLogsOneWarnAndOneInfoOnRecovery(t *testing.T) {
 	}
 	tick()
 	clock = clock.Add(hardConfirmSpan)
+	// The confirming dial is api2's, so api0 and api1 are stamped a tick later.
+	tick()
+	assertStamped(t, st, 2, 3, baseTime)
 	tick()
 	for i := 0; i < 3; i++ {
 		name := fmt.Sprintf("api%d", i)
@@ -1056,13 +1118,62 @@ func TestTickAlwaysRefusedDeclaresAtHardBound(t *testing.T) {
 	if got := countCalls(fr, "GetBinding:"); got != 2 {
 		t.Fatalf("GetBinding calls = %d, want 2: suspicion then hard confirmation", got)
 	}
-	for i := 0; i < 3; i++ {
-		b, err := st.Load(fmt.Sprintf("api%d", i))
-		if err != nil {
-			t.Fatal(err)
+	// The confirming dial is api2's, so api0 and api1 are stamped a tick later.
+	assertStamped(t, st, 2, 3, baseTime)
+	tick()
+	if got := countCalls(fr, "GetBinding:"); got != 2 {
+		t.Fatalf("GetBinding calls = %d, want still 2: the armed episode skips every dial", got)
+	}
+	assertStamped(t, st, 0, 3, baseTime)
+}
+
+// slowOneRemote times out every read of the binding named slow and answers
+// running for every other, counting reads per binding.
+type slowOneRemote struct {
+	*fakeRemote
+	slow  string
+	reads map[string]int
+}
+
+func (s *slowOneRemote) GetBinding(_ context.Context, _, name string) (remote.BindingView, error) {
+	s.reads[name]++
+	if name == s.slow {
+		return remote.BindingView{}, fmt.Errorf("%w: %w", client.ErrUnreachable, context.DeadlineExceeded)
+	}
+	return remote.BindingView{RoundState: remote.RoundRunning}, nil
+}
+
+func TestTickOneSlowBindingDoesNotDeclareItsServer(t *testing.T) {
+	st := storetest.New(t)
+	saveRemoteBindings(t, st, "zen", 3)
+	sr := &slowOneRemote{fakeRemote: &fakeRemote{}, slow: "api0", reads: map[string]int{}}
+	clock := baseTime
+	rt := Runtime{Store: st, Remote: sr, Now: func() time.Time { return clock }}
+	d := NewDaemon(rt, time.Second)
+	d.backoff.now = func() time.Time { return clock }
+
+	for tick := 1; tick <= 30; tick++ {
+		if err := d.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
 		}
-		if !b.RemoteUnreachableSince.Equal(baseTime) {
-			t.Fatalf("%s stamp = %v, want the first failure's time %v", b.Name, b.RemoteUnreachableSince, baseTime)
+		for i := 0; i < 3; i++ {
+			b, err := st.Load(fmt.Sprintf("api%d", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !b.RemoteUnreachableSince.IsZero() || b.Builder.RemoteStatus == "unreachable" {
+				t.Fatalf("tick %d: %s reads unreachable while its server answers its siblings (reads %v)",
+					tick, b.Name, sr.reads)
+			}
+		}
+		clock = clock.Add(2 * time.Second)
+	}
+	// api0 opens a new suspicion on the tick after each success, so a sibling
+	// is sure of one read per turn of the three-binding ring; the first turn
+	// goes to opening the first suspicion.
+	for _, name := range []string{"api1", "api2"} {
+		if n := sr.reads[name]; n < 9 {
+			t.Errorf("%s was read on %d of 30 ticks, want at least 9 (reads %v)", name, n, sr.reads)
 		}
 	}
 }

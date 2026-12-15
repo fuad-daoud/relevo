@@ -101,10 +101,7 @@ func (d *Daemon) prefetchRemote(ctx context.Context, b store.Binding, gen uint64
 	if d.rt.Remote == nil {
 		return nil
 	}
-	if !b.Builder.Remote() || b.State == store.StateDone || b.State == store.StatePaused {
-		return nil
-	}
-	if !store.KnownState(b.State) || b.Format > store.BindingFormat {
+	if !readsServer(b) {
 		return nil
 	}
 	server := b.Builder.Server
@@ -115,9 +112,10 @@ func (d *Daemon) prefetchRemote(ctx context.Context, b store.Binding, gen uint64
 		f.EpisodeStart = d.backoff.episodeStart(server)
 		return f
 	}
-	if d.backoff.countedIn(server, gen) {
-		// This generation already counted this server's failure: later
-		// bindings reuse it without dialling, so one slow tick counts once.
+	if d.backoff.countedIn(server, gen) || !d.probes(b, gen) {
+		// This generation already counted this server's failure, or the server
+		// is suspected and another binding holds this tick's dial: the binding
+		// reuses that suspicion without dialling, so one slow tick counts once.
 		f := skippedFetch(b)
 		f.Unconfirmed = true
 		return f
@@ -153,6 +151,43 @@ func (d *Daemon) prefetchRemote(ctx context.Context, b store.Binding, gen uint64
 			"duration", elapsed, "http_response", client.GotResponse(f.Err), "err", f.Err)
 	}
 	return &f
+}
+
+// readsServer reports whether a tick reads b from its server.
+func readsServer(b store.Binding) bool {
+	return b.Builder.Remote() && b.State != store.StateDone && b.State != store.StatePaused &&
+		store.KnownState(b.State) && b.Format <= store.BindingFormat
+}
+
+// liveRemoteNames groups the bindings a tick reads remotely by their server,
+// keeping the tick's order.
+func liveRemoteNames(bindings []store.Binding) map[string][]string {
+	names := map[string][]string{}
+	for _, b := range bindings {
+		if readsServer(b) {
+			names[b.Builder.Server] = append(names[b.Builder.Server], b.Name)
+		}
+	}
+	return names
+}
+
+// nextGen starts a tick's generation over its binding snapshot.
+func (d *Daemon) nextGen(bindings []store.Binding) uint64 {
+	d.tickGen++
+	d.remoteNames = liveRemoteNames(bindings)
+	return d.tickGen
+}
+
+// probes reports whether b may dial its server this tick. Every binding may
+// while the server is trusted. While it is only suspected, the one dial moves
+// to another binding each tick, so a binding whose own read is slow cannot
+// speak for its server every time.
+func (d *Daemon) probes(b store.Binding, gen uint64) bool {
+	names := d.remoteNames[b.Builder.Server]
+	if len(names) == 0 || !d.backoff.suspected(b.Builder.Server) {
+		return true
+	}
+	return names[gen%uint64(len(names))] == b.Name
 }
 
 // ArchiveCursor is the archived mirror's progress within a process. The first
