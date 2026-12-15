@@ -65,7 +65,7 @@ func TestQueryReadOnlyThroughTheOwnerRefusesAWrite(t *testing.T) {
 }
 
 // TestZeroColumnResultThroughTheOwnerReturnsPromptly pins the containment of a
-// statement whose result carries no columns. Turso executes
+// statement whose result carries no columns. The engine executes
 // `PRAGMA writable_schema=1` even behind query_only and answers with no columns
 // at all; with no columns to bound the read, the statement must come back at
 // once, without moving the heap, and the read-only verb must refuse it

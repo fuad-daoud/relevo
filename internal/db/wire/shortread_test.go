@@ -11,7 +11,7 @@ import (
 // daemon sees it, and rebuilt through a wire Error, while nil and other
 // failures do not.
 func TestIsShortReadWALMatchesTheEngineText(t *testing.T) {
-	engine := errors.New("turso: error: I/O error: short read on WAL frame at offset 32: expected 4096 bytes, got 0")
+	engine := errors.New("I/O error: short read on WAL frame at offset 32: expected 4096 bytes, got 0")
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -21,7 +21,7 @@ func TestIsShortReadWALMatchesTheEngineText(t *testing.T) {
 		{"engine error matches", engine, true},
 		{"wrapped engine error matches", fmt.Errorf("db: version: %w", engine), true},
 		{"rebuilt wire error matches", NewError(7, 10, 10, engine.Error()), true},
-		{"other engine error does not", errors.New("turso: error: database is locked"), false},
+		{"other engine error does not", errors.New("database is locked"), false},
 		{"wrapped other error does not", fmt.Errorf("db: version: %w", errors.New("no such table: t")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

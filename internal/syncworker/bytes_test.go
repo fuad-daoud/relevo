@@ -9,8 +9,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-
-	turso "turso.tech/database/tursogo"
 )
 
 // TestBytesDeltaCountsWhatOneTransferMoved pins the rule in both directions: a
@@ -23,34 +21,34 @@ func TestBytesDeltaCountsWhatOneTransferMoved(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name             string
-		before, after    turso.TursoSyncDbStats
+		before, after    EngineStats
 		wantSent, wantRe int64
 	}{
 		{
 			name:     "a push that sent bytes",
-			before:   turso.TursoSyncDbStats{NetworkSentBytes: 100, NetworkReceivedBytes: 40},
-			after:    turso.TursoSyncDbStats{NetworkSentBytes: 160, NetworkReceivedBytes: 40},
+			before:   EngineStats{NetworkSentBytes: 100, NetworkReceivedBytes: 40},
+			after:    EngineStats{NetworkSentBytes: 160, NetworkReceivedBytes: 40},
 			wantSent: 60,
 		},
 		{
 			name:   "a pull that received bytes",
-			before: turso.TursoSyncDbStats{NetworkSentBytes: 100, NetworkReceivedBytes: 40},
-			after:  turso.TursoSyncDbStats{NetworkSentBytes: 100, NetworkReceivedBytes: 900},
+			before: EngineStats{NetworkSentBytes: 100, NetworkReceivedBytes: 40},
+			after:  EngineStats{NetworkSentBytes: 100, NetworkReceivedBytes: 900},
 			wantRe: 860,
 		},
 		{
 			name:   "a counter that went down is a reset, not a loss",
-			before: turso.TursoSyncDbStats{NetworkSentBytes: 500, NetworkReceivedBytes: 500},
-			after:  turso.TursoSyncDbStats{NetworkSentBytes: 30, NetworkReceivedBytes: 0},
+			before: EngineStats{NetworkSentBytes: 500, NetworkReceivedBytes: 500},
+			after:  EngineStats{NetworkSentBytes: 30, NetworkReceivedBytes: 0},
 			// The whole of the post-reset reading is what this worker moved;
 			// subtracting the pre-reset total would report a negative.
 			wantSent: 30,
 		},
 		{
 			name: "a transfer that moved nothing",
-			before: turso.TursoSyncDbStats{NetworkSentBytes: 100,
+			before: EngineStats{NetworkSentBytes: 100,
 				NetworkReceivedBytes: 100},
-			after: turso.TursoSyncDbStats{NetworkSentBytes: 100,
+			after: EngineStats{NetworkSentBytes: 100,
 				NetworkReceivedBytes: 100},
 		},
 	}
@@ -67,28 +65,26 @@ func TestBytesDeltaCountsWhatOneTransferMoved(t *testing.T) {
 
 // TestDriverStatsDeltaCountsTursoBytes pins the accumulation above the rule: the
 // backend adds each transfer's difference to a running total, driven through a
-// fake syncDb standing in for the engine. This is the counter the daemon adds to
+// driver double standing in for the engine. This is the counter the daemon adds to
 // what the month has cost, so a total that counted nothing would bill nothing.
 func TestDriverStatsDeltaCountsTursoBytes(t *testing.T) {
 	t.Parallel()
-	fake := &fakeSyncDb{}
-	driver := newTursoDriver("")
-	driver.sdb = fake
-	backend := &TursoBackend{driver: driver}
+	fake := &localDriver{}
+	backend := &TursoBackend{driver: fake}
 
 	// Each transfer raises the engine's counters by what it moved. The totals
 	// are what the sum of the differences comes to, not the final reading: a
 	// worker that booted against a replica which had already moved 10,000 bytes
 	// has moved none of them itself.
-	fake.reading = turso.TursoSyncDbStats{NetworkSentBytes: 10_000, NetworkReceivedBytes: 10_000}
+	fake.engineBytes = EngineStats{NetworkSentBytes: 10_000, NetworkReceivedBytes: 10_000}
 	if err := backend.transfer(t.Context(), func(context.Context) error {
-		fake.reading = turso.TursoSyncDbStats{NetworkSentBytes: 10_300, NetworkReceivedBytes: 10_000}
+		fake.engineBytes = EngineStats{NetworkSentBytes: 10_300, NetworkReceivedBytes: 10_000}
 		return nil
 	}); err != nil {
 		t.Fatalf("push transfer: %v", err)
 	}
 	if err := backend.transfer(t.Context(), func(context.Context) error {
-		fake.reading = turso.TursoSyncDbStats{NetworkSentBytes: 10_300, NetworkReceivedBytes: 10_900}
+		fake.engineBytes = EngineStats{NetworkSentBytes: 10_300, NetworkReceivedBytes: 10_900}
 		return nil
 	}); err != nil {
 		t.Fatalf("pull transfer: %v", err)
@@ -115,15 +111,13 @@ func TestDriverStatsDeltaCountsTursoBytes(t *testing.T) {
 // starts from what it really saw.
 func TestTransferCountsAcrossAStatsCallThatFails(t *testing.T) {
 	t.Parallel()
-	fake := &fakeSyncDb{reading: turso.TursoSyncDbStats{NetworkSentBytes: 100}}
-	driver := newTursoDriver("")
-	driver.sdb = fake
-	backend := &TursoBackend{driver: driver}
+	fake := &localDriver{engineBytes: EngineStats{NetworkSentBytes: 100}}
+	backend := &TursoBackend{driver: fake}
 
 	// The push moves 40 bytes, and every reading that would show it fails.
-	fake.readingErr = errors.New("the engine could not be asked")
+	fake.statsErr = errors.New("the engine could not be asked")
 	if err := backend.transfer(t.Context(), func(context.Context) error {
-		fake.reading = turso.TursoSyncDbStats{NetworkSentBytes: 140}
+		fake.engineBytes = EngineStats{NetworkSentBytes: 140}
 		return nil
 	}); err != nil {
 		t.Fatalf("a transfer whose measurement failed: %v", err)
@@ -135,9 +129,9 @@ func TestTransferCountsAcrossAStatsCallThatFails(t *testing.T) {
 	// Counting resumes at the next reading that succeeded: from 140 to 200 is
 	// this transfer's 60, and not the 100 the replica has moved since it was
 	// written.
-	fake.readingErr = nil
+	fake.statsErr = nil
 	if err := backend.transfer(t.Context(), func(context.Context) error {
-		fake.reading = turso.TursoSyncDbStats{NetworkSentBytes: 200}
+		fake.engineBytes = EngineStats{NetworkSentBytes: 200}
 		return nil
 	}); err != nil {
 		t.Fatalf("transfer: %v", err)

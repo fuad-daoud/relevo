@@ -14,17 +14,17 @@ import (
 // while one that must tell usage from a refused statement can tell them apart.
 var ErrNotOneStatement = errors.New("not exactly one statement")
 
-// ErrPragmaNotReadOnly reports a PRAGMA the read-only seam will not run. The
-// engine's query_only does not cover `PRAGMA x = ...`, so an assignment would
-// reach the database; only the read form is allowed, and only for the names on
+// ErrPragmaNotReadOnly reports a PRAGMA the read-only seam will not run.
+// query_only refuses an assignment that writes the file's header, such as
+// user_version, but not one that changes the connection, such as
+// writable_schema; only the read form is allowed, and only for the names on
 // readOnlyPragmas. It is wrapped with ErrInvalid for callers mapping usage.
 var ErrPragmaNotReadOnly = errors.New("pragma is not one of the read-only forms")
 
-// ErrRecursive reports a statement that names RECURSIVE. The owner protocol has
-// no way to interrupt a statement, so RECURSIVE is refused as a cheap first
-// line; what actually ends a runaway is the owner, which refuses ad-hoc reads
-// while it reaps the daemon. It is wrapped with ErrInvalid for callers mapping
-// usage.
+// ErrRecursive reports a statement that names RECURSIVE. A recursive CTE can run
+// without end, holding a core and a read transaction until its caller's context
+// ends and interrupts it, so RECURSIVE is refused as a cheap first line. It is
+// wrapped with ErrInvalid for callers mapping usage.
 var ErrRecursive = errors.New("recursive is not allowed in a read-only statement")
 
 // readOnlyPragmas are the PRAGMA names the read-only seam accepts in the bare
@@ -215,13 +215,12 @@ func (d *DB) QueryReadOnly(ctx context.Context, stmt string, onRow func(columns 
 		_ = conn.Close()
 	}()
 
-	// query_only takes 1, not ON: Turso's parser refuses the keyword spelling
-	// that the engine's own openPragmas already avoids.
 	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = 1"); err != nil {
 		return fmt.Errorf("db: query read-only: %w", err)
 	}
-	// BEGIN is defence in depth: query_only does not block `PRAGMA x = ...`, so
-	// a writing assignment past the read-form check still rolls back here.
+	// BEGIN is defence in depth: query_only does not block every
+	// `PRAGMA x = ...`, so a write that such an assignment opens the way to still
+	// rolls back here.
 	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return fmt.Errorf("db: query read-only: %w", err)
 	}

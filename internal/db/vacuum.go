@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // mkdirVacuumTemp creates the backup's temp directory. It is a var so a test can
@@ -37,18 +36,6 @@ func vacuumInto(pool *sql.DB, target string) error {
 		return fmt.Errorf("db: vacuum into %s: %w", target, err)
 	}
 
-	// Refuse a target the engine's VACUUM INTO literal cannot express before
-	// anything is created, so the failure names the destination the caller
-	// asked for rather than the private temp copy. The quote refusal is the
-	// driver-independent half, checked here in Go so it is the same answer on
-	// either engine; the literal's own refusal follows it as defence in depth.
-	if err := refuseQuotedTarget(target); err != nil {
-		return err
-	}
-	if _, _, err := vacuumIntoStmt(target); err != nil {
-		return err
-	}
-
 	dir, err := mkdirVacuumTemp(filepath.Dir(target), ".vacuum-")
 	if err != nil {
 		return fmt.Errorf("db: vacuum into %s: temp dir: %w", target, err)
@@ -59,11 +46,7 @@ func vacuumInto(pool *sql.DB, target string) error {
 	}
 
 	copyPath := filepath.Join(dir, "copy")
-	query, args, err := vacuumIntoStmt(copyPath)
-	if err != nil {
-		return err
-	}
-	if _, err := pool.ExecContext(context.Background(), query, args...); err != nil {
+	if _, err := pool.ExecContext(context.Background(), `VACUUM INTO ?`, copyPath); err != nil {
 		return fmt.Errorf("db: vacuum into %s: %w", target, mapBusy(err))
 	}
 	if err := chmodPrivate(copyPath); err != nil {
@@ -74,18 +57,6 @@ func vacuumInto(pool *sql.DB, target string) error {
 			return fmt.Errorf("db: vacuum into %s: file already exists: %w", target, ErrInvalid)
 		}
 		return fmt.Errorf("db: vacuum into %s: link: %w", target, err)
-	}
-	return nil
-}
-
-// refuseQuotedTarget refuses a target holding a quote character, which the
-// copy's literal form cannot express. Deciding in Go makes the refusal the
-// same whichever engine compiled the binary: Turso's takes the target as a
-// literal and rejects a quote, while modernc's takes it as a bound parameter
-// and accepts one.
-func refuseQuotedTarget(target string) error {
-	if strings.Contains(target, "'") {
-		return fmt.Errorf("db: vacuum into %s: the path contains a quote: %w", target, ErrInvalid)
 	}
 	return nil
 }

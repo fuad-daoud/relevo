@@ -919,8 +919,7 @@ func writeTranscript(t *testing.T, d *DB, id, kind, ownerID string) {
 
 // triggerOwnerExpr returns the origin expression a trigger body writes: the
 // fourth value of its INSERT, which is where the resolved installation goes.
-// Spaces are dropped first because the engine rewrites a call's open paren with
-// one before it, so the text a trigger holds is not the text migration 022 wrote.
+// Spaces are dropped first, so how a trigger's text is spaced does not matter.
 func triggerOwnerExpr(body string) (string, bool) {
 	tight := tightSQL(body)
 	open := strings.Index(tight, "VALUES(")

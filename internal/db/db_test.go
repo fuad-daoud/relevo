@@ -235,11 +235,8 @@ func TestConcurrentOpenAppliesEachMigrationOnce(t *testing.T) {
 // TestDirectHandlesOnOneFreshPathWriteTogether pins the production shape: the
 // daemon's owner handle on a direct open, plus the same process's second direct
 // open of that fresh path -- what store.New(root).DB does in the daemon -- with
-// writes through both at once. The engine keeps one database per file in this
-// process, so a fresh file's first page must be created once; two pools racing
-// that creation leave a short or corrupt WAL. The mutation is the creation gate
-// in handles.go: without it the concurrent opens meet the engine's own page-1
-// race and an open fails before the writes.
+// writes through both at once. Neither open may fail while the other creates the
+// file, and every row of both must be there afterwards.
 func TestDirectHandlesOnOneFreshPathWriteTogether(t *testing.T) {
 	sem := make(chan struct{}, 4)
 	for i := 0; i < 30; i++ {
@@ -275,8 +272,7 @@ const (
 
 // openFreshPair opens path twice at once, from a start gate so both enter Open
 // together. That is the shape the daemon's owner handle and store.New(root).DB
-// share: two direct handles on one fresh file, which the creation gate in
-// handles.go must serialise.
+// share: two direct handles on one fresh file.
 func openFreshPair(t *testing.T, path string) []*DB {
 	t.Helper()
 	handles := make([]*DB, 2)
@@ -689,7 +685,7 @@ func TestOpenCreatesPrivateFiles(t *testing.T) {
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
 		info, err := os.Stat(p)
 		if errors.Is(err, os.ErrNotExist) {
-			// Turso keeps no -shm sibling; a file that is not there has no mode.
+			// A file that is not there has no mode.
 			continue
 		}
 		if err != nil {
@@ -705,13 +701,12 @@ func TestOpenCreatesPrivateFiles(t *testing.T) {
 }
 
 // TestOpenPathWithHashOrQuestionUsesThatFile pins that a path containing a `#`
-// is escaped inside the `file:` DSN, so Open and OpenReadOnly touch that exact
-// file and never the truncated prefix a bare path would resolve to. A `?` is
-// escaped the same way under modernc; the Turso build refuses it, and its twin
-// lives in the !modernc file.
+// or a `?` is escaped inside the `file:` DSN, so Open and OpenReadOnly touch that
+// exact file and never the truncated prefix a bare path would resolve to.
 func TestOpenPathWithHashOrQuestionUsesThatFile(t *testing.T) {
 	cases := []struct{ name, rel string }{
 		{"hash", "a#b/relevo.db"},
+		{"question", "a?b/relevo.db"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -781,6 +776,24 @@ func TestBackupToNeverExposesAWorldReadableCopy(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Errorf("backup mode = %o, want 600", perm)
+	}
+}
+
+// TestBackupToTakesAQuoteInThePath pins that the target reaches the engine as a
+// bound value: spliced into the statement, a quote in it would end the literal.
+func TestBackupToTakesAQuoteInThePath(t *testing.T) {
+	d := directOpenTestDB(t)
+	dir := filepath.Join(t.TempDir(), "it's a root")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	path := filepath.Join(dir, "backup.db")
+
+	if err := d.BackupTo(path); err != nil {
+		t.Fatalf("BackupTo: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the backup is not at the path asked for: %v", err)
 	}
 }
 

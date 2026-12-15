@@ -87,7 +87,7 @@ func seedUnstampedDirOnlyRepo(t *testing.T, path string) {
 // both, this exact fixture ended in
 //
 //	ingest binding=site-* err="ingest upsert repo: db: upsert repo: insert:
-//	turso: constraint failed: UNIQUE constraint failed: repo.(origin, common_dir)"
+//	constraint failed: UNIQUE constraint failed: repo.(origin, common_dir)"
 //
 // on every tick. The assertion is that ingest now completes, and that the binding
 // it writes points at the row that was already there.

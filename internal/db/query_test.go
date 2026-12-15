@@ -145,8 +145,8 @@ func TestQueryReadOnlyRunsTheListedPragmas(t *testing.T) {
 }
 
 // TestQueryReadOnlyRefusesRecursive pins the verb's own limit: a statement that
-// names RECURSIVE is refused, because the owner protocol cannot interrupt a
-// statement the CTE would otherwise never end.
+// names RECURSIVE is refused, because a CTE that never ends would run until its
+// caller's context does.
 func TestQueryReadOnlyRefusesRecursive(t *testing.T) {
 	d := openTestDB(t)
 

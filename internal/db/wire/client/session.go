@@ -44,10 +44,10 @@ type conn struct {
 const closeDrainTimeout = 2 * time.Second
 
 // cancelGrace bounds how long a cancelled request waits for the owner's reply
-// before the client gives up and returns the caller's own context error. An
-// engine that cannot interrupt a running statement keeps the owner busy until
-// the statement ends, so waiting for the reply would hold the caller for the
-// whole statement; the grace still lets an owner that can interrupt answer.
+// before the client gives up and returns the caller's own context error. A
+// running statement answers an interrupt at once, which the grace waits for, but
+// one waiting for the write lock does not before its busy timeout, and waiting
+// for that reply would hold the caller as long.
 const cancelGrace = 250 * time.Millisecond
 
 func (c *conn) newID() int {

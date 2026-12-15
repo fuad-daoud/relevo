@@ -10,9 +10,10 @@ import (
 )
 
 // replacementText stands in for a byte sequence that is not valid UTF-8. relevo
-// stores harness output, which can carry any bytes; Turso refuses to write
-// invalid UTF-8 and cannot read a database that holds it, so every string
-// argument is repaired before either engine sees the value.
+// stores harness output, which can carry any bytes, and the engine would store
+// them as they came. A stored value is later encoded as JSON and signed, and the
+// encoder rewrites invalid bytes, so every string argument is repaired before
+// the engine sees it: what is signed is then what is stored.
 const replacementText = "\uFFFD"
 
 // repairConn wraps a driver connection so a string argument bound to a
@@ -44,7 +45,7 @@ func (c repairConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return repairConn{Conn: conn}, nil
 }
 
-// ColumnRepair is one column's share of a conversion repair: how many values
+// ColumnRepair is one column's share of a repair: how many values
 // held invalid UTF-8 and were rewritten.
 type ColumnRepair struct {
 	Table    string
@@ -54,9 +55,7 @@ type ColumnRepair struct {
 
 // repairInvalidText rewrites every TEXT value that is not valid UTF-8 with the
 // replacement character, in one transaction, and returns the per-column count.
-// It runs under modernc, the only engine that can still read such a value: Turso
-// refuses to read a database that holds one. The one-time conversion must
-// call this after its checkpoint and before Turso's first open, and log the
+// It is for a file whose writer did not repair its arguments; a caller logs the
 // counts.
 func repairInvalidText(conn *sql.Conn) ([]ColumnRepair, error) {
 	ctx := context.Background()

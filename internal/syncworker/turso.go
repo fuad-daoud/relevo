@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	turso "turso.tech/database/tursogo"
 )
 
 // The log's own vocabulary: the remote columns are named after these writes, so
@@ -43,7 +41,7 @@ type ReplicaDriver interface {
 	// Stats is the engine's own health call, and the network counters come back
 	// with it: asking the engine first keeps a size from being reported for a
 	// replica nobody can reach.
-	Stats(ctx context.Context) (turso.TursoSyncDbStats, error)
+	Stats(ctx context.Context) (EngineStats, error)
 	// Checkpoint folds the replica's WAL into its database file. The engine
 	// never does this on its own for a sync replica.
 	Checkpoint(ctx context.Context) error
@@ -67,7 +65,7 @@ type TursoBackend struct {
 	// says whether one was ever read. The flag stops a failed reading from being
 	// taken for a zero: an unreadable counter is not a counter that did not
 	// move.
-	lastEngine turso.TursoSyncDbStats
+	lastEngine EngineStats
 	haveLast   bool
 	// warn is where a failed checkpoint is reported: the worker's stderr, which
 	// is the daemon's log; nil reports nothing.
@@ -85,10 +83,11 @@ func NewTursoBackend(driver ReplicaDriver) *TursoBackend {
 	return &TursoBackend{driver: driver, page: pullPageSize, warn: os.Stderr}
 }
 
-// NewTursoBackendForPath returns the backend production runs: the replica at
-// replicaPath, opened only through the sync constructor the driver wraps.
-func NewTursoBackendForPath(replicaPath string) Backend {
-	return NewTursoBackend(newTursoDriver(replicaPath))
+// NewTursoBackendForPath returns the backend production runs. Its hello refuses
+// whatever the replica path, because this build carries no engine that can open
+// one.
+func NewTursoBackendForPath(string) Backend {
+	return NewTursoBackend(noEngine{})
 }
 
 // Open bootstraps the replica from the remote and makes sure the remote holds

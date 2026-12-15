@@ -66,7 +66,7 @@ const (
 	RefuseNoSyncVerb = "no_sync_verb"
 )
 
-// coder is anything exposing a SQLite result code, which is both the modernc
+// coder is anything exposing a SQLite result code, which is both the driver's
 // error and the Error this package rebuilds.
 type coder interface{ Code() int }
 

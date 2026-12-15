@@ -156,7 +156,7 @@ const sqliteConstraint = 19
 // refusals are decided differently: a UNIQUE failure on a repoint means the live
 // row already holds what the pointer would bring, while the base code alone
 // says only that some constraint was hit.
-const sqliteConstraintUnique = 2062
+const sqliteConstraintUnique = 2067
 
 // mapMasterMindKey turns a sqlite constraint violation into ErrInvalid. It
 // matches any error carrying the code, so a value rebuilt on the client from

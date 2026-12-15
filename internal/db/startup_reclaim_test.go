@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // reclaimJournal points the default logger at a buffer for the test and hands
@@ -22,39 +21,6 @@ func reclaimJournal(t *testing.T) func() string {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf.String
-}
-
-// TestDropTursoCdcSkipsTheReclaimOnAServedHandle pins the change-capture drop
-// on the handle a startup pass actually runs on. The table is gone and the
-// backup was taken either way; only the file compaction is deferred, and the
-// journal says so in one line naming the pass and the reason rather than
-// recording a failure nobody can act on.
-func TestDropTursoCdcSkipsTheReclaimOnAServedHandle(t *testing.T) {
-	d := withCdcTable(t)
-	_ = NewOwner(d)
-	backups := t.TempDir()
-
-	read := reclaimJournal(t)
-	path, ran, err := DropTursoCdcOnce(d, backups, time.Now())
-	if err != nil || !ran {
-		t.Fatalf("DropTursoCdcOnce = %q, %t, %v; want it to run on a served handle", path, ran, err)
-	}
-	line := read()
-
-	if hasCdcTable(t, d.Path()) {
-		t.Error("the live file still holds the capture table: the drop did not run")
-	}
-	if !hasCdcTable(t, path) {
-		t.Error("the backup lacks the capture table: the drop ran before the backup")
-	}
-	if !strings.Contains(line, "reclaim skipped") ||
-		!strings.Contains(line, "change-capture table drop") ||
-		!strings.Contains(line, "the owner serves this handle") {
-		t.Errorf("no line names the skipped reclaim and why:\n%s", line)
-	}
-	if strings.Contains(line, "vacuum_err") {
-		t.Errorf("the pass recorded a reclaim failure for a reclaim it skipped:\n%s", line)
-	}
 }
 
 // TestReclaimVacuumsAnUnservedHandle pins the other side, so the skip is not

@@ -6,8 +6,6 @@ package syncworker
 
 import (
 	"context"
-
-	turso "turso.tech/database/tursogo"
 )
 
 // transfer runs one push or pull and folds what it moved into the cumulative
@@ -42,10 +40,10 @@ func (b *TursoBackend) transfer(ctx context.Context, move func(context.Context) 
 // engineBytes reads the engine's network counters. ok is false when the call
 // failed, which is not a zero reading: one says nobody could ask, the other
 // says the replica moved nothing.
-func (b *TursoBackend) engineBytes(ctx context.Context) (turso.TursoSyncDbStats, bool) {
+func (b *TursoBackend) engineBytes(ctx context.Context) (EngineStats, bool) {
 	stats, err := b.driver.Stats(ctx)
 	if err != nil {
-		return turso.TursoSyncDbStats{}, false
+		return EngineStats{}, false
 	}
 	return stats, true
 }

@@ -68,4 +68,4 @@ jobs:
           go-version: stable
 
       - name: hunt
-        run: go test -race -count="$COUNT" -timeout 80m -run '${{ matrix.suite.run }}' ${{ matrix.suite.pkg }}
+        run: go test -race '-gcflags=modernc.org/...=-race=false' -count="$COUNT" -timeout 80m -run '${{ matrix.suite.run }}' ${{ matrix.suite.pkg }}

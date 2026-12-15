@@ -3,8 +3,6 @@ package syncworker
 import (
 	"context"
 	"fmt"
-
-	turso "turso.tech/database/tursogo"
 )
 
 // walCheckpointBytes is how large the replica's WAL may grow before a transfer
@@ -20,7 +18,7 @@ const walCheckpointBytes = 64 << 20
 // and the worker serves one verb at a time, so no transaction is open across
 // it. A failure is reported for the next transfer to retry: refusing the push
 // or pull over a file that is merely large would lose the work it carried.
-func (b *TursoBackend) boundWAL(ctx context.Context, reading turso.TursoSyncDbStats) {
+func (b *TursoBackend) boundWAL(ctx context.Context, reading EngineStats) {
 	if reading.MainWalSize < walCheckpointBytes {
 		return
 	}

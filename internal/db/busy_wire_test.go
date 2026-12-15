@@ -14,11 +14,10 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db/wire/client"
 )
 
-// TestBusyCodeCrossesTheWireUnderEitherDriver pins that the owner names the
-// SQLite code of a driver error on the wire. The assertion is on the raw wire
-// error, so a string fallback cannot mask a missing engine mapping: under
-// modernc the driver carries the code, under Turso only the engine mapping does.
-func TestBusyCodeCrossesTheWireUnderEitherDriver(t *testing.T) {
+// TestBusyCodeCrossesTheWire pins that the owner names the SQLite code of a
+// driver error on the wire. The assertion is on the raw wire error, so a string
+// fallback cannot mask a missing code.
+func TestBusyCodeCrossesTheWire(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "busy.db")
 	d, err := db.OpenWith(path, db.Options{BusyTimeout: 30 * time.Millisecond})
 	if err != nil {

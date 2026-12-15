@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	turso "turso.tech/database/tursogo"
-
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
 
@@ -35,7 +33,7 @@ type localDriver struct {
 	// engineBytes is what the engine's own counters read as. A transfer that
 	// moves bytes sets it, and the backend's cumulative totals follow from the
 	// difference between the readings either side.
-	engineBytes turso.TursoSyncDbStats
+	engineBytes EngineStats
 
 	// bootstrapped is what Open reports it downloaded.
 	bootstrapped int64
@@ -44,6 +42,8 @@ type localDriver struct {
 	pushErr  error
 	pullErr  error
 	statsErr error
+	// checkpointErr is what a checkpoint fails with.
+	checkpointErr error
 	// afterPush runs once a push succeeds, so a test can change the replica
 	// between a publish's push and the read that follows it.
 	afterPush func(*sql.DB)
@@ -82,14 +82,14 @@ func (d *localDriver) Pull(context.Context) error {
 
 func (d *localDriver) Checkpoint(context.Context) error {
 	d.checkpoints++
-	return nil
+	return d.checkpointErr
 }
 
 // Stats hands back whatever engineBytes holds, which is how a test drives the
 // byte totals: a push advances them, and the backend's own readings come from
 // here. A test that wants the totals to move sets them across a transfer rather
 // than returning a fixed pair.
-func (d *localDriver) Stats(context.Context) (turso.TursoSyncDbStats, error) {
+func (d *localDriver) Stats(context.Context) (EngineStats, error) {
 	d.stats++
 	return d.engineBytes, d.statsErr
 }
@@ -1063,172 +1063,6 @@ func TestBodyHashMatchesTheExchange(t *testing.T) {
 	}
 }
 
-// fakeSyncDb is the sync constructor's handle with no engine behind it, so a
-// test can drive the driver's own open path without a network or a library.
-type fakeSyncDb struct {
-	db  *sql.DB
-	err error
-
-	pushes      int
-	pulls       int
-	stats       int
-	checkpoints int
-	// checkpointErr is what a checkpoint fails with.
-	checkpointErr error
-	// reading is what the engine's own counters report. It is a field so a test
-	// can move them across a transfer and watch the backend's totals follow.
-	reading turso.TursoSyncDbStats
-	// readingErr is what a stats call fails with, which is how a test drives the
-	// path where the counters cannot be read at all.
-	readingErr error
-}
-
-func (f *fakeSyncDb) Connect(context.Context) (*sql.DB, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	return f.db, nil
-}
-
-func (f *fakeSyncDb) Push(context.Context) error {
-	f.pushes++
-	return f.err
-}
-
-func (f *fakeSyncDb) Pull(context.Context) (bool, error) {
-	f.pulls++
-	return false, f.err
-}
-
-func (f *fakeSyncDb) Checkpoint(context.Context) error {
-	f.checkpoints++
-	return f.checkpointErr
-}
-
-func (f *fakeSyncDb) Stats(context.Context) (turso.TursoSyncDbStats, error) {
-	f.stats++
-	if f.readingErr != nil {
-		return turso.TursoSyncDbStats{}, f.readingErr
-	}
-	return f.reading, f.err
-}
-
-// TestTursoDriverOpensThroughTheSyncConstructor pins the production driver's
-// shape: it bootstraps through the sync constructor with this replica path and
-// the remote hello named, every connection comes from Connect(), and the two
-// transfer bounds are the recorded ones.
-func TestTursoDriverOpensThroughTheSyncConstructor(t *testing.T) {
-	restore := newSyncDb
-	t.Cleanup(func() { newSyncDb = restore })
-
-	replica := tempReplica(t)
-	fake := &fakeSyncDb{db: openAt(t, replica)}
-	var got turso.TursoSyncDbConfig
-	newSyncDb = func(_ context.Context, cfg turso.TursoSyncDbConfig) (syncDb, error) {
-		got = cfg
-		return fake, nil
-	}
-
-	d := newTursoDriver(replica)
-	db, err := d.Open(context.Background(), Spec{
-		Version: ProtocolVersion, Origin: "origin-a", URL: "libsql://r.example", Token: "tok",
-	})
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	if db != fake.db {
-		t.Error("Connect() did not return the connection every statement must use")
-	}
-	if got.Path != replica || got.RemoteUrl != "libsql://r.example" || got.AuthToken != "tok" {
-		t.Errorf("constructor config = %+v, want this replica and remote", got)
-	}
-	if got.BootstrapIfEmpty == nil || !*got.BootstrapIfEmpty {
-		t.Error("bootstrap is not asked for: an empty remote must yield the replica this worker fills")
-	}
-	if got.PushOperationsThreshold != pushOperationsThreshold || got.PullBytesThreshold != pullBytesThreshold {
-		t.Errorf("thresholds = %d/%d, want %d/%d",
-			got.PushOperationsThreshold, got.PullBytesThreshold, pushOperationsThreshold, pullBytesThreshold)
-	}
-	if err := d.Push(context.Background()); err != nil || fake.pushes != 1 {
-		t.Errorf("Push err=%v calls=%d, want one call", err, fake.pushes)
-	}
-	if err := d.Pull(context.Background()); err != nil || fake.pulls != 1 {
-		t.Errorf("Pull err=%v calls=%d, want one call", err, fake.pulls)
-	}
-	// A fresh replica's open reads the engine's counters once for the
-	// bootstrap, so the driver's own Stats is the second call.
-	if _, err := d.Stats(context.Background()); err != nil || fake.stats != 2 {
-		t.Errorf("Stats err=%v calls=%d, want the open's reading and this one", err, fake.stats)
-	}
-	if _, err := d.Open(context.Background(), Spec{}); err == nil {
-		t.Error("a second open replaced the replica instead of refusing")
-	}
-}
-
-// TestTursoDriverPropagatesConstructorFailures pins that a constructor that
-// cannot reach the remote, and a connection that cannot be opened, each stop
-// the driver rather than leaving a half-open replica behind.
-func TestTursoDriverPropagatesConstructorFailures(t *testing.T) {
-	restore := newSyncDb
-	t.Cleanup(func() { newSyncDb = restore })
-
-	newSyncDb = func(context.Context, turso.TursoSyncDbConfig) (syncDb, error) {
-		return nil, errors.New("no remote")
-	}
-	if _, err := newTursoDriver(tempReplica(t)).Open(context.Background(), Spec{URL: "u", Token: "t"}); err == nil {
-		t.Error("open succeeded over a constructor that failed")
-	}
-
-	d := newTursoDriver(tempReplica(t))
-	newSyncDb = func(context.Context, turso.TursoSyncDbConfig) (syncDb, error) {
-		return &fakeSyncDb{err: errors.New("cannot connect")}, nil
-	}
-	if _, err := d.Open(context.Background(), Spec{URL: "u", Token: "t"}); err == nil {
-		t.Error("open succeeded over a connection that failed")
-	}
-	// The failed handle is cleared, so a later open is not refused as a double
-	// open: the replica was never held.
-	newSyncDb = func(context.Context, turso.TursoSyncDbConfig) (syncDb, error) {
-		return &fakeSyncDb{db: openAt(t, tempReplica(t))}, nil
-	}
-	if _, err := d.Open(context.Background(), Spec{URL: "u", Token: "t"}); err != nil {
-		t.Errorf("a failed connect left the driver holding a replica: %v", err)
-	}
-}
-
-// A replica Open had to create counts what the engine says it downloaded, and
-// one that already existed counts nothing, so a restarted worker doesn't bill it
-// twice.
-func TestDriverCountsOnlyABootstrapItDownloaded(t *testing.T) {
-	restore := newSyncDb
-	t.Cleanup(func() { newSyncDb = restore })
-	newSyncDb = func(_ context.Context, cfg turso.TursoSyncDbConfig) (syncDb, error) {
-		if err := os.WriteFile(cfg.Path, make([]byte, 10), 0o600); err != nil {
-			return nil, err
-		}
-		fake := &fakeSyncDb{db: openAt(t, tempReplica(t))}
-		fake.reading.NetworkReceivedBytes = 65709
-		return fake, nil
-	}
-
-	path := tempReplica(t)
-	fresh := newTursoDriver(path)
-	if _, err := fresh.Open(context.Background(), Spec{URL: "u", Token: "t"}); err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	if got := fresh.Bootstrapped(); got != 65709 {
-		t.Errorf("fresh replica's Bootstrapped = %d, want the engine's 65709", got)
-	}
-
-	again := newTursoDriver(path)
-	if _, err := again.Open(context.Background(), Spec{URL: "u", Token: "t"}); err != nil {
-		t.Fatalf("second open: %v", err)
-	}
-	if got := again.Bootstrapped(); got != 0 {
-		t.Errorf("existing replica's Bootstrapped = %d, want 0", got)
-	}
-}
-
 // The first download reaches the traffic totals with the first stats reading.
 func TestBackendCountsTheBootstrapAsReceived(t *testing.T) {
 	driver := &localDriver{path: tempReplica(t), bootstrapped: 248}
@@ -1338,13 +1172,13 @@ func TestBackendPullFailsWhenTheDriverFails(t *testing.T) {
 	}
 }
 
-// TestNewTursoBackendForPathBuildsTheProductionBackend pins that the factory
-// names the worker's real backend, so the production path exists and is not
-// left for a later wiring to invent.
-func TestNewTursoBackendForPathBuildsTheProductionBackend(t *testing.T) {
-	if _, ok := NewTursoBackendForPath(tempReplica(t)).(*TursoBackend); !ok {
-		t.Fatalf("NewTursoBackendForPath returned %T, want *TursoBackend",
-			NewTursoBackendForPath(tempReplica(t)))
+// TestTheProductionBackendRefusesHello pins that a build without a sync engine
+// refuses at the handshake, naming why, instead of answering later verbs from a
+// replica that does not exist.
+func TestTheProductionBackendRefusesHello(t *testing.T) {
+	err := NewTursoBackendForPath(tempReplica(t)).Open(Spec{Origin: "origin-a", URL: "libsql://r.example", Token: "t"})
+	if !errors.Is(err, errNoSyncEngine) {
+		t.Fatalf("open = %v, want the missing engine named", err)
 	}
 }
 
@@ -1544,7 +1378,6 @@ func TestWorkerCarriesEveryBackendRefusal(t *testing.T) {
 // backend, or the driver seam its doubles, without the test build failing.
 var (
 	_ ReplicaDriver = (*localDriver)(nil)
-	_ syncDb        = (*fakeSyncDb)(nil)
 	_ Backend       = (refusingBackend{})
 )
 
@@ -1579,4 +1412,14 @@ func (r refusingBackend) Compact(int) (CompactResult, error) { return CompactRes
 
 func (r refusingBackend) ClaimIdentity(string, string, time.Time) (string, time.Time, error) {
 	return "", time.Time{}, nil
+}
+
+// carries reports whether an origin's entry at seq came back from a pull.
+func carries(entries []Entry, origin string, seq int) bool {
+	for _, e := range entries {
+		if e.Origin == origin && e.Seq == seq {
+			return true
+		}
+	}
+	return false
 }

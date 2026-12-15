@@ -26,8 +26,9 @@ func waitForSlot(t *testing.T, srv *Server, want int) {
 	t.Fatalf("len(srv.sem) never reached %d", want)
 }
 
-// TestCleanupReturnsTheSlotWhileAStatementRuns pins that a statement the engine
-// will not interrupt cannot wedge a pin slot: the client sends an UPDATE that
+// TestCleanupReturnsTheSlotWhileAStatementRuns pins that a statement an
+// interrupt does not end cannot wedge a pin slot. A statement waiting for the
+// write lock is one, until its busy timeout: the client sends an UPDATE that
 // blocks behind another connection's BEGIN IMMEDIATE, then disconnects. cleanup
 // must return the slot while the statement still steps, or one such query leaks
 // one of the owner's slots for good.

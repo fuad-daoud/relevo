@@ -59,26 +59,10 @@ func databaseCheck(st *store.Store) Check {
 	return c
 }
 
-// engineCheck is doctor's `engine` row. A missing library warns -- a fresh
-// root has none until something opens a database there -- and a library the
-// loader refuses fails because nothing can open until it is removed.
+// engineCheck is doctor's `engine` row. It cannot fail: the engine is compiled
+// into the binary.
 func engineCheck(status db.EngineState) Check {
-	c := Check{Name: "engine", Severity: SevOK}
-	switch {
-	case status.Err != nil:
-		c.Severity = SevFail
-		c.Detail = fmt.Sprintf("%s · %s · %v", status.Name, status.Library, status.Err)
-		c.Fix = fmt.Sprintf("remove %s and restart the daemon", status.CacheDir)
-	case status.Missing:
-		c.Severity = SevWarn
-		c.Detail = fmt.Sprintf("%s · no library under %s yet", status.Name, status.CacheDir)
-	default:
-		c.Detail = status.Name
-		if status.Library != "" {
-			c.Detail = status.Name + " · " + status.Library
-		}
-	}
-	return c
+	return Check{Name: "engine", Severity: SevOK, Detail: status.Name}
 }
 
 // ownerCheck is doctor's `owner` row. A refused dial or an absent socket

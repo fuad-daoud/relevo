@@ -9,10 +9,8 @@ import (
 )
 
 // The signature's round trip over the pipe and through the log, against a local
-// replica. The scratch remote covers the same path against a real engine, but
-// it is skipped unless a scratch remote is configured, so this is what actually
-// runs on CI: if the encoding of the MAC or the body were dropped anywhere
-// between the export and the pull, it is here that it shows up.
+// replica: if the encoding of the MAC or the body were dropped anywhere between
+// the export and the pull, it is here that it shows up.
 
 func TestSignedEntryVerifiesAfterThePipeAndTheLog(t *testing.T) {
 	path := tempReplica(t)
@@ -124,4 +122,35 @@ func TestPullRangeHandsBackTheMAC(t *testing.T) {
 // boundaryAt is the boundary an unlocked exporter sends for seq under key.
 func boundaryAt(key []byte, origin string, seq int) Boundary {
 	return Boundary{Seq: seq, Tag: synclog.BoundaryTag(key, origin, seq)}
+}
+
+// entryToWire renders one daemon-side entry as the wire carries it, so the test
+// signs with synclog's own function and appends the worker's own type.
+func entryToWire(e synclog.Entry) Entry {
+	return Entry{
+		Origin:        e.Origin,
+		Tbl:           e.Table,
+		PK:            e.PK,
+		Op:            string(e.Op),
+		SchemaVersion: e.SchemaVersion,
+		Body:          e.Body,
+		At:            e.At,
+		MAC:           e.MAC,
+	}
+}
+
+// entryFromWire is the other direction, for the entry a pull brought back.
+func entryFromWire(e Entry) synclog.Entry {
+	return synclog.Entry{
+		Origin:        e.Origin,
+		Seq:           e.Seq,
+		Batch:         e.Batch,
+		Table:         e.Tbl,
+		PK:            e.PK,
+		Op:            synclog.Op(e.Op),
+		SchemaVersion: e.SchemaVersion,
+		Body:          e.Body,
+		At:            e.At,
+		MAC:           e.MAC,
+	}
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/db/wire"
 )
 
 // repointOrigin is an installation id of the shape one is minted as, and
@@ -466,9 +468,8 @@ func TestBackfillHaltsARowWhoseReferenceCannotMove(t *testing.T) {
 // TestBackfillRepointRefusalIsNotAFailure pins the classification the halt rests
 // on: a unique violation is the pass declining to merge two histories, not a
 // database failure, and a foreign-key refusal is likewise a decision rather than
-// an error. Both must be recognisable from the shape each engine actually
-// produces, because the Turso engine reports the primary SQLITE_CONSTRAINT in
-// both code slots and so carries no extended code to tell the two apart.
+// an error. Both must be recognisable from the message alone and from the
+// extended code alone, since an error rebuilt from the wire may carry only one.
 func TestBackfillRepointRefusalIsNotAFailure(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -478,18 +479,28 @@ func TestBackfillRepointRefusalIsNotAFailure(t *testing.T) {
 	}{
 		{
 			name:    "a foreign key refusal names itself in the message",
-			err:     errors.New("turso: constraint failed: FOREIGN KEY constraint failed"),
+			err:     errors.New("constraint failed: FOREIGN KEY constraint failed"),
 			wantFK:  true,
 			wantUni: false,
 		},
 		{
 			name:    "a unique refusal names itself in the message",
-			err:     errors.New("turso: constraint failed: UNIQUE constraint failed: round.binding_id, round.number"),
+			err:     errors.New("constraint failed: UNIQUE constraint failed: round.binding_id, round.number"),
+			wantUni: true,
+		},
+		{
+			name:   "a foreign key refusal known only by its code",
+			err:    wire.NewError(1, 787, 787, "constraint"),
+			wantFK: true,
+		},
+		{
+			name:    "a unique refusal known only by its code",
+			err:     wire.NewError(1, 2067, 2067, "constraint"),
 			wantUni: true,
 		},
 		{
 			name:    "another constraint is neither",
-			err:     errors.New("turso: constraint failed: NOT NULL constraint failed: repo.first_seen"),
+			err:     errors.New("constraint failed: NOT NULL constraint failed: repo.first_seen"),
 			wantFK:  false,
 			wantUni: false,
 		},

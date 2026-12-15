@@ -141,7 +141,7 @@ func applyOneMigration(sqlDB *sql.DB, fsys fs.FS, name string, n int) (err error
 		if committed {
 			return
 		}
-		if _, rerr := conn.ExecContext(ctx, "ROLLBACK"); rerr != nil {
+		if rerr := rollback(ctx, conn); rerr != nil {
 			err = fmt.Errorf("migration %s: rollback failed: %w", name, errors.Join(err, rerr))
 		}
 	}()

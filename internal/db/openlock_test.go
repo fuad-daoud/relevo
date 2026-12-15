@@ -16,16 +16,15 @@ import (
 // package's constants.
 const (
 	lockHelperEnv      = "RELEVO_LOCK_HELPER"
-	lockHelperModeEnv  = "RELEVO_LOCK_HELPER_MODE"
 	lockHelperPathEnv  = "RELEVO_LOCK_HELPER_PATH"
 	lockHelperReadyEnv = "RELEVO_LOCK_HELPER_READY"
 )
 
-// startLockHelper runs the test binary as a second process that holds path open
-// -- the engine's own pool in mode "raw", the relevo open lock in mode "open" --
-// and waits until the ready file says it is held. The returned release ends the
-// helper, so its lock goes, for a test that must see a waiter get through.
-func startLockHelper(t *testing.T, mode, path string) (release func()) {
+// startLockHelper runs the test binary as a second process that holds path's
+// relevo open lock, and waits until the ready file says it is held. The returned
+// release ends the helper, so its lock goes, for a test that must see a waiter
+// get through.
+func startLockHelper(t *testing.T, path string) (release func()) {
 	t.Helper()
 	self, err := filepath.Abs(os.Args[0])
 	if err != nil {
@@ -36,7 +35,6 @@ func startLockHelper(t *testing.T, mode, path string) (release func()) {
 	cmd.Env = envWithout(os.Environ(), "RELEVO_DBTEST_OWNER")
 	cmd.Env = append(cmd.Env,
 		lockHelperEnv+"=1",
-		lockHelperModeEnv+"="+mode,
 		lockHelperPathEnv+"="+path,
 		lockHelperReadyEnv+"="+ready,
 	)
@@ -70,12 +68,12 @@ func shrinkOpenLockWait(t *testing.T, d time.Duration) {
 
 // TestOpenLockedByAnotherProcessIsErrLocked pins the relevo open lock across
 // processes: while another process holds it, a writable direct open fails with
-// ErrLocked, under either engine.
+// ErrLocked.
 func TestOpenLockedByAnotherProcessIsErrLocked(t *testing.T) {
 	shrinkOpenLockWait(t, 200*time.Millisecond)
 
 	path := filepath.Join(t.TempDir(), "relevo.db")
-	startLockHelper(t, "flock", path)
+	startLockHelper(t, path)
 
 	if _, err := openDirect(path, Options{}); !errors.Is(err, ErrLocked) {
 		t.Fatalf("openDirect while another process holds the lock = %v, want ErrLocked", err)
@@ -89,7 +87,7 @@ func TestWritableOpenWaitsForTheLockThenFails(t *testing.T) {
 	shrinkOpenLockWait(t, wait)
 
 	path := filepath.Join(t.TempDir(), "relevo.db")
-	startLockHelper(t, "flock", path)
+	startLockHelper(t, path)
 
 	start := time.Now()
 	_, err := openDirect(path, Options{})
@@ -111,7 +109,7 @@ func TestReadOnlyOpenTriesOnceForTheLock(t *testing.T) {
 	shrinkOpenLockWait(t, 30*time.Second)
 
 	path := filepath.Join(t.TempDir(), "relevo.db")
-	startLockHelper(t, "flock", path)
+	startLockHelper(t, path)
 
 	start := time.Now()
 	_, err := OpenReadOnly(path)
@@ -135,7 +133,7 @@ func TestAWaitingOpenDoesNotBlockAnotherPath(t *testing.T) {
 	shrinkOpenLockWait(t, 20*time.Second)
 
 	held := filepath.Join(t.TempDir(), "held.db")
-	release := startLockHelper(t, "flock", held)
+	release := startLockHelper(t, held)
 
 	other := filepath.Join(t.TempDir(), "other.db")
 	seed := directOpen(t, other, Options{})

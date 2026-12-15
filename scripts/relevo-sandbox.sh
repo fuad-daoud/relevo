@@ -319,10 +319,10 @@ cmd_create() {
 		# gates start clean.
 		#
 		# The database check comes first so a host with no database never runs
-		# a get: even a read-only get mints a state tree (database, locks, the
-		# turso library) as a side effect, which would put fresh files outside
-		# the sandbox on a machine that never configured relevo. The path rule
-		# mirrors store.DefaultRoot.
+		# a get: even a read-only get mints a state tree (database, locks) as a
+		# side effect, which would put fresh files outside the sandbox on a
+		# machine that never configured relevo. The path rule mirrors
+		# store.DefaultRoot.
 		#
 		# The seed order matters: an actor is cross-checked when it is written,
 		# its placement against the servers section and its agent against the

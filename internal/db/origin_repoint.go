@@ -88,9 +88,9 @@ func (e *repointRefusal) Error() string {
 }
 
 // isUniqueViolation reports whether an error is the engine refusing a write that
-// would break a unique index. It matches the extended code where one is exposed
-// and the message where it is not: a Turso constraint carries the primary code in
-// both slots, so only the message says which index was hit.
+// would break a unique index. It matches the message as well as the extended
+// code: a primary key collision is the same refusal under a code of its own, and
+// only the message says both.
 func isUniqueViolation(err error) bool {
 	if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 		return true

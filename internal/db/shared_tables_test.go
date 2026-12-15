@@ -44,8 +44,8 @@ func triggerBodies(t *testing.T, sqlDB *sql.DB) map[string]string {
 }
 
 // outboxKeyArgs returns the columns a trigger's json_array names, in order,
-// with the NEW. or OLD. row alias stripped. Spaces are dropped first because
-// the engine rewrites a call's open paren with one before it.
+// with the NEW. or OLD. row alias stripped. Spaces are dropped first, so
+// how a trigger's text is spaced does not matter.
 func outboxKeyArgs(body string) ([]string, bool) {
 	tight := strings.ReplaceAll(body, " ", "")
 	open := strings.Index(tight, "json_array(")

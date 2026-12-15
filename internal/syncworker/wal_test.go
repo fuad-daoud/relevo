@@ -6,8 +6,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	turso "turso.tech/database/tursogo"
 )
 
 // TestTransferCheckpointsOnlyAWALPastTheBound pins when a transfer folds the
@@ -27,12 +25,10 @@ func TestTransferCheckpointsOnlyAWALPastTheBound(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fake := &fakeSyncDb{}
-			driver := newTursoDriver("")
-			driver.sdb = fake
-			backend := &TursoBackend{driver: driver}
+			fake := &localDriver{}
+			backend := &TursoBackend{driver: fake}
 			if err := backend.transfer(t.Context(), func(context.Context) error {
-				fake.reading = turso.TursoSyncDbStats{MainWalSize: tc.wal}
+				fake.engineBytes = EngineStats{MainWalSize: tc.wal}
 				return nil
 			}); err != nil {
 				t.Fatalf("transfer: %v", err)
@@ -50,13 +46,11 @@ func TestTransferCheckpointsOnlyAWALPastTheBound(t *testing.T) {
 // daemon's log instead.
 func TestAFailedCheckpointKeepsTheTransfer(t *testing.T) {
 	t.Parallel()
-	fake := &fakeSyncDb{checkpointErr: errors.New("database is locked")}
-	driver := newTursoDriver("")
-	driver.sdb = fake
+	fake := &localDriver{checkpointErr: errors.New("database is locked")}
 	var log bytes.Buffer
-	backend := &TursoBackend{driver: driver, warn: &log}
+	backend := &TursoBackend{driver: fake, warn: &log}
 	if err := backend.transfer(t.Context(), func(context.Context) error {
-		fake.reading = turso.TursoSyncDbStats{MainWalSize: walCheckpointBytes}
+		fake.engineBytes = EngineStats{MainWalSize: walCheckpointBytes}
 		return nil
 	}); err != nil {
 		t.Fatalf("a transfer whose checkpoint failed was refused: %v", err)
@@ -75,7 +69,7 @@ func TestAFailedCheckpointKeepsTheTransfer(t *testing.T) {
 func TestAppendAndPullBoundTheReplicaWAL(t *testing.T) {
 	driver := &localDriver{path: tempReplica(t)}
 	b := backendFor(t, driver, "origin-a")
-	driver.engineBytes = turso.TursoSyncDbStats{MainWalSize: 1 << 30}
+	driver.engineBytes = EngineStats{MainWalSize: 1 << 30}
 
 	if _, err := b.Append([]Entry{upsertEntry("origin-a", "board", `["b"]`, `{"title":"one"}`)}); err != nil {
 		t.Fatalf("append: %v", err)

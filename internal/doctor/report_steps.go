@@ -53,8 +53,8 @@ func appendInfraRows(rep *Report, rt relevo.Runtime, env Env, deps Deps, stateRo
 			rep.Checks = InsertGlobalCheck(rep.Checks, openRoundsCheck(rounds, bindings))
 		}
 	}
-	// The engine row sits next to the database row, so an unloadable
-	// library is visible beside the database it would open.
+	// The engine row sits next to the database row, so a report names what
+	// reads the file beside the file.
 	rep.Checks = InsertGlobalCheck(rep.Checks, engineCheck(db.EngineStatus(stateRoot)))
 	// The client-id row: a fleet's stamped key replacing this machine's own
 	// means the enrolled servers cease to recognise it. Read from the

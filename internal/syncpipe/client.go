@@ -37,7 +37,7 @@ var (
 	errCancelled = errors.New("the call was cancelled")
 )
 
-// Call bounds sized for a ~300 MB first export; see docs/sync-driver-panic.md.
+// Call bounds sized for a ~300 MB first export.
 const (
 	dataCallTimeout    = 10 * time.Minute
 	controlCallTimeout = 30 * time.Second
@@ -46,7 +46,7 @@ const (
 // callBound is the bound one call runs under, by the kind of work it moves. Data
 // calls move a transfer: the first bootstrap export is a whole database, measured
 // at ~300 MB, which on a ~1 MB/s link is five minutes before margin; the 4 MB
-// PullBytesThreshold and 256-entry appends with ~1 MB bodies are the same transfer
+// pulls and 256-entry appends with ~1 MB bodies are the same transfer
 // piecemeal. Control calls read a page or marker and answer at once, so they keep
 // the short bound. It is keyed by verb so a new verb must say its kind; an unnamed
 // verb is refused, since a data verb on the short bound would time out a live

@@ -62,7 +62,7 @@ func closedRoundEntries(round int, reportPath string) []store.LogEntry {
 
 func TestWaitRetryTransientThenSucceeds(t *testing.T) {
 	ctx := context.Background()
-	transientErr := wire.NewError(1, 10, 10, "turso: error: I/O error (pwrite): quota exceeded")
+	transientErr := wire.NewError(1, 10, 10, "disk I/O error: quota exceeded")
 
 	b := store.Binding{Name: "worker", Round: 1, State: store.StateActive}
 	entries := closedRoundEntries(1, "out/report.md")
@@ -106,7 +106,7 @@ func TestWaitRetryTransientThenSucceeds(t *testing.T) {
 		t.Errorf("res.Line = %q, want out/report.md", res.Line)
 	}
 
-	wantNotice := "relevo: db read failed (turso: error: I/O error (pwrite): quota exceeded); retrying\n"
+	wantNotice := "relevo: db read failed (disk I/O error: quota exceeded); retrying\n"
 	if got := stderr.String(); got != wantNotice {
 		t.Errorf("stderr = %q, want %q", got, wantNotice)
 	}
@@ -114,7 +114,7 @@ func TestWaitRetryTransientThenSucceeds(t *testing.T) {
 
 func TestWaitRetryTransientReadLogThenSucceeds(t *testing.T) {
 	ctx := context.Background()
-	transientErr := wire.NewError(1, 10, 10, "turso: error: I/O error (pwrite): quota exceeded")
+	transientErr := wire.NewError(1, 10, 10, "disk I/O error: quota exceeded")
 
 	b := store.Binding{Name: "worker", Round: 1, State: store.StateActive}
 	entries := closedRoundEntries(1, "out/report.md")
@@ -158,7 +158,7 @@ func TestWaitRetryTransientReadLogThenSucceeds(t *testing.T) {
 		t.Errorf("res.Line = %q, want out/report.md", res.Line)
 	}
 
-	wantNotice := "relevo: db read failed (turso: error: I/O error (pwrite): quota exceeded); retrying\n"
+	wantNotice := "relevo: db read failed (disk I/O error: quota exceeded); retrying\n"
 	if got := stderr.String(); got != wantNotice {
 		t.Errorf("stderr = %q, want %q", got, wantNotice)
 	}
@@ -166,7 +166,7 @@ func TestWaitRetryTransientReadLogThenSucceeds(t *testing.T) {
 
 func TestWaitRetryPersistentFailure(t *testing.T) {
 	ctx := context.Background()
-	transientErr := wire.NewError(1, 10, 10, "turso: error: I/O error (pwrite): quota exceeded")
+	transientErr := wire.NewError(1, 10, 10, "disk I/O error: quota exceeded")
 
 	b := store.Binding{Name: "worker", Round: 1, State: store.StateActive}
 	entries := closedRoundEntries(1, "out/report.md")
@@ -270,7 +270,7 @@ func TestWaitNonTransientFailureNoRetry(t *testing.T) {
 
 func TestWaitContextCancelledMidBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	transientErr := wire.NewError(1, 10, 10, "turso: error: I/O error (pwrite): quota exceeded")
+	transientErr := wire.NewError(1, 10, 10, "disk I/O error: quota exceeded")
 
 	b := store.Binding{Name: "worker", Round: 1, State: store.StateActive}
 	entries := closedRoundEntries(1, "out/report.md")

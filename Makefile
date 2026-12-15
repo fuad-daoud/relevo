@@ -98,8 +98,11 @@ check-quick:
 	$(MAKE) check-static
 	go test $(PKGS)
 
+# SQLite is Go code here, so the race detector would track every step inside the
+# engine: several times the run, for code that is not ours. The flag turns it off
+# for the engine's modules only; a race in relevo's own code is still reported.
 check-test:
-	@go test -race -count=1 -cover ./... > .coverage.txt 2>&1; st=$$?; cat .coverage.txt; exit $$st
+	@go test -race -count=1 '-gcflags=modernc.org/...=-race=false' -cover ./... > .coverage.txt 2>&1; st=$$?; cat .coverage.txt; exit $$st
 	sh scripts/check-coverage.sh
 
 # e2e runs relevo's headless end-to-end scenarios (internal/e2e): one round on

@@ -47,7 +47,7 @@ type Server struct {
 
 	// codeOf resolves a driver error's sqlite result code. It is nil when the
 	// server was built without one: the wire's own CodeOf and ExtendedCodeOf
-	// then carry the code, which is what a modernc-backed owner needs.
+	// then carry the code, which is all the engine's own error needs.
 	codeOf func(error) (int, int, bool)
 
 	mu     sync.Mutex
@@ -75,7 +75,7 @@ type Server struct {
 
 	// OnAbandoned, when set, runs once when an abandoned statement has not
 	// finished within reapGrace. The daemon uses it to ask for a re-exec, the
-	// only way to end a statement the engine cannot interrupt.
+	// only way to end a statement that an interrupt did not.
 	OnAbandoned func()
 
 	// OnShortReadWAL, when set, runs once when a statement fails with a short
@@ -182,9 +182,8 @@ func (s *Server) poolFor(local bool) *sql.DB {
 }
 
 // errorCode resolves err's SQLite result code and extended code, preferring the
-// server's resolver when one was installed. A Turso error wraps a sentinel and
-// exposes no Code method, so only the resolver can name it; a modernc error
-// carries its code and needs no help.
+// server's resolver when one was installed. The engine's own error carries its
+// code and needs no help; the resolver is for one that does not.
 func (s *Server) errorCode(err error) (int, int) {
 	if s.codeOf != nil {
 		if code, ext, ok := s.codeOf(err); ok {

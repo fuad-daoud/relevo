@@ -11,11 +11,12 @@ import (
 	"time"
 )
 
-var errSimulatedBusy = errors.New("turso: database is busy: database is locked")
+var errSimulatedBusy = errors.New("database is locked")
 
-// simulateEngineBug leaves conn inside a transaction and reports busy, the
-// state the engine leaves behind when a busy BEGIN IMMEDIATE races a commit.
-func simulateEngineBug(ctx context.Context, conn *sql.Conn) error {
+// busyInsideATransaction reports busy and leaves conn inside a transaction, the
+// worst state a failed BEGIN IMMEDIATE could leave behind. SQLite leaves none
+// open, so only a hook reaches the rollback that guards against it.
+func busyInsideATransaction(ctx context.Context, conn *sql.Conn) error {
 	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return err
 	}
@@ -66,7 +67,7 @@ func TestTxBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	setBeginHook(t, func(ctx context.Context, conn *sql.Conn) error {
 		calls++
 		if calls == 1 {
-			return simulateEngineBug(ctx, conn)
+			return busyInsideATransaction(ctx, conn)
 		}
 		return realBegin(ctx, conn)
 	})
@@ -92,7 +93,7 @@ func TestTxBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 func TestTxGivesUpOnABusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	d := openBusyTestDB(t)
 	d.beginRetry = 100 * time.Millisecond
-	setBeginHook(t, simulateEngineBugEveryTime)
+	setBeginHook(t, busyInsideATransaction)
 
 	ran := false
 	err := d.Tx(func(*Tx) error {
@@ -109,13 +110,9 @@ func TestTxGivesUpOnABusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	requirePooledConnBegins(t, d)
 }
 
-func simulateEngineBugEveryTime(ctx context.Context, conn *sql.Conn) error {
-	return simulateEngineBug(ctx, conn)
-}
-
 func TestMigrationBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	d := openBusyTestDB(t)
-	setBeginHook(t, simulateEngineBugEveryTime)
+	setBeginHook(t, busyInsideATransaction)
 
 	fsys := fstest.MapFS{"migrations/9999_x.sql": {Data: []byte("SELECT 1;")}}
 	err := applyOneMigration(d.sqlDB, fsys, "9999_x.sql", 9999)
@@ -132,7 +129,7 @@ func TestRepairInvalidTextBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Conn: %v", err)
 	}
-	setBeginHook(t, simulateEngineBugEveryTime)
+	setBeginHook(t, busyInsideATransaction)
 
 	_, err = repairInvalidText(conn)
 	if !errors.Is(err, ErrBusy) {

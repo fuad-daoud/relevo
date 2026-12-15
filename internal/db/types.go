@@ -1,6 +1,6 @@
 // Package db is relevo's system of record: a pure-Go sqlite file at
-// <state root>/relevo.db, behind this package alone -- it is the only place a
-// driver is imported, so the move to Turso later is a driver swap here.
+// <state root>/relevo.db, behind this package alone, which is the only
+// place a driver is imported.
 package db
 
 import "time"

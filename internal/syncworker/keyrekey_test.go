@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/synclog"
-	turso "turso.tech/database/tursogo"
 )
 
 // rekeySpec is the spec a rekeying machine would send: a fresh salt and check
@@ -314,8 +313,8 @@ func (d *sharedRemoteDriver) Pull(ctx context.Context) error {
 	return rows.Err()
 }
 
-func (d *sharedRemoteDriver) Stats(context.Context) (turso.TursoSyncDbStats, error) {
-	return turso.TursoSyncDbStats{}, nil
+func (d *sharedRemoteDriver) Stats(context.Context) (EngineStats, error) {
+	return EngineStats{}, nil
 }
 
 func (d *sharedRemoteDriver) Checkpoint(context.Context) error { return nil }

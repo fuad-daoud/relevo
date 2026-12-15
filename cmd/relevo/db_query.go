@@ -290,9 +290,6 @@ func openDBQuery(ctx context.Context) (*db.DB, error) {
 	if err == nil {
 		return d, nil
 	}
-	if errors.Is(err, db.ErrNotConverted) {
-		return nil, failWrap(codeRefused, err, "open %s", path)
-	}
 	if !errors.Is(err, db.ErrLocked) {
 		return nil, failWrap(codeInternal, err, "open %s", path)
 	}

@@ -112,8 +112,6 @@ func runStartupPasses(rt *relevo.Runtime) bool {
 		}
 	}
 
-	dropChangeCaptureTable(*rt)
-
 	// The row other machines read to label this installation, and the two passes
 	// behind it. It reports whether this machine's rows may leave, which is what
 	// decides whether the sync verb is served at all.

@@ -283,33 +283,7 @@ jobs:
           go-version: stable
 
       - name: test through an in-process owner
-        run: go test -race -count=1 ./internal/db/... ./internal/store/...
-
-  # The way back: the same internal/db and internal/store suites under the
-  # modernc engine. The default binary links modernc too, for the one-time
-  # conversion, so this leg is what keeps -tags modernc from rotting.
-  # On a pull request this leg only keeps -tags modernc compiling and passing;
-  # main adds the race detector on top, which roughly doubles its wall time.
-  modernc:
-    name: modernc
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-
-      - name: vet under modernc
-        run: go vet -tags modernc ./internal/db/...
-
-      - name: test under modernc
-        run: |
-          race=
-          if [ "${{ github.event_name }}" = push ]; then
-            race=-race
-          fi
-          go test $race -count=1 -tags modernc ./internal/db/... ./internal/store/...
+        run: go test -race -count=1 '-gcflags=modernc.org/...=-race=false' ./internal/db/... ./internal/store/...
 
   portability:
     name: cross-compile (${{ matrix.target }})
@@ -336,18 +310,15 @@ jobs:
         with:
           go-version: stable
 
-      # CGO_ENABLED=0 because purego loads the embedded Turso library without a
-      # C toolchain: without it a same-GOOS cross-compile (linux/arm64 from
-      # linux/amd64) keeps cgo on and reaches for the host's gcc, which cannot
-      # target arm64. The default binary is dynamically linked at run time, but
-      # that linkage is purego's own dlopen, not cgo.
+      # CGO_ENABLED=0 because a same-GOOS cross-compile (linux/arm64 from
+      # linux/amd64) otherwise keeps cgo on and reaches for the host's gcc, which
+      # cannot target arm64. Nothing here needs cgo: the database engine is Go.
       - name: build for ${{ matrix.target }}
         env:
           CGO_ENABLED: '0'
           TARGET: ${{ matrix.target }}
         run: |
           GOOS=${TARGET%/*} GOARCH=${TARGET#*/} go build ./...
-          GOOS=${TARGET%/*} GOARCH=${TARGET#*/} go build -tags modernc ./...
 
   # The one check the main branch ruleset requires. A required check that is
   # skipped counts as passed, and a skipped matrix job reports under its
@@ -356,7 +327,7 @@ jobs:
   # fails when any job failed or was cancelled.
   ci-ok:
     name: ci-ok
-    needs: [lint, test, test-macos, coverage, owner-mode, modernc, portability]
+    needs: [lint, test, test-macos, coverage, owner-mode, portability]
     if: always()
     runs-on: ubuntu-latest
     steps:

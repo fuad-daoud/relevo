@@ -8,8 +8,7 @@ target over a hand-rolled command when both appear.
 
 ## Temp space
 
-Export this before test builds, send bundles, or anything touching turso temp
-files:
+Export this before test builds or send bundles:
 
 ```sh
 export TMPDIR=$HOME/.cache/relevo-chains/tmp GOTMPDIR=$HOME/.cache/go-tmp
@@ -52,13 +51,9 @@ This is an ops step, not code.
   or a root path) fits the default cap: the whole run peaks at about 4 GB and
   takes about 15 minutes on home-01. `dbtest.Main` fails a package whose tests
   leave a database open, which is what kept `internal/relevo` past 10 GB.
-- The full local run is optional -- the static checks, then `make check-test`,
-  the modernc leg, and `make e2e`. `internal/relevo` under `-race` peaks at
-  about 4.3 GB on its own. The modernc leg is:
-  `go vet -tags modernc ./internal/db/...` and
-  `go test -race -count=1 -tags modernc ./internal/db/... ./internal/store/...`.
-  CI runs that leg without `-race` on pull requests, so the command above is
-  the stricter one.
+- The full local run is optional -- the static checks, then `make check-test`
+  and `make e2e`. `internal/relevo` under `-race` peaks at about 4.3 GB on its
+  own.
 - Mutation-test one of your own per PR: break the condition the change turns
   on and confirm a named test fails.
 - `TestHelpJSONDocumentsTheSurface` is not selected by `-run Contract`.

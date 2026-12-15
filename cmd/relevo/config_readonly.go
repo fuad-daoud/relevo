@@ -43,10 +43,8 @@ func loadConfigReadOnly(root, dir string, onLocked lockedPolicy) (config.Loaded,
 		if err == nil {
 			return L, nil
 		}
-		// A held file, or one this build has not converted yet, leaves the
-		// database alone: the former's reader is the owner, and the latter is
-		// converted by a writable open, not by this peek.
-		if !errors.Is(err, db.ErrLocked) && !errors.Is(err, db.ErrNotConverted) {
+		// A held file leaves the database alone: its reader is the owner.
+		if !errors.Is(err, db.ErrLocked) {
 			return config.Loaded{}, err
 		}
 		if onLocked == lockedSkip {

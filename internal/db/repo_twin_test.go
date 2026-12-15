@@ -60,7 +60,7 @@ func countRepos(t *testing.T, d *DB) int {
 // The row for the checkout exists and holds the common dir, and the upsert
 // arrives with both the URL and the dir. Resolving on the URL alone cannot see
 // that row, and the insert that follows collides with it on the other index:
-// `db: upsert repo: insert: turso: constraint failed: UNIQUE constraint failed:
+// `db: upsert repo: insert: constraint failed: UNIQUE constraint failed:
 // repo.(origin, common_dir)`.
 func TestUpsertRepoResolvesTheRowHoldingTheDir(t *testing.T) {
 	d := openTestDB(t)

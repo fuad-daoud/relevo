@@ -213,10 +213,8 @@ func settleStaleRow(d *DB, table, id, live string) (halted bool, err error) {
 // isForeignKeyRefusal reports whether an error is the engine refusing a removal
 // on the row's foreign keys.
 //
-// The message is checked ahead of the extended code on purpose: a Turso
-// constraint carries the primary SQLITE_CONSTRAINT in both code slots, so its
-// extended code is 19 and never 787, and the code alone cannot tell the two
-// refusals apart on that engine.
+// The message is checked as well as the extended code: an error rebuilt from the
+// wire can arrive without its code.
 func isForeignKeyRefusal(err error) bool {
 	if strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
 		return true

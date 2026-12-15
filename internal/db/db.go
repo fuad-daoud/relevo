@@ -26,8 +26,6 @@ func parseTime(s string) (time.Time, error) {
 	return t, nil
 }
 
-const sqliteBusy = 5
-
 // busyTimeoutMS is the busy_timeout pragma every connection opens with, in
 // milliseconds; a var so a test can shrink it.
 var busyTimeoutMS = 5000
@@ -117,7 +115,7 @@ func OpenWith(path string, o Options) (*DB, error) {
 	return open(path, o)
 }
 
-// OpenRaw opens path with the selected engine's pool and its per-connection
+// OpenRaw opens path with the engine's pool and its per-connection
 // settings, without migrating the file, without an owner hop, and without
 // joining the per-path handle count. It is the seam tests and tooling use to
 // drive the driver directly.
@@ -170,8 +168,7 @@ func openDirect(path string, o Options) (_ *DB, err error) {
 	}
 
 	// The relevo open lock: one process opens the path at a time, and every
-	// handle in this process on this path shares the one lock. It is taken
-	// before the one-time conversion, which reads and rewrites the file.
+	// handle in this process on this path shares the one lock.
 	first, err := acquireHandle(path, true)
 	if err != nil {
 		return nil, fmt.Errorf("db: open %s: %w", path, err)
@@ -192,20 +189,9 @@ func openDirect(path string, o Options) (_ *DB, err error) {
 		awaitCreated(path)
 	}
 
-	// A file an earlier, modernc build wrote is converted once here, under
-	// modernc, before the engine opens it; a file the engine already wrote is
-	// left alone. Only the first opener converts: a later handle in this
-	// process shares the live first pool, and converting under it truncates
-	// the WAL that pool is reading, which poisons every later read of it.
-	if first {
-		if err = convertLegacy(path); err != nil {
-			return nil, fmt.Errorf("db: open %s: %w", path, err)
-		}
-	}
-
 	sqlDB, err := openPool(path, busy, false)
 	if err != nil {
-		return nil, fmt.Errorf("db: open %s: %w: %w", path, engineSentinel(err), err)
+		return nil, fmt.Errorf("db: open %s: %w: %w", path, ErrOpen, err)
 	}
 	// Secrets live in this file, so a failure to make it and its WAL siblings
 	// owner-only fails the open: a world-readable secrets store is not a
@@ -219,7 +205,7 @@ func openDirect(path string, o Options) (_ *DB, err error) {
 	}()
 
 	if err = ping(sqlDB); err != nil {
-		return nil, fmt.Errorf("db: open %s: ping: %w: %w", path, engineSentinel(err), err)
+		return nil, fmt.Errorf("db: open %s: ping: %w: %w", path, ErrOpen, err)
 	}
 	if err = chmodPrivate(path); err != nil {
 		return nil, fmt.Errorf("db: open %s: chmod: %w: %w", path, ErrOpen, err)
@@ -315,10 +301,11 @@ func (d *DB) Close() error {
 	path := d.path
 	d.path = ""
 	if path != "" && !d.readOnly {
-		// Turso keeps the write-ahead log across a close, so checkpoint it
-		// here: callers and the template seeder copy the main file alone, and
-		// a non-empty -wal would leave that copy without its schema. A
-		// read-only handle must not write, so it never checkpoints.
+		// The engine folds the write-ahead log in only when the last
+		// connection on the file closes, so checkpoint it here: callers and
+		// the template seeder copy the main file alone, and a non-empty -wal
+		// would leave that copy without its schema. A read-only handle must
+		// not write, so it never checkpoints.
 		_ = d.walCheckpoint()
 	}
 	closeErr := d.sqlDB.Close()
@@ -408,7 +395,7 @@ func (d *DB) tx(ctx context.Context, fn func(*Tx) error) (err error) {
 	}
 
 	if txErr := fn(&Tx{conn: conn, ctx: ctx, origin: d.origin, have: d.have}); txErr != nil {
-		if _, rerr := conn.ExecContext(ctx, "ROLLBACK"); rerr != nil {
+		if rerr := rollback(ctx, conn); rerr != nil {
 			return fmt.Errorf("db: tx: rollback failed: %w", errors.Join(txErr, rerr))
 		}
 		return txErr
@@ -421,7 +408,7 @@ func (d *DB) tx(ctx context.Context, fn func(*Tx) error) (err error) {
 }
 
 // beginHook replaces the BEGIN IMMEDIATE statement in a test, so a test can
-// make the engine's busy-begin failure deterministic; nil in production.
+// make a busy BEGIN deterministic; nil in production.
 var beginHook func(ctx context.Context, conn *sql.Conn) error
 
 // beginCleanupError is a failed ROLLBACK after a busy BEGIN: the connection's
@@ -431,11 +418,22 @@ type beginCleanupError struct{ err error }
 func (e *beginCleanupError) Error() string { return "rollback after busy begin: " + e.err.Error() }
 func (e *beginCleanupError) Unwrap() error { return e.err }
 
-// beginImmediate runs BEGIN IMMEDIATE on conn. The engine can leave a
-// connection inside a transaction when a busy BEGIN races a commit, and the
-// next BEGIN then fails "within a transaction", so every busy failure is
-// followed by a ROLLBACK; the engine's "no transaction is active" reply is the
-// normal case and is ignored. It returns the BEGIN error unmapped.
+// rollback ends conn's transaction. SQLite can end one by itself when a
+// statement in it finds the disk full, cannot read or write, or is interrupted,
+// so the reply that none is active means the work is undone, not a failure.
+func rollback(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, "ROLLBACK")
+	if err != nil && strings.Contains(err.Error(), "no transaction is active") {
+		return nil
+	}
+	return err
+}
+
+// beginImmediate runs BEGIN IMMEDIATE on conn. A connection that went back to
+// the pool inside a transaction would fail every later BEGIN, and a busy error
+// does not say which state it left, so every busy failure is followed by a
+// rollback, which normally finds no transaction open. It returns the BEGIN
+// error unmapped.
 func beginImmediate(ctx context.Context, conn *sql.Conn) error {
 	var err error
 	if beginHook != nil {
@@ -446,7 +444,7 @@ func beginImmediate(ctx context.Context, conn *sql.Conn) error {
 	if err == nil || !errors.Is(mapBusy(err), ErrBusy) {
 		return err
 	}
-	if _, rerr := conn.ExecContext(ctx, "ROLLBACK"); rerr != nil && !strings.Contains(rerr.Error(), "no transaction is active") {
+	if rerr := rollback(ctx, conn); rerr != nil {
 		return &beginCleanupError{err: errors.Join(err, rerr)}
 	}
 	return err
@@ -493,23 +491,14 @@ func restartingRefusal(err error) bool {
 }
 
 // errCode returns the sqlite result code an error carries: the wire's rebuilt
-// code on a dialled handle, and the engine's own mapping on a direct one, where
-// a Turso error wraps a sentinel instead of exposing a Code method.
+// code on a dialled handle, and the driver's own on a direct one. The driver
+// reports the extended code, so a caller after the primary one masks the low
+// byte.
 func errCode(err error) (code, ext int, ok bool) {
 	if code, ok := wire.CodeOf(err); ok {
 		return code, wire.ExtendedCodeOf(err), true
 	}
 	return engineCode(err)
-}
-
-// engineSentinel picks the sentinel an engine error from an open carries: a
-// lock another process holds is ErrLocked, so a caller can fall back to the
-// owner, and everything else is ErrOpen.
-func engineSentinel(err error) error {
-	if engineLocked(err) {
-		return ErrLocked
-	}
-	return ErrOpen
 }
 
 // mapBusy turns a driver's SQLITE_BUSY into ErrBusy. It matches any error
@@ -519,7 +508,7 @@ func mapBusy(err error) error {
 	if err == nil {
 		return nil
 	}
-	if code, _, ok := errCode(err); ok && code == sqliteBusy {
+	if code, _, ok := errCode(err); ok && code&0xff == sqliteBusy {
 		return ErrBusy
 	}
 	if strings.Contains(err.Error(), "database is locked") {

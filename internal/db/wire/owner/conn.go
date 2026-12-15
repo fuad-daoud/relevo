@@ -235,8 +235,8 @@ func (c *conn) start(kind byte, frame []byte) error {
 	}
 
 	// An ad-hoc connection is refused while an abandoned statement is being
-	// reaped: the owner cannot interrupt that statement, so an ad-hoc read
-	// could not be bounded. A connection that did not mark itself ad-hoc --
+	// reaped: an interrupt did not end that statement, so an ad-hoc read might
+	// not be bounded either. A connection that did not mark itself ad-hoc --
 	// every normal relevo verb -- is never refused here.
 	if c.adHoc && c.s.reaping() {
 		return c.refuse(wire.RefuseReaping, "the owner is ending a statement that will not stop; retry in a moment")
@@ -506,11 +506,12 @@ func (c *conn) cleanup() {
 		select {
 		case <-finish:
 		case <-time.After(discardTimeout):
-			// The statement is still running and the engine will not
-			// interrupt it. The slot returns anyway, so a statement that never
-			// ends cannot wedge a pin slot; the server tracks it as the
-			// abandoned statement so ad-hoc reads are refused and the daemon
-			// can reap it.
+			// The statement is still running although it was interrupted, as
+			// one waiting for the write lock is until its busy timeout. The
+			// slot returns anyway, so a statement that never ends cannot
+			// wedge a pin slot; the server tracks it as the abandoned
+			// statement so ad-hoc reads are refused and the daemon can reap
+			// it.
 			c.s.noteAbandoned(finish)
 		}
 		<-c.s.sem
@@ -523,8 +524,8 @@ func (c *conn) cleanup() {
 
 // discardPinned best-effort rolls a pinned connection back and drops it, and
 // returns a channel closed when that finished. The rollback runs on the
-// connection's single-operation mutex, so a statement the engine will not
-// interrupt parks it; the caller must return the slot regardless and may
+// connection's single-operation mutex, so a statement that an interrupt did not
+// end parks it; the caller must return the slot regardless and may
 // register the returned channel as an abandoned statement.
 func discardPinned(pinned *sql.Conn) <-chan struct{} {
 	done := make(chan struct{})

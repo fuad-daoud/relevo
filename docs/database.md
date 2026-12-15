@@ -1,14 +1,12 @@
 # The database
 
-relevo keeps a Turso-engine database at `$XDG_STATE_HOME/relevo/relevo.db`
+relevo keeps a SQLite database at `$XDG_STATE_HOME/relevo/relevo.db`
 (defaulting to `~/.local/state/relevo/relevo.db`), mode 0600, and it is the
 record: the configuration sections and secrets, every binding with its round
 log and rounds, gates, MasterMind records, and every file a closed round produced
 (artifact rows, and transcript rows holding a builder round's rendered stream).
 relevo never reads or records the MasterMind's own harness transcript. Nothing
-else is a source of truth, and no verb needs it closed. The first start
-converts a pre-Turso SQLite file in place and keeps the backup at
-`relevo.db.pre-turso`.
+else is a source of truth, and no verb needs it closed.
 
 One process opens the file: `relevo daemon`. Every other process -- every verb,
 the lifecycle hooks, `mcp`, `wait` and `relevo serve` -- reaches it

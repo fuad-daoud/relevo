@@ -265,16 +265,9 @@ func openReadOnly(path string, o Options) (_ *DB, err error) {
 		defer signalCreated(path)
 	}
 
-	// The marker check runs after the lock and before the pool, so a held file
-	// still reports ErrLocked and a refused file never opens the engine, so no
-	// -wal is created beside an unconverted database.
-	if err = requireConverted(path); err != nil {
-		return nil, err
-	}
-
 	sqlDB, err := openPool(path, busy, true)
 	if err != nil {
-		return nil, fmt.Errorf("db: open readonly %s: %w: %w", path, engineSentinel(err), err)
+		return nil, fmt.Errorf("db: open readonly %s: %w: %w", path, ErrOpen, err)
 	}
 	defer func() {
 		if err != nil {
@@ -285,7 +278,7 @@ func openReadOnly(path string, o Options) (_ *DB, err error) {
 	}()
 
 	if err = ping(sqlDB); err != nil {
-		return nil, fmt.Errorf("db: open readonly %s: ping: %w: %w", path, engineSentinel(err), err)
+		return nil, fmt.Errorf("db: open readonly %s: ping: %w: %w", path, ErrOpen, err)
 	}
 
 	have, err := maxVersion(sqlDB)

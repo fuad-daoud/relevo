@@ -5,11 +5,11 @@ package owner
 import "time"
 
 // defaultReapGrace is how long the owner lets an abandoned statement's rollback
-// and discard run before it asks the daemon to reap by re-exec. The engine
-// cannot interrupt the statement, so it keeps a core, a read transaction and
-// two goroutines for its whole run; the grace is the compromise between
-// reaping an ordinary slow rollback and letting a runaway statement hold a core
-// forever.
+// and discard run before it asks the daemon to reap by re-exec. The statement
+// was already interrupted and did not end in time, as one waiting for the write
+// lock does not before its busy timeout. It keeps its connection and two
+// goroutines while it runs, so the grace is the compromise between reaping an
+// ordinary slow rollback and letting a stuck statement hold them forever.
 const defaultReapGrace = 30 * time.Second
 
 // reapGrace is the grace in force, a var so a test can shrink it the way it

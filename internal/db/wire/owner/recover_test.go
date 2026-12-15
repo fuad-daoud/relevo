@@ -3,44 +3,32 @@
 package owner
 
 import (
+	"context"
 	"database/sql"
-	"net/url"
+	"database/sql/driver"
+	"errors"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
-	turso "turso.tech/database/tursogo"
 
 	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/db/wire/client"
 )
 
-// openPoisonTurso opens path with the engine the owner serves, without the
-// per-connection pragmas the database package adds: the poison lives in the
-// files the pool reads, not in how a connection is set up.
-func openPoisonTurso(t *testing.T, path string) *sql.DB {
-	t.Helper()
-	conn, err := turso.NewConnector(path + "?_busy_timeout=5000")
-	if err != nil {
-		t.Fatalf("turso connector: %v", err)
-	}
-	return sql.OpenDB(conn)
-}
+// poisonedPool is a pool whose every statement fails with the engine's short WAL
+// read, the way a pool does after the log under it was truncated.
+type poisonedPool struct{}
 
-// openPoisonLegacy opens path with the pre-Turso driver, which writes rows
-// into the -wal and holds the -shm the truncation below leaves stale.
-func openPoisonLegacy(t *testing.T, path string) *sql.DB {
-	t.Helper()
-	dsn := (&url.URL{Scheme: "file", Path: path}).String() +
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
-	pool, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatalf("modernc open: %v", err)
-	}
-	return pool
-}
+func (p poisonedPool) Connect(context.Context) (driver.Conn, error) { return p, nil }
+func (p poisonedPool) Driver() driver.Driver                        { return nil }
+func (p poisonedPool) Prepare(string) (driver.Stmt, error)          { return nil, errPoisoned }
+func (p poisonedPool) Begin() (driver.Tx, error)                    { return nil, errPoisoned }
+func (p poisonedPool) Close() error                                 { return nil }
+
+var errPoisoned = errors.New("I/O error: short read on WAL frame at offset 32: expected 4096 bytes, got 0")
 
 // TestShortReadWALFiresTheHealHookOnce pins the owner's half of the WAL heal:
 // a pool poisoned by a WAL reset under it fails every statement with a short
@@ -48,42 +36,7 @@ func openPoisonLegacy(t *testing.T, path string) *sql.DB {
 // matter how many statements fail. A plain failure never fires it: only the
 // poison asks for a re-exec.
 func TestShortReadWALFiresTheHealHookOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "o.db")
-
-	seeder := openPoisonLegacy(t, path)
-	defer func() { _ = seeder.Close() }()
-	if _, err := seeder.Exec(`CREATE TABLE t (n INTEGER)`); err != nil {
-		t.Fatalf("seed create: %v", err)
-	}
-	for i := 0; i < 50; i++ {
-		if _, err := seeder.Exec(`INSERT INTO t (n) VALUES (?)`, i); err != nil {
-			t.Fatalf("seed insert %d: %v", i, err)
-		}
-	}
-
-	// The live reader adopts the WAL index the reset leaves stale; it stays
-	// open the way the daemon's pool does.
-	reader := openPoisonTurso(t, path)
-	defer func() { _ = reader.Close() }()
-	var seeded int
-	if err := reader.QueryRow(`SELECT count(*) FROM t`).Scan(&seeded); err != nil {
-		t.Fatalf("pre-poison read: %v", err)
-	}
-	if seeded != 50 {
-		t.Fatalf("pre-poison count = %d, want 50", seeded)
-	}
-
-	// Another handle resets the WAL under the live pool: every frame moves
-	// into the main file and the WAL is truncated away.
-	poisoner := openPoisonLegacy(t, path)
-	if _, err := poisoner.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		t.Fatalf("poison checkpoint: %v", err)
-	}
-	if err := poisoner.Close(); err != nil {
-		t.Fatalf("poisoner close: %v", err)
-	}
-
-	victim := openPoisonTurso(t, path)
+	victim := sql.OpenDB(poisonedPool{})
 	defer func() { _ = victim.Close() }()
 
 	var fired atomic.Int64
@@ -135,7 +88,10 @@ func TestShortReadWALFiresTheHealHookOnce(t *testing.T) {
 // the error.
 func TestPlainFailureNeverFiresTheHealHook(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "o.db")
-	healthy := openPoisonTurso(t, path)
+	healthy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
 	defer func() { _ = healthy.Close() }()
 	if _, err := healthy.Exec(`CREATE TABLE t (n INTEGER)`); err != nil {
 		t.Fatalf("create: %v", err)
