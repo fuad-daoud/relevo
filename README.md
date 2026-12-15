@@ -292,7 +292,8 @@ you edited is kept, and `relevo config agents --force` replaces it:
 relevo config agents
 ```
 One line per file says `wrote`, `updated (unchanged since relevo wrote it)`,
-`kept (identical)` or `kept (differs; --force to overwrite)`. Pass `--kind` to
+`kept (identical)` or `kept (differs; --force to overwrite)`. A file relevo no
+longer ships is removed, unless you edited it. Pass `--kind` to
 name a harness that is not on `PATH` yet, `--agent` for one definition,
 `--dry-run` to look first. This writes `plan-executor`, `researcher`, `reviewer`,
 `security-reviewer`, `architect`, `librarian` and `designer` for every kind; `relevo config agents --dry-run` shows what

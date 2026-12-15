@@ -97,7 +97,7 @@ func customRoleCheck(env Env, kind, name string) Check {
 }
 
 // roleInstallEnv adapts Env to harness.InstallEnv for a dry-run install: it
-// never writes, so MkdirAll, WriteFile and SaveManifest are no-ops rather
+// never writes, so MkdirAll, WriteFile, Remove and SaveManifest are no-ops rather
 // than silent fallbacks, because doctor must never touch a user's files.
 type roleInstallEnv struct {
 	env      Env
@@ -108,6 +108,7 @@ func (e roleInstallEnv) LookPath(binary string) (string, error) { return e.env.L
 func (e roleInstallEnv) HomePath(rel string) (string, error)    { return e.env.HomePath(rel) }
 func (e roleInstallEnv) MkdirAll(string) error                  { return nil }
 func (e roleInstallEnv) WriteFile(string, []byte) error         { return nil }
+func (e roleInstallEnv) Remove(string) error                    { return nil }
 
 // ReadFile reports fs.ErrNotExist for a path Stat says is absent, so a
 // missing definition reads as "would write" rather than an empty differing

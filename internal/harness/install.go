@@ -24,6 +24,7 @@ type InstallEnv interface {
 	ReadFile(path string) ([]byte, error)
 	MkdirAll(dir string) error
 	WriteFile(path string, data []byte) error
+	Remove(path string) error
 	// LoadManifest reads the role manifest: a home-relative path to the sha256
 	// of what relevo last wrote there. A missing manifest is empty, not an error.
 	LoadManifest() (map[string]string, error)
@@ -55,6 +56,9 @@ const (
 	OutcomeWouldWrite     InstallOutcome = "would write"
 	OutcomeWouldOverwrite InstallOutcome = "would overwrite"
 	OutcomeWouldUpdate    InstallOutcome = "would update"
+	OutcomeRemoved        InstallOutcome = "removed (relevo no longer ships it)"
+	OutcomeWouldRemove    InstallOutcome = "would remove"
+	OutcomeKeptRetired    InstallOutcome = "kept (edited; relevo no longer ships it)"
 	OutcomeError          InstallOutcome = "error"
 )
 
@@ -112,9 +116,14 @@ func Install(env InstallEnv, opts InstallOptions) ([]InstallResult, error) {
 		if err != nil {
 			return nil, err
 		}
+		retiredResults, err := removeRetired(env, opts, h, manifest)
+		if err != nil {
+			return nil, err
+		}
 		changed = changed || roleChanged || fileChanged
 		results = append(results, roleResults...)
 		results = append(results, fileResults...)
+		results = append(results, retiredResults...)
 	}
 
 	if changed && !opts.DryRun {
@@ -460,6 +469,10 @@ func (osInstallEnv) MkdirAll(dir string) error {
 // half-written definition.
 func (osInstallEnv) WriteFile(path string, data []byte) error {
 	return writeFileAtomic(path, data, 0o644)
+}
+
+func (osInstallEnv) Remove(path string) error {
+	return os.Remove(path)
 }
 
 func (e osInstallEnv) LoadManifest() (map[string]string, error) {
