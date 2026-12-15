@@ -80,7 +80,7 @@ wait_ready() {
   local i=0
   while [ "$i" -lt "${1:-60}" ]; do
     pane="$(tmux capture-pane -t "$SESSION_TMUX" -p 2>/dev/null || true)"
-    if ! printf '%s' "$pane" | grep -q "Loading plugins"; then
+    if ! printf '%s' "$pane" | grep "Loading plugins" >/dev/null; then
       if [ "$(printf '%s\n' "$pane" | grep -c '[^[:space:]]')" -ge 5 ]; then
         return 0
       fi
@@ -308,7 +308,7 @@ assert 11 "no line in fake log starts with anything but a relevo verb" check_ass
 #     r4 twice (a builder switch), webshop r3, ledger r2, landing r1, so
 #     ledger r2 is one of the rows shown.
 check_assertion_12() {
-  awk '/── recent/{after = 1; next} after' "$OUT/03-fleet.txt" | grep -qE "ledger +r2"
+  awk '/── recent/{after = 1; next} after' "$OUT/03-fleet.txt" | grep -E "ledger +r2" >/dev/null
 }
 assert 12 "03-fleet shows the third recent row (ledger r2)" check_assertion_12
 
@@ -387,7 +387,7 @@ check_assertion_21() {
   local row
   row="$(grep -oE "\[ \] round.*" "$OUT/05-binding-report.txt" | head -1)"
   [ -n "$row" ] || return 1
-  printf '%s\n' "$row" | grep -qE "r1 r2 r3 r4" && \
+  printf '%s\n' "$row" | grep -E "r1 r2 r3 r4" >/dev/null && \
   [ -z "$(printf '%s\n' "$row" | grep -oE "r[0-9]+" | sort | uniq -d)" ]
 }
 assert 21 "05-binding-report round row is r1 r2 r3 r4 with no repeat" check_assertion_21
@@ -608,8 +608,8 @@ check_assertion_41() {
   local row
   row="$(grep -oE "\[ \] round.*" "$OUT/05-binding-report.txt" | head -1)"
   [ -n "$row" ] || return 1
-  ! printf '%s\n' "$row" | grep -q "\br7\b" && \
-  printf '%s\n' "$row" | grep -qE "r1 r2 r3 r4"
+  ! printf '%s\n' "$row" | grep "\br7\b" >/dev/null && \
+  printf '%s\n' "$row" | grep -E "r1 r2 r3 r4" >/dev/null
 }
 assert 41 "05-binding-report round row has no r7 and r1 r2 r3 r4 holds" check_assertion_41
 
@@ -621,7 +621,7 @@ check_assertion_42() {
   rule_count="$(grep -cE '^[[:space:]]*─+[[:space:]]*$' "$OUT/05d-prompt.txt" || true)"
   [ "$rule_count" -eq 1 ] || return 1
   next_line="$(awk '/── relevo/{getline; print; exit}' "$OUT/05f-ledger-after.txt")"
-  ! printf '%s\n' "$next_line" | grep -qE '^[[:space:]]*─+[[:space:]]*$'
+  ! printf '%s\n' "$next_line" | grep -E '^[[:space:]]*─+[[:space:]]*$' >/dev/null
 }
 assert 42 "05d-prompt has one rule line and relevo rule does not wrap in 05f-ledger-after" check_assertion_42
 
@@ -656,7 +656,7 @@ assert 45 "fake log has at least 2 lines starting history --json --mastermind" c
 check_assertion_46() {
   local local_time
   local_time="$(date -d 2026-09-24T20:00:00Z +%H:%M)"
-  awk '/── recent/{after = 1; next} after' "$OUT/03-fleet.txt" | grep -q "$local_time"
+  awk '/── recent/{after = 1; next} after' "$OUT/03-fleet.txt" | grep "$local_time" >/dev/null
 }
 assert 46 "03-fleet recent list contains local time of 2026-09-24T20:00:00Z" check_assertion_46
 
