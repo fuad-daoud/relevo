@@ -200,9 +200,9 @@ type RoundRow struct {
 // BindingRow is one binding plus its repo's identity and round summary.
 type BindingRow struct {
 	Binding
-	RepoOrigin, RepoCommonDir *string
-	Rounds                    int
-	LastActivity              time.Time
+	RepoOrigin   *string
+	Rounds       int
+	LastActivity time.Time
 }
 
 type Stats struct {

@@ -98,8 +98,7 @@ type ShowResult struct {
 // is not live, against the newest archived record of that name and its
 // sealed round files and log; and finally against rt.DB, for a binding the
 // live store never held. It returns store.ErrNotFound, wrapped, when
-// opts.Name is none of the three -- including a live name whose database
-// row was never archived.
+// opts.Name is none of the three.
 func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error) {
 	if opts.Name == "" {
 		return ShowResult{}, fmt.Errorf("show: a binding name is required")
@@ -119,10 +118,7 @@ func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error)
 	}
 
 	b, err := rt.Store.Load(opts.Name)
-	// live is whether the live store holds the name now: it is what tells the
-	// database fallback apart from a name the live store never held.
-	live := err == nil
-	if live {
+	if err == nil {
 		res, err := showLive(rt, b, opts)
 		if err != nil {
 			return ShowResult{}, err
@@ -144,7 +140,7 @@ func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error)
 		}
 		return res, nil
 	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if !errors.Is(err, store.ErrNotFound) {
 		return ShowResult{}, err
 	}
 
@@ -172,14 +168,6 @@ func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error)
 			return ShowResult{}, derr
 		}
 		if found {
-			// A name the live store holds whose database row was never archived
-			// has no history to read: those mirror rows are that live binding's
-			// current rounds, and showDB reports them with Live false, so a
-			// history read would paint the live state as sealed history. A row
-			// carrying an archive timestamp is a real history row and answers.
-			if live && binding.ArchivedAt == nil {
-				return ShowResult{}, fmt.Errorf("binding %q is live and has no archived record (live or in the database): %w", opts.Name, store.ErrNotFound)
-			}
 			return showDB(rt, binding, opts)
 		}
 	}

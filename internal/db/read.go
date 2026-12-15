@@ -234,7 +234,7 @@ const bindingColumns = `binding.id, binding.name, binding.repo_id, binding.maste
 	binding.forked_from_binding_id, binding.forked_from_round, binding.cwd, binding.worktree,
 	binding.branch, binding.base_commit, binding.tier, binding.gate, binding.builder_mode,
 	binding.server, binding.created_at, binding.final_state, binding.archived_at, binding.archive_path,
-	binding.ingest_source, repo.origin_url, repo.common_dir,
+	binding.ingest_source, repo.origin_url,
 	(SELECT COUNT(*) FROM round WHERE round.binding_id = binding.id),
 	COALESCE((SELECT MAX(round.started_at) FROM round WHERE round.binding_id = binding.id), binding.created_at) AS last_activity`
 
@@ -245,14 +245,14 @@ func scanBindingRow(s rowScanner) (BindingRow, error) {
 	var worktree, branch, baseCommit, tier, gate, server sql.Null[string]
 	var createdAt string
 	var finalState, archivedAt, archivePath sql.Null[string]
-	var originURL, commonDir sql.Null[string]
+	var originURL sql.Null[string]
 	var lastActivity string
 
 	if err := s.Scan(&br.ID, &br.Name, &repoID, &mastermindID, &feature, &ticket,
 		&forkedFromBindingID, &forkedFromRound, &br.CWD, &worktree,
 		&branch, &baseCommit, &tier, &gate, &br.BuilderMode,
 		&server, &createdAt, &finalState, &archivedAt, &archivePath,
-		&br.IngestSource, &originURL, &commonDir,
+		&br.IngestSource, &originURL,
 		&br.Rounds, &lastActivity); err != nil {
 		return BindingRow{}, fmt.Errorf("scan: %w", err)
 	}
@@ -281,7 +281,6 @@ func scanBindingRow(s rowScanner) (BindingRow, error) {
 	}
 	br.ArchivePath = ptrIfValid(archivePath)
 	br.RepoOrigin = ptrIfValid(originURL)
-	br.RepoCommonDir = ptrIfValid(commonDir)
 
 	la, err := parseTime(lastActivity)
 	if err != nil {
@@ -292,30 +291,18 @@ func scanBindingRow(s rowScanner) (BindingRow, error) {
 	return br, nil
 }
 
-// Bindings lists bindings matching the binding-scoped fields of f, newest
-// activity first.
-func (d *DB) Bindings(f Filter) ([]BindingRow, error) {
-	return queryBindings(context.Background(), d.sqlDB, f)
+// Bindings lists every binding, archived ones included, newest activity first.
+func (d *DB) Bindings() ([]BindingRow, error) {
+	return queryBindings(context.Background(), d.sqlDB)
 }
 
-func (t *Tx) Bindings(f Filter) ([]BindingRow, error) { return queryBindings(t.ctx, t.conn, f) }
+func (t *Tx) Bindings() ([]BindingRow, error) { return queryBindings(t.ctx, t.conn) }
 
-func queryBindings(ctx context.Context, q queryer, f Filter) ([]BindingRow, error) {
-	if f.Here != "" {
-		return nil, fmt.Errorf("db: bindings: Here must be resolved: %w", ErrInvalid)
-	}
-
-	where, args := bindingFilter(f)
-	query := `SELECT ` + bindingColumns + `
+func queryBindings(ctx context.Context, q queryer) ([]BindingRow, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+bindingColumns+`
 		FROM binding
-		LEFT JOIN repo ON repo.id = binding.repo_id` + where +
-		` ORDER BY last_activity DESC`
-	if f.Limit > 0 {
-		query += ` LIMIT ?`
-		args = append(args, f.Limit)
-	}
-
-	rows, err := q.QueryContext(ctx, query, args...)
+		LEFT JOIN repo ON repo.id = binding.repo_id
+		ORDER BY last_activity DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("db: bindings: %w", err)
 	}
@@ -324,45 +311,6 @@ func queryBindings(ctx context.Context, q queryer, f Filter) ([]BindingRow, erro
 		return nil, fmt.Errorf("db: bindings: %w", err)
 	}
 	return out, nil
-}
-
-// bindingFilter turns the binding-scoped Filter fields into a WHERE clause.
-func bindingFilter(f Filter) (string, []any) {
-	var where []string
-	var args []any
-	add := func(clause string, vals ...any) {
-		where = append(where, clause)
-		args = append(args, vals...)
-	}
-
-	if f.Repo != "" {
-		add(`(repo.origin_url = ? OR repo.common_dir = ?)`, f.Repo, f.Repo)
-	}
-	if f.Feature != "" {
-		add(`binding.feature = ?`, f.Feature)
-	}
-	ticketFilter(f, add)
-	if f.Binding != "" {
-		add(`binding.name = ?`, f.Binding)
-	}
-	if f.MasterMind != "" {
-		add(`binding.mastermind_id IN (SELECT id FROM mastermind WHERE session_id = ?)`, f.MasterMind)
-	}
-	if f.State != "" {
-		add(`binding.final_state = ?`, f.State)
-	}
-	if f.Archived != nil {
-		if *f.Archived {
-			where = append(where, `binding.archived_at IS NOT NULL`)
-		} else {
-			where = append(where, `binding.archived_at IS NULL`)
-		}
-	}
-
-	if len(where) == 0 {
-		return "", nil
-	}
-	return ` WHERE ` + strings.Join(where, " AND "), args
 }
 
 func (d *DB) Binding(name string) (BindingRow, bool, error) {

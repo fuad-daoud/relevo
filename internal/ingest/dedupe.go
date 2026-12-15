@@ -89,9 +89,7 @@ func dedupeRoundFileBases(kind string, number int) []string {
 func DedupeMirror(d *db.DB) (dedupePlan, error) {
 	var plan dedupePlan
 
-	// Filter{}'s nil Archived reads as "no constraint", so this lists every
-	// mirror binding, archived ones included.
-	bindings, err := d.Bindings(db.Filter{})
+	bindings, err := d.Bindings()
 	if err != nil {
 		return dedupePlan{}, fmt.Errorf("dedupe: bindings: %w", err)
 	}

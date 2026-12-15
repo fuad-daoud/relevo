@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
@@ -638,5 +639,34 @@ func plantServerChainEvent(t *testing.T, rt Runtime, name string) {
 		})
 	}); err != nil {
 		t.Fatalf("plant the chain's trace row: %v", err)
+	}
+}
+
+// TestOrderWorkflowStepsListsUnreachableStepsLast pins the order of a chain
+// document's steps: breadth-first from the start, then every step no path
+// reaches, sorted. It asks many times, because one walk of an unsorted map can
+// come out sorted by luck.
+func TestOrderWorkflowStepsListsUnreachableStepsLast(t *testing.T) {
+	t.Parallel()
+
+	def, err := workflow.Parse([]byte(`name: ordered
+start: b
+steps:
+  b: { when: "true", on: { true: a } }
+  a: { when: "true", on: { true: done } }
+  stray: { when: "true", on: { true: done } }
+  orphan: { when: "true", on: { true: done } }
+  lone: { when: "true", on: { true: done } }
+  detached: { when: "true", on: { true: done } }
+`))
+	if err != nil {
+		t.Fatalf("workflow.Parse: %v", err)
+	}
+
+	want := []string{"b", "a", "detached", "lone", "orphan", "stray"}
+	for range 50 {
+		if got := orderWorkflowSteps(def); !slices.Equal(got, want) {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
 	}
 }

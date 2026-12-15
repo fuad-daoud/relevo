@@ -336,6 +336,9 @@ func TestRollbackNoChange(t *testing.T) {
 		t.Fatalf("Put: %v", err)
 	}
 
+	if plan, err := s.RollbackPlan(1); !errors.Is(err, ErrNoChange) {
+		t.Errorf("RollbackPlan(1) = (%v, %v), want ErrNoChange", plan, err)
+	}
 	if _, err := s.Rollback(1); !errors.Is(err, ErrNoChange) {
 		t.Fatalf("Rollback(1) = %v, want ErrNoChange", err)
 	}

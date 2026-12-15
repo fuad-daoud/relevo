@@ -154,9 +154,18 @@ func TestScopedStatusKeepsEveryScopedChainMemberRow(t *testing.T) {
 
 // TestChainScopeBindingsKeepsEveryScopedMember is the same rule on the chains
 // reader: a scoped chain's members are built whether or not the binding scope
-// would keep those members on their own.
+// would keep those members on their own. One member is DONE, which a
+// scope hides by itself unless it asks for All.
 func TestChainScopeBindingsKeepsEveryScopedMember(t *testing.T) {
 	rt := scopeFixture(t)
+	done, err := rt.Store.Load("ca2")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	done.State = store.StateDone
+	if err := rt.Store.Save(done); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
 	bindings, err := rt.Store.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)

@@ -252,7 +252,7 @@ func assertOpenRoundRow(t *testing.T, open RoundRow) {
 
 func TestBindingsNewestActivityFirst(t *testing.T) {
 	s := seedDB(t)
-	got, err := s.d.Bindings(Filter{})
+	got, err := s.d.Bindings()
 	if err != nil {
 		t.Fatalf("Bindings: %v", err)
 	}

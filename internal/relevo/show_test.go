@@ -438,6 +438,37 @@ func TestShowDBFallsBackWhenNotLive(t *testing.T) {
 	}
 }
 
+// TestShowDBReportsASectionTheRoundLacksAsMissing pins that a database round
+// with no stored artifact for a section answers Missing, not an error and not
+// an empty section.
+func TestShowDBReportsASectionTheRoundLacksAsMissing(t *testing.T) {
+	t.Parallel()
+
+	rt := Runtime{Store: storetest.New(t), DB: seedShowDB(t)}
+
+	for _, c := range []struct {
+		round   int
+		section ShowSection
+		missing bool
+	}{
+		{1, ShowDiff, false},
+		{1, ShowDrift, true},
+		{2, ShowDiff, true},
+		{2, ShowDrift, false},
+	} {
+		res, err := Show(context.Background(), rt, ShowOptions{Name: "fixture", Round: c.round, Section: c.section})
+		if err != nil {
+			t.Fatalf("Show round %d %s: %v", c.round, c.section, err)
+		}
+		if res.Missing != c.missing {
+			t.Errorf("round %d %s: Missing = %v, want %v", c.round, c.section, res.Missing, c.missing)
+		}
+		if (res.Text == "") != c.missing {
+			t.Errorf("round %d %s: Text = %q with Missing %v", c.round, c.section, res.Text, c.missing)
+		}
+	}
+}
+
 func TestShowDBTranscriptFromRows(t *testing.T) {
 	t.Parallel()
 
