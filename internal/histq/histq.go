@@ -1,12 +1,11 @@
-// Package histq parses relevo's round-history query language, shared by `relevo
-// history -q` and the dashboard filter line, into a db.Filter plus the conditions
-// only Go can apply and the regroup axis. It depends on db alone.
+// Package histq parses relevo's round-history query language, the one `relevo
+// history -q` takes, into a db.Filter plus the conditions only Go can apply and
+// the regroup axis. It depends on db alone.
 package histq
 
 import (
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,9 +97,9 @@ type Query struct {
 	// them.
 	Report, Gate, Basis, Server, Mode string
 	// By is the regroup axis; AxisNone when `by:` was absent.
-	By  Axis
-	Raw string
-	// Since and Until hold the raw text as typed, so String prints "7d" back.
+	By Axis
+	// Since and Until hold the text as typed, so a flag that overrides one can
+	// name it.
 	Since, Until string
 	Now          time.Time
 }
@@ -131,7 +130,7 @@ var (
 // ParseAt parses s with now as the clock since/until resolve against.
 // Filter.Newest is always true: a query reads newest first.
 func ParseAt(s string, now time.Time) (Query, error) {
-	q := Query{Raw: strings.TrimSpace(s), Now: now, By: AxisNone}
+	q := Query{Now: now, By: AxisNone}
 	q.Filter.Newest = true
 
 	toks, err := splitTokens(s)
@@ -377,68 +376,6 @@ func (q *Query) applyNumCond(key, op, value string, t token) error {
 	}
 	q.Nums = append(q.Nums, NumCond{Key: key, Op: op, Value: n})
 	return nil
-}
-
-// String renders q canonically: filter keys in a fixed order, then the numeric
-// conditions in input order, then the words, then by. A value with a space is
-// double-quoted; since/until print as typed, never re-resolved.
-func (q Query) String() string {
-	var parts []string
-	add := func(key, value string) {
-		if value != "" {
-			parts = append(parts, key+":"+quoteValue(value))
-		}
-	}
-	add("binding", q.Filter.Binding)
-	add("repo", q.Filter.Repo)
-	add("feature", q.Filter.Feature)
-	add("ticket", q.Filter.Ticket)
-	add("mastermind", q.Filter.MasterMind)
-	add("harness", q.Filter.Harness)
-	add("provider", q.Filter.Provider)
-	add("model", q.Filter.Model)
-	add("candidate", q.Filter.Candidate)
-	add("outcome", q.Filter.Outcome)
-	add("report", q.Report)
-	add("state", q.Filter.State)
-	add("gate", q.Gate)
-	add("basis", q.Basis)
-	add("server", q.Server)
-	add("mode", q.Mode)
-	if q.Filter.Round != 0 {
-		parts = append(parts, "round:"+strconv.Itoa(q.Filter.Round))
-	}
-	add("since", q.Since)
-	add("until", q.Until)
-	if q.Filter.Archived != nil {
-		parts = append(parts, "archived:"+strconv.FormatBool(*q.Filter.Archived))
-	}
-	for _, n := range q.Nums {
-		parts = append(parts, n.Key+n.Op+formatNum(n.Value))
-	}
-	for _, w := range q.Words {
-		parts = append(parts, quoteValue(w))
-	}
-	if q.By != AxisNone && q.By != "" {
-		parts = append(parts, "by:"+string(q.By))
-	}
-	return strings.Join(parts, " ")
-}
-
-// quoteValue double-quotes s when it holds a space, escaping any quote within.
-func quoteValue(s string) string {
-	if !strings.Contains(s, " ") {
-		return s
-	}
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
-}
-
-// formatNum prints v so Parse reads it back, a whole number with no decimal point.
-func formatNum(v float64) string {
-	if v == math.Trunc(v) && math.Abs(v) < 1e15 {
-		return strconv.FormatInt(int64(v), 10)
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 func axisNames() string {

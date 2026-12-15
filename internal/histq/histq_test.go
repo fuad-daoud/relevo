@@ -181,49 +181,6 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
-func TestStringRoundTrip(t *testing.T) {
-	canonical := []string{
-		"harness:agy outcome:halted since:30d",
-		`harness:agy outcome:halted since:30d cost>1 cost>2 auth "api v2" by:candidate`,
-		"report:done state:needs_you gate:pass basis:estimated server:contabo mode:headless round:3 archived:true",
-		"binding:api repo:https://github.com/o/r feature:checkout " +
-			"ticket:o/r#607 " +
-			"mastermind:sess-1 provider:anthropic model:sonnet candidate:agy/x/y",
-		`"api v2" by:day`,
-		"tokens>=1000000 duration<=30 commits<3",
-	}
-	for _, text := range canonical {
-		t.Run(text, func(t *testing.T) {
-			q, err := ParseAt(text, parseNow)
-			if err != nil {
-				t.Fatalf("ParseAt(%q): %v", text, err)
-			}
-			if got := q.String(); got != text {
-				t.Errorf("String() = %q, want the canonical input %q", got, text)
-			}
-			again, err := ParseAt(q.String(), parseNow)
-			if err != nil {
-				t.Fatalf("re-ParseAt(%q): %v", q.String(), err)
-			}
-			if !reflect.DeepEqual(again, q) {
-				t.Errorf("ParseAt(String()) = %+v, want %+v", again, q)
-			}
-		})
-	}
-
-	// One exact string pins the canonical key order independent of input order:
-	// filter keys sort into their fixed order, numeric conditions keep input
-	// order, then the words, then by.
-	q, err := ParseAt("mode:remote outcome:halted harness:agy auth cost>1 by:candidate since:30d", parseNow)
-	if err != nil {
-		t.Fatalf("ParseAt: %v", err)
-	}
-	want := "harness:agy outcome:halted mode:remote since:30d cost>1 auth by:candidate"
-	if got := q.String(); got != want {
-		t.Errorf("String() = %q, want %q", got, want)
-	}
-}
-
 // TestHistqByBuilderIsUnknown pins the refusal: by:builder is not an axis, and
 // the error lists the valid ones, so no caller can keep using it.
 func TestHistqByBuilderIsUnknown(t *testing.T) {

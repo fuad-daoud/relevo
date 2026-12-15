@@ -48,7 +48,6 @@ internal/serve 96
 internal/serviceunit 1
 internal/setup 1
 internal/spawn 1
-internal/stats 1
 internal/store 4
 internal/sync 108
 internal/synclog 78

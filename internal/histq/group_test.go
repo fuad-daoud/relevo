@@ -156,30 +156,6 @@ func TestGroupAxisKeys(t *testing.T) {
 	}
 }
 
-func TestTotalsCounts(t *testing.T) {
-	got := Totals(fixtureRows())
-	want := Tiles{
-		Rounds:           10,
-		CostUSD:          12.00,
-		Unknown:          3,
-		Tokens:           16250,
-		Halted:           2,
-		Exited:           1,
-		MedianDurationMS: 3_000_000, // 50 minutes, the middle of 10..90
-		Bindings:         3,
-		Builders:         3,
-	}
-	if got.Rounds != want.Rounds || got.Unknown != want.Unknown || got.Tokens != want.Tokens ||
-		got.Halted != want.Halted || got.Exited != want.Exited ||
-		got.MedianDurationMS != want.MedianDurationMS || got.Bindings != want.Bindings ||
-		got.Builders != want.Builders {
-		t.Errorf("Totals = %+v, want %+v", got, want)
-	}
-	if math.Abs(got.CostUSD-want.CostUSD) > 1e-9 {
-		t.Errorf("Totals.CostUSD = %v, want %v", got.CostUSD, want.CostUSD)
-	}
-}
-
 // TestGroupByActor regroups on the round's actor: the config name a runner
 // plays, not the candidate it runs on.
 func TestGroupByActor(t *testing.T) {
@@ -195,34 +171,5 @@ func TestGroupByActor(t *testing.T) {
 	want := map[string]int{"builder": 1, "designer": 2}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Group(by actor) = %v, want %v", got, want)
-	}
-}
-
-func TestTotalsMedianOddEven(t *testing.T) {
-	rows := func(ms ...int64) []db.RoundRow {
-		out := make([]db.RoundRow, len(ms))
-		for i, v := range ms {
-			out[i] = db.RoundRow{BindingID: fmt.Sprintf("b%d", i), DurationMS: fxInt64(v)}
-		}
-		return out
-	}
-	cases := []struct {
-		name string
-		ms   []int64
-		want int64
-	}{
-		{"none", nil, 0},
-		{"odd", []int64{600_000}, 600_000},
-		{"even sorted", []int64{600_000, 1_200_000}, 900_000},
-		{"even unsorted", []int64{1_200_000, 600_000}, 900_000},
-		{"odd many", []int64{5, 1, 3}, 3},
-		{"even many", []int64{2_400_000, 600_000, 1_800_000, 1_200_000}, 1_500_000},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := Totals(rows(c.ms...)).MedianDurationMS; got != c.want {
-				t.Errorf("MedianDurationMS = %d, want %d", got, c.want)
-			}
-		})
 	}
 }

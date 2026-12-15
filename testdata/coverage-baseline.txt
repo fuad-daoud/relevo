@@ -49,7 +49,6 @@ github.com/fuad-daoud/relevo/internal/setup 70.5
 github.com/fuad-daoud/relevo/internal/shipped 100.0
 github.com/fuad-daoud/relevo/internal/skill 100.0
 github.com/fuad-daoud/relevo/internal/spawn 60.0
-github.com/fuad-daoud/relevo/internal/stats 97.9
 github.com/fuad-daoud/relevo/internal/store 80.6
 github.com/fuad-daoud/relevo/internal/sync 77.5
 github.com/fuad-daoud/relevo/internal/sync/verb 58.9
