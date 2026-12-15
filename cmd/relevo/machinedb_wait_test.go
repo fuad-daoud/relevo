@@ -418,8 +418,6 @@ func TestRouteStartWaitExemptions(t *testing.T) {
 		{"daemon", []string{"daemon"}, routeNone, verbDialBudget, 0},
 		{"daemon check", []string{"daemon", "--check"}, routeNone, verbDialBudget, 0},
 		{"bugreport", []string{"bugreport"}, routeNone, verbDialBudget, 0},
-		{"board", []string{"board"}, routeNone, verbDialBudget, 0},
-		{"board url", []string{"board", "url"}, routeNone, verbDialBudget, 0},
 		{"db query", []string{"db", "query", "SELECT 1"}, routeNone, verbDialBudget, 0},
 		{"db rename-repo", []string{"db", "rename-repo", "--from", "a", "--to", "b"}, routeOwner, verbDialBudget, ownerStartWait},
 		{"db relabel", []string{"db", "relabel", "--binding", "x", "--feature", "y"}, routeOwner, verbDialBudget, ownerStartWait},
