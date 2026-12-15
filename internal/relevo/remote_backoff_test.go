@@ -1236,15 +1236,16 @@ func TestTickSlowBindingDoesNotHoldAReturnedServerUnreachable(t *testing.T) {
 		clock = clock.Add(interval)
 	}
 
-	// The server returns once api2's probe has failed, so the first probe it
-	// could answer is the slow api0's: the worst turn to return on.
-	for i := 0; len(rr.dials) == 0 || !d.backoff.skip("zen") || rr.dials[len(rr.dials)-1] != "api2"; i++ {
+	// Four refused dials declare the outage and two more probes fail. The sixth
+	// is api2's, so the first probe the server could answer is the slow api0's:
+	// the worst turn to return on.
+	for i := 0; len(rr.dials) < 6; i++ {
 		if i == 100 {
-			t.Fatalf("api2 never probed the declared outage (dials %v)", rr.dials)
+			t.Fatalf("dials = %v after %d ticks, want six", rr.dials, i)
 		}
 		tick()
 	}
-	assertStamped(t, st, 1, 3, baseTime)
+	assertStamped(t, st, 0, 3, baseTime)
 	rr.up = true
 	returned := clock
 
