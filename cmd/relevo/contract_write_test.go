@@ -501,8 +501,6 @@ func TestContractWriteForcedFailures(t *testing.T) {
 		{"bind no feature choice", []string{"bind", "--name", "x", "--json"}, codeRefused, ""},
 		{"unbind sweep takes no binding", []string{"unbind", "--sweep", "x", "--json"}, codeRefused, ""},
 		{"unbind sweep refuses force", []string{"unbind", "--sweep", "--force", "--json"}, codeRefused, ""},
-		{"unbind pick refuses force", []string{"unbind", "--pick", "--force", "--json"}, codeRefused, ""},
-		{"done pick names one", []string{"done", "--pick", "x", "--json"}, codeRefused, ""},
 	}
 
 	for _, c := range cases {

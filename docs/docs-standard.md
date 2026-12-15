@@ -8,7 +8,7 @@ How relevo's documentation is organised and written. Code comments follow
 | Home | Holds |
 | --- | --- |
 | `README.md` | What relevo is, requirements, install, first run, a quick start, and a map of the `docs/` pages. A newcomer reads it top to bottom. |
-| A page in `docs/` | One topic, complete: a reference (commands, the cockpit, candidates), a guide (style, architecture), or a runbook. |
+| A page in `docs/` | One topic, complete: a reference (commands, candidates), a guide (style, architecture), or a runbook. |
 | `CLAUDE.md` | Instructions for an agent working on this repository: how to dispatch and verify builders here, the rules it must not break. It links to the guides rather than restating them. |
 | `internal/mastermind/guide.md` | The protocol relevo injects into a MasterMind's session. It ships in the binary, so it describes relevo, not this repository. |
 | Code comments | Why the code is the way it is, for someone reading it. |
@@ -29,7 +29,7 @@ How relevo's documentation is organised and written. Code comments follow
 - **Tables for flags and fields.** A flag, a config key or a document field
   goes in a table with its meaning and default; prose explains how they fit
   together.
-- **Plain words.** Name a thing the way the CLI and the cockpit name it.
+- **Plain words.** Name a thing the way the CLI names it.
   Define a term once, where it first appears on its page.
 
 ## Adding a page

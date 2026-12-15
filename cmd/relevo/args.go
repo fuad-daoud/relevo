@@ -382,19 +382,8 @@ func writeError(err error) error {
 	}
 }
 
-// isTerminal reports whether f is a character device: the same
-// os.ModeCharDevice check internal/ui/source.go uses for stdout.
+// isTerminal reports whether f is a character device.
 func isTerminal(f *os.File) bool {
 	info, err := f.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
-}
-
-// bareArgs is what a bare `relevo` runs: `ui` when stdin and stdout are both
-// terminals, nil otherwise. Pure, so a test covers all four combinations
-// without a terminal.
-func bareArgs(stdinTTY, stdoutTTY bool) []string {
-	if stdinTTY && stdoutTTY {
-		return []string{"ui"}
-	}
-	return nil
 }

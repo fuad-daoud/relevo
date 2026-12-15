@@ -32,8 +32,8 @@ func dialUDS(ctx context.Context, sock string) (net.Conn, error) {
   package has a boundary, say where it is:
 
   ```go
-  // Package text holds the display-text helpers the CLI, the cockpit views,
-  // the daemon and the listings share: first-line cuts, small plural and
+  // Package text holds the display-text helpers the CLI, the daemon
+  // and the listings share: first-line cuts, small plural and
   // fallback sentences, and millisecond counts.
   ```
 
@@ -83,8 +83,7 @@ history. Tests follow the same rules.
 ## Shared helpers
 
 Look before writing a helper: wording helpers live in `internal/text`, the
-shapes a human reads in `internal/view`, the cockpit's layout and palette in
-`internal/ui/widget`. [Architecture](architecture.md#new-code-goes-here) lists
+shapes a human reads in `internal/view`. [Architecture](architecture.md#new-code-goes-here) lists
 the home for each kind of code. Never copy a helper into a second package;
 call it, or move it down to a package both callers can import.
 

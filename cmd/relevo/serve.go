@@ -166,7 +166,6 @@ func cmdServe(args []string) error {
        relevo serve fingerprint [--state <dir>]
        relevo serve status [--json] [--state <dir>]
        relevo gate --serve [--state <dir>]        (gates, available and unavailable moved to relevo gate)
-       relevo serve ui [--state <dir>] [--interval 2s]
        relevo serve gc --abandoned <duration> [--dry-run] [--state <dir>]
        relevo serve unbind --owner <label|id> <name> [--state <dir>] [--force]
        relevo serve remove-stray --owner <label|id> <name> [--state <dir>] [--json]`
@@ -197,8 +196,6 @@ func cmdServe(args []string) error {
 		return fail(codeUsage, "relevo serve tab was removed; use relevo history --tab --owner <label|all>")
 	case "gates", "available", "unavailable":
 		return fail(codeUsage, "relevo serve %s was removed; use relevo gate --serve …", args[0])
-	case "ui":
-		return cmdServeUI(args[1:])
 	case "gc":
 		return cmdServeGC(args[1:])
 	case "unbind":

@@ -46,6 +46,8 @@ var splitLocalNamespaces = []string{
 	"ledger",
 	"availability",
 	"latency",
+	// Nothing reads ui, but an install may hold the row, and it is this
+	// machine's alone.
 	"ui",
 	"agents-manifest",
 	"release-check",

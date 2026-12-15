@@ -17,8 +17,7 @@ relevo send --name webshop --file q.md
 relevo stages `q.md` as the round's prompt and runs the reader headless; its
 **final message** becomes the round's output at `NNN-<actor>/<label>.md` and is
 queued to the MasterMind like any report. `relevo show <name> --output` prints
-the output file, `relevo show <name> --artifacts` lists the round's other files,
-and the cockpit's artifacts tab shows both.
+the output file, `relevo show <name> --artifacts` lists the round's other files.
 
 A bound reader round is the way to get a reader's answer.
 `relevo show <name> --findings <id>` reads a recorded consult's findings,
@@ -68,12 +67,12 @@ its plan back from the round's output.
 ```
 relevo bind --no-feature --actor lite-planner --name plan-x
 relevo send --name plan-x --file task.md
-relevo show plan-x --output                                   # or the cockpit's artifacts tab
+relevo show plan-x --output
 relevo send --name <builder> --file <the output path>
 ```
 
 The plan is the reader round's output, `NNN-lite-planner/plan.md`. Review
-it with `relevo show plan-x --output` (or the cockpit's artifacts tab), then
+it with `relevo show plan-x --output`, then
 hand that output path to a builder with `relevo send --name <builder> --file
 <the output path>`. Reviewing is a human (or MasterMind) step: relevo
 sends nothing automatically.
@@ -114,8 +113,7 @@ Where you see it: `relevo show --log` prints the round line under each report
 (`⎿ opencode/cline-pass/glm-5.3-flash  14m  in 2k  cache 166k (91%)  write 14k  out 12k  $0.41`);
 `relevo status` adds a `usage` row (newest round) and a `spend` row
 (the binding's total: `4 rounds +2c · $1.23 · ~$0.40 · 2 unknown · 2.1M tok`), both
-on `--json` as `last_usage` and `spend`; `relevo ui` shows the total in
-the fleet's SPEND column and in the round pane's `spend` row.
+on `--json` as `last_usage` and `spend`.
 
 A remote builder's round is measured on the server, from the builder's
 own stream there, and shipped with the round: the client keeps the
@@ -123,7 +121,7 @@ server's figure verbatim instead of reading a record it does not have. A
 round with no usage figure from the server prints
 `unknown · remote: server sent no usage`.
 
-While a round is running, `relevo status` and `relevo ui` show a `live`
+While a round is running, `relevo status` shows a `live`
 figure read from the harness's record on each refresh, and
 `relevo status --line` appends `live $0.02 · 41k tok` to the row. On
 `status --json` it is carried as `live_usage`. The live figure is
@@ -133,23 +131,8 @@ It is never recorded and never added to `spend`.
 Across bindings, `relevo history --by <axis>` sums every round relevo has
 recorded, including bindings `unbind --done` has archived: one row per group
 with its rounds, reported, halted, commits, tokens and cost
-(`relevo history --by provider --since 7d`). The same records are views in the
-cockpit: `relevo ui`, then `:rounds [query]` for every round, filtered by the
+(`relevo history --by provider --since 7d`). `-q` narrows it with the
 [history query language](commands.md#relevo-history).
-
-### Usage stats
-
-`relevo ui`, then `:stats [7d|30d|90d|all]`, reads the same records, live and
-archived, locally only: nothing leaves the machine. Its overview shows rounds,
-tokens, the share of input served from cache and output for the window, a
-daily token chart, and per-candidate and per-repository tables (rounds, done,
-halted, tokens in and out per round, cache share). Its reliability page counts
-switches, rate limits and spawn failures, lists the candidates gated now, and
-charts limits by hour.
-
-`needs-you` and `stalled` are not counted because they are live state, not a
-property of a finished round; they stay where they are visible, on
-`relevo status` and in the cockpit's fleet.
 
 ### Reviewer candidates
 

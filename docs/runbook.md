@@ -64,8 +64,6 @@ This is an ops step, not code.
 - `TestHelpJSONDocumentsTheSurface` is not selected by `-run Contract`.
   Regenerate its golden with
   `go test ./cmd/relevo -run TestHelpJSONDocumentsTheSurface -update`.
-- For a TUI change, capture the real screen on live data with the
-  capturing-tui-screens skill. Goldens can pass while the live list is wrong.
 - Builders do not commit unless told to, and a close with uncommitted work
   halts instead of advancing. Check `git status` in the served worktree before
   trusting "done".

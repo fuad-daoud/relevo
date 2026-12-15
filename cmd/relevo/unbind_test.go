@@ -21,10 +21,8 @@ func TestUnbindRefusesFlagsItsPathDoesNotHonour(t *testing.T) {
 		message string
 	}{
 		{"plain dry-run", []string{"unbind", "alpha", "--dry-run"}, "--dry-run goes with --done or --sweep"},
-		{"pick dry-run", []string{"unbind", "--pick", "--dry-run"}, "--dry-run goes with --done or --sweep"},
 		{"plain delete", []string{"unbind", "alpha", "--delete"}, "--delete goes with --done"},
-		{"pick delete", []string{"unbind", "--pick", "--delete"}, "--delete goes with --done"},
-		{"done archive", []string{"unbind", "--done", "--archive"}, "--archive goes with a named binding or --pick, not --done"},
+		{"done archive", []string{"unbind", "--done", "--archive"}, "--archive goes with a named binding, not --done"},
 	}
 
 	for _, c := range cases {

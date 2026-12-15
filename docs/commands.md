@@ -44,7 +44,7 @@
   `relevo show --diff` defaults to the newest completed one. Pass `--anchors` to prefix
   each hunk and each `' '`/`'+'` line with its `path:line`, ready to quote into a
   review comment (see [Reviewing a round](#reviewing-a-round)).
-- `relevo status [NAME|--name N] [--json] [--all] [--line]` — one row per binding: round, display state, the builder's own status, the last relayed event and anything pending. `--line` is the one-row-per-binding form Claude Code's status line runs (see [Status line](#status-line)). Rows are attention-first -- NEEDS YOU, ACTIVE, PAUSED, DONE, stale first within a group, newest last-event first -- the same order `relevo ui` uses, so the two never disagree. Naming a binding shows only that one. Bindings marked DONE are hidden by default and the footer names how many are hidden.
+- `relevo status [NAME|--name N] [--json] [--all] [--line]` — one row per binding: round, display state, the builder's own status, the last relayed event and anything pending. `--line` is the one-row-per-binding form Claude Code's status line runs (see [Status line](#status-line)). Rows are attention-first -- NEEDS YOU, ACTIVE, PAUSED, DONE, stale first within a group, newest last-event first. Naming a binding shows only that one. Bindings marked DONE are hidden by default and the footer names how many are hidden.
   While a round is open a row also shows the round's live diff against its baseline (`+120/-30 in 6`, `(shared tree)` for a `--cwd` binding sharing the MasterMind's own working tree), an ACTIVE row's `quiet <age>` since its last progress sample, and `●new` when the binding's newest report is unread (its record's `viewed_at` stamp is older than the newest report).
   `--json` also carries fields the prose above does not spell out:
   ```
@@ -84,14 +84,6 @@
   `wait` tool the `relevo mcp` server exposes and ends its turn (see
   [Claude Code plugin](plugin.md#claude-code-plugin)). The `relevo wait` command is
   the route where there are no MCP tools.
-- `relevo ui [--interval D] [:view [args]]` — the cockpit: `:fleet`, `:rounds [query]`,
-  `:round <binding> [N]`, `:chains`, `:stats`, `:candidates`, `:actors`, `:workflows`,
-  `:agents`, `:servers`, `:sync`, `:settings`, `:audit`, `:log`. `:fleet` is the root table of bindings; `enter` opens its round
-  detail, `esc` goes back, `:` the command line, `?` the key list. `relevo ui :rounds`
-  opens the rounds grid directly (`:rounds` reaches it from the fleet).
-  `:servers` lists the configured remote builders' servers and probes their health on demand
-  (`r`); the client key stays with `relevo config server key`, and the view never shows or edits
-  key material.
 - `relevo bind --worktree --name N --feature L|--no-feature [--ticket REF] [--candidate CANDIDATE] [--actor R] [--cwd DIR]` — attach an
   additional builder to this MasterMind on its own git worktree, starting at
   round 1. This is how one MasterMind drives several builders at once.
@@ -145,15 +137,14 @@
   provider until `--for` elapses, or until `relevo gate --clear` lifts it.
 - `relevo gate --clear <provider|harness/provider/model>` — clear a recorded rate
   limit on a provider.
-- `relevo done NAME|--name N|--pick` — mark a binding done; relaying stops.
-  `--pick` chooses from a list in the terminal.
+- `relevo done NAME|--name N` — mark a binding done; relaying stops.
 - `relevo stop NAME|--name N` — kill the builder process and close its open
   round without a report. See [Stopping a round](rounds.md#stopping-a-round).
-- `relevo unbind NAME|--name N|--pick [--archive] [--force]` — forget a binding, deleting its directory or
-  archiving its record first. `--pick` chooses from a list in the terminal. A worktree relevo keeps
+- `relevo unbind NAME|--name N [--archive] [--force]` — forget a binding, deleting its directory or
+  archiving its record first. A worktree relevo keeps
   (uncommitted changes, or a failed check or removal) keeps the binding too and the verb refuses;
   commit or discard the work and unbind again, or pass `--force` to archive the binding anyway
-  (`--force` goes with a named binding or `--done`, not `--pick`). The refusal prints the reason and a
+  (`--force` goes with a named binding or `--done`). The refusal prints the reason and a
   `next:` line with the `--force` form; for a served binding `relevo serve unbind --force` runs on the server.
 
 - `relevo unbind --done [--dry-run] [--delete] [--force] [--mastermind P | --all-masterminds]` —
@@ -206,7 +197,7 @@
   capped report, diff and transcript tails, `--raw` skips the redaction pass, and `--gh`
   runs the printed line. Nothing is sent automatically.
 - `relevo serve [--listen :7777] [--state <dir>] [--interval 2s] [--insecure-http] [--max-bundle-bytes N] [--max-builders N] [--public-host <h>]...` — run the remote-builder server (listener + daemon).
-- `relevo serve init|enroll|clients|revoke|fingerprint|status|ui|gc|unbind` — server administration, on the server host. `relevo show --owner` reads one owner's round on that host, and `serve ui` is the server's own reader.
+- `relevo serve init|enroll|clients|revoke|fingerprint|status|gc|unbind` — server administration, on the server host. `relevo show --owner` reads one owner's round on that host.
 - `relevo gate --serve [--state DIR]` — list the gates on the server's own ledger.
 - `relevo gate --serve --clear <provider|token> [--state DIR]` — clear a recorded rate limit on the server's ledger.
 - `relevo gate --serve <token> [--for D] [--reason S] [--state DIR]` — record a provider rate limit on the server's ledger.
@@ -288,9 +279,8 @@ relevo history [--here]                    filter to a repo: --here resolves the
 ```
 
 `--by` turns the same query into an aggregate instead of a row-per-round
-list. Token and cost totals across bindings, and the outcome and gate
-breakdown, live in the cockpit: `relevo ui`, then `:rounds` or `:stats` (see
-[Round usage](readers.md#round-usage) and [Usage stats](readers.md#usage-stats)).
+list, with token and cost totals per group (see
+[Round usage](readers.md#round-usage)).
 
 Every flag is one field of the shared `Filter`; archived bindings are
 included unless `-q "archived:false"` leaves them out. A plain line looks
@@ -306,7 +296,7 @@ started time in the local zone; the binding name, truncated with `…` past
 measured, `~$0.42` estimated, `unknown`, or `-` when the round recorded no
 usage at all); `(archived)` for a round from a binding `unbind --done` has archived.
 
-`-q` takes the query language the dashboard's filter line shares:
+`-q` takes this query language:
 
 ```
 query  := token*                              whitespace separated
@@ -372,14 +362,8 @@ report text here
 ## done and unbind are the destructive verbs
 
 `relevo done` and `relevo unbind` both require a binding name (`relevo done ai`, or
-`--name ai`) or `--pick`, which lists the bindings and runs the verb on the one
-you choose. Neither resolves the current directory for you; a binding ended by
+`--name ai`). Neither resolves the current directory for you; a binding ended by
 mistake is recovered with `relevo bind --resume --name <name>`.
-`--pick` is explicit for the same reason -- a bare verb never opens a picker,
-so a MasterMind agent can never fall into one.
-And because a popup takes focus the instant it opens, `Enter` on a binding
-that is not `DONE` asks first -- `mark webshop done? it is ACTIVE in round 5`
--- and only `y` proceeds; any other key returns to the list.
 
 ## Display states
 

@@ -35,7 +35,6 @@ internal/mastermind 6
 internal/mcp 43
 internal/patch 1
 internal/pathscope 1
-internal/pick 7
 internal/policy 1
 internal/proc 11
 internal/release 3
@@ -56,8 +55,6 @@ internal/synclog 78
 internal/syncpipe 10
 internal/syncworker 33
 internal/transcript 1
-internal/ui 11
-internal/ui/dash 1
 internal/upgrade 2
 internal/usage 2
 internal/view 1

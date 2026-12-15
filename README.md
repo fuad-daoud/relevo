@@ -371,7 +371,6 @@ gives a MasterMind a name of your own.
 ## Documentation
 
 - [Command surface](docs/commands.md) — every verb, the round report and the status line.
-- [The cockpit](docs/cockpit.md) — the `relevo ui` terminal interface.
 - [Headless builders](docs/rounds.md) — rounds, gates and running several builders at once.
 - [Remote builders](docs/remote.md) — the server, tenant isolation and the client.
 - [Candidates](docs/candidates.md) — models, policy, actors and permission tiers.
