@@ -54,6 +54,16 @@ func guardUnknownFields(rt relevo.Runtime, sec config.Section, oldBody, updated 
 	return fail(codeConfigInvalid, "%s: unknown field (known: %s)", fullPath, knownStr)
 }
 
+// guardRetiredPath refuses a set whose path names a retired repos field.
+// guardUnknownFields passes a field the stored entry already holds, which would
+// take the write and ignore it.
+func guardRetiredPath(sec config.Section, keys []string) error {
+	if sec != config.Repos || len(keys) != 2 || !config.RetiredRepoField(keys[1]) {
+		return nil
+	}
+	return fail(codeConfigInvalid, "%s.%s: unknown field (known: %s)", sec, strings.Join(keys, "."), strings.Join(repoEntryKeys, ", "))
+}
+
 // agentContractField names the fields people reach for when they try to give
 // an agent a round contract; only those get the pointer to actor outputs. The
 // actor is named generically because one agent can back several actors.

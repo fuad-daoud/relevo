@@ -18,6 +18,9 @@ var retiredRepoFields = []string{"board_theme"}
 // Retired reports whether sec is a section name that reads as absent.
 func Retired(sec Section) bool { return slices.Contains(retiredSections, sec) }
 
+// RetiredRepoField reports whether name is a repos entry field that is ignored.
+func RetiredRepoField(name string) bool { return slices.Contains(retiredRepoFields, name) }
+
 // RetiredRepoFields lists the ignored fields a repos body carries, each as
 // <repository>.<field>, sorted. ParseRepos takes them silently, so a verb that
 // sets one by name asks here. A body it cannot read lists none: the parser
@@ -30,7 +33,7 @@ func RetiredRepoFields(body []byte) []string {
 	var out []string
 	for key, fields := range entries {
 		for name := range fields {
-			if slices.Contains(retiredRepoFields, name) {
+			if RetiredRepoField(name) {
 				out = append(out, key+"."+name)
 			}
 		}

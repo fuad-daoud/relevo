@@ -93,7 +93,7 @@ func parseRepoEntry(key string, fields map[string]json.RawMessage) (RepoEntry, e
 
 	var out RepoEntry
 	for _, name := range names {
-		if slices.Contains(retiredRepoFields, name) {
+		if RetiredRepoField(name) {
 			continue
 		}
 		if !slices.Contains(repoEntryFields, name) {

@@ -112,6 +112,8 @@ func TestRetiredNamesAreRefusedByName(t *testing.T) {
 		{[]string{"config", "repo", "set", "board_theme", "midnight"}, codeUsage, `unknown key "board_theme"`},
 		{[]string{"config", "repo", "unset", "board_theme"}, codeUsage, `unknown key "board_theme"`},
 		{[]string{"config", "set", "repos.bbbb.board_theme", "midnight"}, codeConfigInvalid, "repos.bbbb.board_theme: unknown field"},
+		{[]string{"config", "set", "repos.aaaa.board_theme", "plain"}, codeConfigInvalid, "repos.aaaa.board_theme: unknown field"},
+		{[]string{"config", "set", "repos.bbbb", `{"board_theme":"midnight"}`}, codeConfigInvalid, "repos.bbbb.board_theme: unknown field"},
 	} {
 		_, _, err := captureOutput(t, func() error { return run(tc.args) })
 		if ce := requireCLIError(t, err, tc.code, ""); !strings.Contains(ce.message, tc.want) {
@@ -119,6 +121,8 @@ func TestRetiredNamesAreRefusedByName(t *testing.T) {
 		}
 	}
 
+	// What get prints, set takes back.
+	mustRun(t, "config", "set", "repos", mustRun(t, "config", "get", "repos"))
 	mustRun(t, "config", "set", "repos.aaaa.gate", "make test")
 	if got, want := storedConfig(t).Repos["aaaa"], (config.RepoEntry{Gate: "make test"}); got != want {
 		t.Errorf("entry = %+v, want %+v", got, want)
