@@ -43,6 +43,7 @@ func (e pathEnv) ReadFile(path string) ([]byte, error) {
 
 func (e pathEnv) MkdirAll(string) error                    { return nil }
 func (e pathEnv) WriteFile(string, []byte) error           { return nil }
+func (e pathEnv) Remove(string) error                      { return nil }
 func (e pathEnv) LoadManifest() (map[string]string, error) { return map[string]string{}, nil }
 func (e pathEnv) SaveManifest(map[string]string) error     { return nil }
 

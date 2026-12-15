@@ -145,6 +145,9 @@ func TestRoleInstallEnvIsDryRun(t *testing.T) {
 	if err := rie.WriteFile("/fake/new", []byte("x")); err != nil {
 		t.Errorf("WriteFile = %v, want nil (never writes)", err)
 	}
+	if err := rie.Remove("/fake/present"); err != nil {
+		t.Errorf("Remove = %v, want nil (never deletes)", err)
+	}
 	if err := rie.SaveManifest(map[string]string{"a": "b"}); err != nil {
 		t.Errorf("SaveManifest = %v, want nil (never writes)", err)
 	}

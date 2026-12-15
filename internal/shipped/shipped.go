@@ -13,7 +13,9 @@ import (
 
 // agentsSHA256 indexes every agent-definition blob relevo has ever shipped:
 // one "<sha256>  <basename>" line per historical and working-tree version of
-// every definition; scripts/agents-shipped.sh regenerates it.
+// every definition; scripts/agents-shipped.sh regenerates it. The tui.tsx
+// lines are the versions of a retired OpenCode plugin file; the script keeps
+// them because it never drops a recorded line.
 //
 //go:embed agents.sha256
 var agentsSHA256 string

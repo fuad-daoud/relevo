@@ -584,6 +584,10 @@ func refreshRoles(cfg *config.Store) {
 			slog.Info("agent definition refreshed", "kind", r.Kind, "role", r.Role, "path", r.Path)
 		case harness.OutcomeKeptDiffers:
 			slog.Info(fmt.Sprintf("%s was edited; relevo config agents --force replaces it", r.Path))
+		case harness.OutcomeRemoved:
+			slog.Info("retired file removed", "kind", r.Kind, "path", r.Path)
+		case harness.OutcomeKeptRetired:
+			slog.Info(fmt.Sprintf("%s was edited and relevo no longer ships it; delete it if you do not need it", r.Path))
 		case harness.OutcomeError:
 			slog.Warn("agent definition not refreshed", "kind", r.Kind, "role", r.Role, "path", r.Path, "err", r.Err)
 		}
