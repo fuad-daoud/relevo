@@ -43,10 +43,9 @@ func AgeText(d time.Duration) string {
 }
 
 // RenderStatusLine formats a Report into one row per live binding
-// for Claude Code's statusLine setting. It renders the same row rule the
-// OpenCode sidebar shows; the status column is padded to the widest status
-// and the clock is right-aligned last, so neither moves when another row's
-// text changes length.
+// for Claude Code's statusLine setting. The status column is padded to the
+// widest status and the clock is right-aligned last, so neither moves when
+// another row's text changes length.
 func RenderStatusLine(r Report, now time.Time, columns int) string {
 	if len(r.Bindings) == 0 {
 		return ""
@@ -453,8 +452,8 @@ type StatusLineRow struct {
 	Chain string `json:"chain,omitempty"`
 	// Text is the row exactly as relevo status --line renders it, without SGR
 	// codes and without the trailing newline, laid out at the renderer's
-	// default width. Only the --line --json path fills it; it is the OpenCode
-	// sidebar's row, so no consumer composes one.
+	// default width, so no consumer composes one. Only the --line --json path
+	// fills it.
 	Text string `json:"text,omitempty"`
 	// Activity is ActivityWord verbatim, age included.
 	Activity string `json:"activity,omitempty"`

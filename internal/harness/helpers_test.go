@@ -29,6 +29,8 @@ type fakeInstallEnv struct {
 	mkdirErr    error
 	writes      map[string][]byte
 	writeErrFor map[string]error
+	removes     []string
+	removeErr   error
 
 	manifest    map[string]string
 	manifestErr error
@@ -74,6 +76,15 @@ func (e *fakeInstallEnv) WriteFile(path string, data []byte) error {
 	}
 	e.writes[path] = data
 	e.files[path] = data
+	return nil
+}
+
+func (e *fakeInstallEnv) Remove(path string) error {
+	if e.removeErr != nil {
+		return e.removeErr
+	}
+	e.removes = append(e.removes, path)
+	delete(e.files, path)
 	return nil
 }
 

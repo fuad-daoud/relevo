@@ -34,8 +34,8 @@ const watchWindowMS = 10 * 60 * 1000;
 const mastermindPrefix = "mastermind:";
 let pollerStarted = false;
 
-// spawnRelevo runs one relevo verb, 10s timeout, the same shape the TUI plugin
-// uses. It never throws: a failure is a result.
+// spawnRelevo runs one relevo verb, 10s timeout. It never throws: a failure is
+// a result.
 function spawnRelevo(argv: string[], cwd?: string): Promise<{ ok: boolean; code: number; stdout: string; stderr: string; enoent?: boolean }> {
   const env: Record<string, string> = { ...(process.env as Record<string, string>) };
 
@@ -101,7 +101,7 @@ async function guideFor(sessionID: string): Promise<Guide | null> {
   }
 
   // Set pending only for the very first fetch: a re-check keeps its last
-  // answer, so the sidebar and the injected text never blank while it runs.
+  // answer, so the injected text never blanks while it runs.
   if (cached === undefined) guideBySession.set(sessionID, "pending");
   let next: Guide | null | "failed" = "failed";
   try {
@@ -191,8 +191,7 @@ async function checkSession(api: any, sessionID: string): Promise<void> {
   }
   if (prev === next) return;
 
-  // ask and disabled stay silent, as the TUI-side tokens do today: there is
-  // nothing for the model to act on.
+  // ask and disabled stay silent: there is nothing for the model to act on.
   const actionable = prev.startsWith(mastermindPrefix) || next.startsWith(mastermindPrefix);
   const text = statusChangeText(prev, next, guide);
   if (!actionable || !text) {

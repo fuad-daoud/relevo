@@ -234,8 +234,8 @@ func checksForKind(ctx context.Context, env Env, cfg runConfig, kind string) ([]
 				checks = append(checks, opencodeAllowlistCheck(env, cfg.stateRoot))
 			}
 			checks = append(checks, opencodePluginCheck(env))
-			if kc := opencodePluginKeysCheck(env); kc.Name != "" {
-				checks = append(checks, kc)
+			if c := opencodeRetiredCheck(env); c.Name != "" {
+				checks = append(checks, c)
 			}
 		}
 	}

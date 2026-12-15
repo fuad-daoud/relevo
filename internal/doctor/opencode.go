@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -313,96 +312,32 @@ func opencodePluginCheck(env Env) Check {
 	}
 }
 
-// opencodeReservedKeys are the plugin's bound keys, in both spellings a user
-// may write.
-var opencodeReservedKeys = map[string]bool{
-	"<leader>o": true,
-	"<leader>j": true,
-	"ctrl+x o":  true,
-	"ctrl+x j":  true,
-}
-
-// opencodePluginKeysCheck reports whether another command binds a key the
-// relevo plugin uses; no row unless the plugin is installed.
-func opencodePluginKeysCheck(env Env) Check {
-	if !opencodePluginInstalled(env) {
+// opencodeRetiredCheck reports a plugin file relevo no longer ships that is
+// still on disk: relevo's own copy goes at the next install, an edited one is
+// the user's to delete. No row when none is there.
+func opencodeRetiredCheck(env Env) Check {
+	h, ok := harness.Lookup("opencode")
+	if !ok {
 		return Check{}
 	}
-
-	for _, rel := range []string{
-		".config/opencode/opencode.jsonc",
-		".config/opencode/opencode.json",
-		".config/opencode/cli.json",
-	} {
-		full, err := env.HomePath(rel)
+	manifest, err := env.LoadManifest()
+	if err != nil {
+		manifest = nil // unreadable records nothing, same as an empty map
+	}
+	for _, f := range h.Retired {
+		full, err := env.HomePath(f.Path)
 		if err != nil || env.Stat(full) != nil {
 			continue
 		}
-		body, err := env.ReadFile(full)
-		if err != nil {
-			continue
+		row := Check{Group: "opencode", Name: "plugin leftover", Severity: SevWarn}
+		if b, err := env.ReadFile(full); err == nil && f.IsRelevoCopy(manifest, b) {
+			row.Detail = "~/" + f.Path + " is no longer shipped; the daemon removes it on its next start, or run relevo config agents"
+			row.Fix = "relevo config agents"
+			return row
 		}
-		var cfg map[string]any
-		if err := json.Unmarshal(stripJSONC(body), &cfg); err != nil {
-			continue
-		}
-		if c, found := opencodeKeyClash(cfg, rel); found {
-			return c
-		}
+		row.Detail = "~/" + f.Path + " is no longer shipped and differs from every copy relevo wrote, so it is kept as your edit"
+		row.Fix = "delete ~/" + f.Path + " if you do not need it"
+		return row
 	}
-
-	return Check{Group: "opencode", Name: "plugin keys", Severity: SevOK, Detail: "ctrl+x o and ctrl+x j are free"}
-}
-
-func opencodeKeyClash(cfg map[string]any, rel string) (Check, bool) {
-	keybinds, _ := cfg["keybinds"].(map[string]any)
-	commands := make([]string, 0, len(keybinds))
-	for command := range keybinds {
-		commands = append(commands, command)
-	}
-	sort.Strings(commands)
-	for _, command := range commands {
-		if strings.HasPrefix(command, "relevo.") {
-			continue
-		}
-		for _, key := range opencodeKeyList(keybinds[command]) {
-			if opencodeReservedKeys[key] {
-				return Check{
-					Group: "opencode", Name: "plugin keys", Severity: SevWarn,
-					Detail: fmt.Sprintf("~/%s: %s is bound to %s, which the relevo plugin uses", rel, command, key),
-				}, true
-			}
-		}
-	}
-	return Check{}, false
-}
-
-func opencodePluginInstalled(env Env) bool {
-	h, ok := harness.Lookup("opencode")
-	if !ok {
-		return false
-	}
-	for _, f := range h.Files {
-		if full, err := env.HomePath(f.Path); err == nil && env.Stat(full) == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// opencodeKeyList reads a keybinds value: one key string or an array of them.
-func opencodeKeyList(raw any) []string {
-	switch v := raw.(type) {
-	case string:
-		return []string{v}
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, e := range v {
-			if s, ok := e.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
+	return Check{}
 }

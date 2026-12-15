@@ -2,6 +2,8 @@ package doctor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -208,7 +210,6 @@ func TestOpencodePluginCheck(t *testing.T) {
 	const (
 		pkg = "/fake/home/.config/opencode/plugins/relevo/package.json"
 		srv = "/fake/home/.config/opencode/plugins/relevo/server.ts"
-		tui = "/fake/home/.config/opencode/plugins/relevo/tui.tsx"
 	)
 	shipped := func(t *testing.T, name string) string {
 		t.Helper()
@@ -221,11 +222,10 @@ func TestOpencodePluginCheck(t *testing.T) {
 	allEqual := func(t *testing.T) *fakeEnv {
 		return &fakeEnv{
 			homeDir:       "/fake/home",
-			existingFiles: map[string]bool{pkg: true, srv: true, tui: true},
+			existingFiles: map[string]bool{pkg: true, srv: true},
 			fileContents: map[string]string{
 				pkg: shipped(t, "opencode-plugin/package.json"),
 				srv: shipped(t, "opencode-plugin/server.ts"),
-				tui: shipped(t, "opencode-plugin/tui.tsx"),
 			},
 		}
 	}
@@ -243,12 +243,12 @@ func TestOpencodePluginCheck(t *testing.T) {
 		{name: "all present and equal is installed", env: allEqual, wantSev: SevOK,
 			wantDetail: []string{"installed (~/.config/opencode/plugins/relevo)"}},
 		{name: "one missing warns naming it", wantSev: SevWarn,
-			wantDetail: []string{"~/.config/opencode/plugins/relevo/tui.tsx", "missing"},
+			wantDetail: []string{"~/.config/opencode/plugins/relevo/server.ts", "missing"},
 			wantFix:    "relevo config agents (add --force to replace your edits)",
 			env: func(t *testing.T) *fakeEnv {
 				env := allEqual(t)
-				delete(env.existingFiles, tui)
-				delete(env.fileContents, tui)
+				delete(env.existingFiles, srv)
+				delete(env.fileContents, srv)
 				return env
 			}},
 		{name: "one edited warns naming it", wantSev: SevWarn,
@@ -277,71 +277,52 @@ func TestOpencodePluginCheck(t *testing.T) {
 	}
 }
 
-func TestOpencodePluginKeysCheck(t *testing.T) {
-	const (
-		pkg      = "/fake/home/.config/opencode/plugins/relevo/package.json"
-		jsonc    = "/fake/home/.config/opencode/opencode.jsonc"
-		jsonPath = "/fake/home/.config/opencode/opencode.json"
-		cliPath  = "/fake/home/.config/opencode/cli.json"
-	)
+func TestOpencodeRetiredCheck(t *testing.T) {
+	const rel = ".config/opencode/plugins/relevo/tui.tsx"
+	const full = "/fake/home/" + rel
+	body := "export default {};\n"
+	sum := sha256.Sum256([]byte(body))
+	recorded := map[string]string{rel: hex.EncodeToString(sum[:])}
 
-	t.Run("no plugin installed is no row", func(t *testing.T) {
-		env := &fakeEnv{homeDir: "/fake/home", existingFiles: map[string]bool{}, fileContents: map[string]string{}}
-		if c := opencodePluginKeysCheck(env); c.Name != "" {
-			t.Errorf("check = %+v, want a zero-value row while the plugin is absent", c)
-		}
-	})
-
-	t.Run("an unrelated command on a reserved key warns", func(t *testing.T) {
-		env := &fakeEnv{
-			homeDir:       "/fake/home",
-			existingFiles: map[string]bool{pkg: true, jsonc: true},
-			fileContents: map[string]string{
-				jsonc: "{\n  // opencode reads this file with comments\n  \"keybinds\": { \"session.redo\": \"<leader>o\" }\n}\n",
-			},
-		}
-		c := opencodePluginKeysCheck(env)
-		if c.Severity != SevWarn {
-			t.Fatalf("severity = %v, want warn", c.Severity)
-		}
-		if !strings.Contains(c.Detail, "session.redo") || !strings.Contains(c.Detail, "<leader>o") {
-			t.Errorf("Detail = %q, want it to name session.redo and the key", c.Detail)
-		}
-	})
-
-	t.Run("a relevo command on a reserved key is ok", func(t *testing.T) {
-		env := &fakeEnv{
-			homeDir:       "/fake/home",
-			existingFiles: map[string]bool{pkg: true, cliPath: true},
-			fileContents:  map[string]string{cliPath: `{"keybinds":{"relevo.open":"<leader>o"}}`},
-		}
-		c := opencodePluginKeysCheck(env)
-		if c.Severity != SevOK || !strings.Contains(c.Detail, "free") {
-			t.Errorf("row = %+v, want OK: a relevo.* binding is the plugin's own", c)
-		}
-	})
-
-	t.Run("no keybinds is ok", func(t *testing.T) {
-		env := &fakeEnv{
-			homeDir:       "/fake/home",
-			existingFiles: map[string]bool{pkg: true, jsonPath: true},
-			fileContents:  map[string]string{jsonPath: `{"model":"some/model"}`},
-		}
-		c := opencodePluginKeysCheck(env)
-		if c.Severity != SevOK || !strings.Contains(c.Detail, "free") {
-			t.Errorf("row = %+v, want OK with no keybinds", c)
-		}
-	})
-
-	t.Run("an unparseable config is skipped", func(t *testing.T) {
-		env := &fakeEnv{
-			homeDir:       "/fake/home",
-			existingFiles: map[string]bool{pkg: true, jsonc: true},
-			fileContents:  map[string]string{jsonc: "{ not json"},
-		}
-		c := opencodePluginKeysCheck(env)
-		if c.Severity != SevOK {
-			t.Errorf("row = %+v, want OK: an unparseable config never fails the check", c)
-		}
-	})
+	tests := []struct {
+		name       string
+		contents   string // "" is an absent file
+		wantDetail string // "" is no row
+		wantFix    string
+	}{
+		{name: "an absent file is no row"},
+		{name: "relevo's own copy names the install that removes it", contents: body,
+			wantDetail: "the daemon removes it", wantFix: "relevo config agents"},
+		{name: "an edited copy is reported as kept", contents: "// mine\n",
+			wantDetail: "kept as your edit", wantFix: "delete ~/" + rel + " if you do not need it"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := &fakeEnv{homeDir: "/fake/home", manifest: recorded,
+				lookPaths: map[string]string{"opencode": "/usr/bin/opencode"}}
+			if tc.contents != "" {
+				env.existingFiles = map[string]bool{full: true}
+				env.fileContents = map[string]string{full: tc.contents}
+			}
+			checks, _ := checksForKind(context.Background(), env, runConfig{}, "opencode")
+			var row Check
+			for _, c := range checks {
+				if c.Name == "plugin leftover" {
+					row = c
+				}
+			}
+			if tc.wantDetail == "" {
+				if row.Name != "" {
+					t.Fatalf("row = %+v, want none", row)
+				}
+				return
+			}
+			if row.Severity != SevWarn || !strings.Contains(row.Detail, tc.wantDetail) || !strings.Contains(row.Detail, rel) {
+				t.Errorf("row = %+v, want a warning on %s saying %q", row, rel, tc.wantDetail)
+			}
+			if row.Fix != tc.wantFix {
+				t.Errorf("Fix = %q, want %q", row.Fix, tc.wantFix)
+			}
+		})
+	}
 }
