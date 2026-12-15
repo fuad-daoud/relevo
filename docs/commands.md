@@ -580,8 +580,7 @@ The first line names the MasterMind (`MasterMind architect-14`), so each termina
 shows which MasterMind it is; `relevo mastermind list` maps that name to its chat.
 While a live board runs for this MasterMind, the next line is `board <mastermind> · <url>`,
 dim, carrying the full token-bearing URL; `status --line --json` carries the same
-as the top-level `board` block (`name`, `scope`, `url`, null when absent), and the
-OpenCode plugin's sidebar draws the same line. The block is a file read only --
+as the top-level `board` block (`name`, `scope`, `url`, null when absent). The block is a file read only --
 the pointer, `server.json` and a pid check -- and never reads the database.
 Each row shows the round's harness (`harness@server` for a remote builder),
 what it is waiting on, this round's tokens, and the round's length: ticking while
@@ -617,4 +616,4 @@ the middle is the round's live diff against its baseline. `relevo status --line
 --json` carries that diff as an additive `live` object on the row (`files`,
 `added`, `removed`, and `shared` for a `--cwd` binding); the key is present only
 while a round runs. It also carries `text`: the row exactly as the text mode
-renders it, without colour codes, which the OpenCode sidebar prints.
+renders it, without colour codes, for a consumer that does not lay out its own.

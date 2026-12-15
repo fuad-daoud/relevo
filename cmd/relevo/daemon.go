@@ -16,10 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/wire/owner"
-	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -554,40 +552,6 @@ func daemonRuntimeHandle(rt *relevo.Runtime, d *db.DB) {
 		return
 	}
 	rt.DB = d
-}
-
-// refreshRoles lands relevo's shipped agent definitions and the
-// config-rendered custom agents once per image start, with the same selection
-// and env the config agents verb uses, so both share the one manifest at
-// <state root>/agents-manifest.json. It is never fatal.
-func refreshRoles(cfg *config.Store) {
-	env, err := agentInstallEnv()
-	if err != nil {
-		slog.Warn("agent definitions not refreshed", "err", err)
-		return
-	}
-
-	results, err := harness.Install(env, harness.InstallOptions{})
-	if err != nil {
-		slog.Warn("agent definitions not refreshed", "err", err)
-	}
-
-	custom, cerr := relevo.InstallCustomAgents(cfg, env, harness.InstallOptions{})
-	if cerr != nil {
-		slog.Warn("agent definitions not refreshed", "err", cerr)
-	}
-	results = append(results, custom...)
-
-	for _, r := range results {
-		switch r.Outcome {
-		case harness.OutcomeWrote, harness.OutcomeUpdated:
-			slog.Info("agent definition refreshed", "kind", r.Kind, "role", r.Role, "path", r.Path)
-		case harness.OutcomeKeptDiffers:
-			slog.Info(fmt.Sprintf("%s was edited; relevo config agents --force replaces it", r.Path))
-		case harness.OutcomeError:
-			slog.Warn("agent definition not refreshed", "kind", r.Kind, "role", r.Role, "path", r.Path, "err", r.Err)
-		}
-	}
 }
 
 // Both nil is "no refusal"; one nil is a change.

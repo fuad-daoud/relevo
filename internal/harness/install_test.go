@@ -889,6 +889,13 @@ func TestOSInstallEnvRoundTrip(t *testing.T) {
 		t.Errorf("mode perm = %o, want 0644", info.Mode().Perm())
 	}
 
+	if err := env.Remove(p); err != nil {
+		t.Fatalf("Remove error: %v", err)
+	}
+	if _, err := env.ReadFile(p); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadFile after Remove = %v, want fs.ErrNotExist", err)
+	}
+
 	if _, err := env.LookPath("definitely-not-a-binary-relevo-test"); err == nil {
 		t.Error("expected error for non-existent binary, got nil")
 	}
@@ -922,8 +929,8 @@ func TestInstallPluginFilesOptInWritesTheShippedFiles(t *testing.T) {
 		t.Fatalf("Install: %v", err)
 	}
 	rows := pluginRows(results)
-	if len(rows) != 3 {
-		t.Fatalf("plugin rows = %+v, want 3", rows)
+	if len(rows) != 2 {
+		t.Fatalf("plugin rows = %+v, want 2", rows)
 	}
 	h, _ := Lookup("opencode")
 	for i, f := range h.Files {
@@ -960,8 +967,8 @@ func TestInstallPluginFilesSecondRunKeepsThem(t *testing.T) {
 		t.Fatalf("second Install: %v", err)
 	}
 	rows := pluginRows(results)
-	if len(rows) != 3 {
-		t.Fatalf("plugin rows = %+v, want 3", rows)
+	if len(rows) != 2 {
+		t.Fatalf("plugin rows = %+v, want 2", rows)
 	}
 	for _, r := range rows {
 		if r.Outcome != OutcomeKeptIdentical {
@@ -977,8 +984,8 @@ func TestInstallPluginFilesDryRunWritesNothing(t *testing.T) {
 		t.Fatalf("Install: %v", err)
 	}
 	rows := pluginRows(results)
-	if len(rows) != 3 {
-		t.Fatalf("plugin rows = %+v, want 3", rows)
+	if len(rows) != 2 {
+		t.Fatalf("plugin rows = %+v, want 2", rows)
 	}
 	for _, r := range rows {
 		if r.Outcome != OutcomeWouldWrite {
