@@ -1,6 +1,5 @@
-// Package text holds the display-text helpers the CLI, the cockpit views, the
-// daemon and the listings share: first-line cuts, plurals, fallbacks and
-// millisecond counts.
+// Package text holds the display-text helpers the CLI, the daemon and the
+// listings share: first-line cuts, fallbacks and millisecond counts.
 package text
 
 import (
@@ -16,23 +15,6 @@ func FirstLine(s string) string {
 		return strings.TrimSpace(s[:i])
 	}
 	return s
-}
-
-// FirstRaw is s up to its first newline, untrimmed: a verbatim excerpt for
-// notices keeping their own spacing.
-func FirstRaw(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i]
-	}
-	return s
-}
-
-// Plural names a count of units: "1 revision", "3 revisions".
-func Plural(n int, unit string) string {
-	if n == 1 {
-		return fmt.Sprintf("1 %s", unit)
-	}
-	return fmt.Sprintf("%d %ss", n, unit)
 }
 
 // OrText returns s, or fallback when s is empty.

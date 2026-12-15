@@ -18,10 +18,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// unusedProvider is a provider name the test candidate set does not hold, so a
-// rate limit on it shows up in the report's unused-provider gates.
-const unusedProvider = "absent-provider"
-
 // badLedgerKV is a kv handle whose ledger row will not decode.
 type badLedgerKV struct{ inner db.KV }
 
@@ -109,10 +105,8 @@ func claimIDFor(name string) string {
 	return s[:15]
 }
 
-// TestStatusReadsTheLedgerOnce pins step 1: one report projects a single kv row
-// twice -- the candidate gates and the unused-provider gates -- and reads it
-// once. Before, each projection ran its own LoadLedger, so the row was read and
-// decoded twice per report.
+// TestStatusReadsTheLedgerOnce: one report reads the ledger's kv row once, so
+// the row is decoded once however many gates it projects.
 func TestStatusReadsTheLedgerOnce(t *testing.T) {
 	rt, kv := bulkRuntime(t, "webshop")
 
@@ -123,31 +117,18 @@ func TestStatusReadsTheLedgerOnce(t *testing.T) {
 	if got := kv.reads["ledger"]; got != 1 {
 		t.Errorf("ledger key: %d reads, want exactly 1 per Status", got)
 	}
-	// Both projections still ran over that one load. An empty ledger leaves
-	// Unused empty and not nil-slice-of-err, so assert the report is whole
-	// rather than the gates' contents.
 	if len(rep.Bindings) != 1 {
 		t.Errorf("rows = %d, want 1", len(rep.Bindings))
 	}
-	if len(rep.Unused) != 0 {
-		t.Errorf("Unused = %+v, want none from an empty ledger", rep.Unused)
-	}
 }
 
-// TestStatusLedgerProjectionsMatchTheSeparateLoads is the byte-identical case
-// for step 1 on a ledger that actually holds entries: the report's Gated and
-// Unused must equal what the two separate LoadLedger calls produced. It is the
-// check an empty ledger cannot make -- with nothing in the ledger, both paths
-// are empty and the test would pass even if one projection were dropped.
-func TestStatusLedgerProjectionsMatchTheSeparateLoads(t *testing.T) {
+// TestStatusGatedMatchesTheLedger: the report's Gated is the ledger's own
+// projection, from the one load the report makes.
+func TestStatusGatedMatchesTheLedger(t *testing.T) {
 	rt, kv := bulkRuntime(t, "webshop")
 
-	// One rate limit against a configured candidate but on a subject the
-	// candidate set does not hold, so the entry lands in Unused and not in
-	// Gated: unusedProvider is not one of the three providers
-	// testCandidatesJSON names.
 	if _, err := availability.Unavailable(
-		AvailabilityDeps(rt), testOpencodeRef, time.Time{}, "rate-limited", unusedProvider,
+		AvailabilityDeps(rt), testOpencodeRef, time.Time{}, "rate-limited",
 	); err != nil {
 		t.Fatalf("seed the ledger: %v", err)
 	}
@@ -160,25 +141,18 @@ func TestStatusLedgerProjectionsMatchTheSeparateLoads(t *testing.T) {
 	if got := kv.reads["ledger"]; got != 1 {
 		t.Errorf("ledger key: %d reads, want exactly 1 per Status", got)
 	}
-
-	// The two projections the report shares one load for.
-	wantGated := availability.Gates(AvailabilityDeps(rt))
-	wantUnused := UnusedProviderGates(rt)
-	if !reflect.DeepEqual(rep.Gated, wantGated) {
-		t.Errorf("Gated = %+v, want the separate Gates projection %+v", rep.Gated, wantGated)
+	if want := availability.Gates(AvailabilityDeps(rt)); !reflect.DeepEqual(rep.Gated, want) {
+		t.Errorf("Gated = %+v, want the ledger's projection %+v", rep.Gated, want)
 	}
-	if !reflect.DeepEqual(rep.Unused, wantUnused) {
-		t.Errorf("Unused = %+v, want the separate UnusedProviderGates projection %+v", rep.Unused, wantUnused)
-	}
-	// A ledger with an entry in it must actually reach the report, or the two
-	// comparisons above would both be comparing empties.
-	if len(rep.Unused) == 0 {
-		t.Errorf("Unused is empty: the seeded ledger entry did not reach the report")
+	// The comparison above holds for two empties, so the seeded entry must be
+	// in the report.
+	if len(rep.Gated) == 0 {
+		t.Errorf("Gated is empty: the seeded ledger entry did not reach the report")
 	}
 }
 
 // TestStatusSurvivesALedgerLoadError pins the ledger's error case: a kv row
-// that will not decode leaves both projections empty and does not fail the
+// that will not decode leaves Gated empty and does not fail the
 // report. A load failure is a bookkeeping file's problem, not status's.
 func TestStatusSurvivesALedgerLoadError(t *testing.T) {
 	rt, _ := bulkRuntime(t, "webshop")
@@ -196,9 +170,6 @@ func TestStatusSurvivesALedgerLoadError(t *testing.T) {
 	}
 	if len(rep.Gated) != 0 {
 		t.Errorf("Gated = %+v, want none from an unreadable ledger", rep.Gated)
-	}
-	if len(rep.Unused) != 0 {
-		t.Errorf("Unused = %+v, want none from an unreadable ledger", rep.Unused)
 	}
 }
 

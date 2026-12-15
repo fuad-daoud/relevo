@@ -2,9 +2,7 @@ package sanitize
 
 import "testing"
 
-// TestText pins the one sanitising rule every caller now shares: the cases are
-// the TUI's own detail_test.go table, so a change here is a change the TUI
-// tests would also catch.
+// TestText pins the one sanitising rule every caller shares.
 func TestText(t *testing.T) {
 	tests := []struct {
 		name string

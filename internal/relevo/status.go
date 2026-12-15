@@ -73,40 +73,16 @@ func waitLive(rt Runtime, name string, waits map[string]*delivery.WaitClaim) boo
 	return err == nil && c != nil
 }
 
-type statusConfig struct {
-	detail bool
-}
-
-type StatusOption func(*statusConfig)
-
-// Detail turns the detail figures -- Live, LiveUsage and Headless.Tail -- on
-// or off. They default ON. The fleet is the one caller that passes false,
-// because it paints no pixel from any of them while each costs a git diff,
-// a usage peek or a log read per row per tick.
-func Detail(on bool) StatusOption {
-	return func(c *statusConfig) { c.detail = on }
-}
-
-func statusConfigOf(opts []StatusOption) statusConfig {
-	cfg := statusConfig{detail: true}
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-	return cfg
-}
-
 // Status builds every row from the store and what relevo can determine
 // locally. Only store failures fail the call. Each chain's member rows
 // are replaced by the chain's own row.
-//
-// Detail(false) leaves Live, LiveUsage and Headless.Tail nil on every row.
-func Status(ctx context.Context, rt Runtime, opts ...StatusOption) (view.Report, error) {
+func Status(ctx context.Context, rt Runtime) (view.Report, error) {
 	bindings, err := rt.Store.List()
 	if err != nil {
 		return view.Report{}, err
 	}
 
-	rep, err := buildReportWith(ctx, rt, bindings, statusConfigOf(opts))
+	rep, err := buildReport(ctx, rt, bindings)
 	if err != nil {
 		return view.Report{}, err
 	}
@@ -161,33 +137,17 @@ func handedOverRows(rt Runtime) []view.HandedOverRow {
 	return out
 }
 
-// StatusRow is one binding's row with the detail figures on: the single-row
-// counterpart to a Detail(false) fleet report. Only store failures fail
-// the call -- a binding the store does not hold is the store's own error,
-// so the caller can tell an unresolvable key from a merely thin row.
-func StatusRow(ctx context.Context, rt Runtime, name string) (view.BindingStatus, error) {
-	b, err := rt.Store.Load(name)
-	if err != nil {
-		return view.BindingStatus{}, err
-	}
-	return statusRow(ctx, rt, b, statusConfig{detail: true})
-}
-
 // statusRow is one binding's row with no report-wide bulk read: the
 // single-row path, which resolves each fact with its own store call.
-func statusRow(ctx context.Context, rt Runtime, b store.Binding, cfg statusConfig) (view.BindingStatus, error) {
-	return statusRowWith(ctx, rt, b, cfg, nil)
+func statusRow(ctx context.Context, rt Runtime, b store.Binding) (view.BindingStatus, error) {
+	return statusRowWith(ctx, rt, b, nil)
 }
 
 func buildReport(ctx context.Context, rt Runtime, bindings []store.Binding) (view.Report, error) {
-	return buildReportWith(ctx, rt, bindings, statusConfig{detail: true})
-}
-
-func buildReportWith(ctx context.Context, rt Runtime, bindings []store.Binding, cfg statusConfig) (view.Report, error) {
 	loads := loadRows(ctx, rt, bindings)
 	rows := make([]view.BindingStatus, 0, len(bindings))
 	for _, b := range bindings {
-		row, err := statusRowWith(ctx, rt, b, cfg, loads)
+		row, err := statusRowWith(ctx, rt, b, loads)
 		if err != nil {
 			return view.Report{}, err
 		}
@@ -197,14 +157,10 @@ func buildReportWith(ctx context.Context, rt Runtime, bindings []store.Binding, 
 	// The rows sort attention-first -- NEEDS YOU, HELD, ACTIVE, PAUSED,
 	// DONE, stale first, newest Last.TS first -- so `status`,
 	// `status --json` and the statusline agree.
-	rows = view.SortRows(rows, true)
+	rows = view.SortRows(rows)
 
 	rep := view.Report{Bindings: rows}
-	// The ledger is one kv row projected twice, so it is read and decoded
-	// once for the report.
-	l := loadLedgerOnce(rt)
-	rep.Gated = availability.GatesFrom(AvailabilityDeps(rt), l)
-	rep.Unused = UnusedProviderGatesFrom(rt, l)
+	rep.Gated = availability.GatesFrom(AvailabilityDeps(rt), loadLedgerOnce(rt))
 	return rep, nil
 }
 
@@ -212,12 +168,8 @@ func buildReportWith(ctx context.Context, rt Runtime, bindings []store.Binding, 
 // self-locking *store.Store methods rather than a *store.Tx: there is no
 // load-modify-save here for WithLock to protect.
 //
-// cfg.detail gates the three figures no fleet pixel reads -- Live,
-// LiveUsage and the headless log tail -- on the call, not on the value,
-// so with them off nothing calls git, the usage reader or the log.
-//
 // loads is the report's shared bulk read, nil on the single-row path.
-func statusRowWith(ctx context.Context, rt Runtime, b store.Binding, cfg statusConfig, loads *rowLoads) (view.BindingStatus, error) {
+func statusRowWith(ctx context.Context, rt Runtime, b store.Binding, loads *rowLoads) (view.BindingStatus, error) {
 	row := view.BindingStatus{
 		Name: b.Name, CWD: housekeep.RoundDir(b), Round: b.Round,
 		State: string(b.State), Display: view.DisplayState(b.State),
@@ -273,14 +225,14 @@ func statusRowWith(ctx context.Context, rt Runtime, b store.Binding, cfg statusC
 		row.LandedPR = b.LandedPR
 	}
 
-	applyStatusBuilderBranch(ctx, rt, b, cfg.detail, loads, &row)
+	applyStatusBuilderBranch(ctx, rt, b, loads, &row)
 	statusRowProgress(rt, b, &row)
 
 	entries, err := statusLogHead(rt, b, &row)
 	if err != nil {
 		return view.BindingStatus{}, err
 	}
-	statusLogSpend(ctx, rt, b, cfg.detail, &row, entries)
+	statusLogSpend(ctx, rt, b, &row, entries)
 	statusLogTail(b, &row, entries)
 
 	return row, nil
@@ -290,9 +242,9 @@ func statusRowWith(ctx context.Context, rt Runtime, b store.Binding, cfg statusC
 // builder's status and tail, or a remote binding's server, status word and
 // live facts. A gate in flight still overrides whatever this writes, and a
 // broken row still reads its detail below, so this runs before both.
-func applyStatusBuilderBranch(ctx context.Context, rt Runtime, b store.Binding, detail bool, loads *rowLoads, row *view.BindingStatus) {
+func applyStatusBuilderBranch(ctx context.Context, rt Runtime, b store.Binding, loads *rowLoads, row *view.BindingStatus) {
 	if b.Builder.Headless() {
-		row.BuilderStatus, row.Headless = headlessStatus(ctx, rt, b, detail, loads.aliveMap())
+		row.BuilderStatus, row.Headless = headlessStatus(ctx, rt, b, loads.aliveMap())
 	} else if b.Builder.Remote() {
 		row.Server = b.Builder.Server
 		row.BuilderStatus = b.Builder.RemoteStatus
@@ -405,7 +357,7 @@ func statusLogHead(rt Runtime, b store.Binding, row *view.BindingStatus) ([]stor
 // hand: the recorded sums stay exactly what the log entries give, and a
 // running round's own figure is read live after they are set, on the same
 // clock the quiet age reuses so the two never disagree.
-func statusLogSpend(ctx context.Context, rt Runtime, b store.Binding, detail bool, row *view.BindingStatus, entries []store.LogEntry) {
+func statusLogSpend(ctx context.Context, rt Runtime, b store.Binding, row *view.BindingStatus, entries []store.LogEntry) {
 	var usages []usage.Usage
 	var consults []bool
 	var switches []usage.Usage
@@ -444,7 +396,7 @@ func statusLogSpend(ctx context.Context, rt Runtime, b store.Binding, detail boo
 	if rt.Now != nil {
 		now = rt.Now()
 	}
-	if detail && !b.Builder.Remote() {
+	if !b.Builder.Remote() {
 		row.LiveUsage = peekUsage(ctx, rt, b, now)
 	}
 	row.Dirty = row.LastClose != nil && row.LastClose.Tree == "dirty" && b.RoundStartedAt.IsZero()
@@ -452,7 +404,7 @@ func statusLogSpend(ctx context.Context, rt Runtime, b store.Binding, detail boo
 	// The live diff: the round's working tree against its baseline while a
 	// round is open. liveStat degrades to nil on its own, so this never
 	// fails the row.
-	if detail && !b.Builder.Remote() {
+	if !b.Builder.Remote() {
 		row.Live = liveStat(ctx, rt, b)
 	}
 

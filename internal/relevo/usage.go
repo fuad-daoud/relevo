@@ -19,7 +19,7 @@ import (
 const usageDeadline = 5 * time.Second
 
 // liveDeadline bounds one live usage read per binding. Status runs
-// on every ui tick and statusline call across every binding, so a slow or
+// on every statusline call across every binding, so a slow or
 // absent record shows nothing live rather than stalling the refresh.
 const liveDeadline = 500 * time.Millisecond
 

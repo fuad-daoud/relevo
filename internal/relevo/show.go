@@ -60,8 +60,6 @@ type ShowOptions struct {
 	// payload for the route that pushes it. `show --owner` sets it too, so
 	// the admin's read of another owner's binding stays read-only.
 	Peek bool
-	// ArchivedOnly skips a live binding of the same name: history rows show closed rounds.
-	ArchivedOnly bool
 	// FindingsID is the consult whose findings --findings names. It is
 	// meaningful only with Section == ShowFindings.
 	FindingsID string
@@ -124,7 +122,7 @@ func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error)
 	// live is whether the live store holds the name now: it is what tells the
 	// database fallback apart from a name the live store never held.
 	live := err == nil
-	if err == nil && !opts.ArchivedOnly { // history rows skip live bindings: a rebind may reuse the name
+	if live {
 		res, err := showLive(rt, b, opts)
 		if err != nil {
 			return ShowResult{}, err

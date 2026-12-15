@@ -503,8 +503,8 @@ func TestDBSyncStatusOverTheOwnerRoutePrintsTheDirectOpenBytes(t *testing.T) {
 // rather than the CLI's: off, on, behind and err, each with and without a
 // backlog, must come back as the same token whether the markers were read off a
 // dialled local handle or a directly opened one. The route moves handles, not
-// rows, so a token that differs here is a token the cockpit and the CLI would
-// disagree about on the same machine at the same moment.
+// rows, so a token that differs here is a token two processes would disagree
+// about on the same machine at the same moment.
 func TestDBSyncStatusTokensMatchTheDirectOpenRoute(t *testing.T) {
 	for _, tc := range dbSyncStatusCases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -15,91 +14,13 @@ import (
 	"github.com/fuad-daoud/relevo/internal/refusal"
 )
 
-// ErrNoDatabase is Bindings's error when rt.DB is nil: the caller has no
-// database to read past bindings from and must fall back to live-only, not
-// fail.
-var (
-	ErrNoDatabase = errors.New("relevo: no database")
-
-	// ErrBadSince is histq.ErrBadSince, so errors.Is matches against either
-	// package's name.
-	ErrBadSince = histq.ErrBadSince
-)
+// ErrBadSince is histq.ErrBadSince, so errors.Is matches against either
+// package's name.
+var ErrBadSince = histq.ErrBadSince
 
 // ParseSince turns "" (no cut), "24h", "7d" or "YYYY-MM-DD" into the instant
 // before which entries are ignored.
 func ParseSince(s string, now time.Time) (time.Time, error) { return histq.ParseSince(s, now) }
-
-// HistoryBinding is one binding shaped for the ui's rail, without the caller
-// touching internal/db directly. Live stays false here; the ui sets it once it
-// knows which names are also in the live report.
-type HistoryBinding struct {
-	Name         string
-	ID           string
-	Rounds       int
-	LastActivity time.Time
-	Feature      string
-	Repo         string
-	FinalState   string
-	Archived     bool
-	ArchivedAt   time.Time
-	Live         bool
-}
-
-// Bindings lists every binding newest activity first, narrowed to the repo here
-// belongs to. A here that is not a git repository (or a nil rt.Git) means no
-// filter at all, not an error: the ui's "all" scope wants every binding when
-// it cannot place the cwd in a repo.
-func Bindings(ctx context.Context, rt Runtime, here string) ([]HistoryBinding, error) {
-	if rt.DB == nil {
-		return nil, ErrNoDatabase
-	}
-
-	f := db.Filter{}
-	if here != "" && rt.Git != nil {
-		if originURL, commonDir, err := rt.Git.RepoFacts(ctx, here); err == nil {
-			normalised := git.NormalizeOriginURL(originURL)
-			if normalised != "" {
-				f.Repo = normalised
-			} else {
-				f.Repo = commonDir
-			}
-		}
-	}
-
-	rows, err := rt.DB.Bindings(f)
-	if err != nil {
-		return nil, err
-	}
-
-	out := make([]HistoryBinding, 0, len(rows))
-	for _, r := range rows {
-		hb := HistoryBinding{
-			Name:         r.Name,
-			ID:           r.ID,
-			Rounds:       r.Rounds,
-			LastActivity: r.LastActivity,
-		}
-		if r.Feature != nil {
-			hb.Feature = *r.Feature
-		}
-		switch {
-		case r.RepoOrigin != nil:
-			hb.Repo = *r.RepoOrigin
-		case r.RepoCommonDir != nil:
-			hb.Repo = *r.RepoCommonDir
-		}
-		if r.FinalState != nil {
-			hb.FinalState = *r.FinalState
-		}
-		if r.ArchivedAt != nil {
-			hb.Archived = true
-			hb.ArchivedAt = *r.ArchivedAt
-		}
-		out = append(out, hb)
-	}
-	return out, nil
-}
 
 // HistoryOptions is `relevo history`'s flags; the zero value asks for every
 // round, newest first.

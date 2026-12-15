@@ -12,11 +12,10 @@ import (
 // second rendering cannot invent a second one.
 const Redacted = "<redacted>"
 
-// Text returns s with every terminal control made inert, the rule the TUI applies
-// before drawing a tab's body: \n is kept, \r is dropped (so CRLF becomes LF),
-// \t becomes four spaces, and every other C0 control, DEL, C1 control
-// (U+0080-U+009F) and invalid UTF-8 byte becomes U+FFFD. Everything else is
-// unchanged.
+// Text returns s with every terminal control made inert: \n is
+// kept, \r is dropped (so CRLF becomes LF), \t becomes four spaces, and every
+// other C0 control, DEL, C1 control (U+0080-U+009F) and invalid UTF-8 byte
+// becomes U+FFFD. Everything else is unchanged.
 func Text(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))

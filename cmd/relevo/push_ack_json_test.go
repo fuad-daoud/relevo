@@ -230,11 +230,11 @@ func TestPushJSONFlagIsOnTheSurface(t *testing.T) {
 	}
 }
 
-// jsonExemptByDesign names the verbs whose job is to own a stream or a
-// terminal rather than print a document: a server, a daemon, a TUI, the
-// parent verbs that only dispatch to children which do take --json, and the
-// verb whose printed output already IS the machine answer. A verb here
-// will never take --json, because there is nothing for a document to replace.
+// jsonExemptByDesign names the verbs whose job is to own a stream rather than
+// print a document: a server, a daemon, the parent verbs that only dispatch to
+// children which do take --json, and the verb whose printed output already IS
+// the machine answer. A verb here will never take --json, because there is
+// nothing for a document to replace.
 //
 // They are named rather than skipped silently, so a verb added to this list is
 // a decision a reader can see.

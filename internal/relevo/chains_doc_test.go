@@ -43,9 +43,9 @@ func TestReadChainsSortsHaltedAndRunningFirst(t *testing.T) {
 		}
 	}
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 
 	wantOrder := []string{"c-halted", "c-running", "c-stopped", "c-done"}
@@ -91,9 +91,9 @@ func TestReadChainsNestsChildrenUnderParent(t *testing.T) {
 		}
 	}
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 
 	byName := map[string]ChainEntry{}
@@ -205,9 +205,9 @@ func TestReadChainsStepOutcomeText(t *testing.T) {
 		t.Fatalf("ChainSaveWithEvent: %v", err)
 	}
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 	if len(doc.Chains) != 1 {
 		t.Fatalf("got %d chains, want 1", len(doc.Chains))
@@ -261,9 +261,9 @@ func TestReadChainsInFlightStep(t *testing.T) {
 		t.Fatalf("ChainPut: %v", err)
 	}
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 	if len(doc.Chains) != 1 {
 		t.Fatalf("got %d chains, want 1", len(doc.Chains))
@@ -302,9 +302,9 @@ func TestReadChainsServerChainStaleOnUnreachable(t *testing.T) {
 	rt := chainPullRuntime(t, fr)
 	seedServerChain(t, rt, "srv-chain")
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains must not fail on unreachable server: %v", err)
+		t.Fatalf("ReadChainsScope must not fail on unreachable server: %v", err)
 	}
 	if len(doc.Chains) != 1 {
 		t.Fatalf("got %d chains, want 1", len(doc.Chains))
@@ -366,9 +366,9 @@ func TestReadChainsWherePlacedAndServer(t *testing.T) {
 		t.Fatalf("seed chains: %v", err)
 	}
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 
 	whereMap := map[string]string{}
@@ -402,9 +402,9 @@ func TestReadChainsDoneWithoutStateJSONDoesNotPanic(t *testing.T) {
 		t.Fatalf("ChainPut: %v", err)
 	}
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 	if len(doc.Chains) != 1 {
 		t.Fatalf("got %d chains, want 1", len(doc.Chains))
@@ -434,9 +434,9 @@ func TestChainsServerChainViaFakeGetChain(t *testing.T) {
 	rt := chainPullRuntime(t, fr)
 	seedServerChain(t, rt, "srv-chain")
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 	if len(doc.Chains) != 1 {
 		t.Fatalf("got %d chains, want 1", len(doc.Chains))
@@ -458,9 +458,9 @@ func TestChainsServerChainViaFakeGetChain(t *testing.T) {
 
 	// The same chain with the server gone: the chain still opens, marked stale.
 	fr.getChainErr = errors.New("dial tcp: connection refused")
-	doc, err = ReadChains(context.Background(), rt)
+	doc, err = ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains on an unreachable server: %v", err)
+		t.Fatalf("ReadChainsScope on an unreachable server: %v", err)
 	}
 	if len(doc.Chains) != 1 || doc.Chains[0].Stale == "" {
 		t.Errorf("unreachable server: chains = %+v, want the chain marked stale", doc.Chains)
@@ -489,9 +489,9 @@ func TestReadChainsReleasedDoneChainKeepsItsStatus(t *testing.T) {
 	seedServerChain(t, rt, "srv-chain")
 	setChainStoredStatus(t, rt, "srv-chain", string(chain.StatusDone))
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 	if len(doc.Chains) != 1 {
 		t.Fatalf("got %d chains, want 1", len(doc.Chains))
@@ -515,9 +515,9 @@ func TestReadChainsReleasedRunningChainReadsGone(t *testing.T) {
 	rt := chainPullRuntime(t, goneFake())
 	seedServerChain(t, rt, "srv-chain")
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 	if len(doc.Chains) != 1 {
 		t.Fatalf("got %d chains, want 1", len(doc.Chains))
@@ -546,9 +546,9 @@ func TestReadChainsUnreachableOnTerminalRowIsStillStale(t *testing.T) {
 	seedServerChain(t, rt, "srv-chain")
 	setChainStoredStatus(t, rt, "srv-chain", string(chain.StatusDone))
 
-	doc, err := ReadChains(context.Background(), rt)
+	doc, err := ReadChainsScope(context.Background(), rt, Scope{})
 	if err != nil {
-		t.Fatalf("ReadChains: %v", err)
+		t.Fatalf("ReadChainsScope: %v", err)
 	}
 	if len(doc.Chains) != 1 {
 		t.Fatalf("got %d chains, want 1", len(doc.Chains))

@@ -32,9 +32,8 @@ func dialUDS(ctx context.Context, sock string) (net.Conn, error) {
   package has a boundary, say where it is:
 
   ```go
-  // Package text holds the display-text helpers the CLI, the daemon
-  // and the listings share: first-line cuts, small plural and
-  // fallback sentences, and millisecond counts.
+  // Package text holds the display-text helpers the CLI, the daemon and the
+  // listings share: first-line cuts, fallbacks and millisecond counts.
   ```
 
 - **Doc comments on exported names.** Write one only when it adds something

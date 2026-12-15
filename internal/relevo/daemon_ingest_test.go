@@ -110,11 +110,10 @@ func seedLiveWebshop(t *testing.T, rt Runtime) {
 	}
 }
 
-// TestTickMirrorsNewlyArchivedBinding pins the history symptom: after Save, a
-// log line and Archive, one Tick leaves the row in the mirror with ArchivedAt
-// set and history reporting the binding as archived. The mirrored row keeps
+// TestTickMirrorsNewlyArchivedBinding: after Save, a log line and Archive, one
+// Tick leaves the row in the mirror with ArchivedAt set. The mirrored row keeps
 // the record's own state: the record is authoritative, and marking it done
-// here would land unverified work in stats.
+// here would count unverified work as finished.
 func TestTickMirrorsNewlyArchivedBinding(t *testing.T) {
 	rt, d, daemon := archiveTickRuntime(t)
 	seedLiveWebshop(t, rt)
@@ -139,24 +138,6 @@ func TestTickMirrorsNewlyArchivedBinding(t *testing.T) {
 	}
 	if final != string(store.StateActive) {
 		t.Errorf("mirrored FinalState = %q, want the record's own %q", final, string(store.StateActive))
-	}
-
-	history, err := Bindings(context.Background(), rt, "")
-	if err != nil {
-		t.Fatalf("Bindings: %v", err)
-	}
-	var hb *HistoryBinding
-	for i := range history {
-		if history[i].Name == "webshop" {
-			hb = &history[i]
-			break
-		}
-	}
-	if hb == nil {
-		t.Fatalf("history holds %d bindings, none named webshop", len(history))
-	}
-	if !hb.Archived {
-		t.Error("history reports webshop as live, want archived")
 	}
 }
 

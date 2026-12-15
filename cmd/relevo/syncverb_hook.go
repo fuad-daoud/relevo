@@ -18,7 +18,7 @@ import (
 // verb, and it is the whole of what removes the stop dance. The daemon already
 // holds both files under the lock, so a client asking for a verb never opens the
 // file and never competes for it. Nothing here re-decides what a verb means: the
-// hook is a verb.Runner, the same value the cockpit's sync actions drive.
+// hook is a verb.Runner.
 // Serializing waits for the Daemon's guard, so installSyncVerbSerializing rebinds
 // the same hook once the daemon exists; until then a verb runs unserialized
 // rather than not at all. A nil server, or a handle with no local file, leaves
@@ -34,8 +34,8 @@ func installSyncVerbHook(srv *owner.Server, d *db.DB) {
 	srv.OnSyncVerb = runner.OwnerVerb
 }
 
-// buildVerbRunner resolves the machine-local handle and builds the runner the
-// hook and the cockpit share. This stays in cmd because resolving the handles
+// buildVerbRunner resolves the machine-local handle and builds the runner
+// behind the hook. This stays in cmd because resolving the handles
 // means the sync pipe, which lives below the verb package. A handle with no
 // local file yields nil; installSyncVerbSerializing binds the guards once the
 // daemon exists.

@@ -28,7 +28,7 @@ func (s *Store) roundFile(name string, round int, suffix, ext string) string {
 }
 
 // actorNameRe is the rule an actor name must satisfy to become a directory
-// name: the cockpit spec's agent key, with no slash and no leading dot.
+// name: no slash and no leading dot.
 var actorNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // ArtifactDir is a round's artifact directory, <state>/<binding>/out/NNN-<actor>/

@@ -70,8 +70,7 @@ func Gates(d Deps, accounts ...account.Set) []Gate {
 
 // GatesFrom is Gates with the ledger already loaded and decoded: it projects
 // the candidate gates, appends the roles-missing gates and names every gate
-// from the configured set, but reads no kv row. It is the seam a status report
-// shares one load across Gates and UnusedProviderGates with.
+// from the configured set, but reads no kv row.
 func GatesFrom(d Deps, l Ledger, accounts ...account.Set) []Gate {
 	if d.Candidates == nil {
 		return nil

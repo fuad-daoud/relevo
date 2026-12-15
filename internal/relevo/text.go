@@ -10,9 +10,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// The pick-able verbs' result lines live here, not in cmd/relevo: the picker's
-// result screen prints the same text the terminal does, so each returns the
-// exact bytes cmd/relevo printed, without a trailing newline.
+// The write verbs' result lines live here, not in cmd/relevo, so a test pins
+// them without running the verb. Each carries no trailing newline.
 
 // DoneText is what `relevo done` says on success: one line for the binding,
 // then at most one for its worktree.

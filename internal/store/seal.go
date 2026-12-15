@@ -234,9 +234,8 @@ func ConsultActive(c Consult) bool {
 // transaction, and, only after it commits, removes them from the directory.
 //
 // A file's round_file name is its flat base, or "NNN-<actor>/<rel>" for a file
-// under a round's artifact directory. Those rows go in round_file, not the
-// cockpit spec's `artifact` table: round_file is the record today, and this is
-// a deliberate refinement of that wording.
+// under a round's artifact directory. Those rows go in round_file, the
+// record, not in the `artifact` table.
 //
 // A read or write error leaves every file in place and is returned, so the
 // next pass retries; RoundFilePut is an upsert, so a removal that failed after

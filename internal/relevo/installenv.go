@@ -12,7 +12,7 @@ import (
 // database's kv row "agents-manifest". The state root is composed here through
 // tmpdir.DefaultRoot, and its database is opened here because
 // internal/harness cannot import internal/store; it lives here rather than in
-// cmd because internal/ui cannot import package main.
+// cmd because internal/doctor reads through it too.
 func AgentInstallEnv() (harness.InstallEnv, error) {
 	root, err := tmpdir.DefaultRoot()
 	if err != nil {

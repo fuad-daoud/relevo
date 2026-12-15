@@ -62,10 +62,9 @@ func goneStep(row *view.BindingStatus, label string) string {
 }
 
 // AdminStatus is the one-shot read behind `relevo serve status`: adminOwners
-// plus each owner's strays. FlatStatus stays on adminOwners because the walk
-// runs git and sums sizes per tree, which a polling fleet view cannot afford.
-func AdminStatus(ctx context.Context, s *Server, opts ...relevo.StatusOption) ([]OwnerStatus, remote.BuildersView, error) {
-	owners, builders, err := adminOwners(ctx, s, opts...)
+// plus each owner's strays.
+func AdminStatus(ctx context.Context, s *Server) ([]OwnerStatus, remote.BuildersView, error) {
+	owners, builders, err := adminOwners(ctx, s)
 	if err != nil {
 		return nil, remote.BuildersView{}, err
 	}
@@ -78,11 +77,7 @@ func AdminStatus(ctx context.Context, s *Server, opts ...relevo.StatusOption) ([
 // adminOwners returns every owner who has a bindings directory, sorted by
 // Label, plus the builder census. Every queued row gains its Queued position
 // and a "queued <age> (<ahead> ahead)" BuilderStatus.
-//
-// opts reach the per-owner Status, so a caller that paints no detail figure
-// (the ui's fleet source) pays for none of them. They default to on, which
-// keeps `relevo serve admin` and every other caller on today's rows.
-func adminOwners(ctx context.Context, s *Server, opts ...relevo.StatusOption) ([]OwnerStatus, remote.BuildersView, error) {
+func adminOwners(ctx context.Context, s *Server) ([]OwnerStatus, remote.BuildersView, error) {
 	c, _ := s.census()
 	budget, k, pressureOK := s.admissionInputs(c.RunningRounds)
 	builders := s.buildersViewFor(c, budget, k)
@@ -110,7 +105,7 @@ func adminOwners(ctx context.Context, s *Server, opts ...relevo.StatusOption) ([
 			continue
 		}
 		label := s.clients.LabelOf(id)
-		o, err := adminOwnerStatus(ctx, s, filepath.Join(bindingsDir, entry.Name()), id, label, position, c, builders, waits, now, opts...)
+		o, err := adminOwnerStatus(ctx, s, filepath.Join(bindingsDir, entry.Name()), id, label, position, c, builders, waits, now)
 		if err != nil {
 			return nil, remote.BuildersView{}, err
 		}
@@ -125,9 +120,9 @@ func adminOwners(ctx context.Context, s *Server, opts ...relevo.StatusOption) ([
 }
 
 // adminOwnerStatus reads one owner's rows.
-func adminOwnerStatus(ctx context.Context, s *Server, ownerPath string, id remote.ClientID, label string, position map[string]int, c census, builders remote.BuildersView, waits []queueWait, now time.Time, opts ...relevo.StatusOption) (OwnerStatus, error) {
+func adminOwnerStatus(ctx context.Context, s *Server, ownerPath string, id remote.ClientID, label string, position map[string]int, c census, builders remote.BuildersView, waits []queueWait, now time.Time) (OwnerStatus, error) {
 	rt := s.runtimeAt(ownerPath)
-	rep, err := relevo.Status(ctx, rt, opts...)
+	rep, err := relevo.Status(ctx, rt)
 	if err != nil {
 		return OwnerStatus{}, err
 	}
@@ -172,38 +167,6 @@ func adminOwnerStatus(ctx context.Context, s *Server, ownerPath string, id remot
 		LastSeen: lastSeen,
 		Report:   rep,
 	}, nil
-}
-
-// FlatStatus is the whole fleet as one report, Owner/OwnerLabel stamped on each
-// row. Gated is the first owner's slice: the ledger is server-wide.
-//
-// opts reach adminOwners's per-owner Status, so the ui's fleet source can turn
-// the detail figures off; they default to on, which keeps every other caller on
-// today's identical rows.
-func FlatStatus(ctx context.Context, s *Server, opts ...relevo.StatusOption) (view.Report, error) {
-	owners, _, err := adminOwners(ctx, s, opts...)
-	if err != nil {
-		return view.Report{}, err
-	}
-
-	rows := make([]view.BindingStatus, 0)
-	for _, o := range owners {
-		label := o.Label
-		if label == "" {
-			label = view.ShortOwner(string(o.Owner))
-		}
-		for _, row := range o.Report.Bindings {
-			row.Owner = string(o.Owner)
-			row.OwnerLabel = label
-			rows = append(rows, row)
-		}
-	}
-
-	out := view.Report{Bindings: rows}
-	if len(owners) > 0 {
-		out.Gated = owners[0].Report.Gated
-	}
-	return out, nil
 }
 
 // StatusJSON is the document `relevo serve status --json` prints; the field

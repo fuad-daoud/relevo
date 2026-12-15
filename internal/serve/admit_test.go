@@ -2025,8 +2025,8 @@ func TestAdmitHeldRoundsReportWaits(t *testing.T) {
 }
 
 // TestAdminHeldRoundReportsWait pins the admin threading: a memory-held
-// round's shortfall reaches the admin and fleet surfaces with the same wait
-// and bytes the caller's own queue view carries, since adminOwnerStatus
+// round's shortfall reaches the admin surface with the same wait and
+// bytes the caller's own queue view carries, since adminOwnerStatus
 // threads the pass's waits into every queued row.
 func TestAdminHeldRoundReportsWait(t *testing.T) {
 	const gb = int64(1 << 30)
@@ -2070,26 +2070,6 @@ func TestAdminHeldRoundReportsWait(t *testing.T) {
 	}
 	if !strings.Contains(adminRow.BuilderStatus, "(0 ahead), waiting on memory (needs 2.0 GiB more)") {
 		t.Errorf("admin BuilderStatus = %q, want the queued wait after the ahead count", adminRow.BuilderStatus)
-	}
-
-	flat, err := FlatStatus(context.Background(), env.srv)
-	if err != nil {
-		t.Fatalf("FlatStatus: %v", err)
-	}
-	var fleetRow *view.BindingStatus
-	for i := range flat.Bindings {
-		if flat.Bindings[i].OwnerLabel == "bob" && flat.Bindings[i].Name == "api" {
-			fleetRow = &flat.Bindings[i]
-		}
-	}
-	if fleetRow == nil {
-		t.Fatal("bob's api row missing from FlatStatus")
-	}
-	if fleetRow.Queued == nil {
-		t.Fatal("bob's fleet row has no QueueView, want the memory hold")
-	}
-	if fleetRow.Queued.Wait != waitMemory || fleetRow.Queued.WaitBytes != 2*gb {
-		t.Errorf("fleet wait = (%q, %d), want (memory, %d)", fleetRow.Queued.Wait, fleetRow.Queued.WaitBytes, 2*gb)
 	}
 }
 

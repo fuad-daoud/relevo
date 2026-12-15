@@ -231,8 +231,6 @@ func New(cfg Config) (*Server, error) {
 	}, nil
 }
 
-func (s *Server) DB() *db.DB { return s.cfg.DB }
-
 // live returns the config as of the last successful refresh: one consistent
 // copy of every section, taken under s.mu and used without it. Every reader
 // of a reloadable section goes through this, never through s.cfg directly:
@@ -348,16 +346,6 @@ func insideRoot(root, p string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-// OwnerRuntime resolves owner's runtime for the ui's server source; it holds
-// no lock of its own beyond ownerStore's map lookup.
-func (s *Server) OwnerRuntime(owner remote.ClientID) (relevo.Runtime, error) {
-	root, err := s.ownerRoot(owner)
-	if err != nil {
-		return relevo.Runtime{}, err
-	}
-	return s.runtimeAt(root), nil
 }
 
 // heldCPUs is the server's cross-owner core census, injected as

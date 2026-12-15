@@ -27,8 +27,7 @@ func ProgressDue(b store.Binding, now time.Time, interval time.Duration) bool {
 	return now.Sub(b.Progress.SampledAt) >= interval
 }
 
-// LabelsOf renders a binding's progress labels for `relevo status` and
-// `relevo ui`. Either may be "".
+// LabelsOf renders a binding's progress labels. Either may be "".
 func LabelsOf(b store.Binding, now time.Time) (working string, stale string) {
 	switch {
 	case !b.StalledSince.IsZero():

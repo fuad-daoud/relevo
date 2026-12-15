@@ -5,7 +5,6 @@ package view
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
@@ -195,17 +194,9 @@ type BindingStatus struct {
 	// its .viewed stamp -- or there is no stamp at all and a report exists.
 	// No omitempty: a consumer reads false as "seen".
 	Unread bool `json:"unread"`
-	// Owner is the client this row belongs to on a serve box: the client's
-	// "SHA256:<base64>" fingerprint. Empty on a mastermind, where every row
-	// belongs to the one runtime the UI is welded to.
-	Owner string `json:"owner,omitempty"`
-	// OwnerLabel is Owner rendered for a human: Clients.LabelOf, or
-	// ShortOwner(Owner) when that client has no label. Empty on a mastermind
-	// row. Renderers key new behaviour on OwnerLabel != "" only.
-	OwnerLabel string `json:"owner_label,omitempty"`
 	// Queued is a served row's place in the server's builder queue:
 	// nil unless the round is queued. Set only by internal/serve's
-	// AdminStatus/FlatStatus; always nil from a mastermind's own Status.
+	// AdminStatus; always nil from a mastermind's own Status.
 	Queued *remote.QueueView `json:"queued,omitempty"`
 	// Chain is the chain's state, set only on the synthetic row that stands in
 	// for a chain's members; nil on every ordinary binding row, whose
@@ -226,15 +217,6 @@ type BindingStatus struct {
 	// `serve unbind`: those two walk Store.List() and Store.Load(name), which
 	// a chain row is in neither of, so neither verb could remove it.
 	GoneStep string `json:"gone_step,omitempty"`
-}
-
-// Key is the UI's row identity. A mastermind row keys by Name; a server row
-// keys by owner/name, because two clients may share a binding name.
-func (b BindingStatus) Key() string {
-	if b.Owner == "" {
-		return b.Name
-	}
-	return b.Owner + "/" + b.Name
 }
 
 func (b BindingStatus) ProcessWord() string {
@@ -305,11 +287,6 @@ type Report struct {
 	// when nothing is gated, so a consumer that never learned the field
 	// sees the document it always did.
 	Gated []availability.Gate `json:"gated,omitempty"`
-	// Unused lists the live rate-limit gates on providers no configured
-	// candidate uses, so a renamed provider's live gate stays visible
-	// instead of blocking nothing in silence. Kept out of JSON: the status
-	// document is a pinned contract.
-	Unused []ProviderGate `json:"-"`
 	// HandedOver lists the bindings this machine gave to another machine or lost
 	// to a takeover. Absent from JSON when there are none.
 	HandedOver []HandedOverRow `json:"handed_over,omitempty"`
@@ -475,22 +452,6 @@ func DisplayState(s store.State) string {
 	}
 }
 
-// ShortOwner truncates a client id for a human: "SHA256:" plus the first
-// twelve characters after the prefix, then an ellipsis. An id without the
-// prefix, or one too short to truncate, is returned unchanged.
-func ShortOwner(id string) string {
-	const prefix = "SHA256:"
-	if !strings.HasPrefix(id, prefix) {
-		return id
-	}
-	// Ids are base64 ASCII, so runes and bytes agree here: unchanged unless
-	// the id is longer than the 19-rune "SHA256:" + 12 fingerprint prefix.
-	if len([]rune(id)) <= len([]rune(prefix))+12 {
-		return id
-	}
-	return id[:len(prefix)+12] + "…"
-}
-
 // HideDone returns a copy of r excluding every binding whose state is DONE.
 // The input report is not modified.
 func HideDone(r Report) Report {
@@ -500,9 +461,6 @@ func HideDone(r Report) Report {
 		// Gated is machine-wide, not per binding: hiding DONE rows must not
 		// hide a rate limit.
 		Gated: r.Gated,
-		// Unused is machine-wide too: a gate on a provider no candidate uses
-		// belongs to no binding, so hiding DONE rows must not hide it.
-		Unused: r.Unused,
 		// HandedOver is machine-wide: handed-over bindings are not live bindings
 		// and must not be hidden by HideDone.
 		HandedOver: r.HandedOver,

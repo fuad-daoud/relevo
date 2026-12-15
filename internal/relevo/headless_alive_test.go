@@ -359,18 +359,21 @@ func TestLogTailReadsTheTailNotTheWholeFile(t *testing.T) {
 	}
 }
 
-// TestSingleRowStatusStillProbesDirectly: StatusRow is the detail pane's entry
-// point and carries no report, so it probes its one handle itself rather than
-// reading a fleet batch.
+// TestSingleRowStatusStillProbesDirectly: a row built on its own carries no
+// report, so it probes its one handle itself rather than reading a batch.
 func TestSingleRowStatusStillProbesDirectly(t *testing.T) {
 	fr := newFakeRunner()
 	rt := newRuntime(t)
 	rt.Runner = fr
 	seedHeadlessRows(t, rt, 2)
 
-	row, err := StatusRow(context.Background(), rt, "live-a")
+	b, err := rt.Store.Load("live-a")
 	if err != nil {
-		t.Fatalf("StatusRow: %v", err)
+		t.Fatalf("Load: %v", err)
+	}
+	row, err := statusRow(context.Background(), rt, b)
+	if err != nil {
+		t.Fatalf("statusRow: %v", err)
 	}
 	if row.BuilderStatus != "working" {
 		t.Errorf("word = %q, want working", row.BuilderStatus)

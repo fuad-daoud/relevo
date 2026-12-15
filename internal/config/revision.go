@@ -154,15 +154,6 @@ func (s *Store) Revision(rev int64) (db.RevisionRow, error) {
 	return r, nil
 }
 
-// RevisionDoc returns the document revision rev wrote, or ErrNoRevision.
-func (s *Store) RevisionDoc(rev int64) (Doc, error) {
-	row, err := s.Revision(rev)
-	if err != nil {
-		return nil, err
-	}
-	return decodeSnapshot(row.Snapshot)
-}
-
 // RollbackPlan returns the changes rolling back to rev would make, or
 // ErrNoChange when there are none, so the CLI answers without a transaction.
 func (s *Store) RollbackPlan(rev int64) ([]Change, error) {

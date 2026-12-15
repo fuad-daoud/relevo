@@ -141,11 +141,6 @@ const (
 	SyncVerbPush    = "push"
 	SyncVerbPull    = "pull"
 	SyncVerbRetry   = "retry"
-	// SyncVerbProbe asks the owner's log whether it answers without moving a
-	// change set. It is a verb so the cockpit reaches a test connection over the
-	// owner socket like every other action, rather than opening a worker of its
-	// own.
-	SyncVerbProbe = "probe"
 	// SyncVerbReconcile compares this origin's file against the log. It only
 	// previews: the result's Report is the differences, and nothing is appended.
 	SyncVerbReconcile = "reconcile"

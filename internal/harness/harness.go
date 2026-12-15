@@ -105,8 +105,8 @@ type Harness struct {
 	LimitPatterns  []string
 	DenialPatterns []string
 	// Providers is the closed list of providers a candidate on this kind may
-	// name; nil means any provider. Only the cockpit enforces it, so an
-	// existing config keeps loading.
+	// name; nil means any provider. A config is not held to it, so one that
+	// names another provider keeps loading.
 	Providers []string
 	// DocExt is the extension of this kind's shipped definitions under
 	// agents/; "" means "md". codex roles are TOML profiles.

@@ -88,14 +88,3 @@ func CustomAgentFiles(cfg *config.Store, env harness.InstallEnv, name string) ([
 	}
 	return harness.CustomFiles(env, docs)
 }
-
-func ResetCustomAgentFile(cfg *config.Store, env harness.InstallEnv, kind, name string) (harness.InstallResult, error) {
-	results, err := InstallCustomAgents(cfg, env, harness.InstallOptions{Kind: kind, Role: name, Force: true})
-	if err != nil {
-		return harness.InstallResult{}, err
-	}
-	if len(results) == 0 {
-		return harness.InstallResult{}, fmt.Errorf("%s has no %s definition", kind, name)
-	}
-	return results[0], nil
-}
