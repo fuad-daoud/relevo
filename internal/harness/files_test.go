@@ -50,6 +50,10 @@ func TestInstallRetiredFile(t *testing.T) {
 	body := []byte("export default {};\n")
 	sum := sha256.Sum256(body)
 	recorded := map[string]string{rel: hex.EncodeToString(sum[:])}
+	// A failed read returns no bytes, so only the error can keep a file whose
+	// recorded hash is that of nothing.
+	emptySum := sha256.Sum256(nil)
+	recordedEmpty := map[string]string{rel: hex.EncodeToString(emptySum[:])}
 
 	tests := []struct {
 		name      string
@@ -69,7 +73,7 @@ func TestInstallRetiredFile(t *testing.T) {
 			files: map[string][]byte{full: []byte("// mine\n")}, manifest: recorded,
 			opts: InstallOptions{Force: true, Files: true}, want: OutcomeKeptRetired},
 		{name: "an unreadable copy is kept",
-			files: map[string][]byte{full: body}, manifest: recorded, readErr: errors.New("permission denied"), want: OutcomeKeptRetired},
+			files: map[string][]byte{full: body}, manifest: recordedEmpty, readErr: errors.New("permission denied"), want: OutcomeKeptRetired},
 		{name: "a dry run leaves relevo's copy",
 			files: map[string][]byte{full: body}, manifest: recorded, opts: InstallOptions{DryRun: true}, want: OutcomeWouldRemove},
 		{name: "a failed removal is a per-file error",
