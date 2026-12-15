@@ -19,7 +19,7 @@ func TestReposEntryRoundTripsEveryField(t *testing.T) {
 	t.Parallel()
 
 	in := map[string]RepoEntry{
-		reposTestKey: {Name: "laptop", Gate: "make check", BoardTheme: "midnight", BuilderActor: "relevo-builder", ReviewerActor: "relevo-reviewer", PlannerActor: "relevo-lite-planner", Cleanup: "make clean", CleanupAfter: "both"},
+		reposTestKey: {Name: "laptop", Gate: "make check", BuilderActor: "relevo-builder", ReviewerActor: "relevo-reviewer", PlannerActor: "relevo-lite-planner", Cleanup: "make clean", CleanupAfter: "both"},
 	}
 	body, err := EncodeRepos(in)
 	if err != nil {
@@ -362,7 +362,7 @@ func TestReposSectionSurvivesExportImport(t *testing.T) {
 	t.Parallel()
 
 	s := openStore(t)
-	if err := seedOne(t, s, Repos, `{"`+reposTestKey+`":{"name":"laptop","gate":"make check","board_theme":"midnight"}}`); err != nil {
+	if err := seedOne(t, s, Repos, `{"`+reposTestKey+`":{"name":"laptop","gate":"make check"}}`); err != nil {
 		t.Fatalf("Put(repos): %v", err)
 	}
 
@@ -392,7 +392,7 @@ func TestReposSectionSurvivesExportImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := map[string]RepoEntry{reposTestKey: {Name: "laptop", Gate: "make check", BoardTheme: "midnight"}}
+	want := map[string]RepoEntry{reposTestKey: {Name: "laptop", Gate: "make check"}}
 	if !reflect.DeepEqual(loaded.Repos, want) {
 		t.Errorf("imported repos = %+v, want %+v", loaded.Repos, want)
 	}

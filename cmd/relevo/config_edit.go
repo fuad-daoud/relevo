@@ -108,6 +108,9 @@ func configSetRun(args []string) error {
 	if !ok {
 		return fail(codeConfigInvalid, "%s: unknown section", path)
 	}
+	if err := guardRetiredPath(sec, keys); err != nil {
+		return err
+	}
 	value := rawJSONOrString(raw)
 
 	rt, err := newRuntime()

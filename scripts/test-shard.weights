@@ -7,8 +7,6 @@ internal/account 1
 internal/agentsrc 1
 internal/availability 29
 internal/blobstore 1
-internal/board 2
-internal/board/theme 1
 internal/bugreport 1
 internal/candidate 1
 internal/capture 2

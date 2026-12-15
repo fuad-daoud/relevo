@@ -233,14 +233,12 @@ func TestPushJSONFlagIsOnTheSurface(t *testing.T) {
 // jsonExemptByDesign names the verbs whose job is to own a stream or a
 // terminal rather than print a document: a server, a daemon, a TUI, the
 // parent verbs that only dispatch to children which do take --json, and the
-// two verbs whose printed output already IS the machine answer. A verb here
+// verb whose printed output already IS the machine answer. A verb here
 // will never take --json, because there is nothing for a document to replace.
 //
 // They are named rather than skipped silently, so a verb added to this list is
 // a decision a reader can see.
 var jsonExemptByDesign = map[string]string{
-	"board":             "opens a whiteboard; `board comments`, `board text` take --json",
-	"board url":         "prints a URL, which is already the machine answer",
 	"config secret":     "parent verb; `config secret set`/`rm`/`list` take --json",
 	"config server":     "parent verb; `config server add`/`rm`/`list`/`key` take --json",
 	"config workflow":   "parent verb; its children take --json",
@@ -333,12 +331,12 @@ func TestJSONExemptionNamesAreRegistryVerbs(t *testing.T) {
 
 // TestJSONExemptionCount pins the size of both maps, so a verb leaving one of
 // them has to be a deliberate edit rather than a silent deletion: today
-// jsonExemptByDesign holds 14 and jsonNotYet 0, which is every verb the
+// jsonExemptByDesign holds 12 and jsonNotYet 0, which is every verb the
 // registry lists without --json. A count that moves is a verb converted or a
 // verb added, and either belongs in the change that moved it.
 func TestJSONExemptionCount(t *testing.T) {
-	if len(jsonExemptByDesign) != 14 {
-		t.Errorf("jsonExemptByDesign holds %d verbs, want 14", len(jsonExemptByDesign))
+	if len(jsonExemptByDesign) != 12 {
+		t.Errorf("jsonExemptByDesign holds %d verbs, want 12", len(jsonExemptByDesign))
 	}
 	if len(jsonNotYet) != 0 {
 		t.Errorf("jsonNotYet holds %d verbs, want 0", len(jsonNotYet))
@@ -356,31 +354,6 @@ func TestConfigJSONFlagIsOnTheSurface(t *testing.T) {
 		{"config workflow add", "json:ConfigWorkflowAddDoc"},
 		{"config workflow edit", "json:ConfigWorkflowEditDoc"},
 		{"config workflow rm", "json:ConfigWorkflowRmDoc"},
-	} {
-		e, ok := registryEntry(c.verb)
-		if !ok {
-			t.Fatalf("no registry entry for %s", c.verb)
-		}
-		if !slices.Contains(e.Flags, "--json") {
-			t.Errorf("%s registry flags %v do not list --json", c.verb, e.Flags)
-		}
-		if !strings.Contains(e.Args, "--json") {
-			t.Errorf("%s registry args %q do not mention --json", c.verb, e.Args)
-		}
-		if e.Output != c.doc {
-			t.Errorf("%s registry output = %q, want %q", c.verb, e.Output, c.doc)
-		}
-	}
-}
-
-// TestBoardJSONFlagIsOnTheSurface: the flag reaches the registry row and the
-// installer together for the two board writes, so `relevo help --json` and
-// `relevo board comment -h` cannot disagree about it, and each row names the
-// document its verb prints.
-func TestBoardJSONFlagIsOnTheSurface(t *testing.T) {
-	for _, c := range []struct{ verb, doc string }{
-		{"board comment", "json:CommentDoc"},
-		{"board promote", "json:PromoteDoc"},
 	} {
 		e, ok := registryEntry(c.verb)
 		if !ok {

@@ -127,11 +127,10 @@ func routeForArgs(args []string) (dbRoute, time.Duration, time.Duration) {
 
 // isPeekArgs reports the read-only verbs, which install no route and never
 // start the owner: the daemon's --check/--preflight probes, bugreport, whose
-// read-only runtime opens the machine database itself, db query, which reads
-// the file directly or through an owner that is already up, and board, whose
-// runtime reads and writes the repository itself. A peek verb also skips
-// captureAgyEnv, which would open -- and can migrate -- the very database the
-// verb promises not to touch. Their own flags pick what the verb does and
+// read-only runtime opens the machine database itself, and db query, which reads
+// the file directly or through an owner that is already up. A peek verb also
+// skips captureAgyEnv, which would open -- and can migrate -- the very database
+// the verb promises not to touch. Their own flags pick what the verb does and
 // never change the route.
 func isPeekArgs(args []string) bool {
 	if len(args) == 0 {
@@ -143,7 +142,7 @@ func isPeekArgs(args []string) bool {
 	if args[0] == "db" && len(args) > 1 && (args[1] == "rename-repo" || args[1] == "relabel") {
 		return false
 	}
-	if args[0] == "bugreport" || args[0] == "db" || args[0] == "board" {
+	if args[0] == "bugreport" || args[0] == "db" {
 		return true
 	}
 	// The sync worker holds no handle on any of this installation's databases,

@@ -196,10 +196,11 @@ func decodeDoc(data []byte) (map[config.Section]json.RawMessage, error) {
 	return doc, nil
 }
 
-// validateDoc validates every section in doc, refusing unknown section names.
+// validateDoc validates every section in doc, refusing unknown section names. A
+// retired one passes, since the write skips it.
 func validateDoc(doc map[config.Section]json.RawMessage) error {
 	for sec := range doc {
-		if !configSectionKnown(sec) {
+		if !configSectionKnown(sec) && !config.Retired(sec) {
 			return fmt.Errorf("unknown config section %q", sec)
 		}
 	}

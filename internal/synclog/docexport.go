@@ -38,6 +38,18 @@ type DocReSealStamper interface {
 	ResealKeepsStamp() bool
 }
 
+// DocKeyRetirer is the optional SharedDoc half naming keys a peer may hold and
+// this build does not. An arriving entry for one is skipped, and no delete is
+// exported for its absence here, which would take the key from peers still using it.
+type DocKeyRetirer interface {
+	KeyRetired(key string) bool
+}
+
+func keyRetired(doc SharedDoc, key string) bool {
+	r, ok := doc.(DocKeyRetirer)
+	return ok && r.KeyRetired(key)
+}
+
 // ItemDigest is the hash an item is compared by, compacted first so spacing
 // never marks an unchanged item changed.
 func ItemDigest(value json.RawMessage) (string, error) {
@@ -137,7 +149,7 @@ func (e *Exporter) docEntries(doc SharedDoc, items map[string]json.RawMessage, s
 		writes = append(writes, db.DocExportWrite{Key: key, Origin: e.origin, Stamp: stamp.String(), Digest: digest})
 	}
 	for _, key := range slices.Sorted(maps.Keys(state)) {
-		if _, held := items[key]; held {
+		if _, held := items[key]; held || keyRetired(doc, key) {
 			continue
 		}
 		stamp, err := e.docStamp(clock, doc, key, state[key], true, true)

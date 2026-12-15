@@ -339,9 +339,8 @@ func TestConfigEditJSON(t *testing.T) {
 	t.Setenv("VISUAL", "")
 	t.Setenv("EDITOR", writeEditor(t, `printf '%s' '{"candidates":[{"harness":"claude","provider":"p","model":"m"}]}' > "$1"`))
 
-	// The first runtime creation seeds board palettes and logs its startup
-	// lines; run it here so those lines belong to this call's stderr and not
-	// to the captured edit below.
+	// The first runtime creation logs its startup lines; run it here so those
+	// lines belong to this call's stderr and not to the captured edit below.
 	if _, _, err := captureOutput(t, func() error { return run([]string{"config", "log"}) }); err != nil {
 		t.Fatalf("warm-up config log: %v", err)
 	}

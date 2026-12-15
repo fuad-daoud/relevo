@@ -8,18 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/board"
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/doctor"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/sanitize"
-	"github.com/fuad-daoud/relevo/internal/tmpdir"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
@@ -245,25 +242,6 @@ func cmdStatus(args []string) error {
 	return nil
 }
 
-// boardBlockFor reads one MasterMind's live board block from the state root's
-// files alone, with no database read. Any read error, missing pointer, scene
-// mismatch or dead pid yields nil, never a failure.
-func boardBlockFor(root, id string, procStart func(pid int) (int64, error)) *view.StatusLineBoard {
-	if root == "" || id == "" {
-		return nil
-	}
-	liveDir := filepath.Join(root, "boards", id)
-	scene, present, err := board.Pointer(liveDir)
-	if err != nil || !present {
-		return nil
-	}
-	url, ok, err := board.LiveURL(liveDir, scene, procStart)
-	if err != nil || !ok {
-		return nil
-	}
-	return &view.StatusLineBoard{Name: scene, Scope: string(board.ScopeLive), URL: url}
-}
-
 // runStatusline is statusline's body: the same scoped report every other status
 // surface reads, or StatusLineDoc with asJSON. A store or owner that cannot
 // answer still prints nothing: the statusline runs inside a prompt and must
@@ -310,9 +288,6 @@ func runStatusline(asJSON bool, mastermindRef string) error {
 		// mastermind it is. It is printed before the rows and survives a failure
 		// to read them.
 		fmt.Print(view.RenderMasterMindLine(rec.Name, columns))
-		if root, rerr := tmpdir.DefaultRoot(); rerr == nil {
-			fmt.Print(view.RenderBoardLine(boardBlockFor(root, sc.MasterMindID, procStartUnix), rec.Name, columns))
-		}
 		if relevo.PushLive(rt, sc.MasterMindID) {
 			return nil
 		}
@@ -328,9 +303,6 @@ func runStatusline(asJSON bool, mastermindRef string) error {
 	doc := view.StatusLineDoc{Now: time.Now().UTC(), Rows: []view.StatusLineRow{}}
 	doc.PushLive = relevo.PushLive(rt, sc.MasterMindID)
 	doc.MasterMind = &view.StatusLineMasterMind{ID: sc.MasterMindID, Name: rec.Name}
-	if root, rerr := tmpdir.DefaultRoot(); rerr == nil {
-		doc.Board = boardBlockFor(root, sc.MasterMindID, procStartUnix)
-	}
 	if rep, err := relevo.MasterMindStatus(context.Background(), rt, sc.MasterMindID); err == nil {
 		doc.Rows = view.StatusLineRows(rep, rt.Now())
 		doc.Gates = view.StatusLineGates(rep.Gated)

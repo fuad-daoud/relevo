@@ -154,7 +154,7 @@ func TestConfigRepoUnsetDropsAnEmptyEntry(t *testing.T) {
 // TestConfigRepoJSONAndListJSON pins the two --json documents: show carries the
 // repository's identity, its stored fields and never an absent field, and list
 // hands back one row per stored repository in identity order. Omitting
-// board_theme from the document is the mutation this test catches.
+// trimpath from the document is the mutation this test catches.
 func TestConfigRepoJSONAndListJSON(t *testing.T) {
 	initRoot(t)
 	repo := gitRepoWithACommit(t)
@@ -163,7 +163,7 @@ func TestConfigRepoJSONAndListJSON(t *testing.T) {
 	for _, s := range [][]string{
 		{"config", "repo", "set", "name", "shop"},
 		{"config", "repo", "set", "gate", "make check"},
-		{"config", "repo", "set", "board_theme", "midnight"},
+		{"config", "repo", "set", "trimpath", "off"},
 	} {
 		if _, _, err := captureOutput(t, func() error { return run(s) }); err != nil {
 			t.Fatalf("%v: %v", s, err)
@@ -177,10 +177,10 @@ func TestConfigRepoJSONAndListJSON(t *testing.T) {
 		t.Fatalf("show --json: %v", err)
 	}
 	var doc struct {
-		Repo       string `json:"repo"`
-		Name       string `json:"name"`
-		Gate       string `json:"gate"`
-		BoardTheme string `json:"board_theme"`
+		Repo     string `json:"repo"`
+		Name     string `json:"name"`
+		Gate     string `json:"gate"`
+		Trimpath string `json:"trimpath"`
 	}
 	if err := json.Unmarshal(stdout, &doc); err != nil {
 		t.Fatalf("show --json output %s: %v", stdout, err)
@@ -188,8 +188,8 @@ func TestConfigRepoJSONAndListJSON(t *testing.T) {
 	if doc.Repo == "" || doc.Name != "shop" || doc.Gate != "make check" {
 		t.Fatalf("show --json = %+v, want the stored fields", doc)
 	}
-	if doc.BoardTheme != "midnight" {
-		t.Errorf("board_theme = %q, want midnight", doc.BoardTheme)
+	if doc.Trimpath != "off" {
+		t.Errorf("trimpath = %q, want off", doc.Trimpath)
 	}
 
 	stdout, _, err = captureOutput(t, func() error {
@@ -318,7 +318,7 @@ func allReposKeys(t *testing.T, m map[string]config.RepoEntry) string {
 }
 
 // TestConfigRepoRefusesAnUnknownKey pins the key vocabulary: a key outside
-// the nine an entry takes is a usage refusal that names all nine.
+// the eight an entry takes is a usage refusal that names all eight.
 // Accepting any key is the mutation this test catches.
 func TestConfigRepoRefusesAnUnknownKey(t *testing.T) {
 	initRoot(t)
@@ -331,7 +331,7 @@ func TestConfigRepoRefusesAnUnknownKey(t *testing.T) {
 	} {
 		err := run(s)
 		ce := requireCLIError(t, err, codeUsage, "")
-		for _, want := range []string{"name", "gate", "board_theme", "trimpath", "builder_actor", "reviewer_actor", "planner_actor", "cleanup", "cleanup_after"} {
+		for _, want := range []string{"name", "gate", "trimpath", "builder_actor", "reviewer_actor", "planner_actor", "cleanup", "cleanup_after"} {
 			if !strings.Contains(ce.message, want) {
 				t.Errorf("%v: message = %q, want it to name %q", s, ce.message, want)
 			}
@@ -343,17 +343,17 @@ func TestConfigRepoRefusesAnUnknownKey(t *testing.T) {
 	}
 }
 
-// TestConfigRepoRegistryArgsNameAllSevenKeys pins the registry's set and
-// unset Args on the seven keys an entry takes, so the help document keeps
+// TestConfigRepoRegistryArgsNameAllSixKeys pins the registry's set and
+// unset Args on the six keys an entry takes, so the help document keeps
 // the vocabulary the verbs accept. A four-key Args is the drift this test
 // catches.
-func TestConfigRepoRegistryArgsNameAllSevenKeys(t *testing.T) {
+func TestConfigRepoRegistryArgsNameAllSixKeys(t *testing.T) {
 	for _, name := range []string{"config repo set", "config repo unset"} {
 		entry, ok := registryEntry(name)
 		if !ok {
 			t.Fatalf("registryEntry(%q) not found, want the verb registered", name)
 		}
-		for _, want := range []string{"name", "gate", "board_theme", "trimpath", "builder_actor", "reviewer_actor", "planner_actor"} {
+		for _, want := range []string{"name", "gate", "trimpath", "builder_actor", "reviewer_actor", "planner_actor"} {
 			if !strings.Contains(entry.Args, want) {
 				t.Errorf("%s Args = %q, want it to name %q", name, entry.Args, want)
 			}

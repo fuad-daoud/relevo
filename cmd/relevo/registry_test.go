@@ -25,7 +25,6 @@ type dispatcher struct {
 // fails the test whichever way the drift runs.
 var dispatchers = []dispatcher{
 	{"", "main.go", "run"},
-	{"board", "board.go", "cmdBoard"},
 	{"config", "config.go", "cmdConfig"},
 	{"config repo", "config_repo.go", "cmdConfigRepo"},
 	{"config secret", "config_server.go", "configSecret"},

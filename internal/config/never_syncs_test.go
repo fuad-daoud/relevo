@@ -26,7 +26,6 @@ var (
 		Hooks:      `{}`,
 		Workflows:  `{}`,
 		Repos:      `{"aaaaaaaa":{"name":"shared"}}`,
-		Themes:     themesBase,
 		Sync:       `{"enabled":false}`,
 	}
 )
@@ -45,7 +44,6 @@ func changedBodies(t *testing.T) map[Section]string {
 		Hooks:      `{"state_changed":[["10-x","/bin/true"]]}`,
 		Workflows:  changedWorkflows(t),
 		Repos:      `{"bbbbbbbb":{"gate":"make check"}}`,
-		Themes:     themesChanged,
 		Sync:       `{"enabled":true,"remote_url":"libsql://other.turso.io"}`,
 	}
 }

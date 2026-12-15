@@ -4,7 +4,7 @@
     "at": "<TIME>",
     "source": "migration",
     "message": "roles → actors",
-    "version": 5,
+    "version": 4,
     "changes": [
       {
         "path": "candidates[0].roles",
@@ -41,7 +41,7 @@
     "at": "<TIME>",
     "source": "cli",
     "message": "config set candidates",
-    "version": 2,
+    "version": 1,
     "changes": [
       {
         "path": "candidates",

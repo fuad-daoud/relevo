@@ -15,20 +15,6 @@
   existing binding's MasterMind side at the calling MasterMind without touching the
   builder; on a resume `--feature` sets the label, `--no-feature` clears it, and
   naming neither keeps it, while `--ticket` sets one. `relevo unbind N` is the other way out.
-- `relevo board [path] [--board NAME] [--mastermind M] [--theme NAME] [--no-open]` — open
-  a board: a single HTML page served on `127.0.0.1` with a per-run token. A bare
-  `relevo board` opens the live board of the calling MasterMind under the state
-  root, and a path ending in `/board.html` opens one board in the repo.
-  `relevo board url` prints a
-  live board's URL and `relevo board promote` copies a live board into the repo.
-  Foreground; Ctrl-C stops. See [relevo board](#relevo-board).
-- `relevo board comments [path|--board NAME] [--json]` — list every note in
-  `annotations.json` beside the HTML board (`id, selector, x, y,
-  text, by, at`). `--json` is one compact array.
-  `relevo board comment [path|--board NAME] --text S [--selector SEL] [--x X --y Y]
-  [--by B]` — append one note to the HTML board;
-  `--selector` names the HTML element the note is about.
-  See [relevo board](#relevo-board).
 - `relevo send [NAME|--name N] --file PATH [--dry-run] [--tier T [--allow-yolo]] [--candidate CANDIDATE] [--verify|--no-verify] [--regate N] [--force]` — stage the file as the current round's
   prompt and hand it to the builder as the prompt of a fresh process started in
   the binding's tree. A planner actor's prompt is a seed, capped at 4 KiB, and a
@@ -148,7 +134,7 @@
   configuration document section by section.
 - `relevo config repo [--repo <path>]` — read this repository's own settings
   (the `repos` config section, keyed by the repository's identity);
-  `config repo set <name|gate|board_theme|trimpath|builder_actor|reviewer_actor|planner_actor|cleanup|cleanup_after> <value>` stores one field,
+  `config repo set <name|gate|trimpath|builder_actor|reviewer_actor|planner_actor|cleanup|cleanup_after> <value>` stores one field,
   `config repo unset <key>` clears it, and `config repo list` prints one row
   per repository that has settings.
 - `relevo config secret set|rm|list` — store, forget or list the `client.key`
@@ -383,134 +369,6 @@ api-auth round 3 of 4 · report
 report text here
 ```
 
-## relevo board
-
-`relevo board [path] [--board NAME] [--mastermind M] [--theme NAME] [--no-open]`
-opens a board. A bare `relevo board` opens this MasterMind's live board; naming
-a path ending in `/board.html` opens one board in the repository. Either way it
-binds `127.0.0.1:0`, prints one line,
-`board: http://127.0.0.1:<port>/#t=…  (Ctrl-C to stop)`, and opens that URL in
-the browser unless `--no-open` is given. Ctrl-C stops it, draining an in-flight
-save through `http.Server.Shutdown`.
-
-```
-relevo board                                       opens this MasterMind's live board
-relevo board --board api                           opens the live board "api"
-relevo board --mastermind architect-2              another MasterMind's live board
-relevo board docs/boards/api/board.html            opens a named repo board
-relevo board --theme blueprint                     opens the live board in the blueprint palette
-relevo board url                                   prints a live board's URL
-relevo board promote                               copies a live board into the repo
-relevo board comments                              lists a board's notes
-relevo board comment --text "check state 3"        appends one note
-```
-
-`--theme` names the shell palette, then the repo `board_theme` set with
-`relevo config repo set board_theme`, then `git config relevo.boardTheme`,
-then the blueprint palette. Theming paints only the shell chrome and the comment pins at
-serve time and never the board file; with nothing named the shell paints in
-blueprint. An unknown name is a usage error naming the stored themes.
-
-A board is one HTML file. A live board is
-`<state root>/boards/<mastermind-id>/<name>/board.html` and a repo board is
-`<repo>/docs/boards/<name>/board.html`; the default name is `board`. The board
-name is `--board`, else the `current` pointer file in the live directory --
-written when a board is opened or selected, and never for a repo board -- else
-`board`. `--mastermind <id|name>` selects whose board; without it
-`RELEVO_MASTERMIND` is used, and with neither the single registered MasterMind is
-used, else a usage error lists them. An `mm_`/`pl_`/ULID id or a path opens no
-database at all; a name, or the single-MasterMind fallback, reads the registry
-read-only. A live directory is created `0700` and its board, pointer and
-`server.json` are written `0600`.
-
-The page is served under a content security policy that names no remote origin:
-`default-src 'none'`, so nothing loads unless the policy allows it, and no entry
-is an `http` or `https` host. The browser loads a small shell that needs no
-token; the shell reads the token from the URL fragment, asks `GET /api/board`
-for the board's bytes, and renders them in a `blob:` iframe sandboxed without
-`allow-same-origin`. The board's own scripts therefore run in an opaque origin
-where the API is unreachable and the token is unreadable. The API is `GET` only,
-requires the per-run token compared in constant time, refuses a `Host` header
-that is not the bound `127.0.0.1:<port>`, and never caches. A board that names an
-external resource -- an `http`, `https`, `ws`, `wss` or `ftp` URL, or a
-protocol-relative `//host` -- is still served: the shell banners the references
-and `relevo board` names the first one on stderr, and the policy is what blocks
-the load. A missing `board.html` is not an error; the shell says there is no
-board at that path yet, and nothing is created until you save one.
-
-Comment mode is the shell's, entered with the Comment toggle at the top bar's
-right (the bar carries the board status on its left): one dot lands on
-each thread -- grey for a board-level note, amber where the element
-no longer resolves. Clicking the board opens the composer beside the pick,
-naming the anchor the frame derived (`data-board-id` where the element has
-one, else the tag with a few words of its own text); `Ctrl+Enter` posts it.
-The all-comments panel lists one row per thread and opens its card; the card
-heads itself with the anchor's name and a close at its top right, showing the
-thread's notes with a reply box whose `Ctrl+Enter` answers that
-thread. One surface writes at a time, and `Escape` unwinds card, composer, then
-mode. The shell polls `GET /api/board` every two seconds with both etags: a
-changed board re-renders, changed notes redraw the dots, and a post answered
-409 -- or a document that arrived while a draft was open -- banners `the board
-changed on disk` with an Apply button that takes the held update without
-touching the draft. A board whose notes cannot be read still renders, with the
-reason in the panel.
-
-`relevo board promote [--board NAME] [--mastermind M] [--to SLUG] [--force]`
-copies a live board into `<repo>/docs/boards/<SLUG>/board.html`, atomically.
-`--to` renames it; `--force` overwrites an existing repo board. A missing source
-and an existing target without `--force` are both refused (exit 2) naming what to
-do about it; a bad slug and a run outside a repository are usage. It is a peek
-verb: no daemon, no server, and no pointer write -- promoting is not opening, so
-the pointer still names the board you are looking at. An `annotations.json`
-beside the live board is carried with the copy, with a second
-`board: promoted <annotations> -> <annotations>` line; without one the
-promotion prints one line.
-
-A running live board writes `server.json` (`scene`, `url`, `port`, `pid`,
-`started_at`) beside the board and removes it on shutdown only while it is still
-its own; a second server on the same board is allowed and the most recent writer
-wins. The advertised `scene` is the board's slug, so `board url` and the
-statusline find a live HTML board the same way they find any other.
-`relevo board url [--board NAME] [--mastermind M]` prints that URL -- its token
-included -- for a shell copy, and exits 1 when no live server holds it.
-A live board's URL names its owner in the path,
-`http://127.0.0.1:<port>/<mastermind>/#t=<token>`, so a copied URL says whose
-board it is; the token still rides only the fragment. The URL also appears in the
-statusline (below).
-
-On an HTML board, `relevo board comments [path|--board NAME] [--json]` reads the
-`annotations.json` beside the board and prints every note in file order --
-one tab-separated row each (`id, selector, x, y, text, by, at`), or one
-compact JSON array with `--json` (`[]` when there are none) whose objects also
-carry each note's `thread`.
-`relevo board comment [path|--board NAME] --text S [--selector SEL] [--x X --y Y]
-[--by B]` appends one top-level note there and prints `comment: <id>  <annotations path>`;
-`--selector` is the CSS selector the note is about (empty is a board-level
-note), `--x`/`--y` are fractions of that element's box and need `--selector`,
-and `--by` defaults to `RELEVO_MASTERMIND`, else `human`. The board's own bytes
-are never touched, and a missing board is refused (exit 2), never created. Both
-verbs resolve like `relevo board` and are peek verbs: no daemon, no database,
-and `comments` never writes the pointer. Each placed comment starts its own
-thread: a top-level note's `thread` is its own id. A reply is posted from the
-shell's thread card and carries its root note's id in `thread` with the root's
-selector and fractions, so it lands in that card rather than starting a pin;
-older entries written without `thread` read as threads of their own. Notes have
-no resolve or delete -- and the CLI never deletes, and it posts top-level notes
-only.
-
-Both scopes are confined the same way. A repo path must end in `/board.html`,
-its parent directory must be a board slug, and after symlinks
-are resolved on its deepest existing ancestor the whole path must sit under the
-git top level, so neither `..` nor a symlinked parent escapes. A live path must
-be exactly `<live root>/<mastermind-id>/<slug>/board.html` under the state root.
-A missing file is a new board, and nothing is created on disk
-until the first save. An explicit repo path outside a repository is a usage
-error, exit 2; a bare `relevo board` is the live board and never requires a
-repository. A live board refuses a state root that sits inside a repository (or a
-repository inside it), because the two scopes may not nest. Because every path
-must name its file, a bare slug directory is never a path, so a board directory
-can never collide with a subverb name.
-
 ## done and unbind are the destructive verbs
 
 `relevo done` and `relevo unbind` both require a binding name (`relevo done ai`, or
@@ -578,10 +436,6 @@ per chain in place of its members), under the Claude Code prompt; it shows nothi
 on error and never probes a builder.
 The first line names the MasterMind (`MasterMind architect-14`), so each terminal
 shows which MasterMind it is; `relevo mastermind list` maps that name to its chat.
-While a live board runs for this MasterMind, the next line is `board <mastermind> · <url>`,
-dim, carrying the full token-bearing URL; `status --line --json` carries the same
-as the top-level `board` block (`name`, `scope`, `url`, null when absent). The block is a file read only --
-the pointer, `server.json` and a pid check -- and never reads the database.
 Each row shows the round's harness (`harness@server` for a remote builder),
 what it is waiting on, this round's tokens, and the round's length: ticking while
 it runs, frozen once the report is in. While a round runs the row also says what
