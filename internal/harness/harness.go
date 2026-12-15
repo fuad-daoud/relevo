@@ -114,6 +114,9 @@ type Harness struct {
 	// Files are the non-definition files relevo ships for this kind; an absent
 	// one is written only when InstallOptions.Files is set.
 	Files []ShippedFile
+	// Retired are files an earlier release installed for this kind. A full
+	// install removes relevo's own copy and keeps an edited one.
+	Retired []RetiredFile
 }
 
 var knownHarnesses = map[string]Harness{
@@ -229,7 +232,9 @@ var knownHarnesses = map[string]Harness{
 		Files: []ShippedFile{
 			{Name: "opencode-plugin/package.json", Path: ".config/opencode/plugins/relevo/package.json", Embed: "opencodeplugin/package.json"},
 			{Name: "opencode-plugin/server.ts", Path: ".config/opencode/plugins/relevo/server.ts", Embed: "opencodeplugin/server.ts"},
-			{Name: "opencode-plugin/tui.tsx", Path: ".config/opencode/plugins/relevo/tui.tsx", Embed: "opencodeplugin/tui.tsx"},
+		},
+		Retired: []RetiredFile{
+			{Name: "opencode-plugin/tui.tsx", Path: ".config/opencode/plugins/relevo/tui.tsx"},
 		},
 	},
 	"codex": {

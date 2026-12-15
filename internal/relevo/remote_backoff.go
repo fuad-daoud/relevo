@@ -136,6 +136,15 @@ func (r *remoteBackoff) countedIn(server string, gen uint64) bool {
 	return ok && st.gen == gen
 }
 
+// failing reports whether server has counted failures since its last answer,
+// confirmed as an outage or not.
+func (r *remoteBackoff) failing(server string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.outages[server]
+	return ok
+}
+
 // recordFailure counts one failed server read: one per tick generation at
 // most. A suspicion without backing off lasts until kind and span confirm --
 // slow reads need more failures over longer than refused dials -- and a
