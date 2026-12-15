@@ -121,13 +121,13 @@ func TestHeadlessStatusShowsModelSilentForMinutes(t *testing.T) {
 	t.Parallel()
 
 	rt, b := silentFixture(t, 12*time.Minute+30*time.Second, 20*time.Minute)
-	got, _ := headlessStatus(context.Background(), rt, b, false, nil)
+	got, _ := headlessStatus(context.Background(), rt, b, nil)
 	if got != "model silent for 12 min" {
 		t.Errorf("status = %q, want %q", got, "model silent for 12 min")
 	}
 
 	rt, b = silentFixture(t, 12*time.Minute, time.Minute)
-	if got, _ := headlessStatus(context.Background(), rt, b, false, nil); got == "model silent for 12 min" {
+	if got, _ := headlessStatus(context.Background(), rt, b, nil); got == "model silent for 12 min" {
 		t.Errorf("status = %q while the CPU is busy", got)
 	}
 }

@@ -85,14 +85,6 @@ var registryServeVerbs = []verbEntry{
 		Errors:  []string{"internal", "not_available", "usage"},
 	},
 	{
-		Name:    "serve ui",
-		Summary: "watch the server's queue in a terminal",
-		Args:    "[--state <dir>] [--interval 2s]",
-		Flags:   []string{"--interval", "--state"},
-		Exit:    []int{0, 1, 2},
-		Errors:  []string{"usage"},
-	},
-	{
 		Name:    "serve unbind",
 		Summary: "unbind one of an owner's bindings on the server host",
 		Args:    "--owner <label|id> <name> [--state <dir>] [--force] [--json]",

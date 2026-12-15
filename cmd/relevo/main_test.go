@@ -1409,29 +1409,18 @@ func TestRemovedFlagsAreUnknown(t *testing.T) {
 	}
 }
 
-// TestPickRejectsAName pins that --pick chooses the binding, so naming
-// one as well is a usage error. Each case fails before newRuntime, so no
-// a harness is reached.
-func TestPickRejectsAName(t *testing.T) {
-	for _, args := range [][]string{
-		{"done", "--pick", "x"},
-		{"done", "--pick", "--name", "x"},
-		{"unbind", "--pick", "x"},
-		{"unbind", "--pick", "--name", "x", "--archive"},
-	} {
-		err := run(args)
-		if err == nil || !strings.Contains(err.Error(), "--pick chooses the binding") {
-			t.Errorf("%v: got %v, want the --pick usage error", args, err)
-		}
+// TestBareRelevoPrintsUsage pins that relevo with no command prints the command
+// list on stderr and fails, whether or not it runs on a terminal.
+func TestBareRelevoPrintsUsage(t *testing.T) {
+	stdout, stderr, err := captureOutput(t, func() error { return run(nil) })
+	if !errors.Is(err, errUsagePrinted) {
+		t.Fatalf("run(nil) = %v, want errUsagePrinted", err)
+	}
+	if len(stdout) != 0 || string(stderr) != usage {
+		t.Errorf("stdout = %q, stderr = %q, want the usage text on stderr alone", stdout, stderr)
 	}
 }
 
-// TestPickRejectsAnswerFlags: the answer comes from the screen, so --keys,
-// --choice and --text have nothing to apply to. Fails before newRuntime.
-// TestBindHeadlessConflictsFailBeforeNewRuntime pins that the headless
-// two flag conflicts are usage errors, refused before relevo talks to a harness.
-// CI runners have no harness binary, so reaching newRuntime would be a
-// different failure with a different message.
 func TestBuilderWhere(t *testing.T) {
 	if got := builderWhere(store.Endpoint{PaneID: "w2:p4"}); got != "w2:p4" {
 		t.Errorf("pane: %q", got)
@@ -1775,13 +1764,11 @@ func TestBindRoutesAndRefusals(t *testing.T) {
 }
 
 // TestUnbindDoneTakesNoBinding pins that --done clears every DONE binding, so
-// naming one or asking to pick one is refused with exit 2 before a runtime is
-// built.
+// naming one is refused with exit 2 before a runtime is built.
 func TestUnbindDoneTakesNoBinding(t *testing.T) {
 	for _, args := range [][]string{
 		{"unbind", "--done", "webshop"},
 		{"unbind", "--done", "--name", "webshop"},
-		{"unbind", "--done", "--pick"},
 	} {
 		_, _, err := captureOutput(t, func() error { return run(args) })
 		var ec exitCodeErr
@@ -1893,7 +1880,6 @@ func TestUnbindSweepTakesNoBinding(t *testing.T) {
 		{"unbind", "--sweep", "--done"},
 		{"unbind", "--sweep", "--delete"},
 		{"unbind", "--sweep", "--archive"},
-		{"unbind", "--sweep", "--pick"},
 		{"unbind", "--sweep", "webshop"},
 		{"unbind", "--sweep", "--name", "webshop"},
 	} {

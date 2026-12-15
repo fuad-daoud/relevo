@@ -360,7 +360,7 @@ func ApplyChains(s *store.Store, rep Report, chains []db.ChainRow) Report {
 	// last, in key order: inserting them last is what keeps the sort from
 	// pulling a halted child ahead of the still-running parent it belongs
 	// under.
-	rows = SortRows(rows, true)
+	rows = SortRows(rows)
 	rows = appendChainChildRows(s, rows, chains)
 	rep.Bindings = rows
 	return rep

@@ -302,29 +302,6 @@ func TestRenderStatusGatesWithNoBindings(t *testing.T) {
 		t.Errorf("out = %q, want it to start with %q", out, "no bindings\ncandidates\n")
 	}
 }
-func TestBindingStatusKey(t *testing.T) {
-	t.Parallel()
-
-	if got := (BindingStatus{Name: "api"}).Key(); got != "api" {
-		t.Errorf("mastermind key = %q, want api", got)
-	}
-	if got := (BindingStatus{Name: "api", Owner: "SHA256:abc"}).Key(); got != "SHA256:abc/api" {
-		t.Errorf("server key = %q, want SHA256:abc/api", got)
-	}
-}
-func TestShortOwner(t *testing.T) {
-	t.Parallel()
-
-	if got := ShortOwner("SHA256:VLERFMZnvN5HSw/GCBr6FXPEgs4QeAfdU95BUhMMqI0"); got != "SHA256:VLERFMZnvN5H…" {
-		t.Errorf("ShortOwner(fingerprint) = %q", got)
-	}
-	if got := ShortOwner("SHA256:short"); got != "SHA256:short" {
-		t.Errorf("ShortOwner(short) = %q", got)
-	}
-	if got := ShortOwner("notanid"); got != "notanid" {
-		t.Errorf("ShortOwner(prefix-less) = %q", got)
-	}
-}
 func TestHideDoneKeepsGated(t *testing.T) {
 	t.Parallel()
 

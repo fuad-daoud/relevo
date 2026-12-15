@@ -123,20 +123,6 @@ type Event struct {
 	EntryJSON   string
 }
 
-// EventLogRow is one event projected with its binding name and round summary.
-type EventLogRow struct {
-	TS          time.Time
-	Seq         int
-	Kind        string
-	Note        *string
-	EntryJSON   string
-	BindingName string
-	RoundID     *string
-	Round       *int
-	Tokens      *int64
-	DurationMS  *int64
-}
-
 // Artifact is one captured file for a round: a plan, report, diff, drift
 // patch, gate log, or a consult's question/answer/ask/findings.
 type Artifact struct {
@@ -214,9 +200,9 @@ type RoundRow struct {
 // BindingRow is one binding plus its repo's identity and round summary.
 type BindingRow struct {
 	Binding
-	RepoOrigin, RepoCommonDir *string
-	Rounds                    int
-	LastActivity              time.Time
+	RepoOrigin   *string
+	Rounds       int
+	LastActivity time.Time
 }
 
 type Stats struct {

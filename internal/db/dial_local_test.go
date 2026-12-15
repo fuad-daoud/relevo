@@ -18,8 +18,8 @@ import (
 )
 
 // The owner route has to carry the machine-local file, or every reader that
-// reaches the database through the owner -- the cockpit included -- cannot see
-// the rows the split keeps on this machine. These tests pin that on the real
+// reaches the database through the owner cannot see the rows the split keeps on
+// this machine. These tests pin that on the real
 // protocol, with a real split pair behind a real socket: the dial path's own
 // handle and the socket it dialled are the only things under test, so a green
 // run here is the same shape as the daemon's.
@@ -54,9 +54,9 @@ func serveSplit(t *testing.T) servedPair {
 	return servedPair{shared: shared, sock: sock, srv: srv, ln: l}
 }
 
-// TestDialedHandleCarriesTheMachineLocalFile pins the fix the cockpit needed: a
-// handle that reached the database through the owner names the machine-local
-// file too, and the rows in it are readable and writable through that handle.
+// TestDialedHandleCarriesTheMachineLocalFile pins that a handle
+// that reached the database through the owner names the machine-local file too,
+// and the rows in it are readable and writable through that handle.
 //
 // Both halves are load-bearing. A handle with no local file reports the sync
 // rows as absent on a machine that has them, and a local handle that quietly
@@ -207,8 +207,8 @@ type rootPair struct {
 }
 
 // newRootPair serves one root, seeds the local marker and the shared row that
-// name it, and dials the socket: the same three things the daemon and the
-// cockpit do, in that order.
+// name it, and dials the socket: the same three things the daemon and a
+// client do, in that order.
 func newRootPair(t *testing.T, letter string) rootPair {
 	t.Helper()
 	served := serveSplit(t)

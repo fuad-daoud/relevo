@@ -39,7 +39,7 @@ func queueEntries(t *testing.T, rt Runtime, name string, round int) []store.LogE
 }
 
 // mirrorQueueEvents is the mirror database's queue rows for one binding.
-func mirrorQueueEvents(t *testing.T, d *db.DB, name string) []db.EventLogRow {
+func mirrorQueueEvents(t *testing.T, d *db.DB, name string) []db.Event {
 	t.Helper()
 	b, found, err := d.Binding(name)
 	if err != nil || !found {
@@ -49,12 +49,12 @@ func mirrorQueueEvents(t *testing.T, d *db.DB, name string) []db.EventLogRow {
 	if err != nil {
 		t.Fatalf("Events %s: %v", name, err)
 	}
-	out := []db.EventLogRow{}
+	out := []db.Event{}
 	for _, e := range evs {
 		if e.Kind != string(store.KindQueue) {
 			continue
 		}
-		out = append(out, db.EventLogRow{Kind: e.Kind, Note: e.Note})
+		out = append(out, db.Event{Kind: e.Kind, Note: e.Note})
 	}
 	return out
 }

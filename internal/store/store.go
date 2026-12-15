@@ -189,34 +189,6 @@ func invalidOf(class error, format string, args ...any) error {
 // Root returns the store's root directory.
 func (s *Store) Root() string { return s.root }
 
-// StoreRoot returns s.Root() or an empty string when s is nil.
-func StoreRoot(s *Store) string {
-	if s == nil {
-		return ""
-	}
-	return s.Root()
-}
-
-// WriteTemp creates a temporary file in <root>/tmp, writes data to it, and closes it.
-// On failure, any created file is removed.
-func WriteTemp(root, pattern string, data []byte) (string, error) {
-	f, err := tmpdir.CreateTemp(root, pattern)
-	if err != nil {
-		return "", err
-	}
-	name := f.Name()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(name)
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(name)
-		return "", err
-	}
-	return name, nil
-}
-
 // ValidName enforces relevo's binding-name rule: a lowercase letter first,
 // then up to 31 more of [a-z0-9_-.]. A dot is accepted mid-name, because the
 // fork-child names ("shop.1") are built from it, but never where it would mint

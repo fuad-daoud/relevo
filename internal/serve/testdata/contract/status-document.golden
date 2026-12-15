@@ -38,9 +38,7 @@
             "dirty": false,
             "landed_at": "0001-01-01T00:00:00Z",
             "last_progress_at": "0001-01-01T00:00:00Z",
-            "unread": false,
-            "owner": "SHA256:alice11111111111111111111111111111111111111",
-            "owner_label": "alice"
+            "unread": false
           }
         ]
       }
@@ -68,9 +66,7 @@
             "dirty": false,
             "landed_at": "0001-01-01T00:00:00Z",
             "last_progress_at": "0001-01-01T00:00:00Z",
-            "unread": false,
-            "owner": "SHA256:bob2222222222222222222222222222222222222222",
-            "owner_label": "bob"
+            "unread": false
           }
         ]
       }

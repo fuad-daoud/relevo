@@ -4,7 +4,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strings"
 )
 
 // stepEdges returns each step's step-targets: its on targets and its budget
@@ -34,51 +33,6 @@ func kindOf(s Step) string {
 		return ""
 	}
 	return kinds[0]
-}
-
-// StepKind returns the single kind a step declares, or "" when it does not
-// declare exactly one. It is kindOf over one id, so a caller outside this
-// package reads a step's kind the same way the rules do.
-func StepKind(def Definition, id string) string {
-	step, ok := def.Steps[id]
-	if !ok {
-		return ""
-	}
-	return kindOf(step)
-}
-
-// StepEdges is stepEdges over a whole definition, for a caller outside this
-// package that draws the graph.
-func StepEdges(def Definition) map[string][]string {
-	return stepEdges(def)
-}
-
-// StepActors returns the actors one step names, joined, or "" for a step that
-// names none: how a step's row says who does the work without re-deriving the
-// kinds.
-func StepActors(def Definition, id string) string {
-	step, ok := def.Steps[id]
-	if !ok {
-		return ""
-	}
-	var names []string
-	if step.Run != "" {
-		names = append(names, step.Run)
-	}
-	if step.Check != "" {
-		names = append(names, step.Check)
-	}
-	if step.Fork != nil {
-		// A fork carries either the each form's one workflow or a fixed child
-		// list, so only the fields the form actually has are named.
-		if step.Fork.Workflow != "" {
-			names = append(names, step.Fork.Workflow)
-		}
-		for _, child := range step.Fork.Children {
-			names = append(names, child.Workflow)
-		}
-	}
-	return strings.Join(names, ", ")
 }
 
 func reachable(def Definition, start string) map[string]bool {

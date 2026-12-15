@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
-	"github.com/fuad-daoud/relevo/internal/pick"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 )
 
@@ -68,14 +67,12 @@ func runDoneChain(rt relevo.Runtime, name string, asJSON bool) error {
 
 type doneFlagValues struct {
 	name   *string
-	pick   *bool
 	asJSON *bool
 }
 
 func doneFlagSet(fs *flag.FlagSet) *doneFlagValues {
 	v := &doneFlagValues{}
 	v.name = fs.String("name", "", "binding to mark done")
-	v.pick = fs.Bool("pick", false, "choose the binding from a list (needs a terminal)")
 	v.asJSON = fs.Bool("json", false, "print the result as a JSON document")
 	return v
 }
@@ -83,21 +80,14 @@ func doneFlagSet(fs *flag.FlagSet) *doneFlagValues {
 func cmdDone(args []string) error {
 	fs := flag.NewFlagSet("done", flag.ContinueOnError)
 	v := doneFlagSet(fs)
-	name, pickFlag, asJSON := v.name, v.pick, v.asJSON
+	name, asJSON := v.name, v.asJSON
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
-	if *pickFlag {
-		if err := pickNamesNothing(*name, fs.Args()); err != nil {
-			return err
-		}
-		return runPick(pick.Options{Verb: pick.VerbDone})
-	}
-
 	target, ok := explicitBinding(*name, fs.Args())
 	if !ok {
-		return fail(codeUsage, "usage: relevo done <name> | --pick  (or --name <name>)%s\n"+
+		return fail(codeUsage, "usage: relevo done <name>  (or --name <name>)%s\n"+
 			"done stops relaying for a binding; it will not guess which one you meant",
 			bindingHint("done"))
 	}

@@ -153,8 +153,8 @@ func TestQueryReturnsSwitches(t *testing.T) {
 	}
 }
 
-// TestQueryRowCarriesTokensDurationAndMode pins the RoundRow columns the
-// dashboard's sums need, and that a round with no closed_at has a nil
+// TestQueryRowCarriesTokensDurationAndMode pins the RoundRow columns a
+// history read sums, and that a round with no closed_at has a nil
 // DurationMS.
 func TestQueryRowCarriesTokensDurationAndMode(t *testing.T) {
 	d := openTestDB(t)
@@ -252,7 +252,7 @@ func assertOpenRoundRow(t *testing.T, open RoundRow) {
 
 func TestBindingsNewestActivityFirst(t *testing.T) {
 	s := seedDB(t)
-	got, err := s.d.Bindings(Filter{})
+	got, err := s.d.Bindings()
 	if err != nil {
 		t.Fatalf("Bindings: %v", err)
 	}
@@ -407,102 +407,4 @@ func TestStatsCounts(t *testing.T) {
 	if stats.SizeBytes <= 0 {
 		t.Errorf("SizeBytes = %d, want > 0", stats.SizeBytes)
 	}
-}
-
-func TestRecentEvents(t *testing.T) {
-	d := openTestDB(t)
-	since := seedRecentEvents(t, d)
-
-	got, err := d.RecentEvents(since, 0)
-	if err != nil {
-		t.Fatalf("RecentEvents: %v", err)
-	}
-	if len(got) != 3 {
-		t.Fatalf("got %d events, want 3 (only those since `since`)", len(got))
-	}
-	want := []struct {
-		kind, binding string
-	}{
-		{"switch", "webshop"},
-		{"plan", "webshop"},
-		{"report", "atlas"},
-	}
-	for i, w := range want {
-		if got[i].Kind != w.kind || got[i].BindingName != w.binding {
-			t.Errorf("got[%d] = %+v, want %s on %s", i, got[i], w.kind, w.binding)
-		}
-	}
-
-	if got[0].Round == nil || *got[0].Round != 2 {
-		t.Errorf("got[0].Round = %v, want 2", got[0].Round)
-	}
-	if got[2].Round == nil || *got[2].Round != 1 {
-		t.Errorf("got[2].Round = %v, want 1", got[2].Round)
-	}
-	if got[2].Tokens == nil || *got[2].Tokens != 1000 {
-		t.Errorf("got[2].Tokens = %v, want 1000 (the four counters summed)", got[2].Tokens)
-	}
-	if got[2].DurationMS == nil || *got[2].DurationMS != 600_000 {
-		t.Errorf("got[2].DurationMS = %v, want 600000", got[2].DurationMS)
-	}
-	if got[0].DurationMS != nil || got[1].DurationMS != nil {
-		t.Errorf("open rounds: DurationMS = %v, %v; want both nil", got[0].DurationMS, got[1].DurationMS)
-	}
-
-	limited, err := d.RecentEvents(since, 2)
-	if err != nil {
-		t.Fatalf("RecentEvents(limit 2): %v", err)
-	}
-	if len(limited) != 2 {
-		t.Fatalf("len(limited) = %d, want 2", len(limited))
-	}
-}
-
-func seedRecentEvents(t *testing.T, d *DB) time.Time {
-	t.Helper()
-	now := time.Now().Truncate(time.Millisecond)
-
-	binding1ID, err := d.UpsertBinding(newTestBinding("atlas", now.Add(-time.Hour)))
-	if err != nil {
-		t.Fatalf("UpsertBinding 1: %v", err)
-	}
-	binding2ID, err := d.UpsertBinding(newTestBinding("webshop", now.Add(-time.Hour)))
-	if err != nil {
-		t.Fatalf("UpsertBinding 2: %v", err)
-	}
-
-	r1 := newTestRound(binding1ID, 1, OutcomeReported)
-	r1.StartedAt = now.Add(-30 * time.Minute)
-	ct := now.Add(-20 * time.Minute)
-	r1.ClosedAt = &ct
-	in, cache, write, out := int64(100), int64(200), int64(300), int64(400)
-	r1.InTokens, r1.CacheTokens, r1.WriteTokens, r1.OutTokens = &in, &cache, &write, &out
-	round1ID, err := d.UpsertRound(r1)
-	if err != nil {
-		t.Fatalf("UpsertRound 1: %v", err)
-	}
-
-	r2 := newTestRound(binding2ID, 2, OutcomeOpen)
-	r2.StartedAt = now.Add(-10 * time.Minute)
-	round2ID, err := d.UpsertRound(r2)
-	if err != nil {
-		t.Fatalf("UpsertRound 2: %v", err)
-	}
-
-	evs1 := []Event{
-		{BindingID: binding1ID, RoundID: &round1ID, Seq: 1, TS: now.Add(-20 * time.Minute), Kind: "plan", Direction: "mastermind_to_builder", EntryJSON: "{}"},
-		{BindingID: binding1ID, RoundID: &round1ID, Seq: 2, TS: now.Add(-10 * time.Minute), Kind: "report", Direction: "builder_to_planner", EntryJSON: `{"outcome":"done"}`},
-	}
-	if _, err := d.AppendEvents(binding1ID, evs1); err != nil {
-		t.Fatalf("AppendEvents 1: %v", err)
-	}
-	evs2 := []Event{
-		{BindingID: binding2ID, RoundID: &round2ID, Seq: 1, TS: now.Add(-5 * time.Minute), Kind: "plan", Direction: "mastermind_to_builder", EntryJSON: "{}"},
-		{BindingID: binding2ID, RoundID: &round2ID, Seq: 2, TS: now.Add(-2 * time.Minute), Kind: "switch", Direction: "system", EntryJSON: "{}"},
-	}
-	if _, err := d.AppendEvents(binding2ID, evs2); err != nil {
-		t.Fatalf("AppendEvents 2: %v", err)
-	}
-
-	return now.Add(-15 * time.Minute)
 }

@@ -144,8 +144,8 @@ func TestOpenReadsTheMachineLocalFileAfterTheSplit(t *testing.T) {
 }
 
 // TestOpenReadsTheMachineLocalFileThroughTheOwner pins the same routing when the
-// handle reached the database through the owner, which is how a client and the
-// cockpit read it. A dialled handle carries its own local file, and the store
+// handle reached the database through the owner, which is how a client
+// reads it. A dialled handle carries its own local file, and the store
 // has to bind that one: the shared file behind the same socket is right there
 // and answers with an empty config if the binding picks it.
 func TestOpenReadsTheMachineLocalFileThroughTheOwner(t *testing.T) {

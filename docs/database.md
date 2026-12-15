@@ -11,7 +11,7 @@ converts a pre-Turso SQLite file in place and keeps the backup at
 `relevo.db.pre-turso`.
 
 One process opens the file: `relevo daemon`. Every other process -- every verb,
-the lifecycle hooks, `mcp`, `wait`, the ui and `relevo serve` -- reaches it
+the lifecycle hooks, `mcp`, `wait` and `relevo serve` -- reaches it
 through the owner socket `$XDG_STATE_HOME/relevo/relevo.sock` beside it, and a
 process that finds no daemon starts one ("Running the daemon" below). The file
 at another path (a test's root, a serve root) is still opened directly.

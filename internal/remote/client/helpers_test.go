@@ -131,13 +131,7 @@ func startTestServer(t *testing.T) (*client.Client, *testServerFixture) {
 	kp := generateKey(t)
 	enrollTestClient(t, machineDB, serverRoot, kp)
 	srv := newTestServer(t, serverRoot, machineDB, cSet, runner, gitClient, []string{fingerprint})
-	// Learning the owner's tmp root resolves its runtime, which plants the
-	// same tmp link the test's rounds would; the cleanup removes it.
-	rt, err := srv.OwnerRuntime(remote.IDOf(kp.Public))
-	if err != nil {
-		t.Fatalf("owner runtime: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(rt.TmpRoot) })
+	removeOwnerTmpLink(t, srv, serverRoot, remote.IDOf(kp.Public))
 	ts := newTestTLSServer(t, srv, cert)
 
 	cl := client.New(pinnedServers(ts.URL, fingerprint), kp, time.Now)
@@ -154,6 +148,29 @@ func startTestServer(t *testing.T) (*client.Client, *testServerFixture) {
 		machineDB:   machineDB,
 	}
 	return cl, fix
+}
+
+// removeOwnerTmpLink removes the tmp link the owner's rounds plant once the
+// test ends. Resolving the runtime is what names the link, and the resolve
+// refuses an owner whose directory no request has created.
+func removeOwnerTmpLink(t *testing.T, srv *serve.Server, serverRoot string, id remote.ClientID) {
+	t.Helper()
+	dir, ok := id.Dir()
+	if !ok {
+		t.Fatalf("client id %q names no directory", id)
+	}
+	t.Cleanup(func() {
+		if err := os.MkdirAll(filepath.Join(serverRoot, "bindings", dir), 0o700); err != nil {
+			t.Errorf("owner directory: %v", err)
+			return
+		}
+		rt, _, err := serve.AdminOwnerRuntime(srv, string(id))
+		if err != nil {
+			t.Errorf("owner runtime: %v", err)
+			return
+		}
+		_ = os.RemoveAll(rt.TmpRoot)
+	})
 }
 
 func openTestDB(t *testing.T) *db.DB {

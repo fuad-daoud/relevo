@@ -9,14 +9,13 @@ import (
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// liveStatCacheTTL bounds how long a cached live diff stat is reused: ui polls
-// every 2s and would otherwise pay for a git diff on every tick, and status is
-// one-shot and still reads close to live within this window.
+// liveStatCacheTTL bounds how long a cached live diff stat is reused: a server
+// answers every client's reads from one process and would otherwise pay for a
+// git diff on each, and the figure still reads close to live in this window.
 const liveStatCacheTTL = 5 * time.Second
 
-// liveDiffDeadline is liveDeadline's git sibling: the detail pane opens a row
-// and waits on it, so a slow or wedged git shows no diff line rather than
-// stalling the open.
+// liveDiffDeadline is liveDeadline's git sibling: status waits on every row, so
+// a slow or wedged git shows no diff line rather than stalling the read.
 const liveDiffDeadline = 500 * time.Millisecond
 
 type liveStatEntry struct {

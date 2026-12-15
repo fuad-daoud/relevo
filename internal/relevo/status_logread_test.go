@@ -67,7 +67,7 @@ func TestPendingIsDerivedFromTheHeldEntries(t *testing.T) {
 		store.LogEntry{TS: newer, Round: 1, Direction: store.DirToMasterMind, Kind: store.KindReport, Payload: "newer report"},
 	)
 
-	row, err := statusRow(context.Background(), rt, openActiveBinding("webshop"), statusConfig{detail: true})
+	row, err := statusRow(context.Background(), rt, openActiveBinding("webshop"))
 	if err != nil {
 		t.Fatalf("statusRow: %v", err)
 	}

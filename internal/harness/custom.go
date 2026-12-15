@@ -67,8 +67,8 @@ func InstallCustom(env InstallEnv, opts InstallOptions, docs []CustomDoc) ([]Ins
 	return results, merr
 }
 
-// CustomFiles is the dry-run counterpart of AgentFiles for custom docs: the
-// same per-kind state an install would reach, writing nothing.
+// CustomFiles is the per-kind state an install of docs would reach, writing
+// nothing.
 func CustomFiles(env InstallEnv, docs []CustomDoc) ([]AgentFile, error) {
 	results, err := InstallCustom(env, InstallOptions{DryRun: true}, docs)
 	if err != nil {

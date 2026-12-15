@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/stats"
 )
 
 // basisUnknown is the CostBasis word a round's cost is not trusted for; histq
@@ -21,20 +20,6 @@ type GroupRow struct {
 	Unknown                                                        int
 	Last                                                           time.Time
 	Rows                                                           []db.RoundRow
-}
-
-type Tiles struct {
-	Rounds  int
-	CostUSD float64
-	Unknown int
-	Tokens  int64
-	Halted  int
-	Exited  int
-	// MedianDurationMS is the median over rows with DurationMS set, 0 when none;
-	// an even count takes the mean of the two middles.
-	MedianDurationMS int64
-	Bindings         int
-	Builders         int
 }
 
 // Group buckets rows by an axis and sums each bucket; AxisNone (or "") is no
@@ -109,42 +94,6 @@ func Group(rows []db.RoundRow, by Axis, loc *time.Location) []GroupRow {
 	})
 
 	return groups
-}
-
-// Totals summarises rows for the dashboard's tiles line. It is named Totals, not
-// Tiles, since Go forbids a type and a function of one name.
-func Totals(rows []db.RoundRow) Tiles {
-	var t Tiles
-	bindings := make(map[string]bool, len(rows))
-	builders := make(map[string]bool, len(rows))
-	durations := make([]int64, 0, len(rows))
-	for _, r := range rows {
-		t.Rounds++
-		t.Tokens += RowTokens(r)
-		if costKnown(r) {
-			t.CostUSD += *r.CostUSD
-		}
-		if costUnknown(r) {
-			t.Unknown++
-		}
-		switch r.Outcome {
-		case db.OutcomeHalted:
-			t.Halted++
-		case db.OutcomeExited:
-			t.Exited++
-		}
-		bindings[r.BindingID] = true
-		if r.Candidate != nil {
-			builders[*r.Candidate] = true
-		}
-		if r.DurationMS != nil {
-			durations = append(durations, *r.DurationMS)
-		}
-	}
-	t.Bindings = len(bindings)
-	t.Builders = len(builders)
-	t.MedianDurationMS = stats.Median(durations)
-	return t
 }
 
 func groupKey(r db.RoundRow, by Axis, loc *time.Location) string {

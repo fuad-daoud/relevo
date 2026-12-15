@@ -179,7 +179,7 @@ rule a headless binding follows). `relevo done` and `relevo unbind` tell the
 server first, and only change anything locally once it agrees (a 404 from
 the server is treated as already gone, and proceeds).
 
-What `status` and `doctor` show: `relevo status` and `relevo ui` name a
+What `status` and `doctor` show: `relevo status` names a
 remote binding's builder by its server (`zen`), with the
 last round state the daemon observed there (`running`, `idle`, `closed`,
 `needs_you`, `unreachable`, `cert`) in the status column -- read from the

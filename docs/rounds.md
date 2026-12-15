@@ -14,11 +14,9 @@ the files of a round still open.
 The daemon renders the stream as it grows -- one line per
 tool call (`● Bash go test ./...`), its result with the first line of what it printed (`  ⎿ ok: ok  github.com/… 0.4s`, `  ⎿ error: …`),
 the builder's text, any denied permission, and the final answer -- so
-`relevo ui`'s terminal tab and `relevo status` show
-the round live, about two seconds behind. When the harness's stream carries
+`relevo status` shows the round live, about two seconds behind. When the harness's stream carries
 times, each rendered line opens with a plain-text stamp: the event's clock in
-this machine's zone, then how long the step took (`12:41:03 +4.2s ● Bash go test ./...`). Between rounds the tab keeps
-the last round's rendered output. The `.jsonl` is the raw record;
+this machine's zone, then how long the step took (`12:41:03 +4.2s ● Bash go test ./...`). The `.jsonl` is the raw record;
 relevo never reads it for meaning, and `relevo show <name> --round N
 --transcript` renders it for a human. A round from an older relevo version
 keeps its `NNN-builder.log`, and the readers show that instead. The process
@@ -39,7 +37,6 @@ What this means in practice:
   than improvise"); headless makes that a hard requirement.
 - **`relevo status`** shows `builder  headless  <kind>  <idle|working|exited N>
   pid P since HH:MM` and the log's last three lines as `log` rows.
-  `relevo ui`'s terminal tab shows the round's rendered output.
 - **Exit without a report** is logged as an `exit` entry (exit code and the
   log's last 20 lines) and the daemon switches builders, up to `max_switches`
   (a switch caused by a rate-limit gate is not counted); then
@@ -148,7 +145,7 @@ most once every `progress_interval_ms` (default thirty seconds).
 
 - **`stalled <age>`** -- no signal has moved for `stall_after_ms` (default
   fifteen minutes) while the round is open and the builder is not blocked. The
-  label replaces `working` in `relevo status` and `relevo ui`; a stalled binding
+  label replaces `working` in `relevo status`; a stalled binding
   is still `ACTIVE` with `relevo wait` still waiting. The label clears when a
   signal moves again or the process exits, and the daemon fires one
   `builder_stalled` hook event per episode and none when it clears.
@@ -164,7 +161,7 @@ most once every `progress_interval_ms` (default thirty seconds).
 - **`stale <age>`** -- a `NEEDS YOU` binding has sat unacted for
   `stale_after_ms` (default four hours). The age is measured from the halt, or
   from the newest log entry when the binding has none. The word follows the
-  state word in `relevo status`, joins the row in `relevo ui`, and puts the row
+  state word in `relevo status` and puts the row
   first inside its attention group; the daemon fires one `binding_stale` hook
   event per episode.
 
@@ -353,8 +350,7 @@ round closes relevo seals them into the database and removes them.
 `unread`/`●new` comes from the binding record's `viewed_at` stamp:
 `relevo show` (`--prompt`, `--diff`, `--log`) each stamps it after a successful
 print of a live binding, and `status` compares the binding's newest report
-against it. `relevo ui` never writes it directly -- it stamps through the same
-call `show` uses, keeping `ui` itself read-only. `relevo done` stops relaying and, when the binding's worktree is clean and
+against it. `relevo done` stops relaying and, when the binding's worktree is clean and
 no round is open, removes the worktree so its branch can be checked out
 in the main repo (`removed worktree ... (branch relevo/x is free to check
 out)`); a dirty tree or an open round is kept and `relevo unbind --done` retries
@@ -379,10 +375,9 @@ relevo unbind --done --delete # remove them instead
 
 Archiving is the default because every other destruction decision in relevo keeps
 by default. An archived binding keeps every row it had -- its rounds, its events,
-its artifacts and its transcripts -- so [`relevo history`](commands.md#relevo-history),
-[`relevo show`](commands.md#relevo-show) and the
-cockpit's `:rounds` view still read it months later, and the name frees for a fresh
-binding.
+its artifacts and its transcripts -- so [`relevo history`](commands.md#relevo-history) and
+[`relevo show`](commands.md#relevo-show) still read it months later, and the
+name frees for a fresh binding.
 
 `unbind --done` only touches bindings the MasterMind marked `DONE`. A `PAUSED` or a `BROKEN`
 one is left alone: it still needs a
@@ -404,8 +399,8 @@ other bindings (or that it serves none), the `--ticket` issue it serves
 (stored as `#N`, `owner/repo#N`, an issue key like `ABC-123`, or an http(s)
 URL stored whole), and which
 binding and round it was forked from. None of this
-changes what you see day to day; it exists for [`relevo history`](commands.md#relevo-history),
-the ui's [dashboard](cockpit.md) and [the database](database.md#the-database).
+changes what you see day to day; it exists for [`relevo history`](commands.md#relevo-history)
+and [the database](database.md#the-database).
 
 ## Gate
 

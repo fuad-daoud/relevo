@@ -18,8 +18,8 @@ import (
 var ErrChainHalted = errors.New("the chain is halted")
 
 // ChainHaltedStopText is the halted chain's stop answer, built from the name so
-// the human line, the JSON document and the cockpit action read the same bytes
-// rather than each spelling it out.
+// the human line and the JSON document read the same bytes rather than each
+// spelling it out.
 func ChainHaltedStopText(name string) string {
 	return fmt.Sprintf("chain %s is halted: `relevo done %s` closes it", name, name)
 }

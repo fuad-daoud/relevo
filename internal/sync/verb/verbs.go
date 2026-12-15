@@ -17,11 +17,10 @@ import (
 
 // Runner runs one sync verb against handles a process already holds.
 //
-// It is what the owner's OnSyncVerb hook and the cockpit's sync actions call,
-// so one set of verbs' semantics serves every caller and no caller opens the
-// database itself. It runs against the daemon's shared and machine-local
-// handles, already open under the lock, so a verb never opens a file or
-// competes for that lock.
+// It is what the owner's OnSyncVerb hook calls, so one set of verbs' semantics
+// serves every caller and no caller opens the database itself. It runs against
+// the daemon's shared and machine-local handles, already open under the lock, so
+// a verb never opens a file or competes for that lock.
 //
 // A verb is serialized against the daemon's own sync triggers through the same
 // guard: one push-then-pull at a time per daemon, whatever asked for it.
@@ -58,8 +57,8 @@ type Runner struct {
 	// because nothing re-reads the rows after the fact to guess again.
 	OpenNoBucket func(context.Context) (synclog.LogTransport, bool, error)
 	// Serialize runs fn under the daemon's in-flight sync guard. Nil runs it
-	// inline, which is what a cockpit wants: it is not the daemon and has no
-	// trigger to be serialized against.
+	// inline, which is right for a process that has no trigger to be serialized
+	// against.
 	Serialize func(fn func())
 	// Trigger asks the daemon for an attempt now rather than at the end of the
 	// export debounce. Nil until the daemon that owns the attempts binds it.
@@ -105,8 +104,6 @@ func (v *Runner) Run(ctx context.Context, verb *wire.SyncVerb, token []byte) *wi
 		// by the very call it must not wait out.
 		v.preempt()
 		return v.runGuarded(func() *wire.SyncResult { return v.retry(verb.Rebuild) })
-	case wire.SyncVerbProbe:
-		return v.runGuarded(func() *wire.SyncResult { return v.probe(ctx) })
 	case wire.SyncVerbReconcile:
 		return v.runGuarded(func() *wire.SyncResult { return v.reconcile(ctx, verb) })
 	case wire.SyncVerbUnlock:
@@ -286,25 +283,6 @@ func (v *Runner) retry(rebuild bool) *wire.SyncResult {
 		return Refusal(Classify(err), err)
 	}
 	return &wire.SyncResult{OK: true, Aside: out.Aside}
-}
-
-// probe is the test-connection verb: it drives the same worker a verb does and
-// reads its stats, moving no change set. It is a verb rather than a direct call
-// so the cockpit reaches it over the owner socket like every other action.
-func (v *Runner) probe(ctx context.Context) *wire.SyncResult {
-	if err := v.probeConn(ctx); err != nil {
-		return Refusal(Classify(err), err)
-	}
-	return &wire.SyncResult{OK: true}
-}
-
-func (v *Runner) probeConn(ctx context.Context) error {
-	transport, err := v.drive(ctx)
-	if err != nil {
-		return err
-	}
-	_, err = transport.Stats()
-	return err
 }
 
 // drive returns the log a one-shot drives. A worker an enable left on the runner

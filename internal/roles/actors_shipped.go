@@ -39,12 +39,6 @@ func EffectiveSkills(agent string, declared []string) []string {
 	return nil
 }
 
-// ShippedAgents returns relevo's shipped agents in table order, a copy the
-// caller may keep.
-func ShippedAgents() []ShippedAgent {
-	return append([]ShippedAgent(nil), shippedAgents...)
-}
-
 // Shipped returns the shipped agent named name. ok is false for a name relevo
 // does not ship.
 func Shipped(name string) (ShippedAgent, bool) {

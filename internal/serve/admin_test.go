@@ -110,8 +110,8 @@ func gateCandidateSet(t *testing.T, root string) *candidate.Set {
 
 func TestOwnerRuntimeMalformedID(t *testing.T) {
 	s := newAdminServer(t, time.Now())
-	if _, err := s.OwnerRuntime(remote.ClientID("nope")); err == nil {
-		t.Fatal("OwnerRuntime(\"nope\") error = nil, want a malformed-id error")
+	if _, err := s.runtime(remote.ClientID("nope")); err == nil {
+		t.Fatal("runtime(\"nope\") error = nil, want a malformed-id error")
 	}
 }
 
@@ -490,7 +490,7 @@ func TestAdminGatesAvailableUnavailable(t *testing.T) {
 		c.Candidates = gateCandidateSet(t, root)
 	})
 
-	initialisedBefore, err := Initialised(root, s.DB())
+	initialisedBefore, err := Initialised(root, s.cfg.DB)
 	if err != nil {
 		t.Fatalf("Initialised: %v", err)
 	}
@@ -539,7 +539,7 @@ func TestAdminGatesAvailableUnavailable(t *testing.T) {
 		t.Errorf("AdminGates = %v, want none after AdminAvailable", gates)
 	}
 
-	initialisedAfter, err := Initialised(root, s.DB())
+	initialisedAfter, err := Initialised(root, s.cfg.DB)
 	if err != nil {
 		t.Fatalf("Initialised: %v", err)
 	}
@@ -585,51 +585,6 @@ func TestAdminAvailableRecordsServerClear(t *testing.T) {
 	}
 	if ev.Provider != "t" {
 		t.Errorf("provider = %q, want t", ev.Provider)
-	}
-}
-
-// TestFlatStatusStampsOwnersAndDedupsGates: Owner/OwnerLabel on every row,
-// owners by label, Key() distinct across two owners sharing a binding name, and
-// the server-wide ledger gate appearing once, not once per owner.
-func TestFlatStatusStampsOwnersAndDedupsGates(t *testing.T) {
-	root := t.TempDir()
-	now := time.Now()
-	s := newAdminServer(t, now, func(c *Config) {
-		c.Root = root
-		c.Candidates = gateCandidateSet(t, root)
-	})
-	idA := enrol(t, s, "alice")
-	idB := enrol(t, s, "bob")
-	saveOwnerBinding(t, s, idA, "persist")
-	saveOwnerBinding(t, s, idB, "persist")
-
-	rtA := ownerRuntime(t, s, idA)
-	if _, err := availability.Unavailable(relevo.AvailabilityDeps(rtA), "claude/t/m", now.Add(time.Hour), "quota"); err != nil {
-		t.Fatalf("Unavailable: %v", err)
-	}
-
-	out, err := FlatStatus(context.Background(), s)
-	if err != nil {
-		t.Fatalf("FlatStatus: %v", err)
-	}
-
-	if len(out.Bindings) != 2 {
-		t.Fatalf("got %d rows, want 2", len(out.Bindings))
-	}
-	if out.Bindings[0].Owner != string(idA) || out.Bindings[0].OwnerLabel != "alice" || out.Bindings[0].Name != "persist" {
-		t.Errorf("row 0 = %+v", out.Bindings[0])
-	}
-	if out.Bindings[1].Owner != string(idB) || out.Bindings[1].OwnerLabel != "bob" || out.Bindings[1].Name != "persist" {
-		t.Errorf("row 1 = %+v", out.Bindings[1])
-	}
-	if out.Bindings[0].Key() == out.Bindings[1].Key() {
-		t.Errorf("Key() must separate two owners' same-named bindings: %q", out.Bindings[0].Key())
-	}
-	if len(out.Gated) != 1 {
-		t.Errorf("len(out.Gated) = %d, want 1 (one ledger gate, not one per owner)", len(out.Gated))
-	}
-	if out.DoneHidden != 0 {
-		t.Errorf("DoneHidden = %d, want 0", out.DoneHidden)
 	}
 }
 
@@ -818,8 +773,7 @@ func TestAdminStatusListsGoneRowWithoutFailing(t *testing.T) {
 
 // TestAdminStatusGoneRowSkipsContactAndPropagates pins the propagation half:
 // the gone row contributes nothing to LastSeen (so last_contact never comes
-// from it), the marking survives FlatStatus and the status document, and the
-// other owners' rows and label order are untouched.
+// from it), the marking survives the status document, and the other owners' rows and label order are untouched.
 func TestAdminStatusGoneRowSkipsContactAndPropagates(t *testing.T) {
 	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
 	s := newAdminServer(t, now)
@@ -864,29 +818,6 @@ func TestAdminStatusGoneRowSkipsContactAndPropagates(t *testing.T) {
 		t.Fatalf("Marshal: %v", err)
 	} else if !strings.Contains(string(blob), `"gone":true`) {
 		t.Errorf("the status document does not carry the gone marking:\n%s", blob)
-	}
-
-	flat, err := FlatStatus(context.Background(), s)
-	if err != nil {
-		t.Fatalf("FlatStatus with a gone row: %v", err)
-	}
-	var goneSeen, liveSeen int
-	for _, r := range flat.Bindings {
-		switch r.Name {
-		case "board-23":
-			goneSeen++
-			if !r.Gone {
-				t.Error("FlatStatus dropped the gone marking")
-			}
-		case "app-a":
-			liveSeen++
-			if r.Gone {
-				t.Error("FlatStatus marked a live row gone")
-			}
-		}
-	}
-	if goneSeen != 1 || liveSeen != 1 {
-		t.Errorf("FlatStatus rows = %+v, want one gone chain row and one live row", flat.Bindings)
 	}
 }
 

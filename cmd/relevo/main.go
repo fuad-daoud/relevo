@@ -3,24 +3,15 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
-	"strings"
-	"syscall"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
-	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/pick"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/setup"
-	"github.com/fuad-daoud/relevo/internal/ui"
 )
 
 // version is stamped at build time with -ldflags "-X main.version=v1.2.3".
@@ -49,10 +40,9 @@ Commands:
   history   round history as JSON [--here] [--binding B] [--mastermind P] [--since D] [--limit N] [-q QUERY] [--json]
   show      one round's plan, report, diff, drift, gate, findings, log or transcript, live or archived [--round N] [--diff [--stat|--anchors]] [--log [--follow --after N]] [--json]
   wait      block until a round closes or needs you, then print the pending report; exit 0 closed, 2 unmarked, 5 halted/blocked per report, 6 not started, 3 needs you, 4 done/unbound, 124 timeout [--peek]
-  ui [:view [args]]  the cockpit: :fleet, :rounds [query], :round <binding> [N]
-  done      mark a binding done; relaying stops (--pick to choose it on screen)
+  done      mark a binding done; relaying stops
   stop      kill the runner process and close its round without a report unless one is already on disk
-  unbind    forget a binding, deleting or archiving its directory (--pick to choose it on screen)
+  unbind    forget a binding, deleting or archiving its directory
               --done clears every binding the MasterMind marked DONE [--delete] [--dry-run]
   handover  give a binding to another machine: push its branch, release the tree, flip the writer [--to M]
   takeover  make this machine the writer of a binding another machine writes (--force fences the old writer)
@@ -94,7 +84,7 @@ Commands:
             local serve daemon's gates instead
 
   serve                     run the remote-builder server (listener + daemon)
-  serve init|enroll|clients|revoke|fingerprint|status|gc|unbind|ui
+  serve init|enroll|clients|revoke|fingerprint|status|gc|unbind
                             server administration, on the server host
 
   help      print this message
@@ -198,19 +188,13 @@ func jsonRequested(args []string) bool {
 	return false
 }
 
-// prepareRun applies run's pre-dispatch handling: the bare-invocation
-// default, the agy capture, the sandbox banner and the active verb. It
+// prepareRun applies run's pre-dispatch handling: the bare invocation's
+// usage, the agy capture, the sandbox banner and the active verb. It
 // returns the args the dispatch table runs.
 func prepareRun(args []string) ([]string, error) {
 	if len(args) == 0 {
-		// A bare `relevo` on a terminal is `relevo ui`; it then falls through
-		// every guard below exactly as `ui` does.
-		if uiArgs := bareArgs(isTerminal(os.Stdin), isTerminal(os.Stdout)); uiArgs != nil {
-			args = uiArgs
-		} else {
-			fmt.Fprint(os.Stderr, usage)
-			return nil, errUsagePrinted
-		}
+		fmt.Fprint(os.Stderr, usage)
+		return nil, errUsagePrinted
 	}
 
 	// Every verb captures the calling agy session's credentials, since
@@ -265,8 +249,6 @@ func run(args []string) error {
 		return cmdShow(args[1:])
 	case "wait":
 		return cmdWait(args[1:])
-	case "ui":
-		return cmdUI(args[1:])
 	case "done":
 		return cmdDone(args[1:])
 	case "stop":
@@ -322,8 +304,7 @@ func runRemovedOrUnknown(arg string) error {
 
 // removedVerbs maps each entry below to its replacement: the seven folded
 // into `relevo config`, the seven merged into bind, show, unbind and status,
-// the verbs folded into wait and gate, and the three folded into history and
-// doctor.
+// and the verbs folded into wait and gate.
 var removedVerbs = map[string]string{
 	"init":       "relevo config init",
 	"candidates": "relevo config",
@@ -343,8 +324,6 @@ var removedVerbs = map[string]string{
 	"pull":        "relevo wait (it prints the report)",
 	"unavailable": "relevo gate <token>",
 	"available":   "relevo gate --clear <provider>",
-	"tab":         "relevo ui :rounds",
-	"stats":       "relevo ui :stats",
 
 	// The old spelling exits 2 through this map like every other entry here.
 	"planner": "relevo mastermind",
@@ -354,116 +333,3 @@ var removedVerbs = map[string]string{
 // rule lives in internal/config so the importer, the file applier and this
 // command cannot disagree about where the config root is.
 func userConfigRoot() (string, error) { return config.UserRoot() }
-
-type uiFlagValues struct {
-	interval *time.Duration
-}
-
-func uiFlagSet(fs *flag.FlagSet) *uiFlagValues {
-	v := &uiFlagValues{}
-	v.interval = fs.Duration("interval", 0, "refresh interval")
-	return v
-}
-
-func cmdUI(args []string) error {
-	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
-	v := uiFlagSet(fs)
-	interval := v.interval
-	if err := parseFlags(fs, args); err != nil {
-		return err
-	}
-
-	// A positional `:view` is refused with exit 2 before any runtime is
-	// built, so nothing touches the state directory.
-	start, err := uiStart(fs.Args())
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return exitCodeErr{code: 2}
-	}
-
-	rt, err := newRuntime()
-	if err != nil {
-		return err
-	}
-
-	// An open failure never blocks the ui from starting -- it runs in
-	// live scope, with a sticky notice, exactly as pressing "a" with no
-	// database does.
-	var notice string
-	if d, dbErr := openDB(rt.Store.DBPath()); dbErr != nil {
-		notice = fmt.Sprintf("no database: %v", dbErr)
-	} else {
-		rt.DB = d
-		defer func() { _ = d.Close() }()
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	// Preferences live in the machine database rt.DB holds once openDB
-	// succeeded; a failed open leaves them disabled, as an empty PrefsPath
-	// does.
-	var prefsKV db.KV
-	if rt.DB != nil {
-		prefsKV = rt.DB.LocalOrSelf()
-	}
-
-	hintFreshen(false, nil)
-	return ui.Run(ctx, rt, ui.Options{
-		Interval: *interval,
-		Prefs: ui.PrefsStore{
-			KV:  prefsKV,
-			Key: "ui",
-		},
-		Notice:    notice,
-		Start:     start,
-		Version:   buildVersion(),
-		ProbeExec: lineExec{},
-	})
-}
-
-// uiStart maps `relevo ui`'s positional args to the shell's start command:
-// empty starts at :fleet, otherwise the first arg names a view after ':'. It
-// is pure, so a cmd test covers it without a terminal.
-func uiStart(args []string) (string, error) {
-	if len(args) == 0 {
-		return "", nil
-	}
-	if !strings.HasPrefix(args[0], ":") {
-		return "", fmt.Errorf("relevo ui: want :<view> (e.g. relevo ui :rounds), got %q", args[0])
-	}
-	parts := append([]string{args[0][1:]}, args[1:]...)
-	return strings.Join(parts, " "), nil
-}
-
-// runPick opens the interactive picker for one verb. The three non-zero
-// outcomes already showed on screen, so they exit 1 silently; anything else
-// is a startup failure and prints.
-func runPick(opts pick.Options) error {
-	rt, err := newRuntime()
-	if err != nil {
-		return err
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	err = pick.Run(ctx, rt, opts)
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, pick.ErrCancelled), errors.Is(err, pick.ErrNothingToPick), errors.Is(err, pick.ErrVerbFailed):
-		return exitCodeErr{code: 1}
-	default:
-		return err
-	}
-}
-
-// pickNamesNothing is the rule shared by the three verbs: --pick and a
-// binding name are mutually exclusive.
-func pickNamesNothing(nameFlag string, positional []string) error {
-	if nameFlag != "" || len(positional) > 0 {
-		return fail(codeRefused, "--pick chooses the binding; do not also name one")
-	}
-	return nil
-}

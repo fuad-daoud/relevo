@@ -96,10 +96,8 @@ These are the destination for the second, local-only database file.
     `latency` kv documents moved into `availability_event` and `latency_sample`
     and were deleted. Local, like every other run-once marker, because a
     machine's documents are its own and there is nothing for a peer to move.
-  - `serve.*` (`serve.clients`, `serve.ui`, `serve.ledger`): serve-wide state
+  - `serve.*` (`serve.clients`, `serve.ledger`): serve-wide state
     read and written on the server host.
-  - `ui`: the cockpit's remembered query and sort column (`serve.ui` on a
-    server).
   - `agents-manifest`: the checksums of the agent definitions relevo wrote.
   - `release-check`: the last release check.
   - `planner.pruned_at`: when the MasterMind registry was last pruned.

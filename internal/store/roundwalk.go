@@ -270,8 +270,7 @@ func walkArtifactDir(dir, rel string, round int, fn func(diskRoundFile)) error {
 		}
 		path := filepath.Join(dir, base)
 		// A nested file's round_file name is "NNN-<actor>/<rel>". Its row goes
-		// in round_file, not the cockpit spec's `artifact` table: round_file is
-		// the record today, and this is a deliberate refinement of that wording.
+		// in round_file, the record, not in the `artifact` table.
 		name := rel + "/" + base
 		if e.Type()&fs.ModeSymlink != 0 {
 			slog.Warn("round walk: skipping symlink", "path", path)

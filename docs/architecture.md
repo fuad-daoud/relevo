@@ -16,7 +16,6 @@ the MasterMind's call.
 | Database owner | the one process that opens `relevo.db`; every other process reaches it over a unix socket | `internal/db`, `internal/db/wire/owner`, `internal/db/wire/client` |
 | Runners | the harness processes (Claude Code, OpenCode, Muse and others) a round starts | `internal/harness`, `internal/spawn`, `internal/proc` |
 | Remote server and client | run builders on another machine over HTTPS and git bundles | `internal/serve`, `internal/remote`, `internal/remote/client`, `internal/uplink` |
-| Cockpit | the `relevo ui` terminal interface | `internal/ui` and its subpackages |
 
 ## Layers
 
@@ -33,9 +32,9 @@ The packages fall into five bands, bottom to top:
 | --- | --- | --- |
 | Foundations | `text`, `sanitize`, `tmpdir`, `trail`, `refusal`, `jsonshape`, `patch`, `pathscope`, `spawn`, `skill`, `shipped`, `serviceunit`, `diskfree`, `account`, `blobstore`, `db/wire` | Pure helpers and small primitives with no relevo imports: display text, untrusted-text cleaning, the state-root layout, the refusal errors the CLI maps to exit codes, the process model, the database wire protocol. |
 | Records | `db`, `db/wire/client`, `db/wire/owner`, `store`, `synclog`, `sync`, `installation`, `usage`, `transcript`, `reporttail`, `harness`, `proc`, `agentsrc`, `candidate`, `policy`, `roles`, `workflow` | The system of record and the documents in it: the database and its owner, bindings and the round log, the sync log, what a harness is and how to start one, candidates, policy, actors and workflows. |
-| Services | `config`, `availability`, `resolve`, `capture`, `ingest`, `delivery`, `consult`, `chain`, `git`, `housekeep`, `mastermind`, `remote`, `remote/client`, `stats`, `histq`, `hooks`, `consent`, `upgrade`, `syncpipe`, `syncworker`, `sync/verb`, `chatlabel`, `release`, `isolate` | One job each, used by the engine: configuration and secrets, which candidate serves an actor, what a round changed, reading history into the database, getting reports to a MasterMind, consults, git, remote protocol, stats, hooks. |
+| Services | `config`, `availability`, `resolve`, `capture`, `ingest`, `delivery`, `consult`, `chain`, `git`, `housekeep`, `mastermind`, `remote`, `remote/client`, `histq`, `hooks`, `consent`, `upgrade`, `syncpipe`, `syncworker`, `sync/verb`, `chatlabel`, `release`, `isolate` | One job each, used by the engine: configuration and secrets, which candidate serves an actor, what a round changed, reading history into the database, getting reports to a MasterMind, consults, git, remote protocol, hooks. |
 | Engine | `view`, `relevo`, `bugreport` | `relevo` runs the handoff. `view` holds the plain types a status or listing is drawn from, and renders them; `relevo` computes and fills them. |
-| Surfaces | `doctor`, `setup`, `pick`, `uplink`, `serve`, `mcp`, `ui`, `ui/dash`, `ui/stats`, `ui/widget`, `cmd/relevo` | What a human, a harness or another machine talks to: the health checks, the setup wizard, the remote server, the MCP server, the cockpit and the CLI. |
+| Surfaces | `doctor`, `setup`, `uplink`, `serve`, `mcp`, `cmd/relevo` | What a human, a harness or another machine talks to: the health checks, the setup wizard, the remote server, the MCP server and the CLI. |
 
 All package paths except `cmd/relevo` are under `internal/`. Three packages
 serve tests only: `db/dbtest` (a migrated template database per test binary),
@@ -68,7 +67,6 @@ A new package goes into the table in the same change.
 | A shape a human reads (status, a listing) | `internal/view`; the engine computes the values |
 | A CLI verb | `cmd/relevo` for flags and exit codes, `internal/relevo` for the work |
 | A rule a CLI test needs to pin | a pure function in `internal/relevo` (CI has no harness or network) |
-| A cockpit screen | `internal/ui`; shared layout and palette in `internal/ui/widget` |
 | A database table or query | `internal/db`; only it opens the database |
 | A binding or round-log field | `internal/store` |
 | A remote route | `internal/serve`; shared request and reply shapes in `internal/remote` |
@@ -97,7 +95,7 @@ A new package goes into the table in the same change.
    route its harness supports.
 7. **Done.** The MasterMind verifies the round and runs `relevo done`.
    The daemon's ingest (`internal/ingest`) folds each binding's rounds and
-   events into the database that history and stats read.
+   events into the database that history reads.
 
 ## Related
 

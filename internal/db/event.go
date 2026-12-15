@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"time"
 )
 
 // Events returns bindingID's events, restricted to round when it is non-zero.
@@ -73,90 +72,4 @@ func scanEvent(s rowScanner) (Event, error) {
 	e.FlaggedBy = ptrIfValid(flaggedBy)
 
 	return e, nil
-}
-
-// RecentEvents returns events since `since`, across all bindings, newest
-// first; limit <= 0 means no limit.
-func (d *DB) RecentEvents(since time.Time, limit int) ([]EventLogRow, error) {
-	q := `SELECT event.ts, event.seq, event.kind, event.note, event.entry_json,
-			binding.name, event.round_id,
-			round.number, round.started_at, round.closed_at,
-			round.in_tokens, round.cache_tokens, round.write_tokens, round.out_tokens
-		FROM event
-		JOIN binding ON event.binding_id = binding.id
-		LEFT JOIN round ON event.round_id = round.id
-		WHERE event.ts >= ?
-		ORDER BY event.ts DESC, event.seq DESC`
-	args := []any{formatTime(since)}
-	if limit > 0 {
-		q += ` LIMIT ?`
-		args = append(args, limit)
-	}
-
-	rows, err := d.sqlDB.QueryContext(context.Background(), q, args...)
-	if isMissingTable(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("db: recent events: %w", mapBusy(err))
-	}
-	out, err := collectRows(rows, scanEventLogRow)
-	if err != nil {
-		return nil, fmt.Errorf("db: recent events: %w", mapBusy(err))
-	}
-	return out, nil
-}
-
-func scanEventLogRow(s rowScanner) (EventLogRow, error) {
-	var r EventLogRow
-	var tsStr string
-	var note, roundID sql.Null[string]
-	var roundNum sql.Null[int64]
-	var startedAt, closedAt sql.Null[string]
-	var inTokens, cacheTokens, writeTokens, outTokens sql.Null[int64]
-
-	if err := s.Scan(&tsStr, &r.Seq, &r.Kind, &note, &r.EntryJSON,
-		&r.BindingName, &roundID,
-		&roundNum, &startedAt, &closedAt,
-		&inTokens, &cacheTokens, &writeTokens, &outTokens); err != nil {
-		return EventLogRow{}, err
-	}
-
-	parsedTS, err := parseTime(tsStr)
-	if err != nil {
-		return EventLogRow{}, err
-	}
-	r.TS = parsedTS
-	r.Note = ptrIfValid(note)
-	r.RoundID = ptrIfValid(roundID)
-	r.Round = intPtr(roundNum)
-	if closedAt.Valid && startedAt.Valid {
-		st, err := parseTime(startedAt.V)
-		if err != nil {
-			return EventLogRow{}, err
-		}
-		ct, err := parseTime(closedAt.V)
-		if err != nil {
-			return EventLogRow{}, err
-		}
-		ms := ct.Sub(st).Milliseconds()
-		r.DurationMS = &ms
-	}
-	if total, ok := sumTokens(inTokens, cacheTokens, writeTokens, outTokens); ok {
-		r.Tokens = &total
-	}
-	return r, nil
-}
-
-// sumTokens adds the four nullable counters, reporting false when all are NULL.
-func sumTokens(vals ...sql.Null[int64]) (int64, bool) {
-	var total int64
-	found := false
-	for _, v := range vals {
-		if v.Valid {
-			total += v.V
-			found = true
-		}
-	}
-	return total, found
 }

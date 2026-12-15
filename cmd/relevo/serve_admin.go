@@ -6,14 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/serve"
-	"github.com/fuad-daoud/relevo/internal/ui"
 )
 
 type serveClientsFlagValues struct {
@@ -136,54 +133,6 @@ func cmdServeStatus(args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(doc)
-}
-
-type serveUIFlagValues struct {
-	interval *time.Duration
-}
-
-// The state flag has no pointer of its own: it is read back off the FlagSet.
-func serveUIFlagSet(fs *flag.FlagSet) *serveUIFlagValues {
-	v := &serveUIFlagValues{}
-	_ = fs.String("state", "", "state directory")
-	v.interval = fs.Duration("interval", 0, "poll interval (0 uses the ui default)")
-	return v
-}
-
-func cmdServeUI(args []string) error {
-	fs := flag.NewFlagSet("relevo serve ui", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	v := serveUIFlagSet(fs)
-	interval := v.interval
-	if err := parseFlags(fs, args); err != nil {
-		return err
-	}
-
-	// The root resolves before any tty check, so an uninitialised --state
-	// dir reads as a state error and not a terminal one.
-	root, d, err := adminRoot(fs)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = d.Close() }()
-
-	srv, err := serve.New(serveAdminConfig(root, d))
-	if err != nil {
-		return err
-	}
-
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-
-	return ui.RunSource(ctx, ui.ServerSource(srv), ui.Options{
-		Interval: *interval,
-		Prefs: ui.PrefsStore{
-			KV:  srv.DB().LocalOrSelf(),
-			Key: "serve.ui",
-		},
-		PipeHint: "relevo serve ui needs a terminal; use relevo serve status when piping",
-		Version:  buildVersion(),
-	})
 }
 
 // serveGateList lists the gates on the server-wide ledger, the serve root's

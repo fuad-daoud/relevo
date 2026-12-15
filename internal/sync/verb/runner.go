@@ -27,11 +27,11 @@ type RunnerDeps struct {
 	OpenNoBucket func(context.Context) (synclog.LogTransport, bool, error)
 }
 
-// NewRunner is the one constructor for a verb runner, shared by the owner's hook
-// and the cockpit's actions. The opener reads machine-local rows at enable time,
-// so the worker points at the just-stored remote; a join's first worker starts
-// bucketless, since the secrets document is only on the remote it opens to read.
-// Serialize and Trigger stay unset: the owning daemon binds its guard later.
+// NewRunner is the one constructor for a verb runner. The opener reads
+// machine-local rows at enable time, so the worker points at the just-stored
+// remote; a join's first worker starts bucketless, since the secrets document is
+// only on the remote it opens to read. Serialize and Trigger stay unset: the
+// owning daemon binds its guard later.
 func NewRunner(deps RunnerDeps) *Runner {
 	if deps.Shared == nil || deps.Local == nil || deps.Inner == nil {
 		return nil

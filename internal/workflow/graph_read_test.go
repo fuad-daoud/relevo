@@ -30,8 +30,8 @@ func TestStepKindNamesASingleKind(t *testing.T) {
 		"each-plan": "for-each",
 		"gate":      "when",
 	} {
-		if got := StepKind(def, id); got != want {
-			t.Errorf("StepKind(%q) = %q, want %q", id, got, want)
+		if got := kindOf(def.Steps[id]); got != want {
+			t.Errorf("kindOf(%q) = %q, want %q", id, got, want)
 		}
 	}
 }
@@ -44,17 +44,14 @@ start: twin
 steps:
   twin: { run: builder, when: "true", on: { done: done } }
 `)
-	if got := StepKind(def, "twin"); got != "" {
-		t.Errorf("StepKind(twin) = %q, want empty for a step with two kinds", got)
-	}
-	if got := StepKind(def, "ghost"); got != "" {
-		t.Errorf("StepKind(ghost) = %q, want empty for a step that does not exist", got)
+	if got := kindOf(def.Steps["twin"]); got != "" {
+		t.Errorf("kindOf(twin) = %q, want empty for a step with two kinds", got)
 	}
 }
 
 func TestStepEdgesAreTheOnTargetsAndTheBudgetThen(t *testing.T) {
 	def := mustParse(t, graphSample)
-	edges := StepEdges(def)
+	edges := stepEdges(def)
 
 	for id, want := range map[string][]string{
 		"fan":   {"build"},
@@ -65,41 +62,13 @@ func TestStepEdgesAreTheOnTargetsAndTheBudgetThen(t *testing.T) {
 		"each-plan": {"build"},
 	} {
 		if !slices.Equal(edges[id], want) {
-			t.Errorf("StepEdges(%q) = %v, want %v", id, edges[id], want)
+			t.Errorf("stepEdges(%q) = %v, want %v", id, edges[id], want)
 		}
 	}
 	// done and halt are sinks: neither names a step, so neither is an edge.
 	for _, id := range []string{"repair", "gate"} {
 		if len(edges[id]) != 0 {
-			t.Errorf("StepEdges(%q) = %v, want no edge to a sink", id, edges[id])
+			t.Errorf("stepEdges(%q) = %v, want no edge to a sink", id, edges[id])
 		}
-	}
-}
-
-func TestStepActorsNamesTheActorsAStepDrives(t *testing.T) {
-	def := mustParse(t, graphSample)
-	for id, want := range map[string]string{
-		"fan":       "child",
-		"fixed":     "one, two",
-		"build":     "builder",
-		"check":     "{{params.gate}}",
-		"each-plan": "",
-		"gate":      "",
-	} {
-		if got := StepActors(def, id); got != want {
-			t.Errorf("StepActors(%q) = %q, want %q", id, got, want)
-		}
-	}
-	if got := StepActors(def, "ghost"); got != "" {
-		t.Errorf("StepActors(ghost) = %q, want empty", got)
-	}
-}
-
-// TestStepActorsOfADefaultStep reads the shipped default, whose actors are
-// param references: the graph shows what the definition names, not what a chain
-// resolves the name to.
-func TestStepActorsOfADefaultStep(t *testing.T) {
-	if got := StepActors(Default(), "build"); got != "{{params.builder}}" {
-		t.Errorf("StepActors(default build) = %q, want the param reference it names", got)
 	}
 }

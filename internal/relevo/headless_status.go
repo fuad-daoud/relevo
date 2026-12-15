@@ -56,11 +56,10 @@ const statusTailLines = 3
 
 // headlessStatus is what `relevo status` says about a headless endpoint. A live
 // process whose stream has gone quiet (binding.StalledSince) reads
-// "stalled <age>" in place of "working". detail false builds no tail, so the
-// read is never made and then thrown away. alive is the report's batched
-// liveness reading, so a refresh probes ps once rather than once per row; a
-// nil map is the single-row path, which probes its one handle directly.
-func headlessStatus(ctx context.Context, rt Runtime, b store.Binding, detail bool, alive map[spawn.ProcHandle]aliveAnswer) (string, *view.HeadlessInfo) {
+// "stalled <age>" in place of "working". alive is the report's batched liveness
+// reading, so a refresh probes ps once rather than once per row; a nil map is
+// the single-row path, which probes its one handle directly.
+func headlessStatus(ctx context.Context, rt Runtime, b store.Binding, alive map[spawn.ProcHandle]aliveAnswer) (string, *view.HeadlessInfo) {
 	e := b.Builder
 	info := &view.HeadlessInfo{PID: e.PID, LogPath: e.LogPath}
 	if e.StartedAt != 0 {
@@ -69,7 +68,7 @@ func headlessStatus(ctx context.Context, rt Runtime, b store.Binding, detail boo
 	// The tail is read before the pid and runner checks: a binding keeps its
 	// LogPath after its builder exits, so a row with no process is still a row
 	// whose log a human reads to find out why it stopped.
-	if detail && e.LogPath != "" {
+	if e.LogPath != "" {
 		if tail := builderTail(rt, b, statusTailLines); tail != "" {
 			info.Tail = strings.Split(tail, "\n")
 		}

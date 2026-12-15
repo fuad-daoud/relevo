@@ -85,9 +85,9 @@ func classOfHaltForTest() error {
 	return err
 }
 
-// TestHaltedChainStopTextIsTheOneWording pins that the human line, the JSON
-// document and the cockpit action cannot disagree: all three are built from the
-// same pure function over the chain's name.
+// TestHaltedChainStopTextIsTheOneWording pins that the human line and the JSON
+// document cannot disagree: both are built from the same pure function over the
+// chain's name.
 func TestHaltedChainStopTextIsTheOneWording(t *testing.T) {
 	t.Parallel()
 

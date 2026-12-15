@@ -175,17 +175,23 @@ func newServerWithContext(t *testing.T, ctx context.Context, cancel context.Canc
 	}
 
 	// The enrolled owner's rounds resolve its runtime, which plants its served
-	// tmp link under /tmp; resolving here learns the same path so each test
+	// tmp link under /tmp; resolving it again learns the same path so each test
 	// removes its own link. The server goes down first: its tick loop would
-	// otherwise recreate the link after the removal.
+	// otherwise recreate the link after the removal. An owner that never bound
+	// has no directory, and the resolve refuses one without.
 	tracked := func(pub string) remote.ClientID {
 		id := enroll(pub)
-		rt, err := srv.OwnerRuntime(id)
-		if err != nil {
-			t.Fatalf("owner runtime: %v", err)
-		}
 		t.Cleanup(func() {
 			shutdown()
+			if err := os.MkdirAll(srvStore(id).Root(), 0o700); err != nil {
+				t.Errorf("owner directory: %v", err)
+				return
+			}
+			rt, _, err := serve.AdminOwnerRuntime(srv, string(id))
+			if err != nil {
+				t.Errorf("owner runtime: %v", err)
+				return
+			}
 			_ = os.RemoveAll(rt.TmpRoot)
 		})
 		return id

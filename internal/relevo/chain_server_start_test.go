@@ -539,7 +539,7 @@ func TestServerChainMirrorNeverAdvancesLocally(t *testing.T) {
 // TestServerChainMemberObservesTheLiveRound pins the observe half of the
 // split: the daemon prefetch and the read verbs' sync both fetch and apply a
 // member's live view -- status, live facts and the mirrored builder log -- so
-// the cockpit shows the running round the server drives.
+// a read shows the running round the server drives.
 func TestServerChainMemberObservesTheLiveRound(t *testing.T) {
 	t.Parallel()
 

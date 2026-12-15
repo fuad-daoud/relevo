@@ -118,26 +118,6 @@ func scanArchivedRef(s rowScanner) (ArchivedRef, error) {
 	return r, nil
 }
 
-// RecordListUnlinked returns every remote binding row that carries no link at
-// all -- both link columns NULL. Name-ordered.
-//
-// It is a read and never a repair: a row stays unlinked until it is bound again
-// on purpose. The link columns are read as NULL rather than compared to a
-// sentinel, so a half-written link is still listed rather than treated as bound.
-func (d *DB) RecordListUnlinked() ([]Record, error) {
-	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT `+recordCols+` FROM binding_record WHERE link_origin IS NULL AND link_id IS NULL
-			ORDER BY name ASC`)
-	if err != nil {
-		return nil, fmt.Errorf("db: record list unlinked: %w", mapBusy(err))
-	}
-	out, err := collectRows(rows, scanRecord)
-	if err != nil {
-		return nil, fmt.Errorf("db: record list unlinked: %w", err)
-	}
-	return out, nil
-}
-
 // RecordOwners lists, sorted, every client owner holding a live record: the
 // clients a server is serving. The local owner "" is not in it.
 func (d *DB) RecordOwners() ([]string, error) {

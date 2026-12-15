@@ -16,29 +16,27 @@ import (
 )
 
 // ChainsDoc is the read model of all chains: one view of local, placed and
-// remote chains for status and cockpit views.
+// remote chains.
 type ChainsDoc struct {
 	Chains []ChainEntry `json:"chains"`
 }
 
-// ChainEntry is one chain's status, steps, members, placement and hierarchy
-// position.
+// ChainEntry is one chain's status, steps, placement and hierarchy position.
 type ChainEntry struct {
-	Name      string               `json:"name"`
-	Parent    string               `json:"parent,omitempty"`
-	Depth     int                  `json:"depth"`
-	Status    string               `json:"status"`
-	Reason    string               `json:"reason,omitempty"`
-	Step      string               `json:"step,omitempty"`
-	PlanPos   int                  `json:"plan_pos"`
-	PlanTotal int                  `json:"plan_total"`
-	StartedAt time.Time            `json:"started_at,omitempty"`
-	Elapsed   time.Duration        `json:"elapsed"`
-	Where     string               `json:"where"`
-	Stale     string               `json:"stale,omitempty"`
-	Steps     []ChainStep          `json:"steps,omitempty"`
-	Members   []view.BindingStatus `json:"-"`
-	Children  []string             `json:"children,omitempty"`
+	Name      string        `json:"name"`
+	Parent    string        `json:"parent,omitempty"`
+	Depth     int           `json:"depth"`
+	Status    string        `json:"status"`
+	Reason    string        `json:"reason,omitempty"`
+	Step      string        `json:"step,omitempty"`
+	PlanPos   int           `json:"plan_pos"`
+	PlanTotal int           `json:"plan_total"`
+	StartedAt time.Time     `json:"started_at,omitempty"`
+	Elapsed   time.Duration `json:"elapsed"`
+	Where     string        `json:"where"`
+	Stale     string        `json:"stale,omitempty"`
+	Steps     []ChainStep   `json:"steps,omitempty"`
+	Children  []string      `json:"children,omitempty"`
 }
 
 // ChainStep is one workflow step in the read model.
@@ -53,15 +51,10 @@ type ChainStep struct {
 	Round       int    `json:"round"`
 }
 
-// ReadChains reads every stored chain into the read model, querying live
-// trace and status for reachable remote chains.
-func ReadChains(ctx context.Context, rt Runtime) (ChainsDoc, error) {
-	return ReadChainsScope(ctx, rt, Scope{})
-}
-
-// ReadChainsScope is ReadChains narrowed by sc: one mastermind's chains and
-// the children under them, under the binding listing's scope rule. A chain is
-// a builder's row, so it belongs to the owning mastermind.
+// ReadChainsScope reads the stored chains sc covers into the read model: one
+// mastermind's chains and the children under them, under the binding listing's
+// scope rule. A reachable server's chain is read live. A chain is a builder's
+// row, so it belongs to the owning mastermind.
 func ReadChainsScope(ctx context.Context, rt Runtime, sc Scope) (ChainsDoc, error) {
 	chains, err := rt.Store.Chains()
 	if err != nil {
@@ -145,21 +138,13 @@ func chainDocEntry(ctx context.Context, rt Runtime, c db.ChainRow, now time.Time
 		traceRows, _ = rt.Store.ChainEvents(c.Name)
 	}
 
-	memberNames := view.ReadMembers(rt.Store, c)
-	members := make([]view.BindingStatus, 0, len(memberNames))
-	for _, mName := range memberNames {
-		if bs, ok := repByName[mName]; ok {
-			members = append(members, bs)
-		}
-	}
-
 	var memberRows []db.ChainMemberRow
 	if len(c.WorkflowJSON) > 0 {
 		memberRows, _ = rt.Store.ChainMembers(c.Name)
 	}
 
 	steps, currentStep, planPos, planTotal := chainDocStepsAndFacts(c, memberRows, traceRows)
-	where := chainWhere(c, memberNames, repByName, storeBindings)
+	where := chainWhere(c, view.ReadMembers(rt.Store, c), repByName, storeBindings)
 	elapsed := chainElapsed(c, now)
 
 	return ChainEntry{
@@ -175,7 +160,6 @@ func chainDocEntry(ctx context.Context, rt Runtime, c db.ChainRow, now time.Time
 		Where:     where,
 		Stale:     staleErr,
 		Steps:     steps,
-		Members:   members,
 	}
 }
 

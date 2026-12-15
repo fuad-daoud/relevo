@@ -31,7 +31,7 @@ var (
 // edit leaves behind.
 func putConfig(t *testing.T, s *Server, sec config.Section, body string) {
 	t.Helper()
-	if _, err := config.Open(s.DB()).Put(sec, []byte(body)); err != nil {
+	if _, err := config.Open(s.cfg.DB).Put(sec, []byte(body)); err != nil {
 		t.Fatalf("put %s: %v", sec, err)
 	}
 }
@@ -42,7 +42,7 @@ func putConfig(t *testing.T, s *Server, sec config.Section, body string) {
 func reloadingServer(t *testing.T) (*Server, string) {
 	t.Helper()
 	s, root := newTestServer(t, 0)
-	s.cfg.Reloader = NewConfigRefresher(config.Open(s.DB()), "", time.Now)
+	s.cfg.Reloader = NewConfigRefresher(config.Open(s.cfg.DB), "", time.Now)
 	return s, root
 }
 
@@ -178,7 +178,7 @@ func TestRefreshPicksUpALocalWrite(t *testing.T) {
 func TestReloadKeepsLastGoodConfigOnFailure(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	putConfig(t, s, config.Policy, reloadPolicyCapJSON)
-	src := &countingSource{inner: config.Open(s.DB())}
+	src := &countingSource{inner: config.Open(s.cfg.DB)}
 	src.version = 1
 
 	var warnings []string
@@ -229,7 +229,7 @@ func TestReloadKeepsLastGoodConfigOnFailure(t *testing.T) {
 func TestReloadFailedTickKeepsServingCap(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	putConfig(t, s, config.Policy, reloadPolicyCapJSON)
-	src := &countingSource{inner: config.Open(s.DB())}
+	src := &countingSource{inner: config.Open(s.cfg.DB)}
 	src.version = 1
 	r := NewConfigRefresher(src, "", time.Now)
 	r.warn = func(string, ...any) {}
@@ -297,8 +297,8 @@ func TestReloadLeavesRestartRequiredSectionsAlone(t *testing.T) {
 // assembles a view from two different reloads.
 func TestTickReloadIsRaceCleanWithHandlers(t *testing.T) {
 	env := setupTestEnv(t)
-	env.srv.cfg.Reloader = NewConfigRefresher(config.Open(env.srv.DB()), "", time.Now)
-	if _, err := config.Open(env.srv.DB()).Put(config.Policy, []byte(reloadPolicyCapJSON)); err != nil {
+	env.srv.cfg.Reloader = NewConfigRefresher(config.Open(env.srv.cfg.DB), "", time.Now)
+	if _, err := config.Open(env.srv.cfg.DB).Put(config.Policy, []byte(reloadPolicyCapJSON)); err != nil {
 		t.Fatalf("put policy: %v", err)
 	}
 
@@ -340,7 +340,7 @@ func churnCandidates(t *testing.T, s *Server, stop <-chan struct{}) {
 		if i%2 == 1 {
 			body = `[{"harness":"claude","provider":"anthropic","model":"sonnet","roles":["builder"]}]`
 		}
-		if _, err := config.Open(s.DB()).Put(config.Candidates, []byte(body)); err != nil {
+		if _, err := config.Open(s.cfg.DB).Put(config.Candidates, []byte(body)); err != nil {
 			t.Errorf("put candidates: %v", err)
 			return
 		}
@@ -424,8 +424,8 @@ func TestReloadIsWireAdditive(t *testing.T) {
 
 	// And a reload moves exactly the values a client already reads, with no
 	// new field carrying the fact that a reload happened.
-	env.srv.cfg.Reloader = NewConfigRefresher(config.Open(env.srv.DB()), "", time.Now)
-	if _, err := config.Open(env.srv.DB()).Put(config.Policy, []byte(reloadPolicyCapJSON)); err != nil {
+	env.srv.cfg.Reloader = NewConfigRefresher(config.Open(env.srv.cfg.DB), "", time.Now)
+	if _, err := config.Open(env.srv.cfg.DB).Put(config.Policy, []byte(reloadPolicyCapJSON)); err != nil {
 		t.Fatalf("put policy: %v", err)
 	}
 	if err := env.srv.Tick(context.Background()); err != nil {

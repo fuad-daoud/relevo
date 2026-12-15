@@ -144,8 +144,8 @@ binding goes `NEEDS YOU`; absent defaults to 2, `0` turns switching off.
 `limit_gate_default_ms` is how long a rate limit relevo detects itself
 gates the provider when the matched line names no reset time; absent
 defaults to one hour. `stall_after_ms` is how long a live headless
-builder's stream may go without an event before `relevo status` and
-`relevo ui` label it `stalled`; absent defaults to fifteen minutes, and
+builder's stream may go without an event before `relevo status`
+labels it `stalled`; absent defaults to fifteen minutes, and
 must be `> 0` when present. `silent_after_ms` is how long a running
 opencode builder's model may go quiet before the round is aborted and
 resumed; absent defaults to eight minutes, and must be `> 0` when

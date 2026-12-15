@@ -10,6 +10,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/view"
 )
 
 // countingClaims is the ClaimStore the scope tests count rows with: statusRow
@@ -151,63 +152,46 @@ func TestScopedStatusKeepsEveryScopedChainMemberRow(t *testing.T) {
 	}
 }
 
-// TestReadChainsScopeKeepsEveryScopedMemberRow is the same rule on the chains
-// reader: a chain listing must show each scoped chain's members whether or not
-// the binding scope would keep those members on their own.
-func TestReadChainsScopeKeepsEveryScopedMemberRow(t *testing.T) {
+// TestChainScopeBindingsKeepsEveryScopedMember is the same rule on the chains
+// reader: a scoped chain's members are built whether or not the binding scope
+// would keep those members on their own. One member is DONE, which a
+// scope hides by itself unless it asks for All.
+func TestChainScopeBindingsKeepsEveryScopedMember(t *testing.T) {
 	rt := scopeFixture(t)
+	done, err := rt.Store.Load("ca2")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	done.State = store.StateDone
+	if err := rt.Store.Save(done); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	bindings, err := rt.Store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	all, err := rt.Store.Chains()
+	if err != nil {
+		t.Fatalf("Chains: %v", err)
+	}
 
 	for _, sc := range []Scope{{All: true}, {}, {MasterMindID: testClaimMasterMind}} {
-		doc, err := ReadChainsScope(context.Background(), rt, sc)
-		if err != nil {
-			t.Fatalf("ReadChainsScope(%+v): %v", sc, err)
+		chains := scopedChains(all, sc)
+		kept := map[string]bool{}
+		for _, b := range chainScopeBindings(rt, bindings, chains, sc) {
+			kept[b.Name] = true
 		}
-		for _, c := range doc.Chains {
-			if len(c.Members) == 0 {
-				t.Errorf("chain %q under %+v has no member rows", c.Name, sc)
+		for _, c := range chains {
+			members := view.ReadMembers(rt.Store, c)
+			if len(members) == 0 {
+				t.Errorf("chain %q under %+v has no members", c.Name, sc)
 			}
-			for _, m := range c.Members {
-				if m.Name == "" {
-					t.Errorf("chain %q under %+v has an unnamed member row", c.Name, sc)
+			for _, m := range members {
+				if !kept[m] {
+					t.Errorf("chain %q under %+v lost its member %q", c.Name, sc, m)
 				}
 			}
 		}
-	}
-
-	// A member that is gone from the store is a member the report never had, and
-	// the listing shows the members it has rather than a blank row for one it
-	// does not.
-	archiveBinding(t, rt, "cb1")
-	doc, err := ReadChainsScope(context.Background(), rt, Scope{All: true})
-	if err != nil {
-		t.Fatalf("ReadChainsScope after archiving a member: %v", err)
-	}
-	found := false
-	for _, c := range doc.Chains {
-		for _, m := range c.Members {
-			if m.Name == "" {
-				t.Errorf("chain %q lists a member row with no name", c.Name)
-			}
-			if m.Name == "cb2" {
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.Error("chain chb lost its remaining member row cb2")
-	}
-}
-
-// archiveBinding takes name out of the listing without touching its chain rows,
-// which is how an unbound chain member looks.
-func archiveBinding(t *testing.T, rt Runtime, name string) {
-	t.Helper()
-	d, err := rt.Store.DB()
-	if err != nil {
-		t.Fatalf("store DB: %v", err)
-	}
-	if err := d.RecordArchive("", name, baseTime); err != nil {
-		t.Fatalf("RecordArchive(%q): %v", name, err)
 	}
 }
 

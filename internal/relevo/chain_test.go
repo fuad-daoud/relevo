@@ -176,7 +176,7 @@ func TestConsumedMemberCloseReadsAsSeen(t *testing.T) {
 	startedChain(t, rt, ChainOptions{})
 	chainBuilderClose(t, rt, "shop", chainDoneBody())
 
-	row, err := statusRow(context.Background(), rt, chainBinding(t, rt, "shop"), statusConfig{detail: true})
+	row, err := statusRow(context.Background(), rt, chainBinding(t, rt, "shop"))
 	if err != nil {
 		t.Fatalf("statusRow: %v", err)
 	}

@@ -230,11 +230,11 @@ func TestPushJSONFlagIsOnTheSurface(t *testing.T) {
 	}
 }
 
-// jsonExemptByDesign names the verbs whose job is to own a stream or a
-// terminal rather than print a document: a server, a daemon, a TUI, the
-// parent verbs that only dispatch to children which do take --json, and the
-// verb whose printed output already IS the machine answer. A verb here
-// will never take --json, because there is nothing for a document to replace.
+// jsonExemptByDesign names the verbs whose job is to own a stream rather than
+// print a document: a server, a daemon, the parent verbs that only dispatch to
+// children which do take --json, and the verb whose printed output already IS
+// the machine answer. A verb here will never take --json, because there is
+// nothing for a document to replace.
 //
 // They are named rather than skipped silently, so a verb added to this list is
 // a decision a reader can see.
@@ -249,8 +249,6 @@ var jsonExemptByDesign = map[string]string{
 	"mcp":               "is an MCP server speaking JSON-RPC over stdio",
 	"serve":             "is the remote-builder server (listener + daemon)",
 	"service":           "parent verb; `service install`/`uninstall` take --json",
-	"serve ui":          "is the web UI",
-	"ui":                "is the cockpit TUI",
 }
 
 // jsonNotYet names the verbs that print a human result a document could
@@ -331,12 +329,12 @@ func TestJSONExemptionNamesAreRegistryVerbs(t *testing.T) {
 
 // TestJSONExemptionCount pins the size of both maps, so a verb leaving one of
 // them has to be a deliberate edit rather than a silent deletion: today
-// jsonExemptByDesign holds 12 and jsonNotYet 0, which is every verb the
+// jsonExemptByDesign holds 10 and jsonNotYet 0, which is every verb the
 // registry lists without --json. A count that moves is a verb converted or a
 // verb added, and either belongs in the change that moved it.
 func TestJSONExemptionCount(t *testing.T) {
-	if len(jsonExemptByDesign) != 12 {
-		t.Errorf("jsonExemptByDesign holds %d verbs, want 12", len(jsonExemptByDesign))
+	if len(jsonExemptByDesign) != 10 {
+		t.Errorf("jsonExemptByDesign holds %d verbs, want 10", len(jsonExemptByDesign))
 	}
 	if len(jsonNotYet) != 0 {
 		t.Errorf("jsonNotYet holds %d verbs, want 0", len(jsonNotYet))

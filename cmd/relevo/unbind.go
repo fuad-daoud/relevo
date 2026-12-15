@@ -10,14 +10,12 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
-	"github.com/fuad-daoud/relevo/internal/pick"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 )
 
 type unbindFlagValues struct {
 	name           *string
 	archive        *bool
-	pick           *bool
 	done           *bool
 	delete         *bool
 	dryRun         *bool
@@ -32,7 +30,6 @@ func unbindFlagSet(fs *flag.FlagSet) *unbindFlagValues {
 	v := &unbindFlagValues{}
 	v.name = fs.String("name", "", "binding to unbind")
 	v.archive = fs.Bool("archive", false, "move the binding aside instead of deleting it, keeping its round log")
-	v.pick = fs.Bool("pick", false, "choose the binding from a list (needs a terminal)")
 	v.done = fs.Bool("done", false, "clear the DONE bindings of the calling mastermind (--all-masterminds: of every mastermind)")
 	v.delete = fs.Bool("delete", false, "with --done: remove each finished binding's directory instead of archiving it")
 	v.dryRun = fs.Bool("dry-run", false, "with --done or --sweep: list what would be cleared, change nothing")
@@ -48,7 +45,7 @@ func unbindFlagSet(fs *flag.FlagSet) *unbindFlagValues {
 // any store or network access.
 func checkUnbindFlags(v *unbindFlagValues, nArgs int) error {
 	if *v.sweep {
-		if *v.done || *v.delete || *v.archive || *v.pick || *v.name != "" || nArgs > 0 || *v.mastermindRef != "" || *v.allMasterMinds || *v.force {
+		if *v.done || *v.delete || *v.archive || *v.name != "" || nArgs > 0 || *v.mastermindRef != "" || *v.allMasterMinds || *v.force {
 			return fail(codeRefused, "--sweep takes no binding and no other flag except --dry-run")
 		}
 		return nil
@@ -63,13 +60,10 @@ func checkUnbindFlags(v *unbindFlagValues, nArgs int) error {
 		return fail(codeRefused, "--delete goes with --done")
 	}
 	if *v.done && *v.archive {
-		return fail(codeRefused, "--archive goes with a named binding or --pick, not --done")
+		return fail(codeRefused, "--archive goes with a named binding, not --done")
 	}
-	if *v.done && (*v.name != "" || nArgs > 0 || *v.pick) {
-		return fail(codeRefused, "--done clears DONE bindings; do not also name one or pass --pick")
-	}
-	if *v.pick && *v.force {
-		return fail(codeRefused, "--force goes with a named binding or --done, not --pick")
+	if *v.done && (*v.name != "" || nArgs > 0) {
+		return fail(codeRefused, "--done clears DONE bindings; do not also name one")
 	}
 	return nil
 }
@@ -77,7 +71,7 @@ func checkUnbindFlags(v *unbindFlagValues, nArgs int) error {
 func cmdUnbind(args []string) error {
 	fs := flag.NewFlagSet("unbind", flag.ContinueOnError)
 	v := unbindFlagSet(fs)
-	name, archive, pickFlag := v.name, v.archive, v.pick
+	name, archive := v.name, v.archive
 	done, delete, dryRun := v.done, v.delete, v.dryRun
 	sweep, mastermindRef, allMasterMinds := v.sweep, v.mastermindRef, v.allMasterMinds
 	asJSON, force := v.asJSON, v.force
@@ -93,21 +87,14 @@ func cmdUnbind(args []string) error {
 		return runSweep(*dryRun, *asJSON)
 	}
 
-	// --done is gc, not unbind: naming one or picking one contradicts it.
+	// --done is gc, not unbind: naming one contradicts it.
 	if *done {
 		return runGC(*delete, *dryRun, *force, *mastermindRef, *allMasterMinds, *asJSON)
 	}
 
-	if *pickFlag {
-		if err := pickNamesNothing(*name, fs.Args()); err != nil {
-			return err
-		}
-		return runPick(pick.Options{Verb: pick.VerbUnbind, Archive: *archive})
-	}
-
 	target, ok := explicitBinding(*name, fs.Args())
 	if !ok {
-		return fail(codeUsage, "usage: relevo unbind <name> | --pick [--archive]  (or --name <name>)%s\n"+
+		return fail(codeUsage, "usage: relevo unbind <name> [--archive]  (or --name <name>)%s\n"+
 			"unbind removes a binding; it will not guess which one you meant", bindingHint("unbind"))
 	}
 
