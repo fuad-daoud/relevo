@@ -120,7 +120,7 @@ func (s *Store) validateNamedSections(doc Doc) error {
 
 // PutDoc stores every section in doc in one transaction, validating every
 // body first; an unknown section or the first invalid body aborts with
-// nothing written. Sections absent from doc are untouched. A write the next
+// nothing written, and a retired section is skipped. Sections absent from doc are untouched. A write the next
 // Load would refuse is refused here. Machine fields of every named section
 // split out as Put splits them.
 func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
@@ -256,7 +256,7 @@ func docWarnings(doc, merged Doc) ([]string, error) {
 func checkDocSections(doc map[Section]json.RawMessage) error {
 	var unknown []string
 	for sec := range doc {
-		if !known(sec) {
+		if !known(sec) && !Retired(sec) {
 			unknown = append(unknown, string(sec))
 		}
 	}

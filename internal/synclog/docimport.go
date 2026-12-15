@@ -113,6 +113,9 @@ func (i *Importer) takeDocs(origin string, docs []Entry) (int, error) {
 			return applyDocs(tx, i.db.Origin(), items)
 		}
 		for _, it := range items {
+			if keyRetired(it.parsed.Doc, it.parsed.Key) {
+				continue
+			}
 			if err := park(tx, it.entry); err != nil {
 				return err
 			}
@@ -188,13 +191,17 @@ func supersedeRefused(tx *db.Tx, items []docItem, whys []error) error {
 // applyDoc decides one verified doc entry against the newest applied state: equal
 // redelivers as a no-op, newer applies, older supersedes. An unexported local write
 // counts as its own origin's entry, so an older arrival supersedes too. refusal is
-// the document declining a newer entry for now, recording nothing.
+// the document declining a newer entry for now, recording nothing. A retired key is
+// handled with nothing recorded either.
 func applyDoc(tx *db.Tx, local string, it docItem) (refusal error, err error) {
 	doc, ok := it.parsed.Doc.(TxDoc)
 	if !ok {
 		return nil, fmt.Errorf("synclog: doc %s cannot apply inside a transaction: %w", it.parsed.Name, ErrInvalid)
 	}
 	p := it.parsed
+	if keyRetired(p.Doc, p.Key) {
+		return nil, nil
+	}
 	cur, found, err := tx.DocApplied(p.Name, p.Key)
 	if err != nil {
 		return nil, err

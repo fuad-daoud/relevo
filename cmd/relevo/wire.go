@@ -206,14 +206,6 @@ func newRuntimeWith(root string, d *db.DB, st *store.Store) (relevo.Runtime, err
 		} else if migrated {
 			slog.Info("config: roles migrated to actors (relevo config log)")
 		}
-		// The theme seed writes the release's two palettes into the themes
-		// section once per database, so a later unset stays unset; a failure
-		// is a warning like the others.
-		if seeded, err := cs.EnsureThemesSeed(); err != nil {
-			slog.Warn("config: themes not seeded", "err", err)
-		} else if seeded {
-			slog.Info("config: board palettes seeded into themes (relevo config log)")
-		}
 	}
 
 	L, err := cs.Load()

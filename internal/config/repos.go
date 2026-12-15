@@ -16,17 +16,15 @@ import (
 // RepoEntry is one repository's stored settings. Every field is optional: a
 // field set to "" stores as absent, and an entry with no field left stores
 // nothing. Name is a display label only; gate is the acceptance command the
-// repository's bindings take with no --gate; board_theme is an opaque string
-// the board round owns; trimpath is on or off, unset meaning on; the actor
-// fields name the chain members' actors, unset meaning the policy default;
-// cleanup is the chain's cleanup command, unset meaning none, and
+// repository's bindings take with no --gate; trimpath is on or off, unset meaning
+// on; the actor fields name the chain members' actors, unset meaning the policy
+// default; cleanup is the chain's cleanup command, unset meaning none, and
 // cleanup_after is when it runs, unset meaning chain. The unset default never
 // stores as itself -- an entry holding only it would drop as empty -- so an
 // entry wanting on beside nothing else stores `on` explicitly.
 type RepoEntry struct {
 	Name          string `json:"name,omitempty"`
 	Gate          string `json:"gate,omitempty"`
-	BoardTheme    string `json:"board_theme,omitempty"`
 	Trimpath      string `json:"trimpath,omitempty"`
 	BuilderActor  string `json:"builder_actor,omitempty"`
 	ReviewerActor string `json:"reviewer_actor,omitempty"`
@@ -36,15 +34,16 @@ type RepoEntry struct {
 }
 
 // repoEntryFields is the field vocabulary one entry carries. A field beyond
-// these nine is refused by name rather than ignored, so a typo'd key never
+// these eight is refused by name rather than ignored, so a typo'd key never
 // silently stores nothing.
-var repoEntryFields = []string{"name", "gate", "board_theme", "trimpath", "builder_actor", "reviewer_actor", "planner_actor", "cleanup", "cleanup_after"}
+var repoEntryFields = []string{"name", "gate", "trimpath", "builder_actor", "reviewer_actor", "planner_actor", "cleanup", "cleanup_after"}
 
 // ParseRepos reads and checks the repos body: an object keyed by repository
-// identity, each value an object carrying at most the nine known string
+// identity, each value an object carrying at most the eight known string
 // fields, trimpath restricted to on and off and cleanup_after to round, chain
 // or both. A non-object body, a non-object entry (null included), an unknown
-// field and a non-string value are each refused, naming section and entry.
+// field and a non-string value are each refused, naming section and entry; a
+// retired field is skipped whatever it holds.
 // Empty fields drop, and an entry left with none drops, so an accepted body
 // encodes back to itself.
 func ParseRepos(body []byte) (map[string]RepoEntry, error) {
@@ -94,8 +93,11 @@ func parseRepoEntry(key string, fields map[string]json.RawMessage) (RepoEntry, e
 
 	var out RepoEntry
 	for _, name := range names {
+		if slices.Contains(retiredRepoFields, name) {
+			continue
+		}
 		if !slices.Contains(repoEntryFields, name) {
-			return RepoEntry{}, fmt.Errorf("%s: %s: unknown field %q; a repos entry takes name, gate, board_theme, trimpath, builder_actor, reviewer_actor, planner_actor, cleanup and cleanup_after", Repos, key, name)
+			return RepoEntry{}, fmt.Errorf("%s: %s: unknown field %q; a repos entry takes name, gate, trimpath, builder_actor, reviewer_actor, planner_actor, cleanup and cleanup_after", Repos, key, name)
 		}
 		value := fields[name]
 		if len(value) == 0 || string(value) == "null" {
@@ -110,8 +112,6 @@ func parseRepoEntry(key string, fields map[string]json.RawMessage) (RepoEntry, e
 			out.Name = s
 		case "gate":
 			out.Gate = s
-		case "board_theme":
-			out.BoardTheme = s
 		case "trimpath":
 			if s != "on" && s != "off" {
 				return RepoEntry{}, fmt.Errorf("%s: %s: trimpath is %q, want on or off", Repos, key, s)

@@ -72,6 +72,8 @@ func unknownKeyFuncs(sec config.Section) (func([]byte) []string, func() []string
 		return candidate.UnknownKeys, candidate.KnownFields
 	case config.Policy:
 		return policy.UnknownKeys, policy.KnownFields
+	case config.Repos:
+		return config.RetiredRepoFields, func() []string { return repoEntryKeys }
 	}
 	return nil, nil
 }
