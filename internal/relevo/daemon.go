@@ -73,9 +73,14 @@ type Daemon struct {
 	// per server no matter how many bindings share it.
 	tickGen uint64
 
-	// remoteNames is this tick's live remote bindings per server, in tick
-	// order: the ring a suspected server's one dial rotates over.
+	// remoteNames is this tick's live remote bindings per server: the ring a
+	// failing server's one dial rotates over.
 	remoteNames map[string][]string
+
+	// lastDial is the binding that dialled each server last. No binding dials
+	// after a failure in the same tick, so while a server is failing it names
+	// the dial that failed, and the next turn goes to the binding after it.
+	lastDial map[string]string
 
 	// archived is the archived mirror's progress: the first tick's pass is
 	// full, and every later tick lists only records archived since the pass

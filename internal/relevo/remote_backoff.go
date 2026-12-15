@@ -136,13 +136,13 @@ func (r *remoteBackoff) countedIn(server string, gen uint64) bool {
 	return ok && st.gen == gen
 }
 
-// suspected reports whether server has counted failures that have not yet
-// confirmed an outage.
-func (r *remoteBackoff) suspected(server string) bool {
+// failing reports whether server has counted failures since its last answer,
+// confirmed as an outage or not.
+func (r *remoteBackoff) failing(server string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st, ok := r.outages[server]
-	return ok && st.until.IsZero()
+	_, ok := r.outages[server]
+	return ok
 }
 
 // recordFailure counts one failed server read: one per tick generation at
