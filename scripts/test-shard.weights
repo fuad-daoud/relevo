@@ -23,6 +23,7 @@ internal/db/wire/owner 15
 internal/delivery 13
 internal/doctor 9
 internal/e2e 47
+internal/filestore 13
 internal/git 20
 internal/harness 2
 internal/histq 1
