@@ -311,10 +311,6 @@ func TestAdmitAfterSlotFrees(t *testing.T) {
 func TestAdmitDoesNotCountARoundThatNeverStarted(t *testing.T) {
 	env := setupTestEnv(t, func(cfg *Config) {
 		cfg.MaxBuilders = 1
-		cfg.Candidates = switchCandidateSet(t)
-		cfg.Policy = policy.Policy{Order: map[string][]string{
-			"builder": {testBuilderToken, "opencode/other/m"},
-		}}
 	})
 	ownerB := addOwner(t, env, "bob")
 	ownerC := addOwner(t, env, "carol")
@@ -357,21 +353,13 @@ func TestAdmitDoesNotCountARoundThatNeverStarted(t *testing.T) {
 	requireRoundState(t, testRuntime(t, env.srv, ownerC.id), "api", remote.RoundRunning)
 }
 
-// switchCandidateSet is the default candidate plus one opencode candidate, so a
-// gate on the first leaves a replacement for the policy order to pick.
-func switchCandidateSet(t *testing.T) *candidate.Set {
-	t.Helper()
-	body := `[{"harness":"claude","provider":"anthropic","model":"haiku","roles":["builder"]},
-	           {"harness":"opencode","provider":"other","model":"m","roles":["builder"]}]`
-	path := filepath.Join(t.TempDir(), "candidates.json")
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	set, err := candidate.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return set
+// testBuilderToken is the candidate testSettings sends.
+const testBuilderToken = "claude/anthropic/haiku"
+
+// withReplacement is a round sent with a second candidate, so a gate on the
+// first leaves a replacement for the switch to pick.
+func withReplacement(s *remote.RoundSettings) {
+	s.Candidates = append(s.Candidates, candidate.Candidate{Name: "m", Harness: "opencode", Provider: "other", Model: "m"})
 }
 
 // sendRoundAtTier is sendRound for owner's own repo with an explicit round
@@ -385,7 +373,6 @@ func sendRoundAtTier(t *testing.T, env *testEnv, o ownerEnv, plan, tier string) 
 		Name:       "api",
 		RepoID:     o.repoID,
 		BaseCommit: o.headSHA,
-		Role:       "builder",
 	})
 	resp, body := doSigned(t, env.ts, o.kp, "POST", "/v1/bindings", createBody, "application/json")
 	requireCreated(t, resp, body, string(o.id))
@@ -396,7 +383,7 @@ func sendRoundAtTier(t *testing.T, env *testEnv, o ownerEnv, plan, tier string) 
 	}
 	bundleBytes := snapshotRef(t, env, o.clientDir, outRef)
 
-	formBytes, ct := makeRoundFormWithTier(t, 1, plan, tier, bundleBytes)
+	formBytes, ct := roundForm(t, 1, plan, bundleBytes, testSettings(withReplacement), optional("tier", tier)...)
 	resp, body = doSigned(t, env.ts, o.kp, "POST", "/v1/bindings/api/rounds", formBytes, ct)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("round start status = %d, want 201; body: %s", resp.StatusCode, string(body))
@@ -902,10 +889,12 @@ func plannerAdmitRegistry(t *testing.T, set *candidate.Set) *roles.Registry {
 	return reg
 }
 
-// stampRole restamps name's stored Role, so a round sendRound created as a
-// builder is admitted as the named actor.
-func stampRole(t *testing.T, rt relevo.Runtime, name, role string) {
+// stampRole makes the round sendRound queued as a builder one of another actor,
+// in the record and in the settings stored beside it, so it is admitted as that
+// actor.
+func stampRole(t *testing.T, env *testEnv, id remote.ClientID, name, role string) {
 	t.Helper()
+	rt := testRuntime(t, env.srv, id)
 	b, err := rt.Store.Load(name)
 	if err != nil {
 		t.Fatalf("load %s: %v", name, err)
@@ -913,6 +902,11 @@ func stampRole(t *testing.T, rt relevo.Runtime, name, role string) {
 	b.Role = role
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatalf("save %s: %v", name, err)
+	}
+	agents := map[string]string{"lite-planner": "architect", "reviewer": "reviewer"}
+	settings := testSettings(func(s *remote.RoundSettings) { s.Actor, s.ActorDef = role, roles.Actor{Agent: agents[role]} })
+	if err := env.srv.storeSettings(rt.Store, name, b.Round, settings); err != nil {
+		t.Fatalf("store settings of %s: %v", name, err)
 	}
 }
 
@@ -939,7 +933,7 @@ func TestAdmitPlannerRunsWhileBuildersAreFull(t *testing.T) {
 		t.Fatalf("B round_state = %q, want queued", viewB.RoundState)
 	}
 
-	stampRole(t, testRuntime(t, env.srv, ownerB.id), "api", "lite-planner")
+	stampRole(t, env, ownerB.id, "api", "lite-planner")
 
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick: %v", err)
@@ -977,7 +971,7 @@ func TestAdmitPlannerPassesQueuedBuilders(t *testing.T) {
 	respC, bodyC := sendRound(t, env, ownerC.kp, ownerC.clientDir, ownerC.repoID, ownerC.headSHA, "api", "# Plan C")
 	requireCreated(t, respC, bodyC, "C")
 
-	stampRole(t, testRuntime(t, env.srv, ownerB.id), "api", "lite-planner")
+	stampRole(t, env, ownerB.id, "api", "lite-planner")
 
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick: %v", err)
@@ -1016,7 +1010,7 @@ func TestAdmitPlannerPassesQueuedBuilderFirst(t *testing.T) {
 	respC, bodyC := sendRound(t, env, ownerC.kp, ownerC.clientDir, ownerC.repoID, ownerC.headSHA, "api", "# Plan C")
 	requireCreated(t, respC, bodyC, "C")
 
-	stampRole(t, testRuntime(t, env.srv, ownerC.id), "api", "lite-planner")
+	stampRole(t, env, ownerC.id, "api", "lite-planner")
 
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick: %v", err)
@@ -1053,7 +1047,7 @@ func TestAdmitPlannerCapQueuesTheSecondPlanner(t *testing.T) {
 	requireCreated(t, respA, bodyA, "A")
 	respB, bodyB := sendRound(t, env, ownerB.kp, ownerB.clientDir, ownerB.repoID, ownerB.headSHA, "api", "# Plan B")
 	requireCreated(t, respB, bodyB, "B")
-	stampRole(t, testRuntime(t, env.srv, ownerB.id), "api", "lite-planner")
+	stampRole(t, env, ownerB.id, "api", "lite-planner")
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick 1: %v", err)
 	}
@@ -1061,7 +1055,7 @@ func TestAdmitPlannerCapQueuesTheSecondPlanner(t *testing.T) {
 
 	respC, bodyC := sendRound(t, env, ownerC.kp, ownerC.clientDir, ownerC.repoID, ownerC.headSHA, "api", "# Plan C")
 	requireCreated(t, respC, bodyC, "C")
-	stampRole(t, testRuntime(t, env.srv, ownerC.id), "api", "lite-planner")
+	stampRole(t, env, ownerC.id, "api", "lite-planner")
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick 2: %v", err)
 	}
@@ -1117,8 +1111,8 @@ func TestAdmitPlannerCapHoldsInOnePass(t *testing.T) {
 	requireCreated(t, respB, bodyB, "B")
 	respC, bodyC := sendRound(t, env, ownerC.kp, ownerC.clientDir, ownerC.repoID, ownerC.headSHA, "api", "# Plan C")
 	requireCreated(t, respC, bodyC, "C")
-	stampRole(t, testRuntime(t, env.srv, ownerB.id), "api", "lite-planner")
-	stampRole(t, testRuntime(t, env.srv, ownerC.id), "api", "lite-planner")
+	stampRole(t, env, ownerB.id, "api", "lite-planner")
+	stampRole(t, env, ownerC.id, "api", "lite-planner")
 
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick: %v", err)
@@ -1149,7 +1143,7 @@ func TestAdmitPlannerLeavesTheBuilderSeatInOnePass(t *testing.T) {
 	requireCreated(t, respB, bodyB, "B")
 	respC, bodyC := sendRound(t, env, ownerC.kp, ownerC.clientDir, ownerC.repoID, ownerC.headSHA, "api", "# Plan C")
 	requireCreated(t, respC, bodyC, "C")
-	stampRole(t, testRuntime(t, env.srv, ownerB.id), "api", "lite-planner")
+	stampRole(t, env, ownerB.id, "api", "lite-planner")
 
 	rtA := testRuntime(t, env.srv, env.id)
 	bA, err := rtA.Store.Load("api")
@@ -1195,7 +1189,7 @@ func TestAdmitPlannerQueueViewReadsPlannerClass(t *testing.T) {
 	requireCreated(t, respB, bodyB, "B")
 	respC, bodyC := sendRound(t, env, ownerC.kp, ownerC.clientDir, ownerC.repoID, ownerC.headSHA, "api", "# Plan C")
 	requireCreated(t, respC, bodyC, "C")
-	stampRole(t, testRuntime(t, env.srv, ownerC.id), "api", "lite-planner")
+	stampRole(t, env, ownerC.id, "api", "lite-planner")
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick 1: %v", err)
 	}
@@ -1205,7 +1199,7 @@ func TestAdmitPlannerQueueViewReadsPlannerClass(t *testing.T) {
 	// on the next tick.
 	respD, bodyD := sendRound(t, env, ownerD.kp, ownerD.clientDir, ownerD.repoID, ownerD.headSHA, "api", "# Plan D")
 	requireCreated(t, respD, bodyD, "D")
-	stampRole(t, testRuntime(t, env.srv, ownerD.id), "api", "lite-planner")
+	stampRole(t, env, ownerD.id, "api", "lite-planner")
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick 2: %v", err)
 	}
@@ -1285,7 +1279,7 @@ func TestAdmitReviewerStillCountsAsBuilder(t *testing.T) {
 		t.Fatalf("B round_state = %q, want queued", viewB.RoundState)
 	}
 
-	stampRole(t, testRuntime(t, env.srv, ownerB.id), "api", "reviewer")
+	stampRole(t, env, ownerB.id, "api", "reviewer")
 
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick 1: %v", err)
@@ -1725,7 +1719,7 @@ func TestAdmitMemoryHoldsBuilderAdmitsPlanner(t *testing.T) {
 	respC, bodyC := sendRound(t, env, ownerC.kp, ownerC.clientDir, ownerC.repoID, ownerC.headSHA, "api", "# Plan C")
 	requireCreated(t, respC, bodyC, "C")
 
-	stampRole(t, testRuntime(t, env.srv, ownerC.id), "api", "lite-planner")
+	stampRole(t, env, ownerC.id, "api", "lite-planner")
 
 	if err := env.srv.Tick(context.Background()); err != nil {
 		t.Fatalf("tick: %v", err)
@@ -1877,7 +1871,7 @@ func TestAdmitFairnessPlannerElevenMinutesBlocks(t *testing.T) {
 	if viewB := decodeView(t, bodyB); viewB.RoundState != remote.RoundQueued {
 		t.Fatalf("B round_state = %q, want queued", viewB.RoundState)
 	}
-	stampRole(t, testRuntime(t, env.srv, ownerB.id), "api", "lite-planner")
+	stampRole(t, env, ownerB.id, "api", "lite-planner")
 	backdateQueuedAt(t, testRuntime(t, env.srv, ownerB.id), "api", 11*time.Minute)
 
 	respC, bodyC := sendRound(t, env, ownerC.kp, ownerC.clientDir, ownerC.repoID, ownerC.headSHA, "api", "# Plan C")
@@ -1885,7 +1879,7 @@ func TestAdmitFairnessPlannerElevenMinutesBlocks(t *testing.T) {
 	if viewC := decodeView(t, bodyC); viewC.RoundState != remote.RoundQueued {
 		t.Fatalf("C round_state = %q, want queued", viewC.RoundState)
 	}
-	stampRole(t, testRuntime(t, env.srv, ownerC.id), "api", "lite-planner")
+	stampRole(t, env, ownerC.id, "api", "lite-planner")
 
 	respD, bodyD := sendRound(t, env, ownerD.kp, ownerD.clientDir, ownerD.repoID, ownerD.headSHA, "api", "# Plan D")
 	requireCreated(t, respD, bodyD, "D")

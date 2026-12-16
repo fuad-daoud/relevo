@@ -192,7 +192,7 @@ func TestAddRemoteBranchFetchesMissingBranch(t *testing.T) {
 		fetchPopulates: map[string]string{"origin/feature/x": "tip"},
 	}
 	fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "x"}}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	got, err := Add(ctx, rt, AddOptions{
 		Name: "x", Branch: "feature/x", Server: "zen", Repo: "/fake/repo",
@@ -241,7 +241,7 @@ func TestAddRemoteBranchFetchFailureRefuses(t *testing.T) {
 				fetchPopulates: tc.pop,
 			}
 			fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "x"}}
-			rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+			rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 			_, err := Add(ctx, rt, AddOptions{
 				Name: "x", Branch: "feature/x", Server: "zen", Repo: "/fake/repo",

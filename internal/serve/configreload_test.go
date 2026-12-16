@@ -312,9 +312,9 @@ func TestTickReloadIsRaceCleanWithHandlers(t *testing.T) {
 	}()
 
 	// Two request-shaped readers over the real signed stack, so each request
-	// carries an authenticated caller: WhoAmI assembles its tier and cap view
-	// through runtime/cap/census, and the candidates view walks the candidate
-	// set. Both read the reloadable sections on every request.
+	// carries an authenticated caller: WhoAmI assembles its tier, cap and login
+	// view through runtime/cap/census, and the list renders each binding.
+	// Both read the reloadable sections on every request.
 	for range 2 {
 		wg.Add(1)
 		go func() {
@@ -358,7 +358,7 @@ func pollReloadedViews(t *testing.T, env *testEnv, stop <-chan struct{}) {
 		if stopped(stop) {
 			return
 		}
-		for _, path := range []string{"/v1/whoami", "/v1/candidates"} {
+		for _, path := range []string{"/v1/whoami", "/v1/bindings"} {
 			resp, _ := doSigned(t, env.ts, env.kp, "GET", path, nil, "")
 			if resp.StatusCode != http.StatusOK {
 				t.Errorf("%s = %d, want 200", path, resp.StatusCode)
@@ -404,10 +404,10 @@ func TestReloadIsWireAdditive(t *testing.T) {
 		remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop,
 		remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor,
 		remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders,
-		remote.FeatureOrigin, remote.FeatureForce, remote.FeaturePlacement,
+		remote.FeatureOrigin, remote.FeatureForce,
 		remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain,
 		remote.FeatureSubdir, remote.FeatureWorkflow,
-		remote.FeatureCheck, remote.FeatureCleanup,
+		remote.FeatureCheck, remote.FeatureCleanup, remote.FeatureRoundSettings,
 	}
 	if strings.Join(who.Features, ",") != strings.Join(want, ",") {
 		t.Errorf("whoami features = %v\nwant %v", who.Features, want)

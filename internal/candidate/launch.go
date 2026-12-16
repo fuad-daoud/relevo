@@ -20,6 +20,12 @@ import (
 // configured set was validated on load, but a binding written by a future
 // relevo could name a kind this one does not know.
 func HeadlessLaunch(c Candidate, role harness.RoleSpec, tier harness.Tier, budget time.Duration, prompt, dir, writableRoot, promptFile, chainDir string) ([]string, error) {
+	return HeadlessLaunchWith(c, role, tier, budget, prompt, dir, writableRoot, promptFile, chainDir, nil)
+}
+
+// HeadlessLaunchWith is HeadlessLaunch for a round that brought its own agents;
+// with nil ones the harness runs the definitions installed in its home.
+func HeadlessLaunchWith(c Candidate, role harness.RoleSpec, tier harness.Tier, budget time.Duration, prompt, dir, writableRoot, promptFile, chainDir string, agents *harness.RoundAgents) ([]string, error) {
 	h, ok := harness.Lookup(c.Harness)
 	if !ok {
 		return nil, fmt.Errorf("unknown harness kind %q", c.Harness)
@@ -32,7 +38,9 @@ func HeadlessLaunch(c Candidate, role harness.RoleSpec, tier harness.Tier, budge
 		return nil, fmt.Errorf("harness %q has no print form", c.Harness)
 	}
 	definition := ""
-	if prompt != "" {
+	if agents != nil {
+		l, definition = l.WithRoundAgents(*agents), agents.Definition()
+	} else if prompt != "" {
 		if definition, err = Definition(l, c.Harness, role); err != nil {
 			return nil, err
 		}

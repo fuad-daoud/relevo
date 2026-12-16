@@ -13,6 +13,16 @@
   ],
   "default_tier": "edit",
   "max_tier": "yolo",
+  "harnesses": [
+    "claude",
+    "codex"
+  ],
+  "logins": [
+    {
+      "harness": "claude",
+      "name": "work"
+    }
+  ],
   "runners": {
     "running": 2,
     "queued": 1,

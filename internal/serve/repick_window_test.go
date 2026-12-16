@@ -3,49 +3,33 @@ package serve
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
-	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
-// windowSet is claude/opencode builders where claude carries a window around
-// the current time: field is "only" (claude usable now) or "avoid" (claude
-// excluded now).
-func windowSet(t *testing.T, field string) *candidate.Set {
-	t.Helper()
+// windowed is a round sent with both candidates whose first carries a window
+// around the current time: usable only in it, or never in it.
+func windowed(only bool) func(*remote.RoundSettings) {
 	now := time.Now().UTC()
-	from, to := now.Add(-time.Hour).Format("15:04")+"Z", now.Add(time.Hour).Format("15:04")+"Z"
-	body := fmt.Sprintf(`[
-		{"harness":"claude","provider":"anthropic","model":"haiku","roles":["builder"],
-		 "windows":{%q:[{"from":%q,"to":%q}]}},
-		{"harness":"opencode","provider":"anthropic","model":"haiku","roles":["builder"]}
-	]`, field, from, to)
-	path := filepath.Join(t.TempDir(), "candidates.json")
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
+	w := []candidate.Window{{From: now.Add(-time.Hour).Format("15:04") + "Z", To: now.Add(time.Hour).Format("15:04") + "Z"}}
+	return func(s *remote.RoundSettings) {
+		bothCandidates(s)
+		s.Candidates[0].Windows = &candidate.Windows{Avoid: w}
+		if only {
+			s.Candidates[0].Windows = &candidate.Windows{Only: w}
+		}
 	}
-	set, err := candidate.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return set
 }
 
 func TestServedSendRepicksOnTheServer(t *testing.T) {
-	env := setupTestEnv(t, func(c *Config) {
-		c.Candidates = windowSet(t, "only")
-		c.Policy = policy.Policy{Order: map[string][]string{"builder": {"claude/anthropic/haiku", "opencode/anthropic/haiku"}}}
-	})
+	env := setupTestEnv(t)
 
 	createBody, _ := json.Marshal(remote.CreateBindingRequest{
-		Name: "api", RepoID: env.repoID, BaseCommit: env.headSHA, Role: "builder",
+		Name: "api", RepoID: env.repoID, BaseCommit: env.headSHA,
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	requireStatus(t, resp, body, http.StatusCreated)
@@ -55,7 +39,7 @@ func TestServedSendRepicksOnTheServer(t *testing.T) {
 	}
 	bundleBytes := snapshotRef(t, env, env.clientDir, outRef)
 
-	formBytes, ct := makeRoundForm(t, 1, "# Round 1 Plan", bundleBytes)
+	formBytes, ct := roundForm(t, 1, "# Round 1 Plan", bundleBytes, testSettings(windowed(true)))
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds", formBytes, ct)
 	requireStatus(t, resp, body, http.StatusCreated)
 	if got := decodeView(t, body).Candidate; got != "claude/anthropic/haiku" {
@@ -64,12 +48,8 @@ func TestServedSendRepicksOnTheServer(t *testing.T) {
 	rt := env.runtime(t)
 	finishRound(t, env, rt, "api", 1)
 
-	// The server's config now excludes claude at this instant.
-	env.srv.mu.Lock()
-	env.srv.reloaded.Candidates = windowSet(t, "avoid")
-	env.srv.mu.Unlock()
-
-	formBytes, ct = makeRoundForm(t, 2, "# Round 2 Plan", bundleBytes)
+	// The next round is sent with claude excluded at this instant.
+	formBytes, ct = roundForm(t, 2, "# Round 2 Plan", bundleBytes, testSettings(windowed(false)))
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds", formBytes, ct)
 	requireStatus(t, resp, body, http.StatusCreated)
 	if got := decodeView(t, body).Candidate; got != "opencode/anthropic/haiku" {

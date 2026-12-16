@@ -99,7 +99,19 @@ func (c Candidate) Serves(role string) bool {
 type Set struct {
 	byRef  map[string]Candidate
 	byName map[string]string
+	// unusable says why the set has no candidates, "" when nobody configured any.
+	unusable string
 }
+
+// UnusableSet is a set with no candidates whose every refusal gives why.
+func UnusableSet(why string) *Set {
+	s := newSet()
+	s.unusable = why
+	return s
+}
+
+// Unusable is the reason an empty set was made with, "" for any other set.
+func (s *Set) Unusable() string { return s.unusable }
 
 func newSet() *Set {
 	return &Set{
@@ -111,6 +123,9 @@ func newSet() *Set {
 func (s *Set) Lookup(ref Ref) (Candidate, error) {
 	c, ok := s.byRef[ref.String()]
 	if !ok {
+		if s.unusable != "" {
+			return Candidate{}, fmt.Errorf("candidate %q: %s: %w", ref.String(), s.unusable, ErrUnknownCandidate)
+		}
 		return Candidate{}, fmt.Errorf("candidate %q not found (configured: %s): %w", ref.String(), strings.Join(s.Names(), ", "), ErrUnknownCandidate)
 	}
 	return c, nil

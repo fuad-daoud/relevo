@@ -30,8 +30,7 @@ func serverProbeChecks(rt relevo.Runtime, L config.Loaded) (checks []Check, hasS
 	}
 	ctx := context.Background()
 	probes := relevo.ProbeServers(ctx, rt, L.Servers, enrollLine)
-	checks = serverChecks(probes)
-	return append(checks, serverGateChecks(ctx, rt, probes)...), true
+	return serverChecks(probes), true
 }
 
 // appendInfraRows adds the machine-local global rows.

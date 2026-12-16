@@ -22,11 +22,10 @@ func ForwardAvailable(ctx context.Context, rt relevo.Runtime, subject string) []
 		return nil
 	}
 
-	// A candidate name or token is forwarded as the token the server resolves
-	// it by, so the server's own ledger clears the same provider. A bare
-	// provider -- this machine's candidates do not hold it -- travels as
-	// itself, and the server owns the decision to clear or refuse.
-	token, name, isCandidate := clientCandidateToken(rt, subject)
+	// A candidate name is forwarded as its token, whose provider the server's
+	// own ledger clears. A bare provider travels as itself, and the server
+	// decides whether to clear or refuse.
+	token := clientCandidateToken(rt, subject)
 
 	bindings, err := rt.Store.List()
 	if err != nil {
@@ -38,7 +37,7 @@ func ForwardAvailable(ctx context.Context, rt relevo.Runtime, subject string) []
 	var lines []string
 	var stale int
 	for _, server := range servers {
-		stale += forwardAvailableTo(ctx, rt, server, token, name, isCandidate, &lines)
+		stale += forwardAvailableTo(ctx, rt, server, token, &lines)
 	}
 
 	if stale > 0 {
@@ -68,7 +67,7 @@ func availableServers(bindings []store.Binding) []string {
 // forwardAvailableTo clears subject on one server. It returns 1 when the
 // server holds no such subject, which the caller folds into the single
 // summary rather than a line per server.
-func forwardAvailableTo(ctx context.Context, rt relevo.Runtime, server, token, name string, isCandidate bool, lines *[]string) int {
+func forwardAvailableTo(ctx context.Context, rt relevo.Runtime, server, token string, lines *[]string) int {
 	// An account clear travels only to a server that understands the key;
 	// a server without the feature would refuse the subject it cannot
 	// resolve, so the client refuses it first and names the upgrade.
@@ -86,13 +85,7 @@ func forwardAvailableTo(ctx context.Context, rt relevo.Runtime, server, token, n
 			return 0
 		}
 	}
-	send := token
-	if isCandidate {
-		if srv, _, err := relevo.ServerTokenFor(ctx, rt, server, token, name); err == nil && srv != "" {
-			send = srv
-		}
-	}
-	resp, err := rt.Remote.Available(ctx, server, send)
+	resp, err := rt.Remote.Available(ctx, server, token)
 	if err != nil {
 		if unknownServer(err) {
 			return 0

@@ -349,6 +349,7 @@ func TestRemoteAddSendsTheRepoGate(t *testing.T) {
 		},
 	}
 	rt.Remote = fr
+	rt.Candidates = haikuSet(t)
 
 	res, err := Add(ctx, rt, AddOptions{
 		Name: "api", Server: "zen", Repo: "/fake/repo", MasterMindID: testMasterMindName,
@@ -356,8 +357,8 @@ func TestRemoteAddSendsTheRepoGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Add --server: %v", err)
 	}
-	if fr.createBindingReq.Gate != "make check" {
-		t.Errorf("create Gate = %q, want the repository's own make check", fr.createBindingReq.Gate)
+	if res.Binding.Gate != "make check" {
+		t.Errorf("mirror Gate = %q, want the repository's own make check", res.Binding.Gate)
 	}
 	if got := res.Resolution.Gate; got.Command != "make check" || got.Source != resolve.GateSourceRepo {
 		t.Errorf("mirror resolution gate = %+v, want make check from the repo setting", got)
@@ -388,9 +389,6 @@ func TestChainStartTakesTheRepoGate(t *testing.T) {
 
 	res := startedChain(t, rt, ChainOptions{})
 
-	if fr.createBindingReq.Gate != "make check" {
-		t.Errorf("create Gate = %q, want the repository's own make check", fr.createBindingReq.Gate)
-	}
 	if res.Check != "make check" || res.CheckSource != resolve.GateSourceRepo {
 		t.Errorf("result check = %q (%q), want make check named from the repo setting", res.Check, res.CheckSource)
 	}

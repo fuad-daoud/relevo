@@ -126,3 +126,25 @@ func TestServiceUnitsAreNotOrderedAfterTheirInstallTarget(t *testing.T) {
 		t.Error("afterItsInstallTarget missed the cycle")
 	}
 }
+
+// TestHarnessInstalledReadsThePath: a server skips a candidate whose program it
+// does not have, instead of failing the round at its start.
+func TestHarnessInstalledReadsThePath(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if harnessInstalled("claude") {
+		t.Error("claude counts as installed on an empty path")
+	}
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !harnessInstalled("claude") {
+		t.Error("claude does not count as installed beside its program")
+	}
+	if harnessInstalled("nothing") {
+		t.Error("an unknown harness counts as installed")
+	}
+	if buildServeConfig(serveRunWiring{sf: &serveFlags{}}).HarnessInstalled == nil {
+		t.Error("the server runs without the probe")
+	}
+}

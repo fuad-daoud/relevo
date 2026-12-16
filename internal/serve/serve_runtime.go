@@ -67,6 +67,7 @@ func (s *Server) runtimeAt(root string) relevo.Runtime {
 		rt.Runner = refuseStarts(rt.Runner, err)
 	}
 	rt.CloseServedRound = CloseServedRound
+	rt.ForRound = s.roundRuntime
 	rt.FoldCheckCost = func(b store.Binding, closedRound int, r *store.Rusage) {
 		foldCheckCost(rt.CostRoot, b, closedRound, r)
 	}

@@ -12,7 +12,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/refusal"
-	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -397,44 +396,6 @@ func TestVanishedRoleFailsRoundStart(t *testing.T) {
 	}
 	if len(fr.specs) != 0 {
 		t.Errorf("startRound started %d processes for a vanished role", len(fr.specs))
-	}
-}
-
-// TestAddCustomRoleOnServerRefused pins a remote add with a custom role
-// refused before any binding is created on the server, because the server
-// does not advertise remote.FeatureRoles -- an old server would ignore the
-// field and run its builder. The client's own registry knows ui-builder,
-// which must not matter: the server's roles never come from here.
-func TestAddCustomRoleOnServerRefused(t *testing.T) {
-	t.Parallel()
-
-	rt := newRuntime(t)
-	rt.Registry = rolesFileRegistry(t, rt.Candidates, policy.Policy{}, map[string]roles.Row{
-		"builder":    {Candidates: []string{testClaudeRef}},
-		"ui-builder": uiBuilderRow(testClaudeRef),
-	})
-	rt.Git = &fakeGit{
-		headCommitID:  "1111111111111111111111111111111111111111",
-		rootCommitSHA: "2222222222222222222222222222222222222222",
-	}
-	fr := &fakeRemote{whoAmIResp: remote.WhoAmI{}} // Features nil: a server without roles
-	rt.Remote = fr
-
-	_, err := Add(context.Background(), rt, AddOptions{
-		Name: "remote-ui", Role: "ui-builder", Server: "s",
-		MasterMindID: testMasterMindName, Repo: "/repo",
-	})
-	if err == nil {
-		t.Fatal("Add(--server with a custom role) = nil, want the upgrade-it error")
-	}
-	want := `server s does not run custom actors (actor "ui-builder"); upgrade it`
-	if !strings.Contains(err.Error(), want) {
-		t.Errorf("err = %q, want %q", err.Error(), want)
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "CreateBinding") {
-			t.Fatalf("calls = %v, want no CreateBinding", fr.calls)
-		}
 	}
 }
 

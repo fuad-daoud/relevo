@@ -42,6 +42,8 @@ type roundRequest struct {
 	Force     bool
 	Verify    *bool
 	Bundle    io.Reader
+	// Settings is the settings part as sent, "" when there was none.
+	Settings string
 }
 
 // parseRoundRequest reads the round's form fields; bad is the 400 to answer and
@@ -70,6 +72,7 @@ func parseRoundRequest(r *http.Request) (req roundRequest, close func(), bad str
 	}
 	req.Candidate = r.FormValue("candidate")
 	req.Force = r.FormValue("force") != ""
+	req.Settings = r.FormValue("settings")
 	switch v := r.FormValue("verify"); v {
 	case "":
 		// absent: the server's own policy decides.
@@ -165,6 +168,10 @@ func (s *Server) handleStartRound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer closeBundle()
+	if req.Settings == "" {
+		writeErr(w, http.StatusUpgradeRequired, remote.CodeVersion, upgradeSender)
+		return
+	}
 
 	caller := callerOf(r)
 	name := r.PathValue("name")
@@ -196,14 +203,12 @@ func (s *Server) handleStartRound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A requested builder change is validated before anything moves: a bad
-	// token refuses with nothing absorbed and no ref touched. Send re-resolves
-	// it under its own lock as a backstop.
-	if req.Candidate != "" {
-		if _, err := relevo.ResolveSendBuilderFor(rt, b.WriterRole(), b.BuilderCandidate, req.Candidate); err != nil {
-			writeErr(w, http.StatusUnprocessableEntity, remote.CodeInvalid, err.Error())
-			return
-		}
+	// What was sent is checked whole, and a candidate picked from it, before
+	// anything moves: a refusal leaves nothing absorbed and no ref touched. Send
+	// settles it again under its own lock.
+	round, ok := s.settleRequest(w, rt, b, req)
+	if !ok {
+		return
 	}
 
 	bare := b.Serve.BareRepo
@@ -217,7 +222,7 @@ func (s *Server) handleStartRound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.finishRoundStart(w, r, rt, caller, name, bare, outRef, b, req)
+	s.finishRoundStart(w, r, caller, name, bare, outRef, b, round)
 }
 
 func (s *Server) absorbRoundBundle(w http.ResponseWriter, r *http.Request, transport remote.TreeTransport, bare, outRef string, bundle io.Reader) bool {
@@ -315,7 +320,8 @@ func writeSendError(w http.ResponseWriter, rt relevo.Runtime, name string, b sto
 		writeErr(w, http.StatusUnprocessableEntity, remote.CodeTierAboveMax, sendErr.Error())
 	case errors.Is(sendErr, harness.ErrTierUnsupported), errors.Is(sendErr, harness.ErrExtraArgsPermission):
 		writeErr(w, http.StatusUnprocessableEntity, remote.CodeInvalid, sendErr.Error())
-	case errors.Is(sendErr, relevo.ErrBadBuilder):
+	case errors.Is(sendErr, relevo.ErrBadBuilder), errors.Is(sendErr, relevo.ErrActorChanged), errors.Is(sendErr, resolve.ErrAllGated),
+		errors.Is(sendErr, resolve.ErrRoleNotServed), errors.Is(sendErr, resolve.ErrUnknownRole):
 		writeErr(w, http.StatusUnprocessableEntity, remote.CodeInvalid, sendErr.Error())
 	default:
 		if reloaded, loadErr := rt.Store.Load(name); loadErr == nil {
@@ -361,7 +367,8 @@ func (s *Server) recordRoundAccepted(r *http.Request, rt relevo.Runtime, name st
 // write a prompt entry and a queue entry. The second one to reach this
 // section sees the round the first one queued and answers the retry or the
 // conflict instead. Another owner never waits on this section.
-func (s *Server) finishRoundStart(w http.ResponseWriter, r *http.Request, rt relevo.Runtime, caller remote.ClientID, name, bare, outRef string, b store.Binding, req roundRequest) {
+func (s *Server) finishRoundStart(w http.ResponseWriter, r *http.Request, caller remote.ClientID, name, bare, outRef string, b store.Binding, round settledRound) {
+	rt, req := round.rt, round.req
 	unlock := lockOwnerSection(caller)
 	defer unlock()
 
@@ -398,7 +405,12 @@ func (s *Server) finishRoundStart(w http.ResponseWriter, r *http.Request, rt rel
 	}
 	defer func() { _ = os.Remove(tmpFilePath) }()
 
-	if _, sendErr := relevo.Send(r.Context(), rt, name, tmpFilePath, relevo.SendOptions{Tier: req.Tier, Builder: req.Candidate, Force: req.Force, Verify: req.Verify, Defer: true}); sendErr != nil {
+	if err := s.storeSettings(rt.Store, name, b.Round, round.settings); err != nil {
+		slog.Error("round settings not stored", "binding", name, "round", b.Round, "err", err)
+		writeErr(w, http.StatusInternalServerError, "", "the round's settings could not be stored")
+		return
+	}
+	if _, sendErr := relevo.Send(r.Context(), rt, name, tmpFilePath, relevo.SendOptions{Tier: req.Tier, Force: req.Force, Verify: req.Verify, Defer: true, Settle: round.settle}); sendErr != nil {
 		writeSendError(w, rt, name, b, sendErr)
 		return
 	}
@@ -417,6 +429,7 @@ func (s *Server) finishRoundStart(w http.ResponseWriter, r *http.Request, rt rel
 	entries, _ := rt.Store.ReadLog(name)
 	view := s.servedView(rt, b, entries)
 	view.Queue = s.queuePositionView(b, view, caller)
+	view.Notice = round.notice
 	writeJSON(w, http.StatusCreated, view)
 }
 

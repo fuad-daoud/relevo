@@ -94,6 +94,13 @@ func TestSkillGateAbsentNote(t *testing.T) {
 	if g.Kind != availability.SkillMissing || g.Role != "designer" || g.Token != testOpencodeRef || g.Note != want {
 		t.Errorf("gate = %+v, want note %q", g, want)
 	}
+
+	// Read on another machine, the note says which host and names no path of it.
+	d.NotesTravel = true
+	want = "skill design-runbooks is not installed for opencode on this host"
+	if gates := skillGatesFor(d, skillTestDir); len(gates) != 1 || gates[0].Note != want {
+		t.Errorf("gates = %+v, want note %q", gates, want)
+	}
 }
 
 func TestSkillGateUserPathSatisfies(t *testing.T) {

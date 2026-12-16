@@ -185,14 +185,12 @@ func remoteChainClose(t *testing.T, rt Runtime, fr *fakeRemote, name string, vie
 }
 
 // chainRemoteFake is a server a chain's builder can be placed on: it carries
-// chain members, labels and actors, lists the one test candidate, and answers a
-// create and a round start.
+// chain members, labels and actors, and answers a create and a round start.
 func chainRemoteFake() *fakeRemote {
 	return &fakeRemote{
 		whoAmIResp: remote.WhoAmI{Features: []string{
 			remote.FeatureChainMember, remote.FeatureLabels, remote.FeatureRoles,
 		}},
-		candidatesResp:    remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: testClaudeRef}}},
 		createBindingResp: remote.BindingView{Name: "shop", Candidate: testClaudeRef, Tier: "harness"},
 		startRoundResp:    remote.BindingView{RoundState: remote.RoundRunning},
 	}
@@ -300,7 +298,7 @@ func stubRemoteSend(rt *Runtime) *remoteSendStub {
 			if s.shipErr != nil {
 				return remote.BindingView{}, "", nil, s.shipErr
 			}
-			view, err := rt.Remote.StartRound(ctx, b.Builder.Server, b.Name, b.Round, body, nil, tier, builder, force, nil, false, verify)
+			view, err := rt.Remote.StartRound(ctx, b.Builder.Server, b.Name, b.Round, body, nil, nil, tier, builder, force, nil, false, verify)
 			if err != nil {
 				return remote.BindingView{}, "", nil, err
 			}
@@ -329,8 +327,8 @@ func stubRemoteSend(rt *Runtime) *remoteSendStub {
 }
 
 // TestChainStartRemoteBuilderCreatesThereAndShipsPlanOne pins the whole remote
-// start: the server create carries the repo id, the base, the builder role, the
-// mapped candidate, the chain's gate and labels and the author; the local
+// start: the server create carries the repo id, the base, the labels and the
+// author; the member keeps the candidate and the gate its rounds send; the local
 // branch is cut at base and no worktree is made; the readers stay local on the
 // chain's own checkout; the chain row carries Worktree ""; and the step ships
 // plan 1 with verify off.
@@ -354,11 +352,8 @@ func TestChainStartRemoteBuilderCreatesThereAndShipsPlanOne(t *testing.T) {
 	if req.BaseCommit != "1111111111111111111111111111111111111111" {
 		t.Errorf("BaseCommit = %q, want the resolved head", req.BaseCommit)
 	}
-	if req.Role != "builder" || req.Candidate != testClaudeRef {
-		t.Errorf("Role/Candidate = %q/%q, want builder/%s", req.Role, req.Candidate, testClaudeRef)
-	}
-	if req.Gate != "" {
-		t.Errorf("Gate = %q, want none with no gate anywhere", req.Gate)
+	if m := memberByName(t, res.Members, "shop"); m.BuilderCandidate != testClaudeRef || m.Gate != "" {
+		t.Errorf("member = %q with check %q, want %s and none with no gate anywhere", m.BuilderCandidate, m.Gate, testClaudeRef)
 	}
 	if req.Feature != "auth" {
 		t.Errorf("Feature = %q, want auth", req.Feature)
@@ -439,9 +434,9 @@ func TestChainStartRemoteBuilderKeepsReadersOnTheChainRepo(t *testing.T) {
 	}
 }
 
-// TestChainStartRemoteBuilderCarriesTheResolvedCheck pins the check the create
-// and the member carry: the chain's resolved Settings, so a policy
-// gate.default travels with no flag at all, --no-gate sends "", and --regate
+// TestChainStartRemoteBuilderCarriesTheResolvedCheck pins the check the member
+// carries and its rounds send: the chain's resolved Settings, so a policy
+// gate.default is there with no flag at all, --no-gate leaves "", and --regate
 // stays a client-side fact.
 func TestChainStartRemoteBuilderCarriesTheResolvedCheck(t *testing.T) {
 	t.Parallel()
@@ -456,9 +451,6 @@ func TestChainStartRemoteBuilderCarriesTheResolvedCheck(t *testing.T) {
 
 		res := startedChain(t, rt, ChainOptions{})
 
-		if fr.createBindingReq.Gate != "make check" {
-			t.Errorf("create Gate = %q, want the resolved make check", fr.createBindingReq.Gate)
-		}
 		builder := memberByName(t, res.Members, "shop")
 		if builder.Gate != "make check" || builder.Regate != 0 {
 			t.Errorf("member gate/regate = %q/%d, want make check/0: a workflow chain's check is a step", builder.Gate, builder.Regate)
@@ -481,9 +473,6 @@ func TestChainStartRemoteBuilderCarriesTheResolvedCheck(t *testing.T) {
 
 		res := startedChain(t, rt, ChainOptions{NoGate: true})
 
-		if fr.createBindingReq.Gate != "" {
-			t.Errorf("create Gate = %q, want none", fr.createBindingReq.Gate)
-		}
 		if builder := memberByName(t, res.Members, "shop"); builder.Gate != "" {
 			t.Errorf("member gate = %q, want none", builder.Gate)
 		}
@@ -498,9 +487,6 @@ func TestChainStartRemoteBuilderCarriesTheResolvedCheck(t *testing.T) {
 
 		res := startedChain(t, rt, ChainOptions{Regate: ptr(3)})
 
-		if fr.createBindingReq.Gate != "" {
-			t.Errorf("create Gate = %q, want none with no gate flag", fr.createBindingReq.Gate)
-		}
 		if builder := memberByName(t, res.Members, "shop"); builder.Regate != 0 {
 			t.Errorf("member regate = %d, want 0: the workflow runs the check as a step", builder.Regate)
 		}

@@ -55,8 +55,6 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /v1/whoami", s.handleWhoAmI)
-	mux.HandleFunc("GET /v1/candidates", s.handleCandidates)
-	mux.HandleFunc("GET /v1/actors/{actor}", s.handleGetActor)
 	mux.HandleFunc("POST /v1/bindings", s.handleCreateBinding)
 	mux.HandleFunc("GET /v1/bindings", s.handleListBindings)
 	mux.HandleFunc("GET /v1/bindings/{name}", s.handleGetBinding)
@@ -81,6 +79,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/chains/{name}/done", s.handleDoneChain)
 	mux.HandleFunc("POST /v1/unavailable", s.handleUnavailable)
 	mux.HandleFunc("POST /v1/available", s.handleAvailable)
+
+	// An older client asks these before it creates a binding.
+	mux.HandleFunc("GET /v1/candidates", s.handleOlderClient)
+	mux.HandleFunc("GET /v1/actors/{actor}", s.handleOlderClient)
 
 	mux.HandleFunc("/v1/", s.handleNotFound)
 
@@ -129,9 +131,10 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		InstallationLabel: s.cfg.Installation.Label,
 	}
 	if rt, err := s.runtime(caller); err == nil {
-		who.Features = []string{remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop, remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor, remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders, remote.FeatureOrigin, remote.FeatureForce, remote.FeaturePlacement, remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain, remote.FeatureSubdir, remote.FeatureWorkflow, remote.FeatureCheck, remote.FeatureCleanup}
+		who.Features = []string{remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop, remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor, remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders, remote.FeatureOrigin, remote.FeatureForce, remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain, remote.FeatureSubdir, remote.FeatureWorkflow, remote.FeatureCheck, remote.FeatureCleanup, remote.FeatureRoundSettings}
 		who.BuilderTier = string(relevo.ServedBuilderTier(rt))
 		who.MaxTier = string(rt.Policy.MaxTierOrDefault())
+		who.Harnesses, who.Logins = s.installedHarnesses(), loginNames(rt.Accounts)
 		c, _ := s.census()
 		budget, k, _ := s.admissionInputs(c.RunningRounds)
 		view := s.buildersViewFor(c, budget, k)
@@ -143,6 +146,10 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, who)
+}
+
+func (s *Server) handleOlderClient(w http.ResponseWriter, r *http.Request) {
+	writeErr(w, http.StatusUpgradeRequired, remote.CodeVersion, upgradeSender)
 }
 
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {

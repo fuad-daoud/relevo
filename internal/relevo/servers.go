@@ -31,6 +31,10 @@ type ServerProbe struct {
 	BuilderTier string // WhoAmI.BuilderTier; "" when !TierAware
 	MaxTier     string // WhoAmI.MaxTier;     "" when !TierAware
 
+	// TakesSettings says the server runs a round with the settings sent beside
+	// it; filled only in the "enrolled" arm.
+	TakesSettings bool
+
 	// QueueAware and Builders are filled only in the "enrolled" arm, from
 	// WhoAmI.Features/Builders.
 	QueueAware bool                 // WhoAmI.Features contains FeatureQueue
@@ -68,6 +72,7 @@ func ProbeServers(ctx context.Context, rt Runtime, servers map[string]remote.Ser
 				p.BuilderTier = who.BuilderTier
 				p.MaxTier = who.MaxTier
 			}
+			p.TakesSettings = remote.HasFeature(who, remote.FeatureRoundSettings)
 			p.QueueAware = slices.Contains(who.Features, remote.FeatureQueue)
 			if p.QueueAware {
 				p.Builders = who.Builders

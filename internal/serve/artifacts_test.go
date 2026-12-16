@@ -46,7 +46,7 @@ func seedClosedReaderRound(t *testing.T, env *testEnv) string {
 func seedWriterBinding(t *testing.T, env *testEnv, name string) {
 	t.Helper()
 	createBody, _ := json.Marshal(remote.CreateBindingRequest{
-		Name: name, RepoID: env.repoID, BaseCommit: env.headSHA, Role: "builder",
+		Name: name, RepoID: env.repoID, BaseCommit: env.headSHA,
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	requireStatus(t, resp, body, http.StatusCreated)
@@ -69,7 +69,7 @@ func seedWriterBinding(t *testing.T, env *testEnv, name string) {
 // with the output first and the nested rel, and the nested rel downloads
 // byte-for-byte.
 func TestReaderArtifactListAndDownload(t *testing.T) {
-	env := setupTestEnv(t, withReviewerCandidate(t))
+	env := setupTestEnv(t)
 	seedClosedReaderRound(t, env)
 
 	resp, body := doSigned(t, env.ts, env.kp, "GET", "/v1/bindings/review/rounds/1/artifacts", nil, "")
@@ -100,7 +100,7 @@ func TestReaderArtifactListAndDownload(t *testing.T) {
 // traversing rel, a round that is not closed, a writer binding, and another
 // owner.
 func TestReaderArtifactRoutesNotFound(t *testing.T) {
-	env := setupTestEnv(t, withReviewerCandidate(t))
+	env := setupTestEnv(t)
 	seedClosedReaderRound(t, env)
 	seedWriterBinding(t, env, "w")
 	other := addOwner(t, env, "bob")
@@ -127,7 +127,7 @@ func TestReaderArtifactRoutesNotFound(t *testing.T) {
 // TestReaderArtifactsServedAfterSeal pins that a sealed round still lists and
 // serves every artifact, from the round_file rows.
 func TestReaderArtifactsServedAfterSeal(t *testing.T) {
-	env := setupTestEnv(t, withReviewerCandidate(t))
+	env := setupTestEnv(t)
 	dir := seedClosedReaderRound(t, env)
 
 	rt := env.runtime(t)

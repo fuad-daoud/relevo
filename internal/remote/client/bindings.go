@@ -72,12 +72,6 @@ func (c *Client) WhoAmI(ctx context.Context, server string) (remote.WhoAmI, erro
 	return getJSON[remote.WhoAmI](c, ctx, server, "/v1/whoami", "decode whoami")
 }
 
-func (c *Client) Candidates(ctx context.Context, server string) (remote.CandidatesResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	return getJSON[remote.CandidatesResponse](c, ctx, server, "/v1/candidates", "decode candidates")
-}
-
 func (c *Client) CreateBinding(ctx context.Context, server string, req remote.CreateBindingRequest) (remote.BindingView, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

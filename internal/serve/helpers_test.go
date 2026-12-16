@@ -26,6 +26,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/usage"
@@ -204,21 +205,52 @@ func (r *scriptRunner) finish(pid int) {
 	r.alive[pid] = false
 }
 
-func makeRoundForm(t *testing.T, round int, plan string, bundleBytes []byte) ([]byte, string) {
+// formField is one field of a round's form beside its round and plan.
+type formField struct{ name, value string }
+
+// testSettings is what a round sent in these tests runs with: the builder, by
+// the shared env's own candidate, changed by edits.
+func testSettings(edits ...func(*remote.RoundSettings)) remote.RoundSettings {
+	s := remote.RoundSettings{
+		Actor:      "builder",
+		ActorDef:   roles.Actor{Agent: "plan-executor"},
+		Candidates: []candidate.Candidate{{Name: "haiku", Harness: "claude", Provider: "anthropic", Model: "haiku"}},
+	}
+	for _, edit := range edits {
+		edit(&s)
+	}
+	return s
+}
+
+// roundForm is a round's form with settings and fields, in the wire's order.
+func roundForm(t *testing.T, round int, plan string, bundleBytes []byte, settings remote.RoundSettings, fields ...formField) ([]byte, string) {
+	t.Helper()
+	sent, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rawRoundForm(t, round, plan, bundleBytes, append(fields, formField{"settings", string(sent)})...)
+}
+
+func rawRoundForm(t *testing.T, round int, plan string, bundleBytes []byte, fields ...formField) ([]byte, string) {
 	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
+	for _, f := range append([]formField{{"round", strconv.Itoa(round)}, {"plan", plan}}, fields...) {
+		if err := mw.WriteField(f.name, f.value); err != nil {
+			t.Fatal(err)
+		}
 	}
 	writeBundlePart(t, mw, bundleBytes)
 	if err := mw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes(), mw.FormDataContentType()
+}
+
+func makeRoundForm(t *testing.T, round int, plan string, bundleBytes []byte) ([]byte, string) {
+	t.Helper()
+	return roundForm(t, round, plan, bundleBytes, testSettings())
 }
 
 func writeBundlePart(t *testing.T, mw *multipart.Writer, bundleBytes []byte) {
@@ -237,119 +269,25 @@ func writeBundlePart(t *testing.T, mw *multipart.Writer, bundleBytes []byte) {
 
 func makeRoundFormTags(t *testing.T, round int, plan string, bundleBytes []byte, tagsJSON string) ([]byte, string) {
 	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if tagsJSON != "" {
-		if err := mw.WriteField("tags", tagsJSON); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
+	return roundForm(t, round, plan, bundleBytes, testSettings(), optional("tags", tagsJSON)...)
 }
 
-// makeRoundFormWithTier is makeRoundForm plus an optional "tier" field, written
-// after "plan" and before "bundle" per the wire contract.
 func makeRoundFormWithTier(t *testing.T, round int, plan, tier string, bundleBytes []byte) ([]byte, string) {
 	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if tier != "" {
-		if err := mw.WriteField("tier", tier); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
+	return roundForm(t, round, plan, bundleBytes, testSettings(), optional("tier", tier)...)
 }
 
-// makeRoundFormWithVerify is makeRoundForm plus an optional "verify" field,
-// written after "plan" and before "bundle" per the wire contract.
 func makeRoundFormWithVerify(t *testing.T, round int, plan, verify string, bundleBytes []byte) ([]byte, string) {
 	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if verify != "" {
-		if err := mw.WriteField("verify", verify); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
+	return roundForm(t, round, plan, bundleBytes, testSettings(), optional("verify", verify)...)
 }
 
-// makeRoundFormForce is makeRoundForm plus an optional "force" field, written
-// after "plan" and before "bundle" per the wire contract.
-func makeRoundFormForce(t *testing.T, round int, plan string, bundleBytes []byte, force bool) ([]byte, string) {
-	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
+// optional is the field, or none for an empty value.
+func optional(name, value string) []formField {
+	if value == "" {
+		return nil
 	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if force {
-		if err := mw.WriteField("force", "1"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
-}
-
-// roundFormCandidate is makeRoundForm with the optional "candidate" field.
-func roundFormCandidate(t *testing.T, round int, plan string, bundleBytes []byte, candidate string) ([]byte, string) {
-	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if candidate != "" {
-		if err := mw.WriteField("candidate", candidate); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
+	return []formField{{name, value}}
 }
 
 // fakeStreamUsage answers a headless source pointed at the round's stream, and
@@ -625,7 +563,6 @@ func sendRoundAs(t *testing.T, env *testEnv, kp keys.Keypair, clientDir, repoID,
 		Name:       name,
 		RepoID:     repoID,
 		BaseCommit: headSHA,
-		Role:       "builder",
 		Author:     author,
 	})
 	resp, body := doSigned(t, env.ts, kp, "POST", "/v1/bindings", createBody, "application/json")
@@ -687,7 +624,6 @@ func createAndAbsorb(t *testing.T, env *testEnv, name string) []byte {
 		Name:       name,
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	if resp.StatusCode != http.StatusCreated {

@@ -227,6 +227,23 @@ type Runtime struct {
 	// the daemon logs each once.
 	ConfigWarnings []string
 
+	// ForRound is this runtime narrowed to what one binding's round runs with,
+	// on a host whose rounds bring their own candidates, registry and agents.
+	// Nil means every binding runs with this runtime's own.
+	ForRound func(rt Runtime, b store.Binding) Runtime
+
+	// CannotRun says why this host cannot run a candidate at all; nil gates
+	// nothing. ForRound sets it.
+	CannotRun func(candidate.Candidate) string
+
+	// NotesTravel is availability.Deps.NotesTravel. ForRound sets it.
+	NotesTravel bool
+
+	// RoundAgents plans how a launch runs the agents its round brought, and
+	// with write puts their files in the round's own directory. Nil means the
+	// definitions installed in the harness's home. ForRound sets it.
+	RoundAgents func(b store.Binding, kind string, role harness.RoleSpec, write bool) (*harness.RoundAgents, error)
+
 	// Usage reads what a round consumed from the harness's own record.
 	// Nil means every round records Basis unknown, note "no reader".
 	Usage usage.Reader
@@ -409,6 +426,8 @@ func AvailabilityDeps(rt Runtime) availability.Deps {
 		RoleRegistry: rt.RoleRegistry,
 		Local:        rt.GatesDB,
 		InFlight:     inFlightOf(rt),
+		CannotRun:    rt.CannotRun,
+		NotesTravel:  rt.NotesTravel,
 	}
 }
 
@@ -491,11 +510,6 @@ var ErrRemoteUnavailable = errors.New("no remote client configured; run relevo c
 
 type RemoteClient interface {
 	WhoAmI(ctx context.Context, server string) (remote.WhoAmI, error)
-	// Actor reads a server's answer for one actor, the same answer a create
-	// naming it would get, so a placement probe can decide before anything is
-	// created. A server without the placement feature answers 404.
-	Actor(ctx context.Context, server, actor, candidate string) (remote.ActorView, error)
-	Candidates(ctx context.Context, server string) (remote.CandidatesResponse, error)
 	CreateBinding(ctx context.Context, server string, req remote.CreateBindingRequest) (remote.BindingView, error)
 	GetBinding(ctx context.Context, server, name string) (remote.BindingView, error)
 	// StartRound's retryOnUnreachable is the caller's answer to whether the
@@ -503,7 +517,9 @@ type RemoteClient interface {
 	// dedupes a repeated send may be sent the same round twice.
 	// force carries SendOptions.Force to the server's own seed-cap check, and
 	// is gated on remote.FeatureForce before the call.
-	StartRound(ctx context.Context, server, name string, round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error)
+	// settings is an encoded remote.RoundSettings, gated on
+	// remote.FeatureRoundSettings before the call.
+	StartRound(ctx context.Context, server, name string, round int, plan, settings []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error)
 	RoundFile(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error)
 	RoundFileFrom(ctx context.Context, server, name string, round int, kind string, from int64) (io.ReadCloser, remote.FileRange, error)
 	// RoundArtifacts and RoundArtifact read a closed reader round's artifacts;

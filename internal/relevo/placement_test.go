@@ -68,7 +68,6 @@ func TestAddPlacementPicksTheServer(t *testing.T) {
 
 	ctx := context.Background()
 	fr := &fakeRemote{
-		whoAmIResp:        remote.WhoAmI{Features: []string{remote.FeaturePlacement}},
 		createBindingResp: remote.BindingView{Name: "api", Candidate: testClaudeRef, Tier: "edit"},
 	}
 	rt, _ := placementAddRuntime(t, fr, "zen", "local")
@@ -84,8 +83,8 @@ func TestAddPlacementPicksTheServer(t *testing.T) {
 	if !reflect.DeepEqual(res.Resolution.Placement, want) {
 		t.Fatalf("placement = %+v, want %+v", res.Resolution.Placement, want)
 	}
-	if !slicesContains(fr.calls, "Actor:zen:builder:") {
-		t.Fatalf("calls = %v, want the actor probe on zen", fr.calls)
+	if !slicesContains(fr.calls, "WhoAmI:zen") {
+		t.Fatalf("calls = %v, want the probe on zen", fr.calls)
 	}
 }
 

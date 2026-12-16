@@ -46,7 +46,6 @@ func TestCreateBindingViewCarriesLink(t *testing.T) {
 	view, stored := createBinding(t, env, "linked", remote.CreateBindingRequest{
 		RepoID:             env.repoID,
 		BaseCommit:         env.headSHA,
-		Role:               "builder",
 		ClientInstallation: "01CLIENTINSTALLATION",
 		ClientBindingID:    "01CLIENTRECORD",
 	})
@@ -67,7 +66,6 @@ func TestCreateBindingViewCarriesLink(t *testing.T) {
 	viewOld, storedOld := createBinding(t, env, "unlinked", remote.CreateBindingRequest{
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
 	})
 	if storedOld.Link != nil {
 		t.Fatalf("a client that sends no Client* fields stored Link = %+v, want nil", storedOld.Link)

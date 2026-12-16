@@ -322,7 +322,19 @@ func resumeRemoteGatePush(ctx context.Context, rt Runtime, c db.ChainRow, opts R
 		regate := set.Regate
 		req.Regate = &regate
 	}
-	return rt.Remote.SetGate(ctx, b.Builder.Server, b.Name, req)
+	if err := rt.Remote.SetGate(ctx, b.Builder.Server, b.Name, req); err != nil {
+		return err
+	}
+	// The next round sends this copy's check, so it must hold what the server
+	// was just told.
+	return rt.Store.WithLock(func(tx *store.Tx) error {
+		fresh, err := tx.Load(member)
+		if err != nil {
+			return err
+		}
+		fresh.Gate, fresh.Regate = set.Gate, set.Regate
+		return tx.Save(fresh)
+	})
 }
 
 // resumeOpenRoundRefusal refuses a resume whose target member's current round

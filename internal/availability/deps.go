@@ -40,4 +40,10 @@ type Deps struct {
 	// InFlightExcept names the binding whose own round must not count against
 	// its own candidate: the one being replaced, not started.
 	InFlightExcept string
+	// CannotRun says why this host cannot run a candidate at all, "" when it
+	// can. Nil, as on every runtime that uses its own candidates, gates nothing.
+	CannotRun func(candidate.Candidate) string
+	// NotesTravel says a gate's note is read on another machine, so it must not
+	// name a path of this one.
+	NotesTravel bool
 }

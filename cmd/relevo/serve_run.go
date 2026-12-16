@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -181,7 +182,21 @@ func buildServeConfig(w serveRunWiring) serve.Config {
 		SessionReaper:  relevo.NewSessionReaper(binExec{}),
 		Installation:   w.inst,
 		Audiences:      w.audiences,
+
+		HarnessInstalled: harnessInstalled,
 	}
+}
+
+// harnessInstalled reports whether kind's program is on this process's path,
+// the one a round is started with. Looked up each time, so an install needs no
+// restart.
+func harnessInstalled(kind string) bool {
+	h, ok := harness.Lookup(kind)
+	if !ok {
+		return false
+	}
+	_, err := exec.LookPath(h.Binary)
+	return err == nil
 }
 
 // recordServeDaemonPointer records the daemon pointer for the absolute serve

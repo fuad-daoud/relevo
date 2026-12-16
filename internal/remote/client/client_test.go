@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
+	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -81,7 +83,7 @@ func TestCreateStartFilesBundleAck(t *testing.T) {
 	ctx := context.Background()
 	clientDir, headSHA, repoID := initClientRepo(t, fix.gitClient)
 
-	view, err := cl.CreateBinding(ctx, "zen", remote.CreateBindingRequest{Name: "api", RepoID: repoID, BaseCommit: headSHA, Role: "builder"})
+	view, err := cl.CreateBinding(ctx, "zen", remote.CreateBindingRequest{Name: "api", RepoID: repoID, BaseCommit: headSHA})
 	if err != nil {
 		t.Fatalf("CreateBinding: %v", err)
 	}
@@ -89,7 +91,7 @@ func TestCreateStartFilesBundleAck(t *testing.T) {
 		t.Fatalf("binding name = %q, want api", view.Name)
 	}
 
-	startView, err := startRemoteRound(t, ctx, cl, fix, clientDir, headSHA)
+	startView, err := startRemoteRound(t, ctx, cl, fix, clientDir, headSHA, "api", roundSettings(t, "builder", "plan-executor"))
 	if err != nil {
 		t.Fatalf("StartRound: %v", err)
 	}
@@ -136,11 +138,14 @@ func TestCreateStartFilesBundleAck(t *testing.T) {
 func TestReaderArtifactsRoundTrip(t *testing.T) {
 	cl, fix := startTestServer(t)
 	ctx := context.Background()
-	_, headSHA, repoID := initClientRepo(t, fix.gitClient)
+	clientDir, headSHA, repoID := initClientRepo(t, fix.gitClient)
 
-	view, err := cl.CreateBinding(ctx, "zen", remote.CreateBindingRequest{Name: "review", RepoID: repoID, BaseCommit: headSHA, Role: "reviewer"})
-	if err != nil {
+	if _, err := cl.CreateBinding(ctx, "zen", remote.CreateBindingRequest{Name: "review", RepoID: repoID, BaseCommit: headSHA}); err != nil {
 		t.Fatalf("CreateBinding: %v", err)
+	}
+	view, err := startRemoteRound(t, ctx, cl, fix, clientDir, headSHA, "review", roundSettings(t, "reviewer", "reviewer"))
+	if err != nil {
+		t.Fatalf("StartRound: %v", err)
 	}
 	if view.Shape != store.ShapeReader {
 		t.Fatalf("Shape = %q, want %q", view.Shape, store.ShapeReader)
@@ -197,18 +202,33 @@ func TestReaderArtifactsRoundTrip(t *testing.T) {
 	}
 }
 
-func startRemoteRound(t *testing.T, ctx context.Context, cl *client.Client, fix *testServerFixture, clientDir, headSHA string) (remote.BindingView, error) {
+// roundSettings is a round of actor on the test server's one candidate.
+func roundSettings(t *testing.T, actor, agent string) []byte {
 	t.Helper()
-	runGit(t, clientDir, "branch", "relevo/api", headSHA)
-	if err := fix.gitClient.UpdateRef(ctx, clientDir, "refs/relevo/api/out", headSHA, ""); err != nil {
+	body, err := json.Marshal(remote.RoundSettings{
+		Actor:      actor,
+		ActorDef:   roles.Actor{Agent: agent},
+		Candidates: []candidate.Candidate{{Name: "haiku", Harness: "claude", Provider: "anthropic", Model: "haiku"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func startRemoteRound(t *testing.T, ctx context.Context, cl *client.Client, fix *testServerFixture, clientDir, headSHA, name string, settings []byte) (remote.BindingView, error) {
+	t.Helper()
+	runGit(t, clientDir, "branch", "relevo/"+name, headSHA)
+	out := "refs/relevo/" + name + "/out"
+	if err := fix.gitClient.UpdateRef(ctx, clientDir, out, headSHA, ""); err != nil {
 		t.Fatalf("UpdateRef: %v", err)
 	}
-	snap, err := fix.transport.Snapshot(ctx, clientDir, []string{"refs/relevo/api/out"}, "")
+	snap, err := fix.transport.Snapshot(ctx, clientDir, []string{out}, "")
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
 	defer func() { _ = snap.Body.Close() }()
-	return cl.StartRound(ctx, "zen", "api", 1, []byte("# Round 1 Plan\nImplement feature"), snap.Body, "", "", false, nil, false, nil)
+	return cl.StartRound(ctx, "zen", name, 1, []byte("# Round 1 Plan\nImplement feature"), settings, snap.Body, "", "", false, nil, false, nil)
 }
 
 func commitServerResult(t *testing.T, worktree string) {
@@ -331,7 +351,7 @@ func TestStartRoundSendsTagsField(t *testing.T) {
 		{Name: "v0", SHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
 		{Name: "v1", SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 	}
-	if _, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), nil, "", "", false, tags, false, nil); err != nil {
+	if _, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), []byte("{}"), nil, "", "", false, tags, false, nil); err != nil {
 		t.Fatalf("StartRound with tags: %v", err)
 	}
 	want, err := json.Marshal(tags)
@@ -348,7 +368,7 @@ func TestStartRoundSendsTagsField(t *testing.T) {
 		t.Fatalf("tags field = %q, want %q", got, string(want))
 	}
 
-	if _, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), nil, "", "", false, nil, false, nil); err != nil {
+	if _, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), []byte("{}"), nil, "", "", false, nil, false, nil); err != nil {
 		t.Fatalf("StartRound without tags: %v", err)
 	}
 	mu.Lock()
@@ -386,7 +406,7 @@ func TestStartRoundSendsForceField(t *testing.T) {
 		time.Now,
 	)
 
-	if _, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), nil, "", "", true, nil, false, nil); err != nil {
+	if _, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), []byte("{}"), nil, "", "", true, nil, false, nil); err != nil {
 		t.Fatalf("StartRound with force: %v", err)
 	}
 	mu.Lock()
@@ -399,7 +419,7 @@ func TestStartRoundSendsForceField(t *testing.T) {
 		t.Fatalf("force field = %q, want 1", got)
 	}
 
-	if _, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), nil, "", "", false, nil, false, nil); err != nil {
+	if _, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), []byte("{}"), nil, "", "", false, nil, false, nil); err != nil {
 		t.Fatalf("StartRound without force: %v", err)
 	}
 	mu.Lock()

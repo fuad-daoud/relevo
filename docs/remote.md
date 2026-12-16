@@ -82,7 +82,54 @@ A failure part-way keeps the server entry, so rerunning the retire archives
 the rest. Once no server entry names it, the daemon stops pulling that
 server's chains.
 
-**Version skew.** Signatures are bound to the server's
+**What a round runs with.** `relevo send` sends the round's settings beside the
+prompt, read from this machine's config at that moment, so an edit counts from
+the next round:
+
+| Sent | What the server does with it |
+| --- | --- |
+| The actor, its agent and every agent of your config that it needs, as their files | Runs the round with them from the round's own directory. Nothing is written into a harness's home there. Agents relevo ships are not sent: the server has its own copy. |
+| The actor's candidates, complete and in order | Tries them in that order, and moves down the same list on a usage limit, also while this machine is away. |
+| The names of your accounts for those candidates | Uses its own logins of those names. Without any, every login it has for the provider counts. |
+| The check, the repair rounds, the time limit and the tier | Runs them; a tier above the server's `max_tier` is lowered to it, and the round's log says so. |
+
+The server never adds a candidate of its own. It skips a sent one whose harness
+it does not have, whose account it has no login for, whose provider is limited
+or whose window is closed, and the round's log names the reason. A round that
+already runs when the server restarts goes on with the settings it came with.
+
+No login is ever sent. A send whose check, actor or agent text holds a key,
+this machine's home directory or the working tree's path is refused before the
+server is asked anything. An agent file may be 256 KiB, all of them together
+2 MiB.
+
+On a server only the tier decides what a round may do, so `extra_args` may hold
+nothing but these; anything else is refused before the send:
+
+| Harness | `extra_args` a server takes |
+| --- | --- |
+| `claude` | `--verbose`, `--effort`, `--fallback-model`, `--max-turns`, `--max-thinking-tokens`, `--max-budget-usd` |
+| `codex` | `-c` with `model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`, `model_context_window`, `model_auto_compact_token_limit`, `service_tier`, `web_search` or `tools.web_search` |
+| `opencode` | `--variant` |
+| `agy` | `--effort` |
+| `muse` | `--reasoning-effort`, `--effort`, `--parallel-tool-calls`, `--no-parallel-tool-calls` |
+
+An agent file is held to the same rule. The server reads the settings it knows
+from it and gives the harness only those, on top of the server's own config. In
+an OpenCode agent every `permission` rule must be `deny` and every `tools` entry
+`false`: an `ask` would lift a `deny` of the server's own config. OpenCode
+and agy agents run there as `round-<name>`, because OpenCode would merge one with
+the server's own agent of that name, its permissions included, and agy could run
+the server's in its place. A setting the server does not know leaves that
+candidate out, with the reason in the round's log.
+
+A chain placed with `--server` sends no settings: it runs with the server's own
+actors and candidates.
+
+**Version skew.** A client refuses to send to a server that takes no settings:
+`server zen does not take a round's settings; upgrade relevo on server zen`. A
+server refuses a client that sends none and tells it to upgrade its own side.
+Signatures are bound to the server's
 identity, so the two ends upgrade together -- no window accepts
 both the old and the new signed string. A pre-upgrade client against an
 upgraded server gets HTTP 426, and `relevo config server list` prints

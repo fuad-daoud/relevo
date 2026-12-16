@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -31,31 +31,26 @@ func rowsWithPlacement(placement ...string) map[string]roles.Row {
 	}
 }
 
-// fakeResolveRemote is the placement probe's server: the identity and actor
-// answers the case fixes, recording every call. A missing actor answer is an
-// acceptance, like a server with no opinion on the actor.
+// fakeResolveRemote is the placement probe's server: the identity the case
+// fixes, for every server or by name, recording every call.
 type fakeResolveRemote struct {
 	calls      []string
 	whoAmIResp remote.WhoAmI
+	byServer   map[string]remote.WhoAmI
 	whoAmIErr  error
-	actorResp  map[string]remote.ActorView
-	actorErr   map[string]error
 }
 
 func (f *fakeResolveRemote) WhoAmI(_ context.Context, server string) (remote.WhoAmI, error) {
 	f.calls = append(f.calls, "WhoAmI:"+server)
+	if who, ok := f.byServer[server]; ok {
+		return who, nil
+	}
 	return f.whoAmIResp, f.whoAmIErr
 }
 
-func (f *fakeResolveRemote) Actor(_ context.Context, server, actor, pinned string) (remote.ActorView, error) {
-	f.calls = append(f.calls, "Actor:"+server+":"+actor+":"+pinned)
-	if err, ok := f.actorErr[server]; ok {
-		return remote.ActorView{}, err
-	}
-	if view, ok := f.actorResp[server]; ok {
-		return view, nil
-	}
-	return remote.ActorView{Actor: actor, Accepted: true}, nil
+// takesSettings is a server that runs a round with what is sent beside it.
+func takesSettings(harnesses ...string) remote.WhoAmI {
+	return remote.WhoAmI{Features: []string{remote.FeatureRoundSettings}, Harnesses: harnesses}
 }
 
 // resolveTestGateKV returns a real temp database for a Deps Gates field, so
@@ -160,24 +155,19 @@ func TestChoosePlacementPrefersTheFirstViableEntry(t *testing.T) {
 		{
 			name:      "the first viable server in the list wins",
 			placement: []string{"backup", "zen"},
-			remote: &fakeResolveRemote{
-				whoAmIResp: remote.WhoAmI{Features: []string{remote.FeaturePlacement}},
-				actorResp:  map[string]remote.ActorView{"backup": {Actor: "builder", Accepted: true}},
-			},
-			want: PlacementResolution{Name: "backup", How: PlacementActor},
+			remote:    &fakeResolveRemote{whoAmIResp: takesSettings("claude", "agy")},
+			want:      PlacementResolution{Name: "backup", How: PlacementActor},
 		},
 		{
-			name:      "a refused actor is skipped and the next entry wins",
+			name:      "a server that can run no candidate is skipped and the next entry wins",
 			placement: []string{"backup", "zen"},
 			remote: &fakeResolveRemote{
-				whoAmIResp: remote.WhoAmI{Features: []string{remote.FeaturePlacement}},
-				actorResp: map[string]remote.ActorView{
-					"backup": {Actor: "builder", Accepted: false, Reason: "candidate x refused"},
-				},
+				whoAmIResp: takesSettings("claude"),
+				byServer:   map[string]remote.WhoAmI{"backup": takesSettings("codex")},
 			},
 			want: PlacementResolution{
 				Name: "zen", How: PlacementActor,
-				Skipped: []PlacementSkip{{Name: "backup", Reason: "candidate x refused"}},
+				Skipped: []PlacementSkip{{Name: "backup", Reason: "it has neither the harness nor the login of any candidate"}},
 			},
 		},
 		{
@@ -217,10 +207,19 @@ func TestChoosePlacementSkipsWhatTheServerCannotCarry(t *testing.T) {
 			wantErr:   "pinned fingerprint mismatch",
 		},
 		{
-			name:      "a server without the placement feature is reachable-only and viable",
+			name:      "a server that reports no harness is viable",
+			placement: []string{"zen", "local"},
+			remote:    &fakeResolveRemote{whoAmIResp: takesSettings()},
+			want:      PlacementResolution{Name: "zen", How: PlacementActor},
+		},
+		{
+			name:      "a server that takes no settings is skipped",
 			placement: []string{"zen", "local"},
 			remote:    &fakeResolveRemote{whoAmIResp: remote.WhoAmI{}},
-			want:      PlacementResolution{Name: "zen", How: PlacementActor},
+			want: PlacementResolution{
+				Name: "local", How: PlacementActor,
+				Skipped: []PlacementSkip{{Name: "zen", Reason: "it does not take a round's settings; upgrade relevo on it"}},
+			},
 		},
 		{
 			name:      "a reader is skipped where the server does not run one",
@@ -239,7 +238,7 @@ func TestChoosePlacementSkipsWhatTheServerCannotCarry(t *testing.T) {
 			name:      "a pinned tier above the server's max is skipped",
 			placement: []string{"zen", "local"},
 			remote: &fakeResolveRemote{whoAmIResp: remote.WhoAmI{
-				Features: []string{remote.FeatureTier, remote.FeaturePlacement},
+				Features: []string{remote.FeatureTier, remote.FeatureRoundSettings},
 				MaxTier:  "read",
 			}},
 			flags: PlacementFlags{Tier: "edit"},
@@ -280,64 +279,40 @@ func TestChoosePlacementRefusesWhenNothingIsViable(t *testing.T) {
 			name:      "every placement skipped names each one and its reason",
 			placement: []string{"zen", "local"},
 			remote: &fakeResolveRemote{
-				whoAmIResp: remote.WhoAmI{Features: []string{remote.FeaturePlacement}},
-				actorResp:  map[string]remote.ActorView{"zen": {Actor: "builder", Accepted: false, Reason: "actor not served"}},
+				whoAmIResp: takesSettings("codex"),
 			},
 			gates: []availability.Entry{{
 				Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "relevo",
 			}},
-			wantErr: `no viable placement for actor "builder": zen (actor not served); local (every candidate serving "builder" is gated: `,
+			wantErr: `no viable placement for actor "builder": zen (it has neither the harness nor the login of any candidate); local (every candidate serving "builder" is gated: `,
 		},
 	})
 }
 
-// TestProbePlacementRetypesAnUnknownActor pins the probe refusal's class: the
-// actor route's 404 is the server's unknown actor, and it must surface as
-// ErrUnknownRole -- the policy refusal a local start gives -- not internal.
-func TestProbePlacementRetypesAnUnknownActor(t *testing.T) {
+// TestPlacementAsksForTheLogin pins the login half of the probe: a candidate
+// whose account this machine names runs only on a server with a login of that
+// name, and one without an account needs the harness alone.
+func TestPlacementAsksForTheLogin(t *testing.T) {
 	t.Parallel()
 
-	fr := &fakeResolveRemote{
-		whoAmIResp: remote.WhoAmI{Features: []string{remote.FeaturePlacement}},
-		actorErr: map[string]error{"zen": &client.HTTPError{
-			Status: http.StatusNotFound,
-			Body:   remote.ErrorBody{Code: remote.CodeNotFound, Message: `unknown actor "ghost" (known: [builder]): unknown actor`},
-		}},
-	}
+	who := takesSettings("claude")
+	fr := &fakeResolveRemote{whoAmIResp: who}
 	d := choosePlacementDeps(t, rowsWithPlacement("zen"), fr, nil)
+	if got, err := choosePlacement(context.Background(), d, "builder", "", PlacementFlags{}); err != nil || got.Name != "zen" {
+		t.Fatalf("no account: %+v, %v", got, err)
+	}
+	if _, err := choosePlacement(context.Background(), d, "builder", testAgyRef, PlacementFlags{}); err == nil {
+		t.Fatal("a pinned candidate whose harness is not there was placed")
+	}
 
-	_, err := choosePlacement(context.Background(), d, "builder", "", PlacementFlags{})
-	if err == nil {
-		t.Fatal("choosePlacement = nil, want the unknown-actor refusal")
+	d.Accounts = account.Set{{Name: "work", Harness: "claude", Groups: []string{"test"}}}
+	fr.whoAmIResp.Logins = []remote.ServerLogin{{Harness: "claude", Name: "home"}, {Harness: "codex", Name: "work"}}
+	if _, err := choosePlacement(context.Background(), d, "builder", "", PlacementFlags{}); err == nil {
+		t.Fatal("a server without the login was chosen")
 	}
-	if !errors.Is(err, ErrUnknownRole) {
-		t.Errorf("err = %v, want errors.Is(err, ErrUnknownRole)", err)
-	}
-	if !strings.Contains(err.Error(), `unknown actor "ghost"`) {
-		t.Errorf("err = %q, want the server's own message kept", err)
-	}
-}
-
-// TestChoosePlacementOldServerIsNotAsked pins the degradation: a server that
-// does not advertise the placement route is never sent an actor probe, because
-// it could not answer one.
-func TestChoosePlacementOldServerIsNotAsked(t *testing.T) {
-	t.Parallel()
-
-	fr := &fakeResolveRemote{whoAmIResp: remote.WhoAmI{}}
-	d := choosePlacementDeps(t, rowsWithPlacement("zen"), fr, nil)
-
-	got, err := choosePlacement(context.Background(), d, "builder", "", PlacementFlags{})
-	if err != nil {
-		t.Fatalf("choosePlacement: %v", err)
-	}
-	if got.Name != "zen" {
-		t.Fatalf("placement = %+v, want zen", got)
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Actor:") {
-			t.Fatalf("calls = %v, want no actor probe on a server without the feature", fr.calls)
-		}
+	fr.whoAmIResp.Logins = append(fr.whoAmIResp.Logins, remote.ServerLogin{Harness: "claude", Name: "work"})
+	if got, err := choosePlacement(context.Background(), d, "builder", "", PlacementFlags{}); err != nil || got.Name != "zen" {
+		t.Fatalf("with the login: %+v, %v", got, err)
 	}
 }
 

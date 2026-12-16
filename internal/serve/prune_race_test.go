@@ -138,7 +138,6 @@ func TestTickPruneSparesABindBetweenInitBareAndSave(t *testing.T) {
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
 	})
 	if err != nil {
 		t.Fatal(err)

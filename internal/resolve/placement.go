@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/availability"
+	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -146,32 +148,46 @@ func probePlacement(ctx context.Context, d Deps, server, role, pinned string, fl
 	if reason := tierAboveMax(flags.Tier, who); reason != "" {
 		return reason, nil
 	}
-	if !slices.Contains(who.Features, remote.FeaturePlacement) {
-		// A server that predates the route cannot be asked about its actors.
-		// Reachability and the features above are all the probe can check; a
-		// refusal at the create then fails the bind loudly rather than
-		// falling through.
-		return "", nil
-	}
-	view, err := d.Remote.Actor(ctx, server, role, pinned)
-	if err != nil {
-		// The actor route answers 404 only for an actor no role defines: it is
-		// the server's ErrUnknownRole, re-typed so a bad actor classifies like
-		// its local twin instead of an internal failure.
-		var httpErr *client.HTTPError
-		if errors.As(err, &httpErr) && httpErr.Status == http.StatusNotFound {
-			return "", &wireError{msg: httpErr.Body.Message, class: ErrUnknownRole}
+	return nothingRunsThere(d, role, pinned, who), nil
+}
+
+// nothingRunsThere is the skip reason when the server has neither the harness
+// nor the login of any candidate the round would bring, "" when one could run. A
+// server that reports no harness is taken to have them all.
+func nothingRunsThere(d Deps, role, pinned string, who remote.WhoAmI) string {
+	info, _ := d.RoleRegistry().Role(role)
+	asked := false
+	for _, ranked := range info.Ranked {
+		c, err := d.Candidates.Resolve(ranked.Token)
+		if err != nil || (pinned == "" && ranked.Off) || (pinned != "" && !names(c, pinned)) {
+			continue
 		}
-		return classifyProbeError(err)
-	}
-	if !view.Accepted {
-		reason := view.Reason
-		if reason == "" {
-			reason = "actor not served"
+		asked = true
+		if serverRuns(d, c, who) {
+			return ""
 		}
-		return reason, nil
 	}
-	return "", nil
+	if !asked || len(who.Harnesses) == 0 {
+		return ""
+	}
+	return "it has neither the harness nor the login of any candidate"
+}
+
+func names(c candidate.Candidate, said string) bool {
+	return said == c.Name || candidate.StripEffort(said) == c.Ref().String()
+}
+
+func serverRuns(d Deps, c candidate.Candidate, who remote.WhoAmI) bool {
+	if !slices.Contains(who.Harnesses, c.Harness) {
+		return false
+	}
+	mine := d.Accounts.Pool(account.Kind(c.Harness), c.Provider)
+	if len(mine) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(mine, func(a account.Account) bool {
+		return slices.Contains(who.Logins, remote.ServerLogin{Harness: c.Harness, Name: a.Name})
+	})
 }
 
 // unsupportedFeature names the first feature this invocation needs and the
@@ -194,6 +210,9 @@ func unsupportedFeature(reg *roles.Registry, role string, who remote.WhoAmI, fla
 	}
 	if flags.ChainMember && !slices.Contains(who.Features, remote.FeatureChainMember) {
 		return "chain members unsupported; upgrade the server"
+	}
+	if !slices.Contains(who.Features, remote.FeatureRoundSettings) {
+		return "it does not take a round's settings; upgrade relevo on it"
 	}
 	return ""
 }
@@ -247,19 +266,6 @@ func placementError(role string, skipped []PlacementSkip) error {
 	}
 	return &noViablePlacementError{text: fmt.Sprintf("no viable placement for actor %q: %s", role, strings.Join(texts, "; "))}
 }
-
-// wireError re-types a server refusal's own message under a local sentinel:
-// Error keeps the server's wording alone, and errors.Is finds the sentinel,
-// so a bad actor classifies like its local twin instead of an internal
-// failure.
-type wireError struct {
-	msg   string
-	class error
-}
-
-func (e *wireError) Error() string { return e.msg }
-
-func (e *wireError) Unwrap() error { return e.class }
 
 // ErrNoViablePlacement is what placementError unwraps to, so a caller
 // classifies the refusal without reading its text.

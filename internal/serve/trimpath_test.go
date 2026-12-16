@@ -17,7 +17,6 @@ func TestCreateBindingStoresTrimpath(t *testing.T) {
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
 		Trimpath:   "off",
 	})
 	if err != nil {
@@ -49,7 +48,6 @@ func TestCreateBindingWithoutTrimpathReadsTrimmed(t *testing.T) {
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
 	})
 	if err != nil {
 		t.Fatal(err)

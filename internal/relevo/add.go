@@ -207,8 +207,8 @@ type addCut struct {
 }
 
 func addResolvePlacementRoute(ctx context.Context, rt Runtime, opts *AddOptions, rec mastermind.Record, haveRec bool) (bool, AddResult, error) {
-	// A reader is refused the writer-only knobs on every remote path below;
-	// an unknown actor resolves against the server's own roles.
+	// A reader is refused the writer-only knobs on every remote path below. An
+	// unknown actor passes here: addRemote refuses it.
 	shape, sherr := resolve.ActorShape(rt.RoleRegistry(), opts.Role)
 	readerOnly := sherr == nil && shape == store.ShapeReader
 	if opts.Server != "" {
@@ -267,8 +267,8 @@ func addResolvePlacementRoute(ctx context.Context, rt Runtime, opts *AddOptions,
 }
 
 func addResolveRoleTier(ctx context.Context, rt Runtime, opts *AddOptions, rec mastermind.Record, haveRec bool) (resolve.Resolution, harness.Tier, string, error) {
-	// An unknown actor is refused here, on the local path only: a remote
-	// binding's actor resolves against the server's own roles.json.
+	// An unknown actor is refused here for a local binding; addRemote refuses it
+	// for a remote one.
 	shape, err := resolve.ActorShape(rt.RoleRegistry(), opts.Role)
 	if err != nil {
 		return resolve.Resolution{}, "", "", err

@@ -44,7 +44,7 @@ func startRoundDeadline(size int64) time.Duration {
 
 // spoolStartRound writes the multipart body once to a temp file so every retry
 // re-reads the same plan and bundle bytes; on error the temp file is removed.
-func spoolStartRound(round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, verify *bool) (tmp *os.File, size int64, bodySHA []byte, contentType string, err error) {
+func spoolStartRound(round int, plan, settings []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, verify *bool) (tmp *os.File, size int64, bodySHA []byte, contentType string, err error) {
 	tmp, err = tmpdir.CreateTemp("", "relevo-start-round-*.tmp")
 	if err != nil {
 		return nil, 0, nil, "", fmt.Errorf("create temp file: %w", err)
@@ -58,7 +58,7 @@ func spoolStartRound(round int, plan []byte, bundle io.Reader, tier, candidate s
 
 	hasher := sha256.New()
 	mw := multipart.NewWriter(io.MultiWriter(tmp, hasher))
-	if err = writeStartRoundFields(mw, round, plan, tier, candidate, force, tags, verify); err != nil {
+	if err = writeStartRoundFields(mw, round, plan, settings, tier, candidate, force, tags, verify); err != nil {
 		return nil, 0, nil, "", err
 	}
 	if err = copyBundleField(mw, bundle); err != nil {
@@ -73,12 +73,15 @@ func spoolStartRound(round int, plan []byte, bundle io.Reader, tier, candidate s
 	return tmp, size, hasher.Sum(nil), mw.FormDataContentType(), nil
 }
 
-func writeStartRoundFields(mw *multipart.Writer, round int, plan []byte, tier, candidate string, force bool, tags []remote.TagRef, verify *bool) error {
+func writeStartRoundFields(mw *multipart.Writer, round int, plan, settings []byte, tier, candidate string, force bool, tags []remote.TagRef, verify *bool) error {
 	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
 		return fmt.Errorf("write round field: %w", err)
 	}
 	if err := mw.WriteField("plan", string(plan)); err != nil {
 		return fmt.Errorf("write plan field: %w", err)
+	}
+	if err := mw.WriteField("settings", string(settings)); err != nil {
+		return fmt.Errorf("write settings field: %w", err)
 	}
 	if tier != "" {
 		if err := mw.WriteField("tier", tier); err != nil {
@@ -131,14 +134,16 @@ func copyBundleField(mw *multipart.Writer, bundle io.Reader) error {
 	return nil
 }
 
-// StartRound begins a round on the server. tags nil or empty omits the field;
-// candidate "" leaves the binding's builder unchanged; force carries the
-// --force opt-out of the seed cap; verify nil takes the server's own policy.
+// StartRound begins a round on the server with settings, an encoded
+// remote.RoundSettings. tags nil or empty omits the field; candidate names the
+// one candidate this round runs, and "" the first of the sent ones that can
+// run; force carries the --force opt-out of the seed cap; verify nil takes the
+// server's own policy.
 //
 // retryOnUnreachable is safe only when the server advertised
 // remote.FeatureIdempotentSend.
-func (c *Client) StartRound(ctx context.Context, server, name string, round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
-	tmp, size, bodySHA, contentType, err := spoolStartRound(round, plan, bundle, tier, candidate, force, tags, verify)
+func (c *Client) StartRound(ctx context.Context, server, name string, round int, plan, settings []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
+	tmp, size, bodySHA, contentType, err := spoolStartRound(round, plan, settings, bundle, tier, candidate, force, tags, verify)
 	if err != nil {
 		return remote.BindingView{}, err
 	}

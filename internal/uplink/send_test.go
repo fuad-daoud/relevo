@@ -60,8 +60,7 @@ type fakeRemote struct {
 
 	whoAmIResp          remote.WhoAmI
 	whoAmIErr           error
-	candidatesResp      remote.CandidatesResponse
-	candidatesErr       error
+	noRoundSettings     bool // a server from before rounds carried their settings
 	unavailableErr      error
 	unavailableErrFor   func(server, name, token string) error
 	unavailableUntils   []time.Time
@@ -71,6 +70,7 @@ type fakeRemote struct {
 	startRoundResp      remote.BindingView
 	startRoundErr       error
 	startRoundPlan      []byte
+	startRoundSettings  []byte
 	startRoundTier      string
 	startRoundCandidate string
 	startRoundForce     bool
@@ -85,13 +85,11 @@ type fakeRemote struct {
 
 func (f *fakeRemote) WhoAmI(ctx context.Context, server string) (remote.WhoAmI, error) {
 	f.calls = append(f.calls, "WhoAmI:"+server)
-	return f.whoAmIResp, f.whoAmIErr
-}
-
-// Candidates answers the server's candidate list from the canned response.
-func (f *fakeRemote) Candidates(ctx context.Context, server string) (remote.CandidatesResponse, error) {
-	f.calls = append(f.calls, "Candidates:"+server)
-	return f.candidatesResp, f.candidatesErr
+	who := f.whoAmIResp
+	if !f.noRoundSettings {
+		who.Features = append(slices.Clone(who.Features), remote.FeatureRoundSettings)
+	}
+	return who, f.whoAmIErr
 }
 
 // Unavailable records one gated binding, answering per-binding when the test
@@ -114,13 +112,14 @@ func (f *fakeRemote) Available(ctx context.Context, server, subject string) (rem
 	return f.availableResp, f.availableErr
 }
 
-func (f *fakeRemote) StartRound(ctx context.Context, server, name string, round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
+func (f *fakeRemote) StartRound(ctx context.Context, server, name string, round int, plan, settings []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
 	call := fmt.Sprintf("StartRound:%s:%s:%d", server, name, round)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
 	}
 	f.calls = append(f.calls, call)
 	f.startRoundPlan = plan
+	f.startRoundSettings = settings
 	f.startRoundTier = tier
 	f.startRoundCandidate = candidate
 	f.startRoundForce = force
@@ -212,7 +211,7 @@ func remoteBuilderRT(t *testing.T, fr *fakeRemote) (relevo.Runtime, *store.Store
 			Heads: map[string]string{"refs/relevo/api/out": "1111111111111111111111111111111111111111"},
 		},
 	}
-	return relevo.Runtime{Store: st, Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}, st, ft
+	return relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}, st, ft
 }
 
 // writePlan writes body to a temp file and returns its path.
@@ -257,7 +256,7 @@ func reopenRemoteRuntime(t *testing.T, b store.Binding) (relevo.Runtime, *fakeRe
 	}
 	fr := &fakeRemote{}
 	ft := &fakeTransport{snapshotResp: remote.Snapshot{Empty: true}}
-	return relevo.Runtime{Store: st, Git: fg, Remote: fr, Transport: ft, Now: func() time.Time { return baseTime }, RemoteSend: sendDeps()}, fr
+	return relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Git: fg, Remote: fr, Transport: ft, Now: func() time.Time { return baseTime }, RemoteSend: sendDeps()}, fr
 }
 
 func TestSendRemoteRecordsOnlyOnSuccess(t *testing.T) {
@@ -295,6 +294,7 @@ func TestSendRemoteRecordsOnlyOnSuccess(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -375,6 +375,7 @@ func TestSendRemoteRoundStartedIsSuccess(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -462,7 +463,7 @@ func haltedSendRuntime(t *testing.T, fr *fakeRemote) (relevo.Runtime, *store.Sto
 			Heads: map[string]string{"refs/relevo/api/out": "1111111111111111111111111111111111111111"},
 		},
 	}
-	return relevo.Runtime{Store: st, Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}, st
+	return relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}, st
 }
 
 // assertNothingWritten pins the refusal's silence: the error names the
@@ -672,6 +673,7 @@ func TestSendRemoteTierPassedToStartRound(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -761,6 +763,7 @@ func symlinkedPlanFixture(t *testing.T) (relevo.Runtime, *store.Store, store.Bin
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -818,6 +821,7 @@ func TestSendRemoteForcePassedToStartRound(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -874,7 +878,7 @@ func TestSendRemoteForceRefusedWithoutTheFeature(t *testing.T) {
 			Heads: map[string]string{"refs/relevo/api/out": "1111111111111111111111111111111111111111"},
 		},
 	}
-	rt := relevo.Runtime{Store: st, Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
+	rt := relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
 
 	planFile := writePlan(t, "# Plan")
 
@@ -946,7 +950,7 @@ func TestSendRemoteStartRoundRetryFollowsTheFeature(t *testing.T) {
 					Heads: map[string]string{"refs/relevo/api/out": "1111111111111111111111111111111111111111"},
 				},
 			}
-			rt := relevo.Runtime{Store: st, Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
+			rt := relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
 
 			planFile := writePlan(t, "# Plan")
 			if _, err := relevo.Send(ctx, rt, "api", planFile, relevo.SendOptions{}); err != nil {
@@ -1003,6 +1007,7 @@ func TestSendRemoteTierAboveMaxWraps(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -1016,6 +1021,25 @@ func TestSendRemoteTierAboveMaxWraps(t *testing.T) {
 	_, err := relevo.Send(ctx, rt, "api", planFile, relevo.SendOptions{})
 	if !errors.Is(err, resolve.ErrTierAboveMax) {
 		t.Fatalf("Send err = %v, want resolve.ErrTierAboveMax", err)
+	}
+}
+
+// A server that refuses a round because every sent candidate is gated there is
+// the gate refusal a local send gives, not a plain error.
+func TestSendAllGatedRefusalIsAGateRefusal(t *testing.T) {
+	t.Parallel()
+	refusal := func(message string) error {
+		fr := &fakeRemote{startRoundErr: &client.HTTPError{Status: 422, Body: remote.ErrorBody{Code: remote.CodeInvalid, Message: message}}}
+		rt, _, _ := remoteBuilderRT(t, fr)
+		_, err := relevo.Send(context.Background(), rt, "api", writePlan(t, "# Plan"), relevo.SendOptions{})
+		return err
+	}
+	gated := refusal(`every candidate serving "builder" is gated: x (rate-limited): ` + resolve.ErrAllGated.Error())
+	if !errors.Is(gated, resolve.ErrAllGated) || !strings.Contains(gated.Error(), "zen: every candidate") {
+		t.Errorf("err = %v, want ErrAllGated naming the server", gated)
+	}
+	if other := refusal("round settings: no candidates"); other == nil || errors.Is(other, resolve.ErrAllGated) {
+		t.Errorf("err = %v, want a refusal that is not ErrAllGated", other)
 	}
 }
 
@@ -1043,7 +1067,7 @@ func TestSendRemoteSnapshotDeadlineRetriesOnce(t *testing.T) {
 		fr := &fakeRemote{
 			startRoundResp: remote.BindingView{RoundState: remote.RoundRunning},
 		}
-		rt := relevo.Runtime{Store: st, Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
+		rt := relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
 
 		planFile := writePlan(t, "# Plan")
 		return rt, planFile
@@ -1122,6 +1146,7 @@ func TestSendRemoteFirstSendFullBundle(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -1184,7 +1209,7 @@ func TestSendRemoteShipsTags(t *testing.T) {
 			Heads: map[string]string{"refs/relevo/api/out": "1111111111111111111111111111111111111111"},
 		},
 	}
-	rt := relevo.Runtime{Store: st, Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
+	rt := relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
 
 	planFile := writePlan(t, "# Plan")
 
@@ -1239,6 +1264,7 @@ func TestSendRemoteSetsLastShipped(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -1302,6 +1328,9 @@ func TestSendRemoteBuilderChangesCandidate(t *testing.T) {
 	}
 	if stored.Builder.Kind != "opencode" {
 		t.Errorf("Builder.Kind = %q, want opencode", stored.Builder.Kind)
+	}
+	if !stored.BuilderPinned {
+		t.Error("the named candidate is not pinned; the next round would not start with it")
 	}
 
 	entries, err := st.ReadLog("api")
@@ -1553,7 +1582,7 @@ func TestShipRefusesAPreTierServer(t *testing.T) {
 			Heads: map[string]string{"refs/relevo/api/out": "1111111111111111111111111111111111111111"},
 		},
 	}
-	rt := relevo.Runtime{Store: st, Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
+	rt := relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Git: fg, Remote: fr, Transport: ft, Now: time.Now, RemoteSend: sendDeps()}
 
 	_, _, _, err := Ship(ctx, rt, b, []byte("# Plan"), "edit", "", false, nil)
 	if !errors.Is(err, relevo.ErrServerPreTier) {
@@ -1582,7 +1611,7 @@ func TestRecordRefusesARoundThatAdvanced(t *testing.T) {
 	if err := st.Save(b); err != nil {
 		t.Fatal(err)
 	}
-	rt := relevo.Runtime{Store: st, Now: time.Now, RemoteSend: sendDeps()}
+	rt := relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Now: time.Now, RemoteSend: sendDeps()}
 	view := remote.BindingView{RoundState: remote.RoundRunning}
 
 	var sendRound int
@@ -1622,7 +1651,7 @@ func TestRecordResetsTheRoundForAChainMember(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ChainPut: %v", err)
 	}
-	rt := relevo.Runtime{Store: st, Now: func() time.Time { return baseTime }, RemoteSend: sendDeps()}
+	rt := relevo.Runtime{Store: st, Candidates: candidateSet(t, testTwoProviderJSON), Now: func() time.Time { return baseTime }, RemoteSend: sendDeps()}
 	view := remote.BindingView{RoundState: remote.RoundRunning}
 	heads := map[string]string{"refs/relevo/api/out": "3333333333333333333333333333333333333333"}
 
@@ -1722,6 +1751,7 @@ func TestSendRemoteTierUnsupportedWraps(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,
@@ -1781,6 +1811,7 @@ func TestSendRemoteInvalidWithoutTierStaysGeneric(t *testing.T) {
 		},
 	}
 	rt := relevo.Runtime{
+		Candidates: candidateSet(t, testTwoProviderJSON),
 		Store:      st,
 		Git:        fg,
 		Remote:     fr,

@@ -73,8 +73,6 @@ type routeEntry struct {
 
 var registeredRoutes = []routeEntry{
 	{"GET /v1/whoami", "GET", "/v1/whoami"},
-	{"GET /v1/candidates", "GET", "/v1/candidates"},
-	{"GET /v1/actors/{actor}", "GET", "/v1/actors/test-actor"},
 	{"POST /v1/bindings", "POST", "/v1/bindings"},
 	{"GET /v1/bindings", "GET", "/v1/bindings"},
 	{"GET /v1/bindings/{name}", "GET", "/v1/bindings/test-binding"},
@@ -99,6 +97,8 @@ var registeredRoutes = []routeEntry{
 	{"POST /v1/chains/{name}/done", "POST", "/v1/chains/test-chain/done"},
 	{"POST /v1/unavailable", "POST", "/v1/unavailable"},
 	{"POST /v1/available", "POST", "/v1/available"},
+	{"GET /v1/candidates", "GET", "/v1/candidates"},
+	{"GET /v1/actors/{actor}", "GET", "/v1/actors/builder"},
 }
 
 func testSignedRequest(t *testing.T, kp keys.Keypair, method, target string, body []byte) *http.Request {

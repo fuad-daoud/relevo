@@ -49,6 +49,11 @@ type SendOptions struct {
 	// Force sends a planner actor's seed even when it is over seedMaxBytes: a
 	// planner's input is a seed, and forcing is the explicit escape.
 	Force bool
+	// Settle sets on the binding what this round runs with, when that came with
+	// the round, and returns the log entries that say how it was picked. It is
+	// asked twice, before the checks and again under the lock, so it must only
+	// read. Nil leaves the binding as it is.
+	Settle func(store.Binding) (store.Binding, []store.LogEntry, error)
 }
 
 // RemoteSendDeps holds the remote-send orchestration above the engine as
@@ -89,6 +94,8 @@ type preflight struct {
 	// re-picked between rounds, repickWhy the reason; "" otherwise. When
 	// repickFrom is non-empty, pick is non-nil.
 	repickFrom, repickWhy string
+	// settled is what SendOptions.Settle said under the lock.
+	settled []store.LogEntry
 
 	promptPath, reportPath, donePath string
 	prompt                           string // composePrompt(...) -- computed, never sent
@@ -145,6 +152,11 @@ func Send(ctx context.Context, rt Runtime, name, file string, opts SendOptions) 
 		b, err := recheckSendGuards(ctx, rt, tx, name, opts, pf)
 		if err != nil {
 			return err
+		}
+		if opts.Settle != nil {
+			if b, pf.settled, err = opts.Settle(b); err != nil {
+				return err
+			}
 		}
 		b, planPath, started, staged, err := stagePlanAndStart(ctx, rt, tx, name, b, pf, opts, baseline, baselineHead)
 		spawned, round = started, staged
@@ -312,7 +324,7 @@ func stagePlanAndStart(ctx context.Context, rt Runtime, tx *store.Tx, name strin
 func stampSentRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, planPath string, pf preflight, opts SendOptions, baseline, baselineHead, repoBaseline string, hintRound int) (int, string, string, error) {
 	// pending collects this round's log entries, so the binding and all of
 	// them are written in one transaction.
-	var pending []store.LogEntry
+	pending := pf.settled
 
 	late := false
 

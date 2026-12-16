@@ -320,20 +320,21 @@ func (s *Server) inFlightFor(root string) func(string) map[string]int {
 
 // census counts running headless builders and queued rounds across all owners.
 // A per-owner List error is logged and skipped; the first is returned after the
-// walk, and the census is still usable. The registry is the live snapshot's,
-// resolved once, so every binding in the walk classifies against one registry.
+// walk, and the census is still usable. A binding classifies against the registry
+// its rounds run with, and one in a chain against the live snapshot's.
 // Costs come from each binding's repo-role history, looked up once here, so
 // the pass and the views never re-read a cost file.
 func (s *Server) census() (census, error) {
 	var c census
 	c.BuilderCap = s.cap()
 	c.PlannerCap = s.plannerCap()
-	reg := s.live().Registry
+	live := s.live().Registry
 	firstErr := s.walkOwners(func(id remote.ClientID, ownerPath string, bindings []store.Binding) {
 		// counted names the bindings already holding a running seat, so an
 		// open check against one of them does not count a second seat.
 		counted := make(map[string]bool, len(bindings))
 		for _, b := range bindings {
+			reg := s.registryFor(s.ownerStore(ownerPath), live, b)
 			planner := relevo.IsPlannerRound(reg, b)
 			switch pid, ok := relevo.RunningPID(b); {
 			case ok:
@@ -363,7 +364,7 @@ func (s *Server) census() (census, error) {
 		}
 		// An open chain check holds its member's seat after the member's
 		// round closed, which the binding walk above cannot see.
-		countOpenChecks(&c, s.cfg.Root, reg, s.ownerStore(ownerPath), bindings, counted)
+		countOpenChecks(&c, s.cfg.Root, live, s.ownerStore(ownerPath), bindings, counted)
 	})
 
 	sort.Slice(c.Queued, func(i, j int) bool {

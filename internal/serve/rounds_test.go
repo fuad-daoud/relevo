@@ -4,54 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/candidate"
-	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// plannerCandidateSet is the haiku candidate a served planner binding runs. It
-// lists only roles harness knows -- candidate.Load drops a candidate whose role
-// is unknown -- while the planner row in plannerRegistry assigns it, which is
-// the only place file-mode roles.json assigns candidates.
-func plannerCandidateSet(t *testing.T) *candidate.Set {
-	t.Helper()
-	body := `[{"harness":"claude","provider":"anthropic","model":"haiku","roles":["builder"]}]`
-	path := filepath.Join(t.TempDir(), "candidates.json")
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	set, err := candidate.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return set
-}
-
-// plannerRegistry is the server's own roles.json for the force test: a builder
-// row and a planner reader row whose claude definition agent is the
-// mastermind's architect, which is what turns the seed cap on.
-func plannerRegistry(t *testing.T, set *candidate.Set) *roles.Registry {
-	t.Helper()
-	reader := "reader"
-	reg, err := roles.Build(&roles.File{Rows: map[string]roles.Row{
-		"builder": {Candidates: []string{"claude/anthropic/haiku"}},
-		"planner": {
-			Shape:       &reader,
-			Candidates:  []string{"claude/anthropic/haiku"},
-			Definitions: map[string]roles.DefRow{"claude": {Agent: "architect"}},
-		},
-	}}, set, policy.Policy{})
-	if err != nil {
-		t.Fatalf("roles.Build: %v", err)
-	}
-	return reg
+// asPlanner is a round sent for a planner actor, whose agent is what turns the
+// seed cap on.
+func asPlanner(s *remote.RoundSettings) {
+	s.Actor, s.ActorDef = "planner", roles.Actor{Agent: "architect"}
 }
 
 // TestStartRoundForceSendsAnOverCapPlannerSeed pins the server half: the
@@ -67,17 +31,12 @@ func TestStartRoundForceSendsAnOverCapPlannerSeed(t *testing.T) {
 		{"unforced", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			set := plannerCandidateSet(t)
-			env := setupTestEnv(t, func(cfg *Config) {
-				cfg.Candidates = set
-				cfg.Registry = plannerRegistry(t, set)
-			})
+			env := setupTestEnv(t)
 
 			createBody, _ := json.Marshal(remote.CreateBindingRequest{
 				Name:       "seed",
 				RepoID:     env.repoID,
 				BaseCommit: env.headSHA,
-				Role:       "planner",
 			})
 			resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 			requireStatus(t, resp, body, http.StatusCreated)
@@ -87,7 +46,11 @@ func TestStartRoundForceSendsAnOverCapPlannerSeed(t *testing.T) {
 				t.Fatalf("updateRef out: %v", err)
 			}
 			plan := strings.Repeat("x", 4097)
-			formBytes, ct := makeRoundFormForce(t, 1, plan, snapshotRef(t, env, env.clientDir, outRef), tc.force)
+			var force []formField
+			if tc.force {
+				force = optional("force", "1")
+			}
+			formBytes, ct := roundForm(t, 1, plan, snapshotRef(t, env, env.clientDir, outRef), testSettings(asPlanner), force...)
 			resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/seed/rounds", formBytes, ct)
 
 			if tc.force {
@@ -187,7 +150,7 @@ func TestDuplicateRoundStartDoesNotBlockAnotherOwner(t *testing.T) {
 	ownerB := addOwner(t, env, "bob")
 
 	createBody, _ := json.Marshal(remote.CreateBindingRequest{
-		Name: "api", RepoID: env.repoID, BaseCommit: env.headSHA, Role: "builder",
+		Name: "api", RepoID: env.repoID, BaseCommit: env.headSHA,
 	})
 	if resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json"); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("A create binding status = %d; body: %s", resp.StatusCode, string(body))

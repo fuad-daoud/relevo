@@ -377,6 +377,10 @@ func TestResumeGateOnPlacedWriterCallsSetGate(t *testing.T) {
 	if fr.setGateReq.Gate == nil || *fr.setGateReq.Gate != "make other" {
 		t.Errorf("gate request = %+v, want the resumed command", fr.setGateReq)
 	}
+	// The next round carries this machine's copy of the check.
+	if b := chainBinding(t, rt, "shop"); b.Gate != "make other" {
+		t.Errorf("this machine's gate = %q, want the resumed command", b.Gate)
+	}
 
 	// The same resume on a writer whose binding carries no gate of its own
 	// leaves the server alone.

@@ -114,7 +114,7 @@ func retryPolicyCases() []retryCase {
 			name:   "StartRound without the idempotent flag is one attempt",
 			status: http.StatusBadGateway,
 			call: func(cl *Client, ctx context.Context) error {
-				_, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), nil, "", "", false, nil, false, nil)
+				_, err := cl.StartRound(ctx, "zen", "api", 1, []byte("# Plan"), []byte("{}"), nil, "", "", false, nil, false, nil)
 				return err
 			},
 			wantAttempts: 1,
@@ -219,7 +219,7 @@ func TestStartRoundRetryReReadsTheSpooledBody(t *testing.T) {
 
 	plan := []byte("# Round 1 plan\n")
 	bundle := []byte("bundle-bytes-0123456789")
-	view, err := cl.StartRound(context.Background(), "zen", "api", 1, plan, bytes.NewReader(bundle), "", "", false, nil, true, nil)
+	view, err := cl.StartRound(context.Background(), "zen", "api", 1, plan, []byte("{}"), bytes.NewReader(bundle), "", "", false, nil, true, nil)
 	if err != nil {
 		t.Fatalf("StartRound: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestStartRoundRetryReReadsTheSpooledBody(t *testing.T) {
 func TestStartRoundCarriesVerifyField(t *testing.T) {
 	parse := func(t *testing.T, verify *bool) map[string][]string {
 		t.Helper()
-		tmp, _, _, ct, err := spoolStartRound(1, []byte("# Plan"), nil, "", "", false, nil, verify)
+		tmp, _, _, ct, err := spoolStartRound(1, []byte("# Plan"), []byte(`{"actor":"builder"}`), nil, "", "", false, nil, verify)
 		if err != nil {
 			t.Fatalf("spoolStartRound: %v", err)
 		}
@@ -270,6 +270,9 @@ func TestStartRoundCarriesVerifyField(t *testing.T) {
 	yes := true
 	if got := parse(t, &yes)["verify"]; len(got) != 1 || got[0] != "1" {
 		t.Fatalf("verify=1 spooled %v, want [1]", got)
+	}
+	if got := parse(t, nil)["settings"]; len(got) != 1 || got[0] != `{"actor":"builder"}` {
+		t.Fatalf("settings spooled %v, want them as given", got)
 	}
 	if got, ok := parse(t, nil)["verify"]; ok {
 		t.Fatalf("nil verify did not omit the field: %v", got)

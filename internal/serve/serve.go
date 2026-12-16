@@ -60,6 +60,9 @@ type Config struct {
 	// once per tick, so a config edit takes effect on the next tick or
 	// admission. Nil keeps the copy loaded at startup for the process's life.
 	Reloader *ConfigRefresher
+	// HarnessInstalled reports whether a harness kind's program is on this host;
+	// nil takes every kind as installed.
+	HarnessInstalled func(kind string) bool
 	// DiskFree reads free bytes under a path for the disk preflight; nil means
 	// the real filesystem.
 	DiskFree func(string) (uint64, error)
@@ -126,6 +129,7 @@ type Server struct {
 	// sweeps lives for one tick, so the pace has to outlive it here.
 	tmpSweptAt sync.Map
 	liveCache  *liveCache
+	settings   settingsCache
 	// tickFn and mirrorEvery, when set, replace Tick and ownerMirrorInterval.
 	tickFn      func(context.Context) error
 	mirrorEvery time.Duration

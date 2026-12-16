@@ -81,6 +81,7 @@ func GatesFrom(d Deps, l Ledger, accounts ...account.Set) []Gate {
 	gates = append(gates, windowGates(d)...)
 	gates = append(gates, concurrencyGates(d)...)
 	gates = append(gates, allowanceGates(d)...)
+	gates = append(gates, cannotRunGates(d)...)
 
 	// Every gate carries the candidate's short name when the set holds its
 	// token, so the gates block and `relevo serve gates` can print it. A token

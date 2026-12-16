@@ -477,6 +477,11 @@ own output, relevo runs a read-only **reviewer** over the finished round and
 records its verdict. `--no-verify` overrides the policy default for one send;
 the two flags are exclusive.
 
+A round on a server gets no reviewer: it runs only the actor and the candidates
+[sent with it](remote.md#remote-builders-the-client), and the server's own
+reviewer never reads it. When that server's policy asks for one, the round's log
+says `verify skipped` and why.
+
 The reviewer is a headless, one-shot consult started at round close. Its
 findings are its final message rather than a file, and it runs in a **throwaway
 worktree**: relevo creates a detached

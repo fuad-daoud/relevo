@@ -311,6 +311,22 @@ func checkWithDetailPrefix(checks []Check, prefix string) *Check {
 	return nil
 }
 
+// TestServerChecksNameAServerToUpgrade: a server that takes no settings refuses
+// every round sent to it, so doctor says which side to upgrade before one is.
+func TestServerChecksNameAServerToUpgrade(t *testing.T) {
+	probes := []relevo.ServerProbe{
+		{Name: "old", State: "enrolled", TierAware: true},
+		{Name: "new", State: "enrolled", TierAware: true, TakesSettings: true},
+	}
+	checks := serverChecks(probes)
+	if c := checkWithDetailPrefix(checks, "server old does not take a round's settings"); c == nil || c.Severity != SevWarn || c.Fix != "upgrade relevo on old" {
+		t.Errorf("old server's check = %+v, want a warning that says what to upgrade", c)
+	}
+	if c := checkWithDetailPrefix(checks, "server new does not"); c != nil {
+		t.Errorf("new server's check = %+v, want none", c)
+	}
+}
+
 // TestServerChecksScopesWarning pins the scopes warning and the quota:
 // a queue-aware, enrolled server without systemd scopes gets a SevWarn row
 // naming the daemon-restart risk, in addition to its builders census text on

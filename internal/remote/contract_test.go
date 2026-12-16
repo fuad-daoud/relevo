@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/fuad-daoud/relevo/internal/candidate"
+	"github.com/fuad-daoud/relevo/internal/roles"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -85,6 +87,8 @@ func filledWhoAmI() WhoAmI {
 		Features:          []string{"tier", "queue", "stop", "readers"},
 		BuilderTier:       "edit",
 		MaxTier:           "yolo",
+		Harnesses:         []string{"claude", "codex"},
+		Logins:            []ServerLogin{{Harness: "claude", Name: "work"}},
 		Builders:          &builders,
 		Installation:      "01SERVERINSTALLATION0000000",
 		InstallationLabel: "zen",
@@ -104,14 +108,10 @@ func filledCreateBindingRequest() CreateBindingRequest {
 		Name:               "test-binding",
 		RepoID:             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		BaseCommit:         "1111222233334444555566667777888899990000",
-		Candidate:          "agy/openai/gpt-4",
 		RoundCap:           10,
-		RoundTimeoutMS:     60000,
 		Tier:               "edit",
-		Role:               "builder",
 		Feature:            "auth",
 		Ticket:             "o/r#607",
-		Gate:               "make check",
 		Author:             &author,
 		ClientInstallation: "01CLIENTINSTALLATION0000000",
 		ClientBindingID:    "01CLIENTBINDINGRECORD000000",
@@ -289,30 +289,19 @@ func filledAvailableResponse() AvailableResponse {
 	}
 }
 
-func filledCandidateView() CandidateView {
-	return CandidateView{
-		Token: "agy/openai/gpt-4",
-		Name:  "gpt-4",
-		Kind:  "agy",
-		Gated: true,
-		Pick:  true,
-	}
-}
-
-func filledCandidatesResponse() CandidatesResponse {
-	return CandidatesResponse{
-		Candidates: []CandidateView{filledCandidateView()},
-	}
-}
-
-func filledActorView() ActorView {
-	return ActorView{
-		Actor:      "builder",
-		Shape:      "writer",
-		Accepted:   true,
-		Pick:       "agy/openai/gpt-4",
-		Reason:     "",
-		Candidates: []CandidateView{filledCandidateView()},
+func filledRoundSettings() RoundSettings {
+	return RoundSettings{
+		Actor:    "builder",
+		ActorDef: roles.Actor{Agent: "mine", Tier: "edit"},
+		Agents: map[string]AgentBundle{"mine": {
+			Entry: roles.AgentEntry{Shape: "writer", Native: map[string]roles.DefRow{"claude": {Agent: "mine"}}},
+			Files: map[string][]byte{"claude": []byte("be brief")},
+		}},
+		Candidates: []candidate.Candidate{{Name: "opus", Harness: "claude", Provider: "anthropic", Model: "opus"}},
+		Logins:     map[string][]string{"claude/anthropic": {"work"}},
+		Check:      "make check",
+		TimeoutMS:  60000,
+		Repairs:    1,
 	}
 }
 
@@ -522,9 +511,9 @@ var protoCases = []protoTypeCase{
 	{"UnavailableRequest", filledUnavailableRequest(), func() any { return new(UnavailableRequest) }},
 	{"AvailableRequest", filledAvailableRequest(), func() any { return new(AvailableRequest) }},
 	{"AvailableResponse", filledAvailableResponse(), func() any { return new(AvailableResponse) }},
-	{"CandidateView", filledCandidateView(), func() any { return new(CandidateView) }},
-	{"CandidatesResponse", filledCandidatesResponse(), func() any { return new(CandidatesResponse) }},
-	{"ActorView", filledActorView(), func() any { return new(ActorView) }},
+	{"RoundSettings", filledRoundSettings(), func() any { return new(RoundSettings) }},
+	{"AgentBundle", filledRoundSettings().Agents["mine"], func() any { return new(AgentBundle) }},
+	{"ServerLogin", ServerLogin{Harness: "claude", Name: "work"}, func() any { return new(ServerLogin) }},
 	{"ChainSettings", filledChainSettings(), func() any { return new(ChainSettings) }},
 	{"CreateChainRequest", filledCreateChainRequest(), func() any { return new(CreateChainRequest) }},
 	{"ClosedRoundView", filledClosedRoundView(), func() any { return new(ClosedRoundView) }},
@@ -574,18 +563,15 @@ func TestContractProtoShapes(t *testing.T) {
 }
 
 // TestGateFieldsAreAdditive pins the omitempty halves the goldens cannot: a
-// zero CreateBindingRequest and BindingView marshal without a gate/gate_result
-// key, so an old server parses an old client's body unchanged and an old client
-// sees no new key on an old server's view. The trimpath halves ride here too:
+// zero BindingView marshals without a gate_result or notice key, so an old
+// client sees no new key on an old server's view. The trimpath halves ride here
+// too:
 // a zero create on either route marshals with no trimpath key, so absence
 // keeps reading trimmed.
 func TestGateFieldsAreAdditive(t *testing.T) {
 	create, err := json.Marshal(CreateBindingRequest{})
 	if err != nil {
 		t.Fatalf("marshal zero CreateBindingRequest: %v", err)
-	}
-	if bytes.Contains(create, []byte(`"gate"`)) {
-		t.Fatalf("zero CreateBindingRequest carries a gate key: %s", create)
 	}
 	if bytes.Contains(create, []byte(`"trimpath"`)) {
 		t.Fatalf("zero CreateBindingRequest carries a trimpath key: %s", create)
@@ -603,6 +589,9 @@ func TestGateFieldsAreAdditive(t *testing.T) {
 	}
 	if bytes.Contains(view, []byte(`"gate_result"`)) {
 		t.Fatalf("zero BindingView carries a gate_result key: %s", view)
+	}
+	if bytes.Contains(view, []byte(`"notice"`)) {
+		t.Fatalf("zero BindingView carries a notice key: %s", view)
 	}
 }
 
@@ -720,7 +709,7 @@ func TestContractProtoTypesComplete(t *testing.T) {
 	fset := token.NewFileSet()
 
 	var exportedStructs []string
-	for _, file := range []string{"proto.go", "chain.go"} {
+	for _, file := range []string{"proto.go", "chain.go", "settings.go"} {
 		node, err := parser.ParseFile(fset, file, nil, 0)
 		if err != nil {
 			t.Fatalf("ParseFile %s: %v", file, err)
@@ -754,7 +743,7 @@ func TestContractProtoTypesComplete(t *testing.T) {
 	sort.Strings(pinnedNames)
 
 	if !reflect.DeepEqual(exportedStructs, pinnedNames) {
-		t.Fatalf("wire exported struct types do not match pinned types in contract_test.go:\nfound in proto.go and chain.go: %v\npinned in test:   %v", exportedStructs, pinnedNames)
+		t.Fatalf("wire exported struct types do not match pinned types in contract_test.go:\nfound in proto.go, chain.go and settings.go: %v\npinned in test:   %v", exportedStructs, pinnedNames)
 	}
 }
 

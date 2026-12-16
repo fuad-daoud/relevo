@@ -53,11 +53,15 @@ func startRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, 
 	if err != nil {
 		return b, err
 	}
-	argv, err := candidate.HeadlessLaunch(c, role, tier, roundBudget(b), prompt, housekeep.RoundTree(HousekeepDeps(rt), b), rt.Store.OutDir(b.Name), rt.Store.PromptPath(b.Name, b.Round), chain.Dir(rt.Store, tx, b.Name))
+	agents, err := rt.roundAgents(b, c.Harness, role, true)
 	if err != nil {
 		return b, err
 	}
-	return startProcess(ctx, rt, tx, b, argv, c)
+	argv, err := candidate.HeadlessLaunchWith(c, role, tier, roundBudget(b), prompt, housekeep.RoundTree(HousekeepDeps(rt), b), rt.Store.OutDir(b.Name), rt.Store.PromptPath(b.Name, b.Round), chain.Dir(rt.Store, tx, b.Name), agents)
+	if err != nil {
+		return b, err
+	}
+	return startProcessResuming(ctx, rt, tx, b, argv, c, agentEnv(agents), false)
 }
 
 // spawnFailure marks an error from Runner.Start refusing to launch. The type is
@@ -76,27 +80,28 @@ func legacyLog(rt Runtime, name string, round int) bool {
 	return err == nil
 }
 
-// startProcess is the spawn half of a headless round, shared by startRound and
-// resumeRound: argv is the complete command line, already built by the caller,
-// and c is the candidate it was built for.
+// startProcess is startProcessResuming for a fresh start that needs no
+// environment of its own.
 //
 // Preconditions: rt.Runner non-nil; argv is a complete command line.
 // Postconditions: as startRound's.
 func startProcess(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, argv []string, c candidate.Candidate) (store.Binding, error) {
-	return startProcessResuming(ctx, rt, tx, b, argv, c, false)
+	return startProcessResuming(ctx, rt, tx, b, argv, c, nil, false)
 }
 
-// startProcessResuming is startProcess for a caller that knows whether the spawn
-// resumes an existing session. A resume requires its scope when one is
+// startProcessResuming is the spawn half of a headless round, shared by
+// startRound and resumeRound: argv is the complete command line, already built
+// by the caller, c the candidate it was built for and env what that launch adds
+// to the process's environment. A resume requires its scope when one is
 // configured: silently losing it would leave the builder where a daemon
 // restart kills it, so the spawn refuses and the caller falls through to its
 // exit path as for any other resume Start error.
-func startProcessResuming(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, argv []string, c candidate.Candidate, resume bool) (store.Binding, error) {
+func startProcessResuming(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, argv []string, c candidate.Candidate, env []string, resume bool) (store.Binding, error) {
 	b, shimEnv, err := prepareSpawnStreamState(rt, tx, b)
 	if err != nil {
 		return b, err
 	}
-	b, spec, cleanupProc, err := buildSpawnProcSpec(ctx, rt, b, argv, c, shimEnv, resume)
+	b, spec, cleanupProc, err := buildSpawnProcSpec(ctx, rt, b, argv, c, append(shimEnv, env...), resume)
 	if err != nil {
 		return b, err
 	}
@@ -290,8 +295,14 @@ func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	if l.PromptAt < 0 {
 		return b, fmt.Errorf("harness %q has no print form", c.Harness)
 	}
-	definition, err := candidate.Definition(l, c.Harness, role)
+	agents, err := rt.roundAgents(b, c.Harness, role, true)
 	if err != nil {
+		return b, err
+	}
+	var definition string
+	if agents != nil {
+		l, definition = l.WithRoundAgents(*agents), agents.Definition()
+	} else if definition, err = candidate.Definition(l, c.Harness, role); err != nil {
 		return b, err
 	}
 	sel, err := h.ResumeBuild(sessionID, l, prompt, roundBudget(b), housekeep.RoundTree(HousekeepDeps(rt), b), rt.Store.OutDir(b.Name), rt.Store.PromptPath(b.Name, b.Round), chain.Dir(rt.Store, tx, b.Name), definition)
@@ -299,5 +310,5 @@ func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 		return b, err
 	}
 	argv := append([]string{h.Binary}, sel...)
-	return startProcessResuming(ctx, rt, tx, b, argv, c, true)
+	return startProcessResuming(ctx, rt, tx, b, argv, c, agentEnv(agents), true)
 }

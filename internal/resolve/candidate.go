@@ -283,7 +283,7 @@ func explicitRole(reg *roles.Registry, set *candidate.Set, gates []availability.
 		return Resolution{}, fmt.Errorf("candidate %q does not serve actor %q (its roles: %v): %w", c.Name, role, c.Roles, ErrRoleNotServed)
 	}
 	for _, g := range gates {
-		if g.Token == tok && (g.Kind == availability.RolesMissing || g.Kind == availability.SkillMissing) {
+		if g.Token == tok && (g.Kind == availability.RolesMissing || g.Kind == availability.SkillMissing || g.Kind == availability.CannotRun) {
 			return Resolution{}, fmt.Errorf("%s: %s: %w", c.Name, g.Note, ErrCandidateCannotRun)
 		}
 	}
@@ -301,6 +301,9 @@ func explicitRole(reg *roles.Registry, set *candidate.Set, gates []availability.
 // serving the role is gated, or when nothing is ordered and several serve.
 func orderedRole(reg *roles.Registry, set *candidate.Set, gates []availability.Gate, role string) (Resolution, error) {
 	if set.Len() == 0 {
+		if why := set.Unusable(); why != "" {
+			return Resolution{}, errors.New(why)
+		}
 		return Resolution{}, fmt.Errorf("%w; set one with relevo config set candidates (see README \"Candidates\")", ErrNoCandidates)
 	}
 
@@ -390,7 +393,7 @@ func roleOff(reg *roles.Registry, role, token string) bool {
 // was gated, in skipped.
 func allGated(role string, skipped []Skip) (Resolution, error) {
 	texts := make([]string, 0, len(skipped))
-	var waits, real, missing bool
+	var waits, real, missing, cannot bool
 	for _, s := range skipped {
 		texts = append(texts, skipText(s, identityName))
 		switch {
@@ -399,28 +402,34 @@ func allGated(role string, skipped []Skip) (Resolution, error) {
 			waits = true
 		case s.Kind == availability.SkillMissing:
 			missing = true
+		case s.Kind == availability.CannotRun:
+			cannot = true
 		default:
 			real = true
 		}
 	}
-	return Resolution{}, fmt.Errorf("every candidate serving %q is gated: %s; %s: %w", role, strings.Join(UniqStrings(texts), ", "), allGatedNext(waits, real, missing), ErrAllGated)
+	return Resolution{}, fmt.Errorf("every candidate serving %q is gated: %s; %s: %w", role, strings.Join(UniqStrings(texts), ", "), allGatedNext(waits, real, missing, cannot), ErrAllGated)
 }
 
 // allGatedNext names the way out of an all-gated pick: a missing skill is
-// neither bypassed by naming the candidate nor cleared by a gate.
-func allGatedNext(waits, real, missing bool) string {
+// neither bypassed by naming the candidate nor cleared by a gate, and one the
+// host cannot run needs a candidate it can.
+func allGatedNext(waits, real, missing, cannot bool) string {
 	var parts []string
-	if waits || real || !missing {
+	if waits || real || (!missing && !cannot) {
 		parts = append(parts, "name one with --candidate to bypass")
 	}
 	if waits {
 		parts = append(parts, "wait for a window to open or a running round to finish")
 	}
-	if real || (!waits && !missing) {
+	if real || (!waits && !missing && !cannot) {
 		parts = append(parts, "clear a gate with relevo gate --clear <provider>")
 	}
 	if missing {
 		parts = append(parts, "install the missing skill where relevo doctor says")
+	}
+	if cannot {
+		parts = append(parts, "add a candidate that host can run")
 	}
 	return strings.Join(parts, ", or ")
 }

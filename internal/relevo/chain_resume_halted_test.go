@@ -154,7 +154,7 @@ func TestChainResumeReviewsAManualRoundOnAHaltedMirror(t *testing.T) {
 	// let it through and the round shipped.
 	rt.RemoteSend = RemoteSendDeps{
 		Send: func(ctx context.Context, rt Runtime, b store.Binding, planBody []byte, tier, builder string, force bool) (SendResult, error) {
-			if _, err := rt.Remote.StartRound(ctx, b.Builder.Server, b.Name, b.Round, planBody, nil, tier, builder, force, nil, false, nil); err != nil {
+			if _, err := rt.Remote.StartRound(ctx, b.Builder.Server, b.Name, b.Round, planBody, nil, nil, tier, builder, force, nil, false, nil); err != nil {
 				return SendResult{}, err
 			}
 			return SendResult{Round: b.Round}, nil

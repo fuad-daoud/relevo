@@ -80,6 +80,11 @@ type WhoAmI struct {
 	// launches at when the client sends none
 	MaxTier string `json:"max_tier,omitempty"` // policy.MaxTierOrDefault()
 
+	// Harnesses are the kinds installed on the server and Logins the accounts it
+	// has, by name: what a candidate needs there to run at all.
+	Harnesses []string      `json:"harnesses,omitempty"`
+	Logins    []ServerLogin `json:"logins,omitempty"`
+
 	// Builders is the server's builder census; nil from a server without
 	// queuing.
 	Builders *BuildersView `json:"runners,omitempty"`
@@ -100,14 +105,11 @@ type GitIdentity struct {
 }
 
 type CreateBindingRequest struct {
-	Name           string `json:"name"`        // required; store name rules apply on the server
-	RepoID         string `json:"repo_id"`     // required; RepoID()
-	BaseCommit     string `json:"base_commit"` // required; 40 hex
-	Candidate      string `json:"candidate,omitempty"`
-	RoundCap       int    `json:"round_cap,omitempty"`
-	RoundTimeoutMS int    `json:"round_timeout_ms,omitempty"`
-	Tier           string `json:"tier,omitempty"`  // "" = server's choice; else harness|read|edit|yolo
-	Role           string `json:"actor,omitempty"` // the actor the runner plays; resolved against the server's own actors
+	Name       string `json:"name"`        // required; store name rules apply on the server
+	RepoID     string `json:"repo_id"`     // required; RepoID()
+	BaseCommit string `json:"base_commit"` // required; 40 hex
+	RoundCap   int    `json:"round_cap,omitempty"`
+	Tier       string `json:"tier,omitempty"` // the tier shown until the first round brings its own
 	// Feature and Ticket are the client binding's labels. New fields are
 	// additive: an old server ignores what it does not know, so each field
 	// below names only its own refusal or default. A client setting either
@@ -125,15 +127,6 @@ type CreateBindingRequest struct {
 	// trimmed, and only "off" opts the served rounds out. A dropped value
 	// degrades to trimmed, the intended default, so no side refuses on it.
 	Trimpath string `json:"trimpath,omitempty"`
-
-	// Gate is the acceptance command this binding's rounds are checked with;
-	// "" means no check.
-	Gate string `json:"gate,omitempty"`
-
-	// Regate is the binding's automatic repair-round budget, resolved by the
-	// client exactly as the local add resolves it. Nil means an old client
-	// that sent none: the server then applies its own policy default.
-	Regate *int `json:"regate,omitempty"`
 
 	// Author is the client's git identity; the server runs this binding's
 	// builders as it. Nil means an old client that sent none.
@@ -194,6 +187,9 @@ type BindingView struct {
 	// close as a marked one. Empty on a server whose close wrote no note, and
 	// from a client older than the field.
 	ReportNote string `json:"report_note,omitempty"`
+	// Notice is what the server changed in the round it just accepted, such as a
+	// tier above its highest; "" when it changed nothing.
+	Notice string `json:"notice,omitempty"`
 	// Switches are the closed round's switch reasons in log order: every
 	// switch entry for ClosedRound, each one the note the server wrote. They
 	// are the round's whole switch history, so a rotation and an A-B-A leave
@@ -335,30 +331,6 @@ type AvailableResponse struct {
 	Removed  int    `json:"removed"`
 }
 
-type CandidateView struct {
-	Token string `json:"token"`          // canonical harness/provider/model token
-	Name  string `json:"name,omitempty"` // the candidate's short name, when the server knows one
-	Kind  string `json:"kind"`           // harness kind: agy | claude | opencode
-	Gated bool   `json:"gated"`          // a live limit gate on the ledger
-	Pick  bool   `json:"pick"`           // what the policy order would pick right now for the view's actor
-}
-
-type CandidatesResponse struct {
-	Candidates []CandidateView `json:"candidates"`
-}
-
-// Accepted, Pick and Reason come from the same call a create makes, so the
-// probe cannot disagree with the create it precedes. Candidates is never
-// null. Field names are the wire contract.
-type ActorView struct {
-	Actor      string          `json:"actor"`
-	Shape      string          `json:"shape"` // writer | reader
-	Accepted   bool            `json:"accepted"`
-	Pick       string          `json:"pick,omitempty"`
-	Reason     string          `json:"reason,omitempty"`
-	Candidates []CandidateView `json:"candidates"`
-}
-
 type Code string
 
 const (
@@ -424,14 +396,14 @@ const FeatureStop = "stop"
 
 // FeatureBuilder is the WhoAmI.Features token a server that accepts the
 // "candidate" multipart form value on POST /v1/bindings/{name}/rounds
-// advertises. The field is a canonical candidate token that persists as the
-// binding's candidate from that round on; absent or "" keeps the binding's
-// candidate.
+// advertises. The field is the canonical token of the one candidate that round
+// runs, and holds for that round alone; absent or "" runs the first of the sent
+// candidates that can run.
 const FeatureBuilder = "candidate"
 
-// FeatureRoles is the WhoAmI.Features token a server that honours
-// CreateBindingRequest.Role advertises; a server without it ignores the field
-// and runs the default actor.
+// FeatureRoles is the WhoAmI.Features token a server that runs other actors
+// than the builder advertises. A binding's actor comes with its first round, in
+// RoundSettings.Actor; a chain's actors are named in its create.
 const FeatureRoles = "actors"
 
 // FeatureIdempotentSend is the WhoAmI.Features token a server that answers a
@@ -477,16 +449,10 @@ const FeatureOrigin = "origin"
 // the "pass --force" sentence for a flag that was already passed.
 const FeatureForce = "force"
 
-// FeaturePlacement is the WhoAmI.Features token a server that serves
-// GET /v1/actors/{actor} advertises. A client probes that route to learn
-// whether a placement would be accepted before it creates anything, so a
-// server without the token is missing the only way to ask.
-const FeaturePlacement = "placement"
-
 // FeatureChainMember is the WhoAmI.Features token a server that can carry one
-// chain member's round advertises: a server that accepts a gate on a create,
-// reports the closed round's gate result, serves its log, and honours the
-// round form's verify.
+// chain member's round advertises: a server that runs the check in the round's
+// settings, reports the closed round's gate result, serves its log, and honours
+// the round form's verify.
 const FeatureChainMember = "chain_member"
 
 // FeatureAccounts is the WhoAmI.Features token a server that understands

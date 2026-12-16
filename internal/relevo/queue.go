@@ -46,6 +46,7 @@ func loadAndPickAdmitStart(ctx context.Context, rt Runtime, tx *store.Tx, name s
 		return store.Binding{}, false, "", nil, ErrNotQueued
 	}
 	b := loaded
+	rt = rt.forRound(b)
 
 	prompt := roundPrompt(rt, tx, b, rt.Store.PromptPath(name, b.Round), rt.Store.ReportPath(name, b.Round), rt.Store.DonePath(name, b.Round))
 

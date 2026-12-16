@@ -29,6 +29,12 @@ import (
 // nothing local, so a caller may run it outside the state lock; the chain
 // composes it with its own chain-aware record half.
 func Ship(ctx context.Context, rt relevo.Runtime, b store.Binding, planBody []byte, tier, builder string, force bool, verify *bool) (remote.BindingView, string, map[string]string, error) {
+	// Before the server is asked anything: settings that may not be sent leave
+	// no trace there.
+	settings, err := shipSettings(rt, b, builder)
+	if err != nil {
+		return remote.BindingView{}, "", nil, err
+	}
 	server, who, err := shipServer(ctx, rt, b, tier, builder, force)
 	if err != nil {
 		return remote.BindingView{}, "", nil, err
@@ -55,7 +61,7 @@ func Ship(ctx context.Context, rt relevo.Runtime, b store.Binding, planBody []by
 	if err != nil {
 		return remote.BindingView{}, "", nil, err
 	}
-	view, err := startRound(ctx, rt, server, name, b.Round, planBody, bundleReader, tier, builder, force, tags, who, verify)
+	view, err := startRound(ctx, rt, server, name, b.Round, planBody, settings, bundleReader, tier, builder, force, tags, who, verify)
 	if err != nil {
 		return remote.BindingView{}, "", nil, err
 	}
@@ -80,6 +86,15 @@ func couldNotStartError(name, server string, round int, view remote.BindingView)
 	return errors.New(msg)
 }
 
+// shipSettings is what b's round is sent with, checked and encoded.
+func shipSettings(rt relevo.Runtime, b store.Binding, builder string) ([]byte, error) {
+	s, err := roundSettings(rt, b, builder)
+	if err != nil {
+		return nil, err
+	}
+	return encodeSettings(s, b.CWD, b.Repo)
+}
+
 // shipServer checks the three clients a ship needs and asks the server one
 // WhoAmI that answers every question the ship asks about it, refusing a
 // requested tier, candidate change or force the server does not advertise.
@@ -101,6 +116,9 @@ func shipServer(ctx context.Context, rt relevo.Runtime, b store.Binding, tier, b
 	who, err := rt.Remote.WhoAmI(ctx, server)
 	if err != nil {
 		return "", remote.WhoAmI{}, err
+	}
+	if !remote.HasFeature(who, remote.FeatureRoundSettings) {
+		return "", remote.WhoAmI{}, relevo.NoRoundSettingsError(server)
 	}
 	if tier != "" && !slices.Contains(who.Features, remote.FeatureTier) {
 		return "", remote.WhoAmI{}, fmt.Errorf("%w: server %s does not carry a permission tier (pre-tier server); upgrade it or drop --tier", relevo.ErrServerPreTier, server)
@@ -184,11 +202,11 @@ func shipTags(ctx context.Context, rt relevo.Runtime, b store.Binding) ([]remote
 // startRound starts the round on the server and maps a refusal to the error
 // the client reports: the already-started answer reads as success, every
 // other answer as the refusal it is.
-func startRound(ctx context.Context, rt relevo.Runtime, server, name string, round int, planBody []byte, bundle io.Reader, tier, builder string, force bool, tags []remote.TagRef, who remote.WhoAmI, verify *bool) (remote.BindingView, error) {
+func startRound(ctx context.Context, rt relevo.Runtime, server, name string, round int, planBody, settings []byte, bundle io.Reader, tier, builder string, force bool, tags []remote.TagRef, who remote.WhoAmI, verify *bool) (remote.BindingView, error) {
 	// The retry is safe only on a server that dedupes a repeated send:
 	// without idempotent_send a retry could re-queue a round that did start,
 	// so a gateway error is reported as unreachable instead.
-	view, err := rt.Remote.StartRound(ctx, server, name, round, planBody, bundle, tier, builder, force, tags,
+	view, err := rt.Remote.StartRound(ctx, server, name, round, planBody, settings, bundle, tier, builder, force, tags,
 		slices.Contains(who.Features, remote.FeatureIdempotentSend), verify)
 	if err == nil {
 		return view, nil
@@ -223,6 +241,8 @@ func startRoundRefusal(name, server string, round int, httpErr *client.HTTPError
 		return fmt.Errorf("%w: %s", resolve.ErrTierAboveMax, httpErr.Body.Message)
 	case httpErr.Status == 422 && httpErr.Body.Code == remote.CodeInvalid && resolve.TierUnsupportedMessage(httpErr.Body.Message):
 		return resolve.TierUnsupportedFromWire(httpErr.Body.Message)
+	case httpErr.Status == 422 && strings.Contains(httpErr.Body.Message, resolve.ErrAllGated.Error()):
+		return refusal.Classed(resolve.ErrAllGated, server+": "+httpErr.Body.Message)
 	case httpErr.Status == 422:
 		return fmt.Errorf("%s: %s", server, httpErr.Body.Message)
 	default:
@@ -286,16 +306,21 @@ func Record(rt relevo.Runtime, tx *store.Tx, b store.Binding, view remote.Bindin
 	return sendRound, pickLine, tx.Save(cur)
 }
 
-// recordBuilderPick files the pick entry for a --candidate change, which the
-// server applies and the client records as the server canonicalised it, so
-// the next observation sees view.Candidate already recorded and writes no
-// spurious switch. The pick entry is filed under the sent round, before its
-// plan entry.
+// recordBuilderPick files the pick entry when the server took another candidate
+// than the last round ran on, or changed something about the round, so the next
+// observation sees view.Candidate already recorded and writes no spurious
+// switch. The entry is filed under the sent round, before its plan entry.
 func recordBuilderPick(tx *store.Tx, cur *store.Binding, view remote.BindingView, server, builder string, now time.Time) (string, error) {
-	if builder == "" || view.Candidate == "" || view.Candidate == cur.BuilderCandidate {
+	if builder != "" {
+		cur.BuilderPinned = true
+	}
+	if view.Candidate == "" || (view.Candidate == cur.BuilderCandidate && view.Notice == "") {
 		return "", nil
 	}
-	pick := relevo.RemotePickEntry(now, server, view.Candidate, true, cur.Round, resolve.PlacementResolution{})
+	pick := relevo.RemotePickEntry(now, server, view.Candidate, builder != "", cur.Round, resolve.PlacementResolution{})
+	if view.Notice != "" {
+		pick.Note += "; " + view.Notice
+	}
 	if err := tx.AppendLog(cur.Name, pick); err != nil {
 		return "", fmt.Errorf("append builder pick log: %w", err)
 	}

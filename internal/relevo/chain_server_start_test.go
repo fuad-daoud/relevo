@@ -33,7 +33,7 @@ func chainServerFake() *fakeRemote {
 	return &fakeRemote{
 		whoAmIResp: remote.WhoAmI{Features: []string{
 			remote.FeatureChain, remote.FeatureReaders, remote.FeatureOrigin,
-			remote.FeaturePlacement, remote.FeatureChainMember, remote.FeatureLabels,
+			remote.FeatureChainMember, remote.FeatureLabels,
 		}},
 		createChainResp: chainServerView("shop", seedRemoteBase),
 	}

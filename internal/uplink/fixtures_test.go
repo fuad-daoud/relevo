@@ -113,5 +113,5 @@ func callsWithPrefix(fr *fakeRemote, prefix string) []string {
 
 func unknownEverywhere() *fakeRemote {
 	err := fmt.Errorf("get: %w", client.ErrUnknownServer)
-	return &fakeRemote{candidatesErr: err, whoAmIErr: err, unavailableErr: err, availableErr: err}
+	return &fakeRemote{whoAmIErr: err, unavailableErr: err, availableErr: err}
 }

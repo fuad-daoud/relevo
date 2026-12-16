@@ -2,10 +2,10 @@ package e2e
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,25 +14,24 @@ import (
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
-	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// TestServedBuilderLaunchesAtPolicyTier pins that a served binding's tier
-// reaches the harness's argv: a server whose policy.json sets tier.builder
-// above harness renders the corresponding permission flag into the headless
-// builder's ProcSpec.
-func TestServedBuilderLaunchesAtPolicyTier(t *testing.T) {
+// TestServedBuilderLaunchesAtTheSendersTier pins that the tier of the machine
+// that sends a round reaches the harness's argv on the server, and that a tier
+// the server's own policy sets for its actor does not.
+func TestServedBuilderLaunchesAtTheSendersTier(t *testing.T) {
 	ctx := context.Background()
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 	pol := policy.Policy{
-		Tier:    map[string]string{"builder": "yolo"},
+		Tier:    map[string]string{"builder": "read"},
 		MaxTier: "yolo",
 	}
 	_, url, fp, enroll, srvStore, runner := newServerWithContext(t, srvCtx, srvCancel, pol)
 	rt, kp := newClient(t, url, fp)
+	rt.Policy = policy.Policy{Tier: map[string]string{"builder": "yolo"}, MaxTier: "yolo"}
 	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
@@ -266,46 +265,51 @@ func TestRemoteTierOverWire(t *testing.T) {
 	}
 }
 
-// TestRemoteTierAboveServerMax pins the server-side refusal: a --tier the
-// client's own policy allows (with --allow-yolo) but the server's max_tier
-// forbids leaves no trace anywhere -- no server binding, no local binding,
-// no local branch.
-func TestRemoteTierAboveServerMax(t *testing.T) {
+// TestRemoteTierAboveServerMaxIsLowered pins the server's ceiling over the wire:
+// a tier this machine allows and the server does not runs at the server's
+// highest, and the round's log here says so.
+func TestRemoteTierAboveServerMaxIsLowered(t *testing.T) {
 	ctx := context.Background()
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())
-	_, url, fp, enroll, srvStore, _ := newServerWithContext(t, srvCtx, srvCancel, policy.Policy{MaxTier: "edit"})
+	_, url, fp, enroll, srvStore, runner := newServerWithContext(t, srvCtx, srvCancel, policy.Policy{MaxTier: "read"})
 	rt, kp := newClient(t, url, fp)
 	rt.Policy = policy.Policy{MaxTier: "yolo"}
-	pubLine := keys.MarshalPublic(kp.Public, "test client")
-	owner := enroll(pubLine)
-	repo := newRepo(t)
+	owner := enroll(keys.MarshalPublic(kp.Public, "test client"))
 
-	_, err := relevo.Add(ctx, rt, relevo.AddOptions{
-		Name:      "api",
-		Server:    "zen",
-		Repo:      repo,
-		Tier:      "yolo",
-		AllowYolo: true,
-	})
-	if !errors.Is(err, resolve.ErrTierAboveMax) {
-		t.Fatalf("relevo.Add err = %v, want ErrTierAboveMax", err)
+	if _, err := relevo.Add(ctx, rt, relevo.AddOptions{
+		Name: "api", Server: "zen", Repo: newRepo(t), Tier: "yolo", AllowYolo: true,
+	}); err != nil {
+		t.Fatalf("relevo.Add: %v", err)
+	}
+	planFile := filepath.Join(t.TempDir(), "plan.md")
+	if err := os.WriteFile(planFile, []byte("# Plan for api\nDo work.\n"), 0o644); err != nil {
+		t.Fatalf("write plan: %v", err)
+	}
+	if _, err := relevo.Send(ctx, rt, "api", planFile, relevo.SendOptions{}); err != nil {
+		t.Fatalf("relevo.Send: %v", err)
 	}
 
-	serverStore := srvStore(owner)
-	if _, err := serverStore.Load("api"); err == nil {
-		t.Fatal("server binding exists despite tier_above_max refusal")
+	runner.mu.Lock()
+	specs := slices.Clone(runner.specs)
+	runner.mu.Unlock()
+	if len(specs) != 1 || !slices.Contains(specs[0].Argv, "plan") || slices.Contains(specs[0].Argv, "--dangerously-skip-permissions") {
+		t.Fatalf("specs = %v, want one start at read", specs)
 	}
-	if _, err := rt.Store.Load("api"); err == nil {
-		t.Fatal("local binding exists despite tier_above_max refusal")
-	}
-
-	repoGit := git.NewClient("git", 10*time.Second, 0)
-	exists, err := repoGit.BranchExists(ctx, repo, "relevo/api")
+	sb, err := srvStore(owner).Load("api")
 	if err != nil {
-		t.Fatalf("BranchExists: %v", err)
+		t.Fatalf("server store Load(api): %v", err)
 	}
-	if exists {
-		t.Fatal("local branch relevo/api exists despite tier_above_max refusal")
+	if sb.Tier != "read" {
+		t.Errorf("server binding Tier = %q, want read", sb.Tier)
+	}
+	entries, err := rt.Store.ReadLog("api")
+	if err != nil {
+		t.Fatalf("ReadLog: %v", err)
+	}
+	if !slices.ContainsFunc(entries, func(e store.LogEntry) bool {
+		return strings.Contains(e.Note, "tier yolo is above this server's highest, so the round runs at read")
+	}) {
+		t.Errorf("log = %+v, want it to say the tier was lowered", entries)
 	}
 }

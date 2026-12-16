@@ -8,27 +8,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// withReviewerCandidate makes the shared haiku candidate serve the reviewer
-// role too, so a served reader round can resolve a builder to run.
-func withReviewerCandidate(t *testing.T) func(*Config) {
-	t.Helper()
-	return func(cfg *Config) {
-		body := `[{"harness":"claude","provider":"anthropic","model":"haiku","roles":["builder","reviewer"]}]`
-		path := filepath.Join(t.TempDir(), "candidates.json")
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		set, err := candidate.Load(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg.Candidates = set
-	}
+// asReviewer is a round sent for the shipped reviewer.
+func asReviewer(s *remote.RoundSettings) {
+	s.Actor, s.ActorDef = "reviewer", roles.Actor{Agent: "reviewer"}
 }
 
 // startReaderRound creates a reader binding over the wire and starts round 1.
@@ -38,29 +25,28 @@ func startReaderRound(t *testing.T, env *testEnv, name string) remote.BindingVie
 		Name:       name,
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "reviewer",
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	requireStatus(t, resp, body, http.StatusCreated)
-	if view := decodeView(t, body); view.Shape != store.ShapeReader {
-		t.Fatalf("created Shape = %q, want %q", view.Shape, store.ShapeReader)
-	}
-
 	outRef := "refs/relevo/" + name + "/out"
 	if err := env.gitClient.UpdateRef(context.Background(), env.clientDir, outRef, env.headSHA, ""); err != nil {
 		t.Fatal(err)
 	}
-	formBytes, ct := makeRoundForm(t, 1, "review the code", snapshotRef(t, env, env.clientDir, outRef))
+	formBytes, ct := roundForm(t, 1, "review the code", snapshotRef(t, env, env.clientDir, outRef), testSettings(asReviewer))
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/"+name+"/rounds", formBytes, ct)
 	requireCreated(t, resp, body, "reader round")
-	return decodeView(t, body)
+	view := decodeView(t, body)
+	if view.Shape != store.ShapeReader {
+		t.Fatalf("started Shape = %q, want %q", view.Shape, store.ShapeReader)
+	}
+	return view
 }
 
 // TestReaderRoundRunsInScratchWorktree pins A5 R7's server half: a served
 // reader round's process runs in the round's scratch worktree, never the
 // binding's own tree, and the scratch is gone once the round closes.
 func TestReaderRoundRunsInScratchWorktree(t *testing.T) {
-	env := setupTestEnv(t, withReviewerCandidate(t))
+	env := setupTestEnv(t)
 	startReaderRound(t, env, "review")
 	rt := env.runtime(t)
 

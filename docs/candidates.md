@@ -268,9 +268,8 @@ closes exactly as before.
 
 `relevo config init` seeds `librarian` with
 `{"paths": ["@docs"], "comments": true}`. There is no migration: an existing DB
-adds the scope with `relevo config edit`. The scope is actor config, so a served
-binding is judged by the server's own `actors` section, the same rule that
-applies to its shape and definitions.
+adds the scope with `relevo config edit`. The scope is actor config, so it travels with a round
+[sent to a server](remote.md#remote-builders-the-client) and is judged there.
 
 Agents and actors are the `agents` and `actors` sections of the configuration; read
 them with `relevo config get agents` and `relevo config get actors`, and change
@@ -370,9 +369,10 @@ skipped the pick fails with that reason, and a candidate named with
 `--candidate` is refused. A bind that cuts a worktree runs in a fresh tree, so
 a project-local skill there must be committed at the base: an untracked one is
 reported as such (`commit it or install it per user`). A bind on a server is
-not judged here; the server's own pick judges its own disk. A chain start does not skip, because its members' picks are
-made before the chain's tree exists; a designer member whose picked candidate
-cannot see the skill is refused when the members are built.
+not judged here; the server judges its own disk. A chain start does not skip,
+because its members' picks are made before the chain's tree exists; a designer
+member whose picked candidate cannot see the skill is refused when the members
+are built.
 
 An actor named `builder`, `librarian`, `reviewer` or `researcher` keeps that builtin's
 shape: `builder` and `librarian` must run a writer agent, `reviewer` and `researcher` a reader.
@@ -390,9 +390,10 @@ the pin rules live with the [Chains](rounds.md#chains) section.
 
 - A new **reader** actor runs as a binding's actor too, as [Reader actors](readers.md#reader-actors) describes; a planner actor as [Planner actors](readers.md#planner-actors) describes. A new **writer** actor runs a round the same way. Every round of that binding runs it.
 
-With `relevo bind --worktree --no-feature --server S --actor <r>`, the server resolves `<r>`
-against **its own** actors section, and your local sections do not travel. A
-server too old to run custom actors refuses the add.
+With `relevo bind --worktree --no-feature --server S --actor <r>`, `<r>` is this
+machine's actor: it travels with its agent files and its candidates on every
+round, as [Remote builders: the client](remote.md#remote-builders-the-client)
+describes.
 
 **Custom definitions.** A definition is *custom* when its name -- or a name it
 requires -- is not one relevo ships. relevo never installs or refreshes a custom

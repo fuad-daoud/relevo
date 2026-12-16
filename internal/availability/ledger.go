@@ -62,6 +62,12 @@ const (
 	// written to the ledger file: allowanceGates synthesises it from the
 	// machine-local allowance document. Subject is a candidate token.
 	AllowanceExhausted Kind = "allowance_exhausted"
+
+	// CannotRun gates a candidate this host has no way to run for a round whose
+	// candidates came from another machine: no such harness here, no login of
+	// the name it asks for, an agent it cannot load. Never written to the
+	// ledger file; its Note is the whole reason.
+	CannotRun Kind = "cannot_run"
 )
 
 var ErrBadEntry = errors.New("bad ledger entry")
@@ -92,8 +98,8 @@ type Ledger struct {
 }
 
 // knownKind reports whether k is a kind this binary reads from the ledger file.
-// ExitedNoReport, RolesMissing and SkillMissing are synthesised in memory,
-// never written, so they are not known here either.
+// ExitedNoReport, RolesMissing, SkillMissing and CannotRun are synthesised in
+// memory, never written, so they are not known here either.
 func knownKind(k Kind) bool {
 	return k == SpawnFailed || k == RateLimited
 }

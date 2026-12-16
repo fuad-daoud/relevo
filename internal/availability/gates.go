@@ -455,6 +455,24 @@ func definitionIsShipped(kind string, defs []string, path string) bool {
 	return false
 }
 
+// cannotRunGates gates every candidate this host has no way to run.
+func cannotRunGates(d Deps) []Gate {
+	if d.CannotRun == nil {
+		return nil
+	}
+	var out []Gate
+	for _, ref := range d.Candidates.Refs() {
+		c, err := d.Candidates.ResolveToken(ref)
+		if err != nil {
+			continue
+		}
+		if why := d.CannotRun(c); why != "" {
+			out = append(out, Gate{Token: ref, Kind: CannotRun, Since: d.Now(), Note: why, Source: "relevo"})
+		}
+	}
+	return out
+}
+
 // GateKindText is the human wording for a gate kind in status, candidates and
 // doctor, so the three never drift: "spawn failed", "rate-limited".
 func GateKindText(k Kind) string {
@@ -475,6 +493,8 @@ func GateKindText(k Kind) string {
 		return "at concurrency limit"
 	case AllowanceExhausted:
 		return "allowance exhausted"
+	case CannotRun:
+		return "cannot run here"
 	default:
 		return string(k)
 	}
@@ -520,7 +540,7 @@ func GateUntilText(until time.Time) string {
 
 // noteIsReason reports a kind whose Note already states why it gates.
 func noteIsReason(k Kind) bool {
-	return k == Scheduled || k == ConcurrencyLimit || k == SkillMissing || k == AllowanceExhausted
+	return k == Scheduled || k == ConcurrencyLimit || k == SkillMissing || k == AllowanceExhausted || k == CannotRun
 }
 
 // GateText renders a gate's reason: a Scheduled note verbatim, else kind and

@@ -1,0 +1,39 @@
+{
+  "actor": "builder",
+  "actor_def": {
+    "agent": "mine",
+    "tier": "edit"
+  },
+  "agents": {
+    "mine": {
+      "entry": {
+        "shape": "writer",
+        "native": {
+          "claude": {
+            "agent": "mine",
+            "requires": null
+          }
+        }
+      },
+      "files": {
+        "claude": "YmUgYnJpZWY="
+      }
+    }
+  },
+  "candidates": [
+    {
+      "name": "opus",
+      "harness": "claude",
+      "provider": "anthropic",
+      "model": "opus"
+    }
+  ],
+  "logins": {
+    "claude/anthropic": [
+      "work"
+    ]
+  },
+  "check": "make check",
+  "timeout_ms": 60000,
+  "repairs": 1
+}

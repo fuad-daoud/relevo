@@ -27,6 +27,7 @@ func TestRemoteAddSendsTrimpathOptOut(t *testing.T) {
 		createBindingResp: remote.BindingView{Name: "api", Candidate: "claude/anthropic/haiku"},
 	}
 	rt.Remote = fr
+	rt.Candidates = haikuSet(t)
 	rt.MasterMinds = addRemoteMasterMind(t)
 
 	if _, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"}); err != nil {
@@ -51,6 +52,7 @@ func TestRemoteAddOmitsTrimpathWhenUnset(t *testing.T) {
 		createBindingResp: remote.BindingView{Name: "api", Candidate: "claude/anthropic/haiku"},
 	}
 	rt.Remote = fr
+	rt.Candidates = haikuSet(t)
 	rt.MasterMinds = addRemoteMasterMind(t)
 
 	if _, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"}); err != nil {

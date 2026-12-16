@@ -94,9 +94,7 @@ func TestForwardUnavailableFailuresEndWithNextCommand(t *testing.T) {
 		subject string
 		want    string
 	}{
-		{"list read error", &fakeRemote{candidatesErr: errors.New("boom")}, testOpencodeRef,
-			"next: relevo gate --serve opencode/test/m --for 1h0m0s --reason 'hit a limit'  # on zen"},
-		{"mismatch", &fakeRemote{candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: "agy/other/x"}}}}, testOpencodeRef,
+		{"post error for a token", &fakeRemote{unavailableErr: errors.New("boom")}, testOpencodeRef,
 			"next: relevo gate --serve opencode/test/m --for 1h0m0s --reason 'hit a limit'  # on zen"},
 		{"post error", &fakeRemote{unavailableErr: errors.New("boom")}, "test",
 			"next: relevo gate --serve test --for 1h0m0s --reason 'hit a limit'  # on zen"},
@@ -154,7 +152,6 @@ func TestForwardUnavailableSkipsStaleBindings(t *testing.T) {
 	}
 
 	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: testOpencodeRef, Name: "m"}}},
 		unavailableErrFor: func(_, name, _ string) error {
 			if strings.HasPrefix(name, "stale-") {
 				return staleAnswer()
@@ -202,7 +199,6 @@ func TestForwardUnavailableReportsRealFailures(t *testing.T) {
 	saveOpenGate(t, st, "broken", "zen")
 
 	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: testOpencodeRef, Name: "m"}}},
 		unavailableErr: &client.HTTPError{Status: 500, Body: remote.ErrorBody{Message: "boom"}},
 	}
 	rt := relevo.Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
@@ -234,9 +230,7 @@ func TestForwardNoSummaryWhenNothingIsStale(t *testing.T) {
 	st := storetest.New(t)
 	saveOpenGate(t, st, "live-one", "zen")
 
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: testOpencodeRef, Name: "m"}}},
-	}
+	fr := &fakeRemote{}
 	rt := relevo.Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
 
 	for _, lines := range [][]string{
@@ -262,8 +256,7 @@ func TestForwardUnavailableForwardsAccountGates(t *testing.T) {
 	saveOpenGate(t, st, "open-remote", "zen")
 
 	fr := &fakeRemote{
-		whoAmIResp:     remote.WhoAmI{Features: []string{remote.FeatureAccounts}},
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: testOpencodeRef, Name: "m"}}},
+		whoAmIResp: remote.WhoAmI{Features: []string{remote.FeatureAccounts}},
 	}
 	rt := relevo.Runtime{
 		Store:      st,
@@ -300,9 +293,7 @@ func TestForwardUnavailableRefusesAccountGateOnOldServer(t *testing.T) {
 	st := storetest.New(t)
 	saveOpenGate(t, st, "open-remote", "zen")
 
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: testOpencodeRef, Name: "m"}}},
-	}
+	fr := &fakeRemote{}
 	rt := relevo.Runtime{
 		Store:      st,
 		Remote:     fr,
@@ -334,9 +325,7 @@ func TestForwardUnavailableAccountGateStaysBareWithoutAccounts(t *testing.T) {
 	st := storetest.New(t)
 	saveOpenGate(t, st, "open-remote", "zen")
 
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: testOpencodeRef, Name: "m"}}},
-	}
+	fr := &fakeRemote{}
 	rt := relevo.Runtime{
 		Store:      st,
 		Remote:     fr,
@@ -389,9 +378,7 @@ func TestForwardUnavailable(t *testing.T) {
 	}
 	// No plan entry for idle-remote's round: its round is not open.
 
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: "some-token"}}},
-	}
+	fr := &fakeRemote{}
 	rt := relevo.Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
 
 	lines := ForwardUnavailable(ctx, rt, "some-token", "hit a limit", time.Time{})
@@ -415,31 +402,16 @@ func TestForwardUnavailable(t *testing.T) {
 	}
 }
 
-// TestForwardUnavailableSendsTheServerTokenForTheSameName: the two machines
-// name the same candidate but the server lists it under another provider. The
-// server's own token is what travels, and the mapping is announced rather than
-// silent.
-func TestForwardUnavailableSendsTheServerTokenForTheSameName(t *testing.T) {
+// TestForwardsSendThisMachinesToken: a round runs with this machine's
+// candidates, so a name is forwarded as the token the round was sent with,
+// without asking the server what it has.
+func TestForwardsSendThisMachinesToken(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	st := storetest.New(t)
-
-	openB := remoteBinding("zen")
-	openB.Name = "open-remote"
-	openB.CWD = "/fake/open-remote"
-	if err := st.Save(openB); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.AppendLog("open-remote", store.LogEntry{Round: 1, Direction: store.DirToBuilder, Kind: store.KindPrompt}); err != nil {
-		t.Fatal(err)
-	}
-
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{
-			{Token: "opencode/server-group/test-model-1", Name: "test-model-1"},
-		}},
-	}
+	saveOpenGate(t, st, "open-remote", "zen")
+	fr := &fakeRemote{}
 	rt := relevo.Runtime{
 		Store:      st,
 		Remote:     fr,
@@ -447,121 +419,13 @@ func TestForwardUnavailableSendsTheServerTokenForTheSameName(t *testing.T) {
 		Now:        func() time.Time { return baseTime },
 	}
 
-	lines := ForwardUnavailable(ctx, rt, "test-model-1", "hit a limit", time.Time{})
-	want := []string{"zen: gated opencode/server-group/test-model-1 for opencode/laptop-group/test-model-1"}
-	if !slices.Equal(lines, want) {
-		t.Fatalf("lines = %v, want %v", lines, want)
+	if lines := ForwardUnavailable(ctx, rt, "test-model-1", "hit a limit", time.Time{}); len(lines) != 0 {
+		t.Fatalf("lines = %v, want none", lines)
 	}
-
-	var unavailable []string
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Unavailable:") {
-			unavailable = append(unavailable, c)
-		}
-	}
-	if !slices.Equal(unavailable, []string{"Unavailable:zen:open-remote:opencode/server-group/test-model-1"}) {
-		t.Fatalf("Unavailable calls = %v, want exactly one for the server token", unavailable)
-	}
-}
-
-// TestForwardUnavailableSendsTheServerTokenForARenamedProvider: the server
-// predates CandidateView.Name and sends only tokens. The provider renamed
-// between the two machines is still matched from the harness and model in the
-// token itself.
-func TestForwardUnavailableSendsTheServerTokenForARenamedProvider(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	st := storetest.New(t)
-
-	openB := remoteBinding("zen")
-	openB.Name = "open-remote"
-	openB.CWD = "/fake/open-remote"
-	if err := st.Save(openB); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.AppendLog("open-remote", store.LogEntry{Round: 1, Direction: store.DirToBuilder, Kind: store.KindPrompt}); err != nil {
-		t.Fatal(err)
-	}
-
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{
-			{Token: "opencode/server-group/test-model-1"},
-		}},
-	}
-	rt := relevo.Runtime{
-		Store:      st,
-		Remote:     fr,
-		Candidates: candidateSet(t, forwardClientCandidatesJSON),
-		Now:        func() time.Time { return baseTime },
-	}
-
-	lines := ForwardUnavailable(ctx, rt, "test-model-1", "hit a limit", time.Time{})
-	want := []string{"zen: gated opencode/server-group/test-model-1 for opencode/laptop-group/test-model-1"}
-	if !slices.Equal(lines, want) {
-		t.Fatalf("lines = %v, want %v", lines, want)
-	}
-
-	var unavailable []string
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Unavailable:") {
-			unavailable = append(unavailable, c)
-		}
-	}
-	if !slices.Equal(unavailable, []string{"Unavailable:zen:open-remote:opencode/server-group/test-model-1"}) {
-		t.Fatalf("Unavailable calls = %v, want exactly one for the server token", unavailable)
-	}
-}
-
-// TestForwardUnavailableReportsOneLinePerServerWhenNothingMatches: two open
-// bindings on one server, and the server lists no candidate the client's
-// candidate maps to. One line names the mismatch -- the token, its provider
-// and the server's candidates -- followed by its next: command, and nothing is
-// posted.
-func TestForwardUnavailableReportsOneLinePerServerWhenNothingMatches(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	st := storetest.New(t)
-
-	for _, name := range []string{"open-one", "open-two"} {
-		b := remoteBinding("zen")
-		b.Name = name
-		b.CWD = "/fake/" + name
-		if err := st.Save(b); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.AppendLog(name, store.LogEntry{Round: 1, Direction: store.DirToBuilder, Kind: store.KindPrompt}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{
-			{Token: "opencode/other-group/other-model", Name: "other-model"},
-		}},
-	}
-	rt := relevo.Runtime{
-		Store:      st,
-		Remote:     fr,
-		Candidates: candidateSet(t, forwardClientCandidatesJSON),
-		Now:        func() time.Time { return baseTime },
-	}
-
-	lines := ForwardUnavailable(ctx, rt, "test-model-1", "hit a limit", time.Time{})
-	if len(lines) != 2 || !strings.HasPrefix(lines[1], "next: ") {
-		t.Fatalf("lines = %v, want the mismatch line and one next: line for the one server", lines)
-	}
-	for _, want := range []string{"opencode/laptop-group/test-model-1", "laptop-group", "other-model"} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("line = %q, want it naming %q", lines[0], want)
-		}
-	}
-
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Unavailable:") {
-			t.Errorf("Unavailable was called with no match: %v", fr.calls)
-		}
+	ForwardAvailable(ctx, rt, "test-model-1")
+	want := []string{"Unavailable:zen:open-remote:opencode/laptop-group/test-model-1", "Available:zen:opencode/laptop-group/test-model-1"}
+	if !slices.Equal(fr.calls, want) {
+		t.Fatalf("calls = %v, want %v", fr.calls, want)
 	}
 }
 

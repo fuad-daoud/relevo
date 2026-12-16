@@ -13,7 +13,9 @@ import (
 // audiences, state root, runner, the scope probe outcome,
 // the tick interval and its installation identity -- is decided at startup and
 // still needs a restart, as does pricing, which keeps
-// the daemon watcher's "loaded once at start" behaviour.
+// the daemon watcher's "loaded once at start" behaviour. A round brings its own
+// candidates and actor and takes from here only what the server decides; a
+// chain started on this server still runs with the candidates and the registry.
 //
 // A refresher reads through a version counter, so an unchanged config costs one
 // version query per tick and no load at all. A nil source -- a server with no

@@ -334,7 +334,7 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 
 		fresh := backfillMasterMindID(d.rt, loaded)
 
-		next, err := reconcileWith(ctx, d.rt, tx, fresh, pre)
+		next, err := reconcileWith(ctx, d.rt.forRound(fresh), tx, fresh, pre)
 		if err != nil {
 			return err
 		}

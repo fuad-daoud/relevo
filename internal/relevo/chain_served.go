@@ -361,14 +361,13 @@ func servedMemberLink(key, installation string, ids map[string]string) *store.Re
 }
 
 // servedActorPick resolves one member's candidate and tier from the server's
-// own registry, the calls serve.pickServedTier makes: an explicit pin
+// own registry: a chain carries no settings, unlike a round. An explicit pin
 // resolves exactly as a bind with --candidate does, and an empty pin takes
 // the role's ranked pick, with the actor's placement list ignored in both
-// cases. The empty builder role resolves as "builder", as a served create
-// resolves it. A gating refusal, or a pin no candidate serves, returns as
-// this pick's error, propagated as the create's refusal, as the local start
-// answers with chainResolveActors' error: an explicit pin is never swapped
-// for the default pick.
+// cases. The empty builder role resolves as "builder". A gating refusal, or a
+// pin no candidate serves, returns as this pick's error, propagated as the
+// create's refusal, as the local start answers with chainResolveActors' error:
+// an explicit pin is never swapped for the default pick.
 func servedActorPick(rt Runtime, actor, pin string) (servedPick, error) {
 	role := resolve.NormRole(actor)
 	roleName := role
