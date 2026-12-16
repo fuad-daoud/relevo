@@ -12,13 +12,12 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
 
 // reconcileVerb runs the reconcile verb on the machine, as a dry run or for real.
-func (m *cfgMachine) reconcileVerb(t *testing.T, dryRun bool) *wire.SyncResult {
+func (m *cfgMachine) reconcileVerb(t *testing.T, dryRun bool) *verb.SyncResult {
 	t.Helper()
 	runner := &verb.Runner{
 		Shared: m.mdb,
@@ -27,7 +26,7 @@ func (m *cfgMachine) reconcileVerb(t *testing.T, dryRun bool) *wire.SyncResult {
 		Runner: m.runner,
 		Open:   func(context.Context) (synclog.LogTransport, error) { return m.transport(), nil },
 	}
-	res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbReconcile, DryRun: dryRun}, nil)
+	res := runner.Run(context.Background(), &verb.SyncVerb{Verb: verb.SyncVerbReconcile, DryRun: dryRun}, nil)
 	if !res.OK {
 		t.Fatalf("reconcile refused: %s (%s)", res.Message, res.Code)
 	}

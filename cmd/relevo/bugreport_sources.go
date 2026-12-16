@@ -49,15 +49,9 @@ func newRuntimeReadOnly() (relevo.Runtime, config.Loaded, error) {
 		return relevo.Runtime{}, config.Loaded{}, err
 	}
 	configDirPath := filepath.Join(configDir, "relevo")
-	L, err := loadConfigReadOnly(root, configDirPath, lockedDial)
+	L, err := loadConfigReadOnly(root, configDirPath)
 	if err != nil {
-		// The file is held and the owner did not answer: fall back to the
-		// config files and omit the database-backed sections. A bundle must
-		// not fail on a held file.
-		L, err = loadConfigReadOnly(root, configDirPath, lockedSkip)
-		if err != nil {
-			return relevo.Runtime{}, config.Loaded{}, err
-		}
+		return relevo.Runtime{}, config.Loaded{}, err
 	}
 
 	// Read the installation without minting one: a read verb must not write.
@@ -73,15 +67,7 @@ func newRuntimeReadOnly() (relevo.Runtime, config.Loaded, error) {
 			origin = inst.ID
 		}
 		d, err = openReadOnlyDB(filepath.Join(root, "relevo.db"), db.Options{Origin: origin})
-		switch {
-		case errors.Is(err, db.ErrLocked):
-			// The daemon holds the file: read through the owner instead; a
-			// failed dial omits the database-backed sections.
-			d, err = dialOwner(context.Background(), root, verbDialBudget)
-			if err != nil {
-				d = nil
-			}
-		case err != nil:
+		if err != nil {
 			return relevo.Runtime{}, config.Loaded{}, err
 		}
 	}

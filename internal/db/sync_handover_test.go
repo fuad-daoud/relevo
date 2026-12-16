@@ -114,7 +114,6 @@ func TestLocalWritersRefuseUnderLeftRoot(t *testing.T) {
 		"UpsertArtifact": func(tx *Tx) error {
 			return tx.UpsertArtifact(Artifact{RoundID: roundID, Kind: ArtifactReport, Text: "x", CapturedAt: handoverAt})
 		},
-		"DeleteRoundTranscript": func(tx *Tx) error { _, err := tx.DeleteRoundTranscript(roundID); return err },
 		"AppendTranscript": func(tx *Tx) error {
 			_, err := tx.AppendTranscript(OwnerRound, roundID, []TranscriptRecord{{ID: "t1", OwnerKind: OwnerRound, OwnerID: roundID, Seq: 1}})
 			return err

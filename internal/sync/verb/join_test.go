@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
@@ -97,10 +96,10 @@ func keyMetaFor(t *testing.T, pass string) synclog.KeyMeta {
 
 // joinVerb is the frame a joiner sends: the code's remote and token, the
 // passphrase, and the join flag.
-func joinVerb(t *testing.T, pass string) *wire.SyncVerb {
+func joinVerb(t *testing.T, pass string) *SyncVerb {
 	t.Helper()
-	return &wire.SyncVerb{
-		Verb:          wire.SyncVerbEnable,
+	return &SyncVerb{
+		Verb:          SyncVerbEnable,
 		RemoteURL:     joinRemote,
 		Join:          true,
 		PassphraseLen: len(pass),
@@ -182,7 +181,7 @@ func TestJoinNeedsNoBucketCredentialsOnTheCommandLine(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("join refused: (%s) %s", res.Code, res.Message)
 	}
-	if res.Code == wire.SyncCodeNoR2 {
+	if res.Code == SyncCodeNoR2 {
 		t.Fatal("a join was refused for missing bucket credentials, which arrive in the secrets document")
 	}
 	stored, err := relevosync.ReadR2(local)
@@ -213,8 +212,8 @@ func TestAJoinWithNoFleetCredentialsIsRefusedNamingBothFixes(t *testing.T) {
 	if res.OK {
 		t.Fatal("a join that received no bucket credentials turned the machine on")
 	}
-	if res.Code != wire.SyncCodeNoR2 {
-		t.Errorf("code = %q, want %q", res.Code, wire.SyncCodeNoR2)
+	if res.Code != SyncCodeNoR2 {
+		t.Errorf("code = %q, want %q", res.Code, SyncCodeNoR2)
 	}
 	for _, want := range []string{"--r2-endpoint", "db sync invite"} {
 		if !strings.Contains(res.Message, want) {
@@ -232,10 +231,10 @@ func TestAJoinWithNoFleetCredentialsIsRefusedNamingBothFixes(t *testing.T) {
 func TestAPlainEnableStillNeedsItsBucketCredentials(t *testing.T) {
 	t.Parallel()
 	runner, local := joinRunner(t)
-	res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbEnable, RemoteURL: joinRemote},
+	res := runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbEnable, RemoteURL: joinRemote},
 		[]byte(joinToken))
-	if res.OK || res.Code != wire.SyncCodeNoR2 {
-		t.Fatalf("a plain enable = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeNoR2)
+	if res.OK || res.Code != SyncCodeNoR2 {
+		t.Fatalf("a plain enable = (ok %v, code %q), want refused as %q", res.OK, res.Code, SyncCodeNoR2)
 	}
 	if _, stored, _ := relevosync.ReadToken(local); stored {
 		t.Error("a refused plain enable stored a token")
@@ -254,8 +253,8 @@ func TestAWrongPassphraseLeavesEveryRowExactlyAsItWas(t *testing.T) {
 	if res.OK {
 		t.Fatal("a join with the wrong passphrase was accepted")
 	}
-	if res.Code != wire.SyncCodeWrongPassphrase {
-		t.Errorf("code = %q, want %q", res.Code, wire.SyncCodeWrongPassphrase)
+	if res.Code != SyncCodeWrongPassphrase {
+		t.Errorf("code = %q, want %q", res.Code, SyncCodeWrongPassphrase)
 	}
 	after := localState(t, local)
 	for _, row := range []string{"section", "token", "sync.key", "enabled", "remote_kdf"} {
@@ -319,8 +318,8 @@ func TestAJoinAgainstAKeylessRemoteIsRefused(t *testing.T) {
 	}
 	before := localState(t, local)
 	res := runner.Run(context.Background(), joinVerb(t, joinPassphrase), []byte(joinToken+joinPassphrase))
-	if res.OK || res.Code != wire.SyncCodeNoKDF {
-		t.Fatalf("a join against a keyless remote = (ok %v, code %q), want %q", res.OK, res.Code, wire.SyncCodeNoKDF)
+	if res.OK || res.Code != SyncCodeNoKDF {
+		t.Fatalf("a join against a keyless remote = (ok %v, code %q), want %q", res.OK, res.Code, SyncCodeNoKDF)
 	}
 	if after := localState(t, local); after["token"] != before["token"] || after["section"] != before["section"] {
 		t.Errorf("a refused join stored something:\n before %+v\n after  %+v", before, after)
@@ -338,8 +337,8 @@ func TestAPlainEnableWithTheWrongPassphraseStoresNothing(t *testing.T) {
 	before := localState(t, local)
 
 	wrong := "not the passphrase"
-	verb := &wire.SyncVerb{
-		Verb:          wire.SyncVerbEnable,
+	verb := &SyncVerb{
+		Verb:          SyncVerbEnable,
 		RemoteURL:     joinRemote,
 		PassphraseLen: len(wrong),
 		R2Endpoint:    verbFixtureR2.Endpoint,
@@ -351,8 +350,8 @@ func TestAPlainEnableWithTheWrongPassphraseStoresNothing(t *testing.T) {
 	if res.OK {
 		t.Fatal("a plain enable with the wrong passphrase was accepted")
 	}
-	if res.Code != wire.SyncCodeWrongPassphrase {
-		t.Errorf("code = %q, want %q", res.Code, wire.SyncCodeWrongPassphrase)
+	if res.Code != SyncCodeWrongPassphrase {
+		t.Errorf("code = %q, want %q", res.Code, SyncCodeWrongPassphrase)
 	}
 	after := localState(t, local)
 	for _, row := range []string{"section", "token", "sync.key", "enabled"} {
@@ -371,8 +370,8 @@ func TestAPlainEnableWithNoPassphraseStillJoins(t *testing.T) {
 	if err := relevosync.SetR2(local, verbFixtureR2, time.Unix(0, 0).UTC()); err != nil {
 		t.Fatalf("SetR2: %v", err)
 	}
-	res := runner.Run(context.Background(), &wire.SyncVerb{
-		Verb:        wire.SyncVerbEnable,
+	res := runner.Run(context.Background(), &SyncVerb{
+		Verb:        SyncVerbEnable,
 		RemoteURL:   joinRemote,
 		R2Endpoint:  verbFixtureR2.Endpoint,
 		R2Bucket:    verbFixtureR2.Bucket,
@@ -403,8 +402,8 @@ func TestAPlainEnableWithAPassphraseOnAFreshMachineOpensWithItsFlags(t *testing.
 		}
 		return log, nil
 	}
-	verb := &wire.SyncVerb{
-		Verb:          wire.SyncVerbEnable,
+	verb := &SyncVerb{
+		Verb:          SyncVerbEnable,
 		RemoteURL:     joinRemote,
 		PassphraseLen: len(joinPassphrase),
 		R2Endpoint:    verbFixtureR2.Endpoint,
@@ -427,8 +426,8 @@ func TestAPlainEnableWithTheWrongPassphraseLeavesAFreshMachineWithNoBucket(t *te
 	t.Parallel()
 	runner, local, _ := joinMachine(t, joinPassphrase)
 	wrong := "not the passphrase"
-	verb := &wire.SyncVerb{
-		Verb:          wire.SyncVerbEnable,
+	verb := &SyncVerb{
+		Verb:          SyncVerbEnable,
 		RemoteURL:     joinRemote,
 		PassphraseLen: len(wrong),
 		R2Endpoint:    verbFixtureR2.Endpoint,

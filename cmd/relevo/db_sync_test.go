@@ -11,13 +11,12 @@ import (
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
-	"github.com/fuad-daoud/relevo/internal/db/wire/client"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 // The tests here are the CLI's shape and nothing else. None of them opens a
-// database, dials an owner, spawns a harness or reaches a network: they parse
+// database, spawns a harness or reaches a network: they parse
 // flags, read the usage text and walk the dispatch, which is the rule the
 // package's own TestMain exists to keep. What the verbs do against a real
 // database is covered by the package that owns the logic.
@@ -45,11 +44,10 @@ func TestDBSyncUsageNamesEveryVerb(t *testing.T) {
 // status` on a machine that never enabled anything prints one line saying off,
 // and the line is a function of the document alone.
 //
-// It is a pure function over the document on purpose. Status reaches the rows
-// through the owner, and the bytes it prints must not depend on which handle
-// they travelled over -- so the mapping is driven here with a document built in
-// the test, with no owner, no socket and no network, and the same document must
-// produce the same line every time. A renderer that reached for a handle, or
+// It is a pure function over the document on purpose. The bytes status prints
+// must not depend on which handle the rows came over -- so the mapping is driven
+// here with a document built in the test, with no database and no network, and
+// the same document must produce the same line every time. A renderer that reached for a handle, or
 // that read the mark instead of the document, could not be pinned this way.
 func TestSyncStatusReportsOff(t *testing.T) {
 	t.Parallel()
@@ -313,15 +311,15 @@ func TestDBSyncClassifyReportsABusyDatabaseAsRefused(t *testing.T) {
 }
 
 // TestDBSyncVerbRefusalNamesTheVerbToRunAgain pins the verb-surface half: the
-// code the owner sends for a busy database reaches the user as a refusal whose
+// code a verb answers with for a busy database reaches the user as a refusal whose
 // next hint is the verb, not a report.
 func TestDBSyncVerbRefusalNamesTheVerbToRunAgain(t *testing.T) {
 	t.Parallel()
 
 	const message = "sync: backfill /state/relevo/relevo.db: db: /state/relevo/relevo.db: " +
 		"the capture connection: the database is busy; nothing was written, so retry: context deadline exceeded"
-	classified := dbSyncVerbRefusal(wire.SyncVerbEnable, &client.VerbRefusal{
-		Code:    wire.SyncCodeContended,
+	classified := dbSyncVerbRefusal(syncverb.SyncVerbEnable, &syncverb.VerbRefusal{
+		Code:    syncverb.SyncCodeContended,
 		Message: message,
 	})
 
@@ -351,8 +349,8 @@ func TestDBSyncRemoteRefusalIsRefusedNotInternal(t *testing.T) {
 
 	const message = "sync: push: the remote refused this machine's change set: FOREIGN KEY constraint " +
 		"failed on the remote, which refused this machine's rows in the order the change set carried them"
-	classified := dbSyncVerbRefusal(wire.SyncVerbPush, &client.VerbRefusal{
-		Code:    wire.SyncCodeRemoteRefused,
+	classified := dbSyncVerbRefusal(syncverb.SyncVerbPush, &syncverb.VerbRefusal{
+		Code:    syncverb.SyncCodeRemoteRefused,
 		Message: message,
 	})
 
@@ -376,8 +374,8 @@ func TestDBSyncRemoteRefusalIsRefusedNotInternal(t *testing.T) {
 func TestDBSyncBucketRefusalNamesTheKeyAndARetry(t *testing.T) {
 	t.Parallel()
 
-	classified := dbSyncVerbRefusal(wire.SyncVerbEnable, &client.VerbRefusal{
-		Code:    wire.SyncCodeBucketRefused,
+	classified := dbSyncVerbRefusal(syncverb.SyncVerbEnable, &syncverb.VerbRefusal{
+		Code:    syncverb.SyncCodeBucketRefused,
 		Message: "sync: enable: estimate the join: sync: list the bucket: blobstore: s3: 401 Unauthorized: Unauthorized",
 	})
 
@@ -405,12 +403,12 @@ func TestDBSyncBucketRefusalNamesTheKeyAndARetry(t *testing.T) {
 func TestDBSyncBackoffIsRefusedWithRetry(t *testing.T) {
 	t.Parallel()
 
-	for _, verb := range []string{wire.SyncVerbPush, wire.SyncVerbPull} {
+	for _, verb := range []string{syncverb.SyncVerbPush, syncverb.SyncVerbPull} {
 		t.Run(verb, func(t *testing.T) {
 			t.Parallel()
 
-			classified := dbSyncVerbRefusal(verb, &client.VerbRefusal{
-				Code:    wire.SyncCodeBackingOff,
+			classified := dbSyncVerbRefusal(verb, &syncverb.VerbRefusal{
+				Code:    syncverb.SyncCodeBackingOff,
 				Message: "sync: the breaker is backing off",
 			})
 
@@ -443,8 +441,8 @@ func TestDBSyncRemoteWithoutTheTableIsRefused(t *testing.T) {
 
 	const message = "sync: push: the remote has no table to write this machine's rows to, so it refused " +
 		"the statement: the remote was never taught this database's schema"
-	classified := dbSyncVerbRefusal(wire.SyncVerbPush, &client.VerbRefusal{
-		Code:    wire.SyncCodeRemoteSchemaMissing,
+	classified := dbSyncVerbRefusal(syncverb.SyncVerbPush, &syncverb.VerbRefusal{
+		Code:    syncverb.SyncCodeRemoteSchemaMissing,
 		Message: message,
 	})
 
@@ -508,7 +506,7 @@ func parseInto[V any](t *testing.T, name string, install func(*flag.FlagSet) V) 
 func TestDBSyncClassifyReportsAPreflightRefusalAsRefused(t *testing.T) {
 	t.Parallel()
 
-	const fix = "run the origin backfill (BackfillOriginOnce) or upgrade before enabling sync"
+	const fix = "stamp them first"
 	preflight := db.Preflight{Refusals: []db.PreflightRefusal{{
 		Check:  "empty origin",
 		Detail: "repo=22 mastermind=112 rows with no origin must be stamped before two machines share this file; " + fix,

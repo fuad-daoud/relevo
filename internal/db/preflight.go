@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// The enable preflight. Three checks stand between a database and an enable,
-// and each one refuses with the fix it names: the origin gate, the shared
-// file's secret table and the finished compress pass. Every refusal is reported
+// The enable preflight. Two checks stand between a database and an enable,
+// and each one refuses with the fix it names: the origin gate and the shared
+// file's secret table. Every refusal is reported
 // rather than only the first, so one run names every fix the user owes before
 // the next run. A check only refuses on what the user has to do: the log is
 // written from rows this machine owns.
@@ -17,15 +17,13 @@ import (
 const (
 	checkEmptyOrigin   = "empty origin"
 	checkSharedSecrets = "shared secrets"
-	checkCompressDone  = "compress pass incomplete"
 )
 
-// The fix each check names: a refusal is read by someone deciding what to run,
-// and the command to run is part of the message.
+// What each check names as the way out: a refusal is read by someone deciding
+// what to run.
 const (
-	fixEmptyOrigin = "run the origin backfill (BackfillOriginOnce) or upgrade before enabling sync"
-	fixSharedSecs  = "run the local split (SplitOnce) so the secret table moves into the machine-local file"
-	fixCompress    = "run the zstd compress pass (CompressHistoryOnce) before enabling sync"
+	fixEmptyOrigin = "relevo 0.27 stamps them when its daemon starts"
+	fixSharedSecs  = "relevo 0.27 moves them into the machine-local file when its daemon starts"
 )
 
 // PreflightRefusal is one check that refused, with the fix it names.
@@ -105,7 +103,6 @@ func EnablePreflight(d *DB) Preflight {
 	}
 
 	p.refuseSharedSecrets(d)
-	p.refuseCompressIncomplete(d)
 	return p
 }
 
@@ -124,20 +121,4 @@ func (p *Preflight) refuseSharedSecrets(d *DB) {
 	}
 	p.refuse(checkSharedSecrets, fmt.Sprintf("the shared file still holds %d secret row(s) (%s), which would be uploaded: %s",
 		len(names), strings.Join(names, ", "), fixSharedSecs))
-}
-
-// refuseCompressIncomplete refuses while the compress pass has not recorded a
-// finish. Without the marker the history would leave this machine as plain
-// bodies, and the conversion would have to run again against rows another
-// machine already holds. It is read from the machine-local file, which is
-// where the pass wrote it: reading the shared handle instead asks about a file
-// the marker was never in, and keeps refusing a database the pass already
-// converted.
-func (p *Preflight) refuseCompressIncomplete(d *DB) {
-	if _, ok, err := d.LocalOrSelf().KVGet(compressKVKey); err != nil {
-		p.unanswerable(checkCompressDone, err, fixCompress)
-		return
-	} else if !ok {
-		p.refuse(checkCompressDone, fmt.Sprintf("no %s kv row, so the pass has not finished: %s", compressKVKey, fixCompress))
-	}
 }

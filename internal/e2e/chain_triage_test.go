@@ -7,7 +7,7 @@ package e2e
 // The scenario the plan pins:
 //
 //	1  the same isolation TestChainE2E uses -- HOME and the XDG dirs under a
-//	   temp root, the fake harness first on PATH, dbtest.InstallOwner, and a
+//	   temp root, the fake harness first on PATH, and a
 //	   throwaway repo to cut the chain's tree from;
 //	2  a mastermind is registered, and relevo.ChainStart runs a triage-first
 //	   workflow with a task reading "answer yes" or "answer no";
@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
-	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 )
@@ -54,12 +53,6 @@ func TestChainTriageE2E(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("CLAUDECODE", "1")
-
-	ownerCleanup, err := dbtest.InstallOwner()
-	if err != nil {
-		t.Fatalf("install the in-process owner: %v", err)
-	}
-	t.Cleanup(ownerCleanup)
 
 	t.Setenv("PATH", writeFakeHarness(t)+string(os.PathListSeparator)+os.Getenv("PATH"))
 

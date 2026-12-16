@@ -82,7 +82,7 @@ func cmdMCP(args []string) error {
 	}
 
 	srv := &mcp.Server{
-		Verbs:   verbs,
+		Verbs:   &daemonVerbs{Verbs: verbs, ensure: func() { ensureDaemon(rt.Store.Root(), verbArgs) }},
 		Version: version,
 		Mode:    mcp.ModeTools,
 		Kind:    kind,

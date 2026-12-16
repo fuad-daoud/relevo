@@ -137,9 +137,6 @@ func TestGuardsAllowWritesUnderRootsThisInstallationStillWrites(t *testing.T) {
 		if err := tx.guardRound("missing"); err != nil {
 			return err
 		}
-		if err := tx.guardArtifact("missing"); err != nil {
-			return err
-		}
 		if err := tx.guardRound(roundID); err != nil {
 			return err
 		}

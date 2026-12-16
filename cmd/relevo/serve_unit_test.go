@@ -25,10 +25,9 @@ func serveUnitWantsTheDaemon(body string) bool {
 }
 
 // TestServeUnitWantsTheDaemon pins the serve unit's dependency on the daemon:
-// `relevo serve` and its admin verbs dial the local owner like any client, so
-// dist/relevo-serve.service must want relevo.service and order itself after it.
-// The unit's own auto-start stays the fallback, and the MasterMind deploys the
-// unit on the server host.
+// `relevo serve` never starts the local daemon, and the host's own bindings need
+// one, so dist/relevo-serve.service must want relevo.service and order itself
+// after it.
 func TestServeUnitWantsTheDaemon(t *testing.T) {
 	path := filepath.Join("..", "..", "dist", "relevo-serve.service")
 	body, err := os.ReadFile(path)

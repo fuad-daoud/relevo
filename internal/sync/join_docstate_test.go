@@ -12,7 +12,6 @@ import (
 // every key again.
 func TestJoinClearsExportState(t *testing.T) {
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	seeded, err := local.DocSignals()
 	if err != nil || len(seeded) != 1 {
 		t.Fatalf("signals at open = %v, %v; want the migration's seed", seeded, err)
@@ -60,7 +59,6 @@ func TestJoinClearsExportState(t *testing.T) {
 // signalled, so the log it is joining receives that value.
 func TestJoinKeepsOnlyThePeersSecretsBookkeeping(t *testing.T) {
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	self := shared.Origin()
 	if err := local.RecordDocExport(db.DocSignal{Doc: SecretsDocName}, []db.DocExportWrite{
 		{Key: SecretR2Endpoint, Origin: self, Stamp: "5", Digest: "own"},

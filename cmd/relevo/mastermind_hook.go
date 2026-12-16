@@ -300,16 +300,9 @@ func mastermindHookRegistry(d *db.DB, rt relevo.Runtime) *mastermind.DBRegistry 
 
 // mastermindOpenHook opens the machine database for the notice hook with short
 // busy waits, so work the hook's deadline abandons still fails fast on a lock
-// instead of lingering the defaults. The owner route takes no options, so a
-// dialled handle keeps them and the deadline is its only bound. An error
-// answers empty upstream, never a nil handle.
+// instead of lingering the defaults. An error answers empty upstream, never a nil
+// handle.
 func mastermindOpenHook(path string) (*db.DB, func(), error) {
-	if d, ok, err := openDBRoute(path); ok {
-		if err != nil {
-			return nil, func() {}, err
-		}
-		return d, func() { _ = d.Close() }, nil
-	}
 	d, err := openDBDirectWith(path, db.Options{BusyTimeout: mastermindHookBusyTimeout, BeginRetry: mastermindHookBeginRetry})
 	if err != nil {
 		return nil, func() {}, err

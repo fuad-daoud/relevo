@@ -9,7 +9,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/blobstore"
 	"github.com/fuad-daoud/relevo/internal/config"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
@@ -68,8 +67,8 @@ func TestAJoinRefusedForNoBucketCredentialsLeavesAnEmptyMachineEmpty(t *testing.
 	before := stagedRows(t, local)
 
 	res := runner.Run(context.Background(), joinVerb(t, joinPassphrase), []byte(joinToken+joinPassphrase))
-	if res.OK || res.Code != wire.SyncCodeNoR2 {
-		t.Fatalf("join = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeNoR2)
+	if res.OK || res.Code != SyncCodeNoR2 {
+		t.Fatalf("join = (ok %v, code %q), want refused as %q", res.OK, res.Code, SyncCodeNoR2)
 	}
 	sameRows(t, before, stagedRows(t, local))
 }
@@ -97,8 +96,8 @@ func TestAJoinRefusedForTheQuotaRestoresRowsThatAlreadyExisted(t *testing.T) {
 	before := stagedRows(t, local)
 
 	res := runner.Run(context.Background(), joinVerb(t, joinPassphrase), []byte(joinToken+joinPassphrase))
-	if res.OK || res.Code != wire.SyncCodeOverQuota {
-		t.Fatalf("join = (ok %v, code %q: %s), want refused as %q", res.OK, res.Code, res.Message, wire.SyncCodeOverQuota)
+	if res.OK || res.Code != SyncCodeOverQuota {
+		t.Fatalf("join = (ok %v, code %q: %s), want refused as %q", res.OK, res.Code, res.Message, SyncCodeOverQuota)
 	}
 	sameRows(t, before, stagedRows(t, local))
 }

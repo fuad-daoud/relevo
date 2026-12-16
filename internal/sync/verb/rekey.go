@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
@@ -13,10 +12,10 @@ import (
 // follows; neither is ever formatted into a result. The tail is the one frame
 // part a captured stream never shows, so two secrets on it are two secrets no
 // log leaks.
-func (v *Runner) rekey(ctx context.Context, verb *wire.SyncVerb, tail []byte) *wire.SyncResult {
+func (v *Runner) rekey(ctx context.Context, verb *SyncVerb, tail []byte) *SyncResult {
 	current, newPass, err := RekeyIntake(verb, tail)
 	if err != nil {
-		return Refusal(wire.SyncCodeInvalid, err)
+		return Refusal(SyncCodeInvalid, err)
 	}
 	transport, err := v.drive(ctx)
 	if err != nil {
@@ -25,5 +24,5 @@ func (v *Runner) rekey(ctx context.Context, verb *wire.SyncVerb, tail []byte) *w
 	if err := relevosync.Rekey(ctx, v.Local, transport, current, newPass, rand.Reader); err != nil {
 		return Refusal(Classify(err), err)
 	}
-	return &wire.SyncResult{OK: true}
+	return &SyncResult{OK: true}
 }

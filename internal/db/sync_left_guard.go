@@ -45,19 +45,6 @@ func (t *Tx) guardRound(roundID string) error {
 	return t.guardRoot(bindingID)
 }
 
-// guardArtifact is guardRoot for a write keyed by an artifact id.
-func (t *Tx) guardArtifact(id string) error {
-	var roundID sql.NullString
-	err := t.queryRow(`SELECT round_id FROM artifact WHERE id = ?`, id).Scan(&roundID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("db: guard artifact %s: %w", id, mapBusy(err))
-	}
-	return t.guardRound(roundID.String)
-}
-
 // guardName refuses creating a live row under a name another machine writes: the
 // new row would share its name with the binding this installation gave away.
 func (t *Tx) guardName(name string) error {

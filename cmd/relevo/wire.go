@@ -96,6 +96,7 @@ func captureAgyEnv() {
 		return
 	}
 	st := store.New(root)
+	defer func() { _ = st.Close() }()
 	d, err := st.DB()
 	if err != nil {
 		return
@@ -141,10 +142,8 @@ func newDeliverers(st *store.Store) map[string]delivery.MasterMindDeliverer {
 // <userConfigRoot>/relevo is imported into it first and removed.
 // aliases.json is never read.
 //
-// The handle is opened through openDB, so a client reaches the machine database
-// through the owner once the route is installed, while the store the runtime
-// carries opens its own dialled handle on first use. The daemon instead hands
-// its one shared handle to newRuntimeOn.
+// The handle serves the store too, so a verb opens each file once. A database a
+// newer relevo wrote keeps a store of its own, which refuses it on first use.
 func newRuntime() (relevo.Runtime, error) {
 	root, err := tmpdir.DefaultRoot()
 	if err != nil {
@@ -155,11 +154,14 @@ func newRuntime() (relevo.Runtime, error) {
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
-	return newRuntimeWith(root, d, store.New(root))
+	if d.Newer() {
+		return newRuntimeWith(root, d, store.New(root))
+	}
+	return newRuntimeWith(root, d, store.NewShared(root, "", d))
 }
 
-// newRuntimeOn constructs the daemon's runtime over the one handle it opened
-// and serves: the runtime's store borrows d, so the file is opened exactly once.
+// newRuntimeOn constructs the daemon's runtime over the one handle it
+// opened: the runtime's store borrows d, so the file is opened exactly once.
 func newRuntimeOn(root string, d *db.DB) (relevo.Runtime, error) {
 	rt, err := newRuntimeWith(root, d, store.NewShared(root, "", d))
 	if err != nil {
@@ -222,13 +224,15 @@ func newRuntimeWith(root string, d *db.DB, st *store.Store) (relevo.Runtime, err
 	return rt, nil
 }
 
-// openDB opens path: the machine database dials the owner when one is installed
-// and is opened directly otherwise, as is every other path.
+// openDB opens path for a verb, and starts the daemon when path is the machine
+// database and nothing serves it.
 func openDB(path string) (*db.DB, error) {
-	if d, ok, err := openDBRoute(path); ok {
-		return d, err
+	d, err := openDBDirect(path)
+	if err != nil {
+		return nil, err
 	}
-	return openDBDirect(path)
+	ensureDaemonFor(path)
+	return d, nil
 }
 
 // openDBDirect opens path itself, ensuring its directory exists and minting the
@@ -244,11 +248,11 @@ func openDBDirect(path string) (*db.DB, error) {
 // always the installation beside the path, never the caller's.
 func openDBDirectWith(path string, o db.Options) (*db.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+		return nil, fmt.Errorf("create %s: %w", filepath.Dir(path), db.NotWritable(err))
 	}
 	inst, err := installation.Load(filepath.Dir(path))
 	if err != nil {
-		return nil, err
+		return nil, db.NotWritable(err)
 	}
 	o.Origin = inst.ID
 	return db.OpenSplit(path, o)
@@ -266,7 +270,7 @@ func newRuntimePeek() (relevo.Runtime, error) {
 		return relevo.Runtime{}, err
 	}
 
-	L, err := loadConfigReadOnly(root, filepath.Join(configDir, "relevo"), lockedDial)
+	L, err := loadConfigReadOnly(root, filepath.Join(configDir, "relevo"))
 	if err != nil {
 		return relevo.Runtime{}, err
 	}

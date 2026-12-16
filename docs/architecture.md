@@ -13,7 +13,7 @@ the MasterMind's call.
 | CLI | every `relevo` verb; parses flags and maps errors to exit codes | `cmd/relevo` |
 | Engine | bind, send, round life, status, chains: the handoff policy | `internal/relevo` |
 | Daemon | ticks every binding: reconciles finished rounds, delivers reports, ingests history, upgrades itself | `internal/relevo` (the tick), started by `cmd/relevo` |
-| Database owner | the one process that opens `relevo.db`; every other process reaches it over a unix socket | `internal/db`, `internal/db/wire/owner`, `internal/db/wire/client` |
+| Database | `relevo.db` and the machine-local file beside it; every process opens both itself, and writers queue on a lock file | `internal/db`, `internal/flock` |
 | Runners | the harness processes (Claude Code, OpenCode, Muse and others) a round starts | `internal/harness`, `internal/spawn`, `internal/proc` |
 | Remote server and client | run builders on another machine over HTTPS and git bundles | `internal/serve`, `internal/remote`, `internal/remote/client`, `internal/uplink` |
 
@@ -30,8 +30,8 @@ The packages fall into five bands, bottom to top:
 
 | Band | Packages | What they own |
 | --- | --- | --- |
-| Foundations | `text`, `sanitize`, `tmpdir`, `trail`, `refusal`, `jsonshape`, `patch`, `pathscope`, `spawn`, `skill`, `shipped`, `serviceunit`, `diskfree`, `account`, `blobstore`, `filestore`, `db/wire` | Pure helpers and small primitives with no relevo imports: display text, untrusted-text cleaning, the state-root layout, the refusal errors the CLI maps to exit codes, the process model, the folder that keeps files by their hash, the database wire protocol. |
-| Records | `db`, `db/wire/client`, `db/wire/owner`, `store`, `synclog`, `sync`, `installation`, `usage`, `transcript`, `reporttail`, `harness`, `proc`, `agentsrc`, `candidate`, `policy`, `roles`, `workflow` | The system of record and the documents in it: the database and its owner, bindings and the round log, the sync log, what a harness is and how to start one, candidates, policy, actors and workflows. |
+| Foundations | `text`, `sanitize`, `tmpdir`, `trail`, `refusal`, `jsonshape`, `patch`, `pathscope`, `spawn`, `skill`, `shipped`, `serviceunit`, `diskfree`, `account`, `blobstore`, `filestore`, `flock` | Pure helpers and small primitives with no relevo imports: display text, untrusted-text cleaning, the state-root layout, the refusal errors the CLI maps to exit codes, the process model, the folder that keeps files by their hash, the file locks writers queue on. |
+| Records | `db`, `store`, `synclog`, `sync`, `installation`, `usage`, `transcript`, `reporttail`, `harness`, `proc`, `agentsrc`, `candidate`, `policy`, `roles`, `workflow` | The system of record and the documents in it: the database, bindings and the round log, the sync log, what a harness is and how to start one, candidates, policy, actors and workflows. |
 | Services | `config`, `availability`, `resolve`, `capture`, `ingest`, `delivery`, `consult`, `chain`, `git`, `housekeep`, `mastermind`, `remote`, `remote/client`, `histq`, `hooks`, `consent`, `upgrade`, `syncpipe`, `syncworker`, `sync/verb`, `chatlabel`, `release`, `isolate` | One job each, used by the engine: configuration and secrets, which candidate serves an actor, what a round changed, reading history into the database, getting reports to a MasterMind, consults, git, remote protocol, hooks. |
 | Engine | `view`, `relevo`, `bugreport` | `relevo` runs the handoff. `view` holds the plain types a status or listing is drawn from, and renders them; `relevo` computes and fills them. |
 | Surfaces | `doctor`, `setup`, `uplink`, `serve`, `mcp`, `cmd/relevo` | What a human, a harness or another machine talks to: the health checks, the setup wizard, the remote server, the MCP server and the CLI. |

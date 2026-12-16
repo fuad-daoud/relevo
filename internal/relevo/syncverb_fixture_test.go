@@ -8,7 +8,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
@@ -109,10 +108,10 @@ func putVerbSection(t *testing.T, local relevosync.Local, remote string) {
 
 // joinVerb is the frame a joiner sends: the code's remote and token, the
 // passphrase, and the join flag.
-func joinVerb(t *testing.T, pass string) *wire.SyncVerb {
+func joinVerb(t *testing.T, pass string) *syncverb.SyncVerb {
 	t.Helper()
-	return &wire.SyncVerb{
-		Verb:          wire.SyncVerbEnable,
+	return &syncverb.SyncVerb{
+		Verb:          syncverb.SyncVerbEnable,
 		RemoteURL:     joinRemote,
 		Join:          true,
 		PassphraseLen: len(pass),

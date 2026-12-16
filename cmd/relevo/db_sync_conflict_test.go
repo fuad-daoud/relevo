@@ -5,9 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
-	"github.com/fuad-daoud/relevo/internal/db/wire/client"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 // TestRemoteConflictRefusalNamesTheRepointCommand pins that both routes a
@@ -17,8 +16,8 @@ func TestRemoteConflictRefusalNamesTheRepointCommand(t *testing.T) {
 	t.Parallel()
 	const want = "relevo config set sync.remote_url libsql://flag.invalid"
 	direct := dbSyncClassify(&relevosync.RemoteConflictError{URL: "libsql://flag.invalid", Stored: "libsql://stored.invalid"})
-	viaVerb := dbSyncVerbRefusalFor(wire.SyncVerbEnable, "libsql://flag.invalid", &client.VerbRefusal{
-		Code: wire.SyncCodeRemoteConflict, Message: "sync: conflict",
+	viaVerb := dbSyncVerbRefusalFor(syncverb.SyncVerbEnable, "libsql://flag.invalid", &syncverb.VerbRefusal{
+		Code: syncverb.SyncCodeRemoteConflict, Message: "sync: conflict",
 	})
 	for name, err := range map[string]error{"direct": direct, "verb": viaVerb} {
 		var got *cliError

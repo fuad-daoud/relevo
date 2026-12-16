@@ -6,9 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
-	"github.com/fuad-daoud/relevo/internal/db/wire/client"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 func parsedR2Flags(t *testing.T, args ...string) dbSyncR2Flags {
@@ -36,7 +35,7 @@ func TestEnableFrameCarriesTheR2FlagsAndSecret(t *testing.T) {
 		{"env", "", "from-env", nil},
 		{"stdin", "from-stdin\n", "from-stdin", []string{"--r2-secret-stdin"}},
 	} {
-		dbSyncR2SecretStdin = testVerbStdinReader(t, tc.stdin)
+		dbSyncR2SecretStdin = &testReader{data: []byte(tc.stdin)}
 		flags := parsedR2Flags(t, append([]string{"--r2-endpoint", "https://e", "--r2-bucket", "b", "--r2-key-id", "k"}, tc.args...)...)
 		var opts dbSyncVerbOptions
 		tail, err := dbSyncEnableR2Tail([]byte("TOKEN"), nil, flags, &opts)
@@ -64,7 +63,7 @@ func TestEnableWithNoSecretSendsTheTokenAlone(t *testing.T) {
 func TestEnableRefusesAnEmptySecretOnStdin(t *testing.T) {
 	prev := dbSyncR2SecretStdin
 	t.Cleanup(func() { dbSyncR2SecretStdin = prev })
-	dbSyncR2SecretStdin = testVerbStdinReader(t, "\n")
+	dbSyncR2SecretStdin = &testReader{data: []byte("\n")}
 	var opts dbSyncVerbOptions
 	_, err := dbSyncEnableR2Tail(nil, nil, parsedR2Flags(t, "--r2-secret-stdin"), &opts)
 	var got *cliError
@@ -77,8 +76,8 @@ func TestEnableRefusesAnEmptySecretOnStdin(t *testing.T) {
 // naming the flags, never as an internal failure.
 func TestNoR2RefusalIsUsage(t *testing.T) {
 	t.Parallel()
-	classified := dbSyncVerbRefusal(wire.SyncVerbEnable, &client.VerbRefusal{
-		Code:    wire.SyncCodeNoR2,
+	classified := dbSyncVerbRefusal(syncverb.SyncVerbEnable, &syncverb.VerbRefusal{
+		Code:    syncverb.SyncCodeNoR2,
 		Message: "sync: no R2 credentials on this machine: pass --r2-endpoint",
 	})
 	var got *cliError

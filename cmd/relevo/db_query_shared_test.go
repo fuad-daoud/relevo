@@ -131,7 +131,7 @@ func TestTheQueryOpenCarriesNoLocalRouting(t *testing.T) {
 	seedQueryPair(t)
 
 	ctx := t.Context()
-	d, err := openDBQuery(ctx)
+	d, err := openDBQuery()
 	if err != nil {
 		t.Fatalf("openDBQuery: %v", err)
 	}

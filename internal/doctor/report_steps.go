@@ -10,7 +10,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire/owner"
 	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -65,14 +64,6 @@ func appendInfraRows(rep *Report, rt relevo.Runtime, env Env, deps Deps, stateRo
 	// The sandbox rows: the xdg one for every user, the linger and port ones
 	// only where the state root carries a dev-sandbox marker.
 	rep.Checks = sandboxChecks(env, serveMachineDB(rt), stateRoot, deps.ConfigRoot, rep.Checks)
-	// The owner row dials the socket the daemon serves the way the database
-	// row reads the file: a missing socket warns with the fix.
-	if sock, sockErr := owner.SocketPath(stateRoot); sockErr != nil {
-		rep.Checks = InsertGlobalCheck(rep.Checks, ownerCheck(db.OwnerStatus{}, sockErr))
-	} else {
-		status, probeErr := db.ProbeOwner(sock)
-		rep.Checks = InsertGlobalCheck(rep.Checks, ownerCheck(status, probeErr))
-	}
 	if storeErr != nil {
 		rep.Checks = InsertGlobalCheck(rep.Checks, Check{
 			Name:        "bindings",

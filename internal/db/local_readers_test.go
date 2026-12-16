@@ -8,8 +8,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// The remaining machine-local readers: an ingest cursor, a session's own
-// consent, and the markers three one-time passes write. Each is a row that says
+// The remaining machine-local readers: an ingest cursor and a session's own
+// consent. Each is a row that says
 // something only about the machine that wrote it, so each reads and writes the
 // machine-local file after the split -- and each still answers through a handle
 // opened without one.
@@ -124,76 +124,6 @@ func TestTheDedicatedLocalHandleSeesOnlyLocalRows(t *testing.T) {
 		t.Fatalf("ask the shared handle for a local row: %v", err)
 	} else if ok {
 		t.Error("the shared handle answered with the local file's row")
-	}
-}
-
-// TestThePassMarkersAreMachineLocal pins the one-time markers. Each names
-// a pass this machine finished, so a shared copy would stop another
-// installation's pass from running over rows it has not stamped.
-func TestThePassMarkersAreMachineLocal(t *testing.T) {
-	t.Run("split", func(t *testing.T) {
-		d := localPair(t)
-		if _, ran, err := db.SplitOnce(d, t.TempDir(), time.Now().UTC()); err != nil {
-			t.Fatalf("SplitOnce: %v", err)
-		} else if !ran {
-			t.Fatal("the split did not run on a fresh pair")
-		}
-		assertNotOnShared(t, d, "split-local.v1")
-	})
-
-	t.Run("compress", func(t *testing.T) {
-		d := localPair(t)
-		if _, ran, err := db.CompressHistoryOnce(d, t.TempDir(), time.Now().UTC()); err != nil {
-			t.Fatalf("CompressHistoryOnce: %v", err)
-		} else if !ran {
-			t.Fatal("the compress pass did not run on a fresh pair")
-		}
-		assertNotOnShared(t, d, "zstd-compress.v1")
-	})
-
-	t.Run("origin backfill", func(t *testing.T) {
-		d := localPair(t)
-		if _, ran, err := db.BackfillOriginOnce(d, "01ORIGIN", time.Now().UTC()); err != nil {
-			t.Fatalf("BackfillOriginOnce: %v", err)
-		} else if !ran {
-			t.Fatal("the origin backfill did not run on a fresh pair")
-		}
-		assertNotOnShared(t, d, "origin-backfill.v1")
-	})
-
-}
-
-// TestThePassMarkersShortCircuitOnTheLocalFile pins that the marker is read
-// where it is written: a second pass finds the first one's marker and does
-// nothing, rather than running again and taking a second backup.
-func TestThePassMarkersShortCircuitOnTheLocalFile(t *testing.T) {
-	d := localPair(t)
-	now := time.Now().UTC()
-	backup := t.TempDir()
-
-	if _, ran, err := db.BackfillOriginOnce(d, "01ORIGIN", now); err != nil || !ran {
-		t.Fatalf("first BackfillOriginOnce = %t, %v, want it to run", ran, err)
-	}
-	if _, ran, err := db.BackfillOriginOnce(d, backup, now.Add(time.Hour)); err != nil {
-		t.Fatalf("second BackfillOriginOnce: %v", err)
-	} else if ran {
-		t.Error("the second origin backfill ran; its marker was not found")
-	}
-	if _, ran, err := db.CompressHistoryOnce(d, backup, now); err != nil || !ran {
-		t.Fatalf("first CompressHistoryOnce = %t, %v, want it to run", ran, err)
-	}
-	if _, ran, err := db.CompressHistoryOnce(d, backup, now.Add(time.Hour)); err != nil {
-		t.Fatalf("second CompressHistoryOnce: %v", err)
-	} else if ran {
-		t.Error("the second compress pass ran; its marker was not found")
-	}
-	if _, ran, err := db.SplitOnce(d, backup, now); err != nil || !ran {
-		t.Fatalf("first SplitOnce = %t, %v, want it to run", ran, err)
-	}
-	if _, ran, err := db.SplitOnce(d, backup, now.Add(time.Hour)); err != nil {
-		t.Fatalf("second SplitOnce: %v", err)
-	} else if ran {
-		t.Error("the second split ran; its marker was not found")
 	}
 }
 

@@ -4,12 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
 
-func joinVerbWithR2(t *testing.T, endpoint string) (*wire.SyncVerb, []byte) {
+func joinVerbWithR2(t *testing.T, endpoint string) (*SyncVerb, []byte) {
 	t.Helper()
 	verb := joinVerb(t, joinPassphrase)
 	verb.R2Endpoint, verb.R2Bucket, verb.R2KeyID = endpoint, verbFixtureR2.Bucket, verbFixtureR2.KeyID
@@ -49,8 +48,8 @@ func TestJoinWithPartialBucketFlagsAndNoDocumentEndsInNoR2(t *testing.T) {
 	verb := joinVerb(t, joinPassphrase)
 	verb.R2Bucket = verbFixtureR2.Bucket
 	res := runner.Run(context.Background(), verb, []byte(joinToken+joinPassphrase))
-	if res.OK || res.Code != wire.SyncCodeNoR2 {
-		t.Fatalf("partial flags = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeNoR2)
+	if res.OK || res.Code != SyncCodeNoR2 {
+		t.Fatalf("partial flags = (ok %v, code %q), want refused as %q", res.OK, res.Code, SyncCodeNoR2)
 	}
 }
 

@@ -21,12 +21,6 @@ var ErrNotOneStatement = errors.New("not exactly one statement")
 // readOnlyPragmas. It is wrapped with ErrInvalid for callers mapping usage.
 var ErrPragmaNotReadOnly = errors.New("pragma is not one of the read-only forms")
 
-// ErrRecursive reports a statement that names RECURSIVE. A recursive CTE can run
-// without end, holding a core and a read transaction until its caller's context
-// ends and interrupts it, so RECURSIVE is refused as a cheap first line. It is
-// wrapped with ErrInvalid for callers mapping usage.
-var ErrRecursive = errors.New("recursive is not allowed in a read-only statement")
-
 // readOnlyPragmas are the PRAGMA names the read-only seam accepts in the bare
 // form `PRAGMA name`, in the order the refusal names them. A pragma outside this
 // list can change the connection or the file, and belongs on the writable
@@ -172,15 +166,10 @@ var readOnlyKeywords = map[string]bool{
 //
 // The connection is never returned to the pool: query_only is a per-connection
 // setting, so handing it back would fail a later writer that happens to get it.
-// On a dialled handle the discard also ends the owner's pinned connection,
-// which holds the same setting.
 func (d *DB) QueryReadOnly(ctx context.Context, stmt string, onRow func(columns []string, values []any) error) error {
 	one, err := singleStatement(stmt)
 	if err != nil {
 		return err
-	}
-	if mentionsRecursive(one) {
-		return fmt.Errorf("db: query read-only: RECURSIVE is not allowed: %w: %w", ErrInvalid, ErrRecursive)
 	}
 	switch keyword := strings.ToUpper(firstKeyword(one)); {
 	case !readOnlyKeywords[keyword]:
@@ -396,35 +385,4 @@ func explainPragma(stmt string) string {
 		return ""
 	}
 	return strings.TrimSpace(stmt[i:])
-}
-
-// mentionsRecursive reports whether stmt names RECURSIVE outside a string, a
-// quoted identifier or a comment, where a substring match would also refuse
-// `SELECT 'recursive'`. It reuses the statement splitter's skips, so the two
-// agree on what is code.
-func mentionsRecursive(stmt string) bool {
-	for i := 0; i < len(stmt); {
-		switch c := stmt[i]; {
-		case c == '\'' || c == '"' || c == '`':
-			i = skipQuoted(stmt, i, c)
-		case c == '[':
-			i = skipQuoted(stmt, i, ']')
-		case c == '-' && i+1 < len(stmt) && stmt[i+1] == '-':
-			i = skipLineComment(stmt, i)
-		case c == '/' && i+1 < len(stmt) && stmt[i+1] == '*':
-			i = skipBlockComment(stmt, i)
-		case isKeywordByte(c):
-			j := i
-			for j < len(stmt) && isKeywordByte(stmt[j]) {
-				j++
-			}
-			if strings.EqualFold(stmt[i:j], "RECURSIVE") {
-				return true
-			}
-			i = j
-		default:
-			i++
-		}
-	}
-	return false
 }

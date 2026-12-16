@@ -584,12 +584,6 @@ func (s *stubDoctorEnv) DaemonRunning(ctx context.Context) (bool, error) {
 func (s *stubDoctorEnv) DaemonInfo() (store.DaemonInfo, bool, error) {
 	return s.daemonInfo, s.daemonInfoOK, nil
 }
-
-// WALHealFailure satisfies Env: no test in this file sets the marker, so it
-// always reads absent.
-func (s *stubDoctorEnv) WALHealFailure() (store.WALHealFailure, bool, error) {
-	return store.WALHealFailure{}, false, nil
-}
 func (s *stubDoctorEnv) ServiceUnit() (ServiceUnit, error) { return ServiceUnit{}, nil }
 func (s *stubDoctorEnv) LookPath(binary string) (string, error) {
 	if p, ok := s.lookPaths[binary]; ok {
@@ -880,13 +874,13 @@ func TestDatabaseCheckRow(t *testing.T) {
 	if c.Severity != SevOK {
 		t.Errorf("severity = %v, want ok", c.Severity)
 	}
-	for _, want := range []string{st.DBPath(), "schema v", "1 live, 1 archived", "via file"} {
+	for _, want := range []string{st.DBPath(), "schema v", "1 live, 1 archived"} {
 		if !strings.Contains(c.Detail, want) {
 			t.Errorf("detail = %q, want it to contain %q", c.Detail, want)
 		}
 	}
-	if got := strings.Count(c.Detail, " · "); got != 4 {
-		t.Errorf("detail = %q, want five ` · `-separated parts, got %d separators", c.Detail, got)
+	if got := strings.Count(c.Detail, " · "); got != 3 {
+		t.Errorf("detail = %q, want four ` · `-separated parts, got %d separators", c.Detail, got)
 	}
 }
 

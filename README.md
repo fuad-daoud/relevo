@@ -150,11 +150,11 @@ and a new version's hooks and MCP server wait for approval again:
     muse plugins install relevo@relevo
     muse plugins approve relevo
 
-Muse's sandbox is the one place its MasterMind differs from Claude Code's. It
-blocks unix sockets, so the verbs that reach the owner daemon over
-`relevo.sock` — `bind`, `chain` and `config` — need muse unsandboxed: run
-them under `muse --yolo` or `muse --disable-sandbox`. The MCP tools work
-either way.
+Muse's sandbox is the one place its MasterMind differs from Claude Code's. A
+verb opens the database itself, and the sandbox leaves the state root
+read-only, so a verb run from its shell — `bind`, `chain`, `config` — stops
+with `owner_sandbox_denied`. Run muse with `--yolo` or `--disable-sandbox` for
+those. The MCP tools work either way.
 
 ## First run on a clean machine
 

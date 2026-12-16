@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
@@ -25,9 +24,6 @@ func joinRunner(t *testing.T) (*Runner, relevosync.Local) {
 	if err != nil {
 		t.Fatalf("LocalHandle: %v", err)
 	}
-	if _, _, err := db.CompressHistoryOnce(shared, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	log := synclog.NewMemTransport("m1")
 	return &Runner{
 		Shared: shared,
@@ -38,9 +34,9 @@ func joinRunner(t *testing.T) (*Runner, relevosync.Local) {
 	}, local
 }
 
-func r2Verb(secretLen int) *wire.SyncVerb {
-	return &wire.SyncVerb{
-		Verb:        wire.SyncVerbEnable,
+func r2Verb(secretLen int) *SyncVerb {
+	return &SyncVerb{
+		Verb:        SyncVerbEnable,
 		RemoteURL:   "libsql://join.invalid",
 		R2Endpoint:  verbFixtureR2.Endpoint,
 		R2Bucket:    verbFixtureR2.Bucket,
@@ -73,10 +69,10 @@ func TestEnableStoresTheR2CredentialsTheVerbCarried(t *testing.T) {
 
 func TestEnableWithNoBucketCredentialsIsNoR2(t *testing.T) {
 	runner, _ := joinRunner(t)
-	res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbEnable, RemoteURL: "libsql://join.invalid"},
+	res := runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbEnable, RemoteURL: "libsql://join.invalid"},
 		[]byte(verbFixtureToken))
-	if res.OK || res.Code != wire.SyncCodeNoR2 {
-		t.Fatalf("enable = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeNoR2)
+	if res.OK || res.Code != SyncCodeNoR2 {
+		t.Fatalf("enable = (ok %v, code %q), want refused as %q", res.OK, res.Code, SyncCodeNoR2)
 	}
 }
 
@@ -85,8 +81,8 @@ func TestEnableWithNoBucketCredentialsIsNoR2(t *testing.T) {
 func TestEnableRefusesASecretLongerThanTheTail(t *testing.T) {
 	runner, local := joinRunner(t)
 	res := runner.Run(context.Background(), r2Verb(len(verbFixtureToken)+1), []byte(verbFixtureToken))
-	if res.OK || res.Code != wire.SyncCodeInvalid {
-		t.Fatalf("enable = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeInvalid)
+	if res.OK || res.Code != SyncCodeInvalid {
+		t.Fatalf("enable = (ok %v, code %q), want refused as %q", res.OK, res.Code, SyncCodeInvalid)
 	}
 	if _, stored, _ := relevosync.ReadToken(local); stored {
 		t.Error("a refused enable stored a token")
@@ -118,7 +114,7 @@ func TestJoiningIsTrueOnlyWhileTheJoinRuns(t *testing.T) {
 	if runner.Joining() {
 		t.Fatal("Joining before any enable")
 	}
-	res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbEnable, RemoteURL: "libsql://join.invalid"},
+	res := runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbEnable, RemoteURL: "libsql://join.invalid"},
 		[]byte(verbFixtureToken))
 	if !res.OK {
 		t.Fatalf("enable refused: %s", res.Message)

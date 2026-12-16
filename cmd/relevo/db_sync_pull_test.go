@@ -1,5 +1,3 @@
-//go:build unix
-
 package main
 
 import (
@@ -10,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
@@ -22,10 +19,10 @@ import (
 // functions; no harness is spawned and no network is reached.
 func TestSyncCallTextNamesEachHoldAndWhereToLook(t *testing.T) {
 	const name = "db sync pull"
-	if got, want := syncCallText(name, &wire.SyncResult{}), "relevo db sync pull: nothing to apply\n"; got != want {
+	if got, want := syncCallText(name, &verb.SyncResult{}), "relevo db sync pull: nothing to apply\n"; got != want {
 		t.Errorf("clean pull = %q, want %q", got, want)
 	}
-	got := syncCallText(name, &wire.SyncResult{Applied: true, Holds: []string{"m2 is held at 3", "m3 needs unlock"}})
+	got := syncCallText(name, &verb.SyncResult{Applied: true, Holds: []string{"m2 is held at 3", "m3 needs unlock"}})
 	want := "relevo db sync pull applied\nheld: m2 is held at 3\nheld: m3 needs unlock\nnext: relevo db sync status\n"
 	if got != want {
 		t.Errorf("held pull = %q, want %q", got, want)
@@ -35,11 +32,11 @@ func TestSyncCallTextNamesEachHoldAndWhereToLook(t *testing.T) {
 // TestSyncCallDocCarriesTheHoldsAndNext pins the --json answer agreeing with
 // the text: the same holds, plus the next command only when there are holds.
 func TestSyncCallDocCarriesTheHoldsAndNext(t *testing.T) {
-	doc := syncCallDoc(&wire.SyncResult{Holds: []string{"m2 is held at 3"}})
+	doc := syncCallDoc(&verb.SyncResult{Holds: []string{"m2 is held at 3"}})
 	if !reflect.DeepEqual(doc.Holds, []string{"m2 is held at 3"}) || doc.Next != "relevo db sync status" {
 		t.Errorf("held doc = %+v, want the hold and the next command", doc)
 	}
-	body, err := json.Marshal(syncCallDoc(&wire.SyncResult{Applied: true}))
+	body, err := json.Marshal(syncCallDoc(&verb.SyncResult{Applied: true}))
 	if err != nil || string(body) != `{"applied":true}` {
 		t.Errorf("clean doc = %s (%v), want only applied", body, err)
 	}
@@ -49,7 +46,7 @@ func TestSyncCallDocCarriesTheHoldsAndNext(t *testing.T) {
 // after a pull lists the hold the pull printed, with no steady tick between.
 func TestPullThenStatusShowsTheHoldWithoutATick(t *testing.T) {
 	tc := dbSyncStatusCase{enabled: true, tickOK: true, remote: syncStatusRemote, namespace: syncStatusNamespace, token: syncStatusSecret}
-	t.Setenv("XDG_STATE_HOME", shortStateRoot(t))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	shared, err := openDBDirect(machineDBPath())
 	if err != nil {
 		t.Fatalf("openDBDirect: %v", err)
@@ -79,11 +76,11 @@ func TestPullThenStatusShowsTheHoldWithoutATick(t *testing.T) {
 		Shared: shared, Local: local, Path: shared.Path(),
 		Runner: &relevosync.Runner{Client: log, Local: local},
 	}
-	res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbPull}, nil)
+	res := runner.Run(context.Background(), &verb.SyncVerb{Verb: verb.SyncVerbPull}, nil)
 	if !res.OK || len(res.Holds) != 1 {
 		t.Fatalf("pull = %+v, want one hold", res)
 	}
-	doc := readSyncStatusDoc(t, local)
+	doc := syncStatusJSON(t, local)
 	if !reflect.DeepEqual(doc.HeldOrigins, res.Holds) {
 		t.Errorf("status held = %v, want the pull's holds %v", doc.HeldOrigins, res.Holds)
 	}

@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
-	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
@@ -97,11 +95,6 @@ func prodFleet(t *testing.T, withBucket bool) (a, b *cfgMachine, bRunner *verb.R
 	}
 	a = newBodyCfgMachine(t, pair, "A", key, true)
 	b = newBodyCfgMachine(t, pair, "B", nil, false)
-	// The enable preflight needs B's own compress pass done, as joinWith runs
-	// it: what the join exports goes through the history the pass prepared.
-	if _, _, err := db.CompressHistoryOnce(b.mdb, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce on B: %v", err)
-	}
 	bRunner = daemonWiring(t, b)
 	// The secrets are stamped before the large value is written, so its entry
 	// lands above the secrets entries the export writes (zeroJoinPair's order).
@@ -162,8 +155,8 @@ func TestAProductionJoinWithNoFleetBucketRefusesAndLeavesTheRowsAsTheyWere(t *te
 	before := stagedRows(t, b.local)
 
 	res := bRunner.Run(context.Background(), joinVerb(t, joinPassphrase), []byte(joinToken+joinPassphrase))
-	if res.OK || res.Code != wire.SyncCodeNoR2 {
-		t.Fatalf("join = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeNoR2)
+	if res.OK || res.Code != verb.SyncCodeNoR2 {
+		t.Fatalf("join = (ok %v, code %q), want refused as %q", res.OK, res.Code, verb.SyncCodeNoR2)
 	}
 	for _, want := range []string{"--r2-endpoint", "db sync invite"} {
 		if !strings.Contains(res.Message, want) {
@@ -183,8 +176,8 @@ func TestAWrongPassphraseThroughTheDaemonsOpenersLeavesEveryRowAsItWas(t *testin
 
 	res := bRunner.Run(context.Background(), joinVerb(t, "not the passphrase"),
 		[]byte(joinToken+"not the passphrase"))
-	if res.OK || res.Code != wire.SyncCodeWrongPassphrase {
-		t.Fatalf("join = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeWrongPassphrase)
+	if res.OK || res.Code != verb.SyncCodeWrongPassphrase {
+		t.Fatalf("join = (ok %v, code %q), want refused as %q", res.OK, res.Code, verb.SyncCodeWrongPassphrase)
 	}
 	sameRows(t, before, stagedRows(t, b.local))
 }
@@ -327,8 +320,8 @@ func TestAJoinRefusedForTheFleetsMissingBucketCanRetryAndThenHoldsTheFleetsSecre
 	t.Parallel()
 	a, b, bRunner := prodFleet(t, false)
 	res := bRunner.Run(context.Background(), joinVerb(t, joinPassphrase), []byte(joinToken+joinPassphrase))
-	if res.OK || res.Code != wire.SyncCodeNoR2 {
-		t.Fatalf("first join = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeNoR2)
+	if res.OK || res.Code != verb.SyncCodeNoR2 {
+		t.Fatalf("first join = (ok %v, code %q), want refused as %q", res.OK, res.Code, verb.SyncCodeNoR2)
 	}
 
 	// The fleet's document said what it said before the refusal. Its next export

@@ -6,18 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire/owner"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -127,14 +123,12 @@ func runDaemonPeek(preflight, check bool) (bool, error) {
 }
 
 // daemonHandles carries runDaemon's open state across its phases: the lock
-// held since start, the owner listener and server, the shared database
-// handle, and the image identity the upgrade watcher compares against.
+// held since start, the database handle, and the image identity the upgrade
+// watcher compares against.
 type daemonHandles struct {
 	root          string
 	configDirPath string
 	lock          *store.DaemonLock
-	ln            net.Listener
-	srv           *owner.Server
 	pprofCleanup  func()
 	d             *db.DB
 	closeDB       func()
@@ -144,41 +138,25 @@ type daemonHandles struct {
 	exe           string
 	exeID         store.FileID
 	reexecOK      bool
-	reapRequested *atomic.Bool
-	onAbandoned   func()
-	// walRequested is set by the owner's short-read hook and by the
-	// per-tick probe, whichever sees the poisoned pool first.
-	walRequested *atomic.Bool
-	// walAttempt counts the heals already tried, parsed from the environment
-	// so the count survives the exec; walStart is when this image began, so
-	// the attempt budget can debounce a pool that repoisons instantly.
-	walAttempt int
-	walStart   time.Time
-	// walHealFired marks a heal this image already asked for; walMarked marks
-	// an exhaustion already recorded, so the marker is written once.
-	walHealFired bool
-	walMarked    bool
+	// idled says the idle watcher, and nobody else, ended this daemon.
+	idled atomic.Bool
 }
 
 // runDaemon starts the daemon over its open handles: the runtime, its hooks
-// and the serve loop. The lock, the listener and the database close here, in
-// the reverse of the order openDaemonHandles took them.
+// and the serve loop. The lock and the database close here, in the reverse of the
+// order openDaemonHandles took them.
 func runDaemon(interval time.Duration, pprofSocket string, autoExitAfter time.Duration) error {
 	h, err := openDaemonHandles(pprofSocket)
 	if err != nil {
 		return err
 	}
-	// DaemonLock.Close is already idempotent (it nils its file), so the
-	// explicit close on the re-exec path and this defer cannot double-close
-	// into an error that matters.
-	defer func() { _ = h.lock.Close() }()
+	// Runs last, once the lock is free: see relieveIdleDaemon.
 	defer func() {
-		if h.srv != nil {
-			_ = h.srv.Close()
-			return
+		if h.idled.Load() {
+			relieveIdleDaemon(h.root)
 		}
-		_ = h.ln.Close()
 	}()
+	defer func() { _ = h.lock.Close() }()
 	if h.pprofCleanup != nil {
 		defer h.pprofCleanup()
 	}
@@ -195,9 +173,9 @@ func runDaemon(interval time.Duration, pprofSocket string, autoExitAfter time.Du
 	return serveDaemon(h, interval, autoExitAfter)
 }
 
-// openDaemonHandles reads the config, takes the lock, binds the owner
-// listener and opens the shared database. A failure releases what an earlier
-// phase took, as runDaemon's deferred cleanup would.
+// openDaemonHandles reads the config, takes the lock and opens the database. A
+// failure releases what an earlier phase took, as runDaemon's deferred cleanup
+// would.
 func openDaemonHandles(pprofSocket string) (*daemonHandles, error) {
 	h := &daemonHandles{}
 	// The read-only config load runs first, so a malformed config fails
@@ -212,7 +190,7 @@ func openDaemonHandles(pprofSocket string) (*daemonHandles, error) {
 		return nil, err
 	}
 	h.configDirPath = filepath.Join(configDir, "relevo")
-	if _, err := loadConfigReadOnly(root, h.configDirPath, lockedSkip); err != nil {
+	if _, err := loadConfigReadOnly(root, h.configDirPath); err != nil {
 		return nil, err
 	}
 
@@ -220,38 +198,23 @@ func openDaemonHandles(pprofSocket string) (*daemonHandles, error) {
 	// exits "already running" before it opens, migrates or mints anything, so
 	// a losing start leaves no relevo.db, -wal, -shm or installation.json.
 	// `relevo serve`'s state root is its own and stays out of scope.
-	lock, err := store.New(root).AcquireDaemonLock()
+	lock, err := takeDaemonLock(store.New(root))
 	if err != nil {
 		return nil, err
 	}
 	h.lock = lock
-	// The socket path is checked before newRuntime mints anything, so a bad
-	// path refuses with one line and leaves no half-created root. The listener
-	// is bound here, under the lock, so early connections wait in the backlog.
-	if err := checkSocketPath(root); err != nil {
-		_ = lock.Close()
-		return nil, err
-	}
-	ln, err := openOwnerListener(root)
-	if err != nil {
-		_ = lock.Close()
-		return nil, err
-	}
-	h.ln = ln
-
 	// The profiling socket is opt-in and never fatal, and is bound before the
-	// one-time passes so a stuck migration can still be profiled. A re-exec
+	// database opens so a stuck migration can still be profiled. A re-exec
 	// skips the deferred cleanup; the next image removes the socket it finds.
 	h.pprofCleanup = serveDaemonPprof(pprofSocket)
 
 	// The daemon's one handle: opened here under the lock and shared with
-	// everything in the daemon; nothing in the daemon dials the owner.
+	// everything in the daemon.
 	d, err := openDBDirect(filepath.Join(root, "relevo.db"))
 	if err != nil {
 		if h.pprofCleanup != nil {
 			h.pprofCleanup()
 		}
-		_ = ln.Close()
 		_ = lock.Close()
 		return nil, err
 	}
@@ -288,8 +251,8 @@ func serveDaemonPprof(socket string) func() {
 }
 
 // initDaemonRuntime builds the daemon's runtime over the shared handle and
-// runs its one-time passes: the re-exec identity, the config watcher, the
-// owner server and the daemon record.
+// runs its startup: the re-exec identity, the config watcher, the start's own
+// writes and the daemon record.
 func initDaemonRuntime(h *daemonHandles) error {
 	// newRuntimeOn is the one constructor, called under the lock: it opens and
 	// migrates relevo.db and builds the runtime over the shared handle.
@@ -342,31 +305,7 @@ func initDaemonRuntime(h *daemonHandles) error {
 	// daemon's own ingest may write it.
 	daemonRuntimeHandle(&h.rt, h.d)
 
-	// An abandoned statement the owner cannot interrupt is ended by re-execing:
-	// the hook asks the upgrade hook below to return true on its next tick.
-	// Without it the owner keeps refusing ad-hoc reads with no way to end the
-	// statement, which is a safe degradation.
-	var reapRequested atomic.Bool
-	h.reapRequested = &reapRequested
-	var onAbandoned func()
-	if h.reexecOK {
-		var reapLogged sync.Once
-		onAbandoned = func() {
-			reapLogged.Do(func() { slog.Warn("relevo daemon: reaping an abandoned statement") })
-			reapRequested.Store(true)
-		}
-	}
-	h.onAbandoned = onAbandoned
-
-	// A poisoned WAL pool is healed by re-execing onto fresh pools: the hook
-	// asks the per-tick heal decision below to return true, and the probe
-	// there catches any daemon read the hook never saw.
-	onShortReadWAL := initWALHeal(h)
-
-	// The owner is served before the one-time passes, which run under the
-	// owner's write path; the sync verb executor is installed after them, once
-	// they recorded themselves (see daemonStartup for why).
-	h.srv = daemonStartup(&h.rt, h.d, h.ln, onAbandoned, onShortReadWAL)
+	daemonStartupWrites(&h.rt)
 
 	// daemon.json: what this image runs. Written under the lock, so its
 	// presence with the lock held means a daemon of this build; removed on a
@@ -415,9 +354,8 @@ func loadDaemonHooks(h *daemonHandles) error {
 	return nil
 }
 
-// makeDaemonHook builds the per-tick upgrade decision: reap inherited
-// children, end an abandoned statement by re-execing, and debounce the new
-// binary's identity into a re-exec or a refusal.
+// makeDaemonHook builds the per-tick upgrade decision: reap inherited children,
+// and debounce the new binary's identity into a re-exec or a refusal.
 func makeDaemonHook(h *daemonHandles, up *upgrade.Watcher) func(context.Context) bool {
 	// The reaper is built before anything can spawn a child, so it sees only
 	// processes inherited from the previous image across a re-exec. A child
@@ -430,12 +368,6 @@ func makeDaemonHook(h *daemonHandles, up *upgrade.Watcher) func(context.Context)
 		if !h.reexecOK {
 			return false
 		}
-		// Only the new image ends an abandoned statement: execing gives the
-		// process a fresh thread for it while the drain lets other work finish.
-		if h.reapRequested.Load() {
-			return true
-		}
-
 		prev := up.Refused()
 		decision := up.Check(ctx)
 		if !sameFileID(up.Refused(), prev) {
@@ -491,48 +423,31 @@ func serveDaemon(h *daemonHandles, interval, autoExitAfter time.Duration) error 
 	// internal, so a service-managed or hand-started daemon never gets it.
 	var running atomic.Pointer[relevo.Daemon]
 	if autoExitAfter > 0 {
-		go watchDaemonIdle(ctx, stop, autoExitAfter, idlePoll, h.rt.Now, func() daemonActivity {
-			a := daemonActivityNow(h.root, h.lock, h.srv, h.rt.Store)
+		rootHeld := false
+		leave := func() {
+			// A daemon whose root was taken away has nothing to hand over.
+			h.idled.Store(rootHeld)
+			stop()
+		}
+		go watchDaemonIdle(ctx, leave, autoExitAfter, idlePoll, h.rt.Now, func() daemonActivity {
+			a := daemonActivityNow(h.root, h.lock, h.rt.Store)
 			a.Joining = running.Load().Joining()
+			rootHeld = a.RootHeld
 			return a
 		})
 	}
 
 	slog.Info("relevo daemon starting", "interval", interval)
-	daemon := relevo.NewDaemon(h.rt, interval).WithRefresh(h.watcher.Refresh).WithUpgrade(hook).WithWALHeal(h.walHealDue)
+	daemon := relevo.NewDaemon(h.rt, interval).WithRefresh(h.watcher.Refresh).WithUpgrade(hook)
 	// A gate this daemon records has to reach the other machines now, so the
 	// runtime carries the daemon's own trigger and the daemon is bound
 	// afterwards: the trigger is the daemon asking itself for an attempt.
 	daemon.BindSyncNow(ctx)
-	// Rebind the verb hook now with the guard: from here a verb and a seal or
-	// idle tick are serialized, keeping one machine's markers from being
-	// written twice at once.
-	installSyncVerbSerializing(ctx, daemon, h.srv, h.d)
 	running.Store(daemon)
 	err := daemon.Run(ctx)
 	if errors.Is(err, relevo.ErrReexec) {
-		// Drain the owner first: an open transaction must commit before closeDB
-		// takes the handle away. Then close what must not survive the exec and
-		// pass the listener's descriptor with close-on-exec cleared, so the
-		// next image adopts it instead of rebinding.
-		fd, herr := drainAndHandoff(h.srv, h.ln)
-		if herr != nil {
-			slog.Warn("relevo daemon: listener handoff failed", "err", herr)
-		}
-		h.closeDB()
 		stop()
-		_ = h.lock.Close()
-
-		env := withEnv(os.Environ(), "RELEVO_REEXEC_FROM", buildVersion())
-		env = walHealReexecEnv(env, h)
-		if fd >= 0 {
-			env = withEnv(env, listenFDEnv, strconv.Itoa(fd))
-		}
-		execErr := reexec(h.exe, append([]string{h.exe}, os.Args[1:]...), env)
-		// Only reached when the exec itself failed: a non-zero exit lets
-		// systemd's Restart=on-failure start the new binary anyway.
-		closeHandoff()
-		return fmt.Errorf("re-exec %s: %w", h.exe, execErr)
+		return reexecDaemon(h)
 	}
 
 	// A clean shutdown removes the record; the re-exec path above must not.
@@ -543,8 +458,7 @@ func serveDaemon(h *daemonHandles, interval, autoExitAfter time.Duration) error 
 // daemonRuntimeHandle decides whether the daemon's own ingest may write d: a
 // schema a newer relevo wrote is never migrated or written here, so rt.DB
 // stays nil and every ingest call site treats it as a machine with no
-// database. The owner still serves the handle, so a dialled client gets its
-// schema answer. rt is a pointer because Runtime is copied by value elsewhere.
+// database. rt is a pointer because Runtime is copied by value elsewhere.
 func daemonRuntimeHandle(rt *relevo.Runtime, d *db.DB) {
 	if d.Newer() {
 		have, know := d.SchemaVersions()

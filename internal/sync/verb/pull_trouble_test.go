@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
@@ -49,9 +48,9 @@ func pullTrouble(t *testing.T, f *verbFixture) relevosync.Trouble {
 	return state.Trouble
 }
 
-func pullOnce(t *testing.T, f *verbFixture) *wire.SyncResult {
+func pullOnce(t *testing.T, f *verbFixture) *SyncResult {
 	t.Helper()
-	res := f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbPull}, nil)
+	res := f.runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbPull}, nil)
 	if !res.OK {
 		t.Fatalf("pull refused: %s", res.Message)
 	}

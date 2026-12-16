@@ -24,7 +24,6 @@ func adoptLater() time.Time { return time.Now().Add(48 * time.Hour) }
 func deadMachine(t *testing.T) *synclog.MemTransport {
 	t.Helper()
 	shared, local := joinPair(t, adoptedID)
-	passGate(t, shared)
 	seedJoin(t, shared, joinBinding("b1", adoptedID), joinBinding("b2", adoptedID))
 	log := synclog.NewMemTransport(adoptedID)
 	if _, err := runEnable(t, shared, local, []byte(joinToken), log); err != nil {
@@ -46,7 +45,6 @@ func freshMachine(t *testing.T, origin string) (*db.DB, Local, string) {
 	if err != nil {
 		t.Fatalf("LocalHandle: %v", err)
 	}
-	passGate(t, shared)
 	storeR2(t, local)
 	return shared, local, path
 }

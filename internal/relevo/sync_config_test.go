@@ -230,9 +230,6 @@ func TestJoinBringsTheSharedConfig(t *testing.T) {
 	a.set(t, config.Candidates, cfgCandidate)
 	a.attempt(t)
 
-	if _, _, err := db.CompressHistoryOnce(b.mdb, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	if err := relevosync.SetR2(b.local, verbFixtureR2, time.Unix(0, 0).UTC()); err != nil {
 		t.Fatalf("SetR2: %v", err)
 	}

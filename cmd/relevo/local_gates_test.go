@@ -201,10 +201,9 @@ func TestTheHooksRunLogReadsTheMachineLocalFile(t *testing.T) {
 	}
 }
 
-// TestTheReadOnlyConfigLoadReadsTheMachineLocalFile pins the peek path, which
-// opens the file itself rather than dialling the owner: a read-only open has to
-// carry the local file too, or a peek on a machine whose daemon happens to be
-// down reads an empty config and reports a machine that is configured fine.
+// TestTheReadOnlyConfigLoadReadsTheMachineLocalFile pins the peek path: a
+// read-only open has to carry the local file too, or a peek reads an empty
+// config and reports a configured machine as one that is not.
 func TestTheReadOnlyConfigLoadReadsTheMachineLocalFile(t *testing.T) {
 	root := t.TempDir()
 	d, err := db.OpenSplit(filepath.Join(root, "relevo.db"), db.Options{Origin: "01ORIGIN"})

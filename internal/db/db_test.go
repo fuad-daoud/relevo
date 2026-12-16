@@ -232,12 +232,10 @@ func TestConcurrentOpenAppliesEachMigrationOnce(t *testing.T) {
 	}
 }
 
-// TestDirectHandlesOnOneFreshPathWriteTogether pins the production shape: the
-// daemon's owner handle on a direct open, plus the same process's second direct
-// open of that fresh path -- what store.New(root).DB does in the daemon -- with
-// writes through both at once. Neither open may fail while the other creates the
+// TestHandlesOnOneFreshPathWriteTogether opens a fresh path twice in one
+// process, as two stores of one root do, and writes through both at once. Neither open may fail while the other creates the
 // file, and every row of both must be there afterwards.
-func TestDirectHandlesOnOneFreshPathWriteTogether(t *testing.T) {
+func TestHandlesOnOneFreshPathWriteTogether(t *testing.T) {
 	sem := make(chan struct{}, 4)
 	for i := 0; i < 30; i++ {
 		i := i
@@ -247,10 +245,8 @@ func TestDirectHandlesOnOneFreshPathWriteTogether(t *testing.T) {
 			defer func() { <-sem }()
 
 			handles := openFreshPair(t, filepath.Join(t.TempDir(), "relevo.db"))
-			// One handle is the owner's, as the daemon's first open is.
-			_ = NewOwner(handles[0])
-			if _, err := handles[0].sqlDB.Exec(`CREATE TABLE direct_probe (n INTEGER)`); err != nil {
-				t.Fatalf("iteration %d: create direct_probe: %v", i, err)
+			if _, err := handles[0].sqlDB.Exec(`CREATE TABLE pair_probe (n INTEGER)`); err != nil {
+				t.Fatalf("iteration %d: create pair_probe: %v", i, err)
 			}
 			writeThroughBoth(t, i, handles)
 			assertProbeIntact(t, i, handles[0])
@@ -263,16 +259,15 @@ func TestDirectHandlesOnOneFreshPathWriteTogether(t *testing.T) {
 	}
 }
 
-// directProbePerHandle is the rows each concurrent writer inserts, so
-// directProbeRows is what both together must leave behind.
+// pairProbePerHandle is the rows each concurrent writer inserts, so
+// pairProbeRows is what both together must leave behind.
 const (
-	directProbePerHandle = 25
-	directProbeRows      = 2 * directProbePerHandle
+	pairProbePerHandle = 25
+	pairProbeRows      = 2 * pairProbePerHandle
 )
 
 // openFreshPair opens path twice at once, from a start gate so both enter Open
-// together. That is the shape the daemon's owner handle and store.New(root).DB
-// share: two direct handles on one fresh file.
+// together.
 func openFreshPair(t *testing.T, path string) []*DB {
 	t.Helper()
 	handles := make([]*DB, 2)
@@ -302,7 +297,7 @@ func openFreshPair(t *testing.T, path string) []*DB {
 	return handles
 }
 
-// writeThroughBoth writes directProbePerHandle rows through each handle at once,
+// writeThroughBoth writes pairProbePerHandle rows through each handle at once,
 // so the two pools contend on the one engine database.
 func writeThroughBoth(t *testing.T, iteration int, handles []*DB) {
 	t.Helper()
@@ -311,9 +306,9 @@ func writeThroughBoth(t *testing.T, iteration int, handles []*DB) {
 		writers.Add(1)
 		go func(j int, d *DB) {
 			defer writers.Done()
-			for n := 0; n < directProbePerHandle; n++ {
+			for n := 0; n < pairProbePerHandle; n++ {
 				err := d.Tx(func(tx *Tx) error {
-					_, err := tx.exec(`INSERT INTO direct_probe (n) VALUES (?)`, j*directProbePerHandle+n)
+					_, err := tx.exec(`INSERT INTO pair_probe (n) VALUES (?)`, j*pairProbePerHandle+n)
 					return err
 				})
 				if err != nil {
@@ -331,11 +326,11 @@ func writeThroughBoth(t *testing.T, iteration int, handles []*DB) {
 func assertProbeIntact(t *testing.T, iteration int, d *DB) {
 	t.Helper()
 	var rows int
-	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM direct_probe`).Scan(&rows); err != nil {
+	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM pair_probe`).Scan(&rows); err != nil {
 		t.Fatalf("iteration %d: count rows: %v", iteration, err)
 	}
-	if rows != directProbeRows {
-		t.Errorf("iteration %d: direct_probe has %d rows, want %d", iteration, rows, directProbeRows)
+	if rows != pairProbeRows {
+		t.Errorf("iteration %d: pair_probe has %d rows, want %d", iteration, rows, pairProbeRows)
 	}
 	var integrity string
 	if err := d.sqlDB.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil {
@@ -361,6 +356,58 @@ func TestTxRefusesANewerSchema(t *testing.T) {
 	if !errors.Is(err, ErrNewerSchema) {
 		t.Fatalf("Tx on a newer schema = %v, want errors.Is(..., ErrNewerSchema)", err)
 	}
+}
+
+// TestTxRefusesASchemaThatMovedOn pins the same for a file another process
+// migrated after this handle opened it: each process opens the files itself, so a
+// verb of a newer relevo does that under a daemon that still runs the old one.
+func TestTxRefusesASchemaThatMovedOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relevo.db")
+	d := directOpen(t, path, Options{})
+	if err := d.KVPut("before", []byte(`1`)); err != nil {
+		t.Fatalf("KVPut: %v", err)
+	}
+	raw, err := OpenRaw(path)
+	if err != nil {
+		t.Fatalf("OpenRaw: %v", err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	if _, err := raw.Exec(`INSERT INTO schema_version (version, applied_at) VALUES (9999, '')`); err != nil {
+		t.Fatalf("migrate as a newer relevo: %v", err)
+	}
+
+	ran := false
+	err = d.Tx(func(tx *Tx) error {
+		ran = true
+		return tx.KVPut("after", []byte(`1`))
+	})
+	if !errors.Is(err, ErrNewerSchema) || !strings.Contains(err.Error(), "9999") {
+		t.Errorf("Tx after the file moved on = %v, want ErrNewerSchema naming version 9999", err)
+	}
+	if ran {
+		t.Error("fn ran on a schema this binary does not know")
+	}
+	if _, ok, err := d.KVGet("after"); err != nil || ok {
+		t.Errorf("the refused write reads back %v, %v, want it absent", ok, err)
+	}
+	if _, ok, err := d.KVGet("before"); err != nil || !ok {
+		t.Errorf("a read after the file moved on = %v, %v, want it answered", ok, err)
+	}
+	requirePooledConnBegins(t, d)
+	requireTurnFree(t, path)
+}
+
+// TestTxReportsASchemaItCannotRead pins that a version that cannot be read is not
+// taken for one this binary knows.
+func TestTxReportsASchemaItCannotRead(t *testing.T) {
+	d := directOpenTestDB(t)
+	if _, err := d.sqlDB.Exec(`DROP TABLE schema_version`); err != nil {
+		t.Fatalf("drop schema_version: %v", err)
+	}
+	if err := d.KVPut("k", []byte(`1`)); err == nil || !strings.Contains(err.Error(), "schema version") {
+		t.Errorf("write with no schema version = %v, want it refused", err)
+	}
+	requirePooledConnBegins(t, d)
 }
 
 func TestTxRollsBackOnError(t *testing.T) {
@@ -394,6 +441,35 @@ func TestTxRollsBackOnError(t *testing.T) {
 	}
 }
 
+// holdWriteSlot opens a transaction on path the way a program that does not
+// queue would, the sqlite3 shell for one. release ends it.
+func holdWriteSlot(t *testing.T, path string) (release func()) {
+	t.Helper()
+	raw, err := OpenRaw(path)
+	if err != nil {
+		t.Fatalf("OpenRaw: %v", err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	conn, err := raw.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("Conn: %v", err)
+	}
+	if err := realBegin(context.Background(), conn); err != nil {
+		t.Fatalf("BEGIN IMMEDIATE: %v", err)
+	}
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			if err := rollback(context.Background(), conn); err != nil {
+				t.Errorf("end the held transaction: %v", err)
+			}
+			_ = conn.Close()
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
 // TestTxRetriesABusyBegin pins that a busy BEGIN IMMEDIATE is retried, and fn
 // still runs exactly once.
 func TestTxRetriesABusyBegin(t *testing.T) {
@@ -402,59 +478,37 @@ func TestTxRetriesABusyBegin(t *testing.T) {
 	t.Cleanup(func() { busyTimeoutMS, beginRetryFor = oldTimeout, oldRetry })
 
 	path := filepath.Join(t.TempDir(), "relevo.db")
-	d1, err := Open(path)
+	d, err := Open(path)
 	if err != nil {
-		t.Fatalf("Open d1: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
-	t.Cleanup(func() { _ = d1.Close() })
-	d2, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open d2: %v", err)
-	}
-	t.Cleanup(func() { _ = d2.Close() })
+	t.Cleanup(func() { _ = d.Close() })
 
-	// d1 holds its lock until d2's first BEGIN has been seen to fail busy.
-	sawBusy := make(chan struct{})
+	// The slot is held until the first BEGIN has been seen to fail busy.
+	release := holdWriteSlot(t, path)
 	var busyOnce sync.Once
+	sawBusy := false
 	setBeginHook(t, func(ctx context.Context, conn *sql.Conn) error {
 		err := realBegin(ctx, conn)
 		if err != nil {
-			busyOnce.Do(func() { close(sawBusy) })
+			busyOnce.Do(func() { sawBusy = true; release() })
 		}
 		return err
 	})
 
-	holding := make(chan struct{})
-	var once sync.Once
-	d1Done := make(chan error, 1)
-	go func() {
-		d1Done <- d1.Tx(func(tx *Tx) error {
-			once.Do(func() { close(holding) })
-			select {
-			case <-sawBusy:
-			case <-time.After(10 * time.Second):
-			}
-			return nil
-		})
-	}()
-	<-holding
-
-	var mu sync.Mutex
 	runs := 0
-	err = d2.Tx(func(tx *Tx) error {
-		mu.Lock()
+	err = d.Tx(func(*Tx) error {
 		runs++
-		mu.Unlock()
 		return nil
 	})
-	if cerr := <-d1Done; cerr != nil {
-		t.Fatalf("d1.Tx: %v", cerr)
-	}
 	if err != nil {
-		t.Fatalf("d2.Tx = %v, want nil (it must retry past d1's lock)", err)
+		t.Fatalf("Tx = %v, want nil (it must retry past the held slot)", err)
+	}
+	if !sawBusy {
+		t.Error("no BEGIN failed busy, so nothing was retried")
 	}
 	if runs != 1 {
-		t.Errorf("d2's fn ran %d times, want exactly 1", runs)
+		t.Errorf("fn ran %d times, want exactly 1", runs)
 	}
 }
 
@@ -465,48 +519,26 @@ func TestTxGivesUpOnABusyBeginAfterTheDeadline(t *testing.T) {
 	t.Cleanup(func() { busyTimeoutMS, beginRetryFor = oldTimeout, oldRetry })
 
 	path := filepath.Join(t.TempDir(), "relevo.db")
-	d1, err := Open(path)
+	d, err := Open(path)
 	if err != nil {
-		t.Fatalf("Open d1: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
-	t.Cleanup(func() { _ = d1.Close() })
-	d2, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open d2: %v", err)
-	}
-	t.Cleanup(func() { _ = d2.Close() })
-
-	holding := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	d1Done := make(chan error, 1)
-	go func() {
-		d1Done <- d1.Tx(func(tx *Tx) error {
-			once.Do(func() { close(holding) })
-			<-release
-			return nil
-		})
-	}()
-	<-holding
+	t.Cleanup(func() { _ = d.Close() })
+	holdWriteSlot(t, path)
 
 	ran := false
-	err = d2.Tx(func(tx *Tx) error {
+	err = d.Tx(func(*Tx) error {
 		ran = true
 		return nil
 	})
 	if !errors.Is(err, ErrBusy) {
-		t.Fatalf("d2.Tx = %v, want errors.Is(..., ErrBusy)", err)
+		t.Fatalf("Tx = %v, want errors.Is(..., ErrBusy)", err)
 	}
 	if !strings.Contains(err.Error(), "db: tx begin") {
-		t.Errorf("d2.Tx error = %q, want it to contain %q", err, "db: tx begin")
+		t.Errorf("Tx error = %q, want it to contain %q", err, "db: tx begin")
 	}
 	if ran {
-		t.Error("d2's fn ran, but its BEGIN never succeeded")
-	}
-
-	close(release)
-	if cerr := <-d1Done; cerr != nil {
-		t.Fatalf("d1.Tx: %v", cerr)
+		t.Error("fn ran, but its BEGIN never succeeded")
 	}
 }
 
@@ -549,93 +581,6 @@ func TestOpenWithShortBusyFailsFast(t *testing.T) {
 	close(release)
 	if cerr := <-holderDone; cerr != nil {
 		t.Fatalf("first Tx: %v", cerr)
-	}
-}
-
-// TestBackupToCopiesEveryRowAndRefusesAnExistingPath pins the copy and the guard.
-func TestBackupToCopiesEveryRowAndRefusesAnExistingPath(t *testing.T) {
-	d := openTestDB(t)
-	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
-
-	bindingID, err := d.UpsertBinding(newTestBinding("webshop", now))
-	if err != nil {
-		t.Fatalf("UpsertBinding: %v", err)
-	}
-	if _, err := d.UpsertRound(Round{BindingID: bindingID, Number: 1, StartedAt: now, Outcome: OutcomeOpen}); err != nil {
-		t.Fatalf("UpsertRound: %v", err)
-	}
-	if err := d.KVPut("probe", []byte(`{"a":1}`)); err != nil {
-		t.Fatalf("KVPut: %v", err)
-	}
-
-	want, err := d.Stats()
-	if err != nil {
-		t.Fatalf("Stats: %v", err)
-	}
-
-	path := filepath.Join(t.TempDir(), "copy.db")
-	if err := d.BackupTo(path); err != nil {
-		t.Fatalf("BackupTo: %v", err)
-	}
-
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("Stat(backup): %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("backup mode = %o, want 600", perm)
-	}
-
-	copyDB, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open(backup): %v", err)
-	}
-	t.Cleanup(func() { _ = copyDB.Close() })
-
-	got, err := copyDB.Stats()
-	if err != nil {
-		t.Fatalf("Stats(backup): %v", err)
-	}
-	for tbl, n := range want.Rows {
-		if got.Rows[tbl] != n {
-			t.Errorf("backup Rows[%s] = %d, want %d", tbl, got.Rows[tbl], n)
-		}
-	}
-
-	err = d.BackupTo(path)
-	if err == nil {
-		t.Fatal("BackupTo(a path that already exists) = nil, want an error")
-	}
-	if !strings.Contains(err.Error(), path) {
-		t.Errorf("BackupTo(existing) err = %v, want it to name %s", err, path)
-	}
-}
-
-// TestVacuumKeepsRows pins that Vacuum leaves the rows readable.
-func TestVacuumKeepsRows(t *testing.T) {
-	// Vacuum refuses a dialled handle: it closes and reopens the pool, which
-	// only the handle that owns the file may do. The test holds a direct one.
-	d := directOpenTestDB(t)
-	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
-
-	bindingID, err := d.UpsertBinding(newTestBinding("webshop", now))
-	if err != nil {
-		t.Fatalf("UpsertBinding: %v", err)
-	}
-	if _, err := d.UpsertRound(Round{BindingID: bindingID, Number: 1, StartedAt: now, Outcome: OutcomeOpen}); err != nil {
-		t.Fatalf("UpsertRound: %v", err)
-	}
-
-	if err := d.Vacuum(); err != nil {
-		t.Fatalf("Vacuum: %v", err)
-	}
-
-	rounds, err := d.Rounds(bindingID)
-	if err != nil {
-		t.Fatalf("Rounds: %v", err)
-	}
-	if len(rounds) != 1 {
-		t.Errorf("rounds after Vacuum = %d, want 1", len(rounds))
 	}
 }
 
@@ -741,59 +686,6 @@ func TestOpenPathWithHashOrQuestionUsesThatFile(t *testing.T) {
 				t.Errorf("truncated prefix %s exists after OpenReadOnly, want absent (stat err = %v)", truncated, err)
 			}
 		})
-	}
-}
-
-// TestBackupToNeverExposesAWorldReadableCopy pins that the backup is built in an
-// owner-only temp directory and linked into place, and that the final file is
-// 0600.
-func TestBackupToNeverExposesAWorldReadableCopy(t *testing.T) {
-	d := openTestDB(t)
-
-	orig := mkdirVacuumTemp
-	var dirMode os.FileMode
-	mkdirVacuumTemp = func(dir, pattern string) (string, error) {
-		p, err := orig(dir, pattern)
-		if err == nil {
-			if info, serr := os.Stat(p); serr == nil {
-				dirMode = info.Mode().Perm()
-			}
-		}
-		return p, err
-	}
-	t.Cleanup(func() { mkdirVacuumTemp = orig })
-
-	path := filepath.Join(t.TempDir(), "copy.db")
-	if err := d.BackupTo(path); err != nil {
-		t.Fatalf("BackupTo: %v", err)
-	}
-	if dirMode != 0o700 {
-		t.Errorf("vacuum temp dir mode = %o, want 700", dirMode)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("Stat(backup): %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("backup mode = %o, want 600", perm)
-	}
-}
-
-// TestBackupToTakesAQuoteInThePath pins that the target reaches the engine as a
-// bound value: spliced into the statement, a quote in it would end the literal.
-func TestBackupToTakesAQuoteInThePath(t *testing.T) {
-	d := directOpenTestDB(t)
-	dir := filepath.Join(t.TempDir(), "it's a root")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	path := filepath.Join(dir, "backup.db")
-
-	if err := d.BackupTo(path); err != nil {
-		t.Fatalf("BackupTo: %v", err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Errorf("the backup is not at the path asked for: %v", err)
 	}
 }
 

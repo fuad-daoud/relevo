@@ -14,7 +14,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -54,8 +53,8 @@ func databaseCheck(st *store.Store) Check {
 	if info, serr := os.Stat(path); serr == nil {
 		size = info.Size()
 	}
-	c.Detail = fmt.Sprintf("%s · %s · schema v%d · %d live, %d archived · via %s",
-		path, view.HumanBytes(size), version, live, archived, d.Route())
+	c.Detail = fmt.Sprintf("%s · %s · schema v%d · %d live, %d archived",
+		path, view.HumanBytes(size), version, live, archived)
 	return c
 }
 
@@ -63,25 +62,6 @@ func databaseCheck(st *store.Store) Check {
 // into the binary.
 func engineCheck(status db.EngineState) Check {
 	return Check{Name: "engine", Severity: SevOK, Detail: status.Name}
-}
-
-// ownerCheck is doctor's `owner` row. A refused dial or an absent socket
-// warns, since a daemon that predates the socket still runs.
-func ownerCheck(status db.OwnerStatus, probeErr error) Check {
-	c := Check{Name: "owner", Severity: SevOK}
-	if probeErr != nil {
-		c.Severity = SevWarn
-		detail := probeErr.Error()
-		if status.Socket != "" {
-			detail = status.Socket + " · " + detail
-		}
-		c.Detail = detail
-		c.Fix = "run any relevo command: it starts the daemon when the socket is missing"
-		return c
-	}
-	c.Detail = fmt.Sprintf("socket %s · pid %d · protocol %s v%d · %d connections (%d pinned)",
-		status.Socket, status.PID, wire.Proto, status.Version, status.Conns, status.Pinned)
-	return c
 }
 
 // ledgerChecks turns live gates into doctor rows under the candidate's

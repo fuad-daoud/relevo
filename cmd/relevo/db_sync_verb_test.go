@@ -1,15 +1,11 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"io"
 	"strings"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
-	"github.com/fuad-daoud/relevo/internal/db/wire/owner"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
@@ -18,85 +14,60 @@ import (
 // unmistakable on purpose.
 const (
 	testVerbTokenStdin = "FIXTURE-TOKEN-STDIN-aaaaaaaaaaaaaaaaaaaa"
-	testVerbTokenPush  = "FIXTURE-TOKEN-PUSH-bbbbbbbbbbbbbbbbbbbb"
-	// testVerbAside is the folder the scripted hook says a rebuild moved the
-	// copy into. It is a fixture value like the tokens: unmistakable, and
-	// nowhere a real folder.
-	testVerbAside = "FIXTURE-ASIDE-relevo-sync-aside"
 )
 
-// installTestVerbHook gives an owner a verb executor that answers from a script
-// rather than from a remote.
-//
-// It exists so the writer verbs can be exercised end to end -- dial, request,
-// answer -- with no network and no harness. It is deliberately NOT the real
-// executor: what these tests pin is which process performs the verb and how the
-// answer is classified, and the real executor's semantics are covered against
-// the fake driver in internal/relevo. A fake here also means a verb can never
-// quietly start reaching a network from a cmd/relevo test.
-//
-// The token is recorded only as its length. The whole point of these tests is
-// that a token is never observable outside the request that carried it, so a
-// helper that stored the value would be the bug it is here to rule out.
-func installTestVerbHook(srv *owner.Server, d *db.DB) {
-	srv.OnSyncVerb = func(_ context.Context, verb *wire.SyncVerb, token []byte) *wire.SyncResult {
-		res := &wire.SyncResult{OK: true, TokenPresent: true}
-		switch verb.Verb {
-		case wire.SyncVerbEnable:
-			res.RemoteURL = verb.RemoteURL
-		case wire.SyncVerbPush:
-			res.Applied = true
-		case wire.SyncVerbDisable:
-			res.Steps = []string{"final export", "mark off", "delete token", "delete key", "stop worker", "delete replica", "drop client"}
-			res.FinalPush = true
-		case wire.SyncVerbRetry:
-			// A rebuild rides the retry verb as its flag; the hook answers it
-			// with the folder a real daemon would have moved the copy into.
-			if verb.Rebuild {
-				res.Aside = testVerbAside
+// TestEverySyncVerbSaysItWasRemoved walks every verb from the command line. None
+// may read a secret first: a person who types a passphrase to be refused has
+// typed it for nothing.
+func TestEverySyncVerbSaysItWasRemoved(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	prev := dbSyncTokenStdin
+	dbSyncTokenStdin = &testReader{err: errors.New("a removed verb read its standard input")}
+	t.Cleanup(func() { dbSyncTokenStdin = prev })
+
+	for _, args := range [][]string{
+		{"enable", "--token-stdin"}, {"disable"}, {"retry"}, {"status"}, {"push"}, {"pull"},
+		{"reconcile"}, {"unlock"}, {"rekey"}, {"invite"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			out, _, err := captureOutput(t, func() error { return run(append([]string{"db", "sync"}, args...)) })
+			ce := requireCLIError(t, err, codeRefused, "")
+			if ce.message != "cloud sync was removed" || len(out) != 0 {
+				t.Errorf("db sync %s = %q with stdout %q, want only the removal", args[0], ce.message, out)
 			}
-		}
-		_ = len(token)
-		return res
+		})
 	}
 }
 
-// TestSyncWritersNeverReturnConflict pins by name that no sync writer reaches
-// codeConflict.
-//
-// With the verb surface there is no second open, so no writer competes with the
-// daemon for the file lock and no genuinely foreign holder is left to name with
-// `conflict` -- a held file with no answering owner reads as the
-// owner-unavailable refusal, which is `refused`. A test that only checked the
-// happy path would not notice conflict creeping back in on an error path, so
-// this walks every writer with no daemon running at all: a held file and no
-// owner, which is the case that a direct open would answer with a conflict.
-func TestSyncWritersNeverReturnConflict(t *testing.T) {
-	root := shortStateRoot(t)
-	t.Setenv("XDG_STATE_HOME", root)
-	if _, err := openDBDirect(machineDBPath()); err != nil {
+// TestAMachineWithSyncOnKeepsItsOtherVerbs covers a machine that had cloud sync
+// enabled: a takeover, which would need the other machine's log, is refused, and
+// a gate is recorded here and reported as done.
+func TestAMachineWithSyncOnKeepsItsOtherVerbs(t *testing.T) {
+	verbHome(t)
+	d, err := openDBDirect(machineDBPath())
+	if err != nil {
 		t.Fatalf("openDBDirect: %v", err)
 	}
+	seedSyncStatusLocal(t, d.Local(), dbSyncStatusCase{
+		enabled: true, tickOK: true, remote: syncStatusRemote, namespace: syncStatusNamespace, token: syncStatusSecret,
+	})
+	if err := d.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
 
-	for _, verb := range []struct {
-		name string
-		run  func() error
-	}{
-		{"push", func() error { return cmdDBSyncPush(nil) }},
-		{"pull", func() error { return cmdDBSyncPull(nil) }},
-		{"retry", func() error { return cmdDBSyncRetry(nil) }},
-		{"disable", func() error { return cmdDBSyncDisable(nil) }},
-	} {
-		t.Run(verb.name, func(t *testing.T) {
-			_, _, err := captureOutput(t, verb.run)
-			if err == nil {
-				t.Fatalf("%s with no owner serving: want a refusal", verb.name)
-			}
-			var ce *cliError
-			if errors.As(err, &ce) && ce.code == codeConflict {
-				t.Fatalf("%s returned codeConflict, which no sync writer may return any more", verb.name)
-			}
-		})
+	_, _, err = captureOutput(t, func() error { return run([]string{"takeover", "x", "--force"}) })
+	ce := requireCLIError(t, err, codeRefused, "")
+	if ce.message != "cloud sync was removed" {
+		t.Errorf("takeover = %q, want the removal", ce.message)
+	}
+
+	seedActorOverTwoCandidates(t)
+	if _, _, err := captureOutput(t, func() error { return run([]string{"gate", "claude/p/m", "--for", "1h"}) }); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	out, _, err := captureOutput(t, func() error { return run([]string{"gate"}) })
+	if err != nil || !strings.Contains(string(out), "claude") {
+		t.Errorf("gates = %q, %v, want the one just recorded", out, err)
 	}
 }
 
@@ -185,13 +156,6 @@ func TestDBSyncRetryLineSaysWhenNothingWasMoved(t *testing.T) {
 	if got == dbSyncRetryLine(false, "") {
 		t.Errorf("retry --rebuild with nothing moved printed the plain line %q", got)
 	}
-}
-
-// testVerbStdinReader hands a verb its token without a pipe, so no test reads
-// the caller's real stdin.
-func testVerbStdinReader(t *testing.T, value string) *testReader {
-	t.Helper()
-	return &testReader{data: []byte(value)}
 }
 
 type testReader struct {

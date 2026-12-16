@@ -5,6 +5,14 @@ import "github.com/fuad-daoud/relevo/internal/db"
 // The section and secret read surface: what the stored rows say, one body or
 // one secret at a time; the write surface is in config.go.
 
+// docReader reads the stored rows inside one snapshot: a write transaction's own,
+// or a read transaction's, which waits for no writer.
+type docReader interface {
+	ConfigGet(name string) ([]byte, bool, error)
+	ConfigLocalGet(key string) ([]byte, bool, error)
+	ConfigLocalKeys(prefix string) ([]string, error)
+}
+
 // Body returns the stored body of one section, with this machine's overrides
 // laid over it; ok is false when the section is absent. The merged body is
 // what `config get`, `config export` and the bare `config` read, so a caller
@@ -14,7 +22,7 @@ func (s *Store) Body(sec Section) ([]byte, bool, error) {
 		out     []byte
 		present bool
 	)
-	err := s.db.Tx(func(t *db.Tx) error {
+	err := s.db.ReadTx(func(t *db.ReadTx) error {
 		body, ok, err := t.ConfigGet(string(sec))
 		if err != nil || !ok {
 			return err

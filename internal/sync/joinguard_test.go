@@ -39,7 +39,6 @@ func guardBucket(t testing.TB, bodyBytes int, sizes map[string]int64) *blobstore
 func guardedEnable(t *testing.T, store blobstore.BlobStore, yes bool, now time.Time) (EnableResult, error) {
 	t.Helper()
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	storeR2(t, local)
 	if err := PutSettings(local, Settings{QuotaTursoSync: 1000}, now); err != nil {
 		t.Fatalf("PutSettings: %v", err)
@@ -149,7 +148,6 @@ func (m *meteredLog) Stats() (synclog.Stats, error) {
 func TestJoinBytesCountedAcrossWorkerRestart(t *testing.T) {
 	const total = 300
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	statements := make([]string, 0, total)
 	for i := 0; i < total; i++ {
 		statements = append(statements, joinBinding(fmt.Sprintf("b%03d", i), "m1"))
@@ -204,7 +202,6 @@ func TestJoinPublishesMarksAfterReconcile(t *testing.T) {
 	for _, failing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("append fails %v", failing), func(t *testing.T) {
 			shared, local := joinPair(t, "m1")
-			passGate(t, shared)
 			seedJoin(t, shared, joinBinding("b1", "m1"), joinBinding("b2", "m1"))
 			log := &orderedLog{joinLog: &joinLog{MemTransport: synclog.NewMemTransport("m1")}}
 			if failing {

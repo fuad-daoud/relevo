@@ -10,17 +10,14 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/blobstore"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
 
 // Runner runs one sync verb against handles a process already holds.
 //
-// It is what the owner's OnSyncVerb hook calls, so one set of verbs' semantics
-// serves every caller and no caller opens the database itself. It runs against
-// the daemon's shared and machine-local handles, already open under the lock, so
-// a verb never opens a file or competes for that lock.
+// It runs against the daemon's shared and machine-local handles, so one set of
+// verbs' semantics serves every caller and none opens a file of its own.
 //
 // A verb is serialized against the daemon's own sync triggers through the same
 // guard: one push-then-pull at a time per daemon, whatever asked for it.
@@ -90,45 +87,45 @@ type Runner struct {
 // caller that maps codes needs something to map. Only a verb name the executor
 // does not know is an error here, because that is a client asking for something
 // that does not exist rather than a machine failing to sync.
-func (v *Runner) Run(ctx context.Context, verb *wire.SyncVerb, token []byte) *wire.SyncResult {
+func (v *Runner) Run(ctx context.Context, verb *SyncVerb, token []byte) *SyncResult {
 	switch verb.Verb {
-	case wire.SyncVerbEnable:
-		return v.runGuarded(func() *wire.SyncResult { return v.enable(ctx, verb, token) })
-	case wire.SyncVerbPush:
-		return v.runGuarded(func() *wire.SyncResult { return v.push(ctx) })
-	case wire.SyncVerbPull:
-		return v.runGuarded(func() *wire.SyncResult { return v.pull(ctx) })
-	case wire.SyncVerbRetry:
+	case SyncVerbEnable:
+		return v.runGuarded(func() *SyncResult { return v.enable(ctx, verb, token) })
+	case SyncVerbPush:
+		return v.runGuarded(func() *SyncResult { return v.push(ctx) })
+	case SyncVerbPull:
+		return v.runGuarded(func() *SyncResult { return v.pull(ctx) })
+	case SyncVerbRetry:
 		// A retry is sent exactly when a call has stopped answering, so it
 		// releases that call before it queues: the slot it is clearing is held
 		// by the very call it must not wait out.
 		v.preempt()
-		return v.runGuarded(func() *wire.SyncResult { return v.retry(verb.Rebuild) })
-	case wire.SyncVerbReconcile:
-		return v.runGuarded(func() *wire.SyncResult { return v.reconcile(ctx, verb) })
-	case wire.SyncVerbUnlock:
-		return v.runGuarded(func() *wire.SyncResult { return v.unlock(ctx, verb, token) })
-	case wire.SyncVerbRekey:
-		return v.runGuarded(func() *wire.SyncResult { return v.rekey(ctx, verb, token) })
-	case wire.SyncVerbAttempt:
+		return v.runGuarded(func() *SyncResult { return v.retry(verb.Rebuild) })
+	case SyncVerbReconcile:
+		return v.runGuarded(func() *SyncResult { return v.reconcile(ctx, verb) })
+	case SyncVerbUnlock:
+		return v.runGuarded(func() *SyncResult { return v.unlock(ctx, verb, token) })
+	case SyncVerbRekey:
+		return v.runGuarded(func() *SyncResult { return v.rekey(ctx, verb, token) })
+	case SyncVerbAttempt:
 		// An attempt is queued, not waited for: the daemon's slot decides when
 		// it runs, which is what lets the one-shot that asked return at once.
 		// It never takes the guard itself, because the guard drops a trigger
 		// that lands while a verb holds the slot, and the trigger is all this
 		// verb does.
 		return v.attempt()
-	case wire.SyncVerbDisable:
+	case SyncVerbDisable:
 		// A disable must not queue behind a call that can run for the whole
 		// data-call bound: a joined machine reads off for the whole join, and a
 		// pull or a steady tick against a blackholed remote holds the slot just
 		// as long. The preempt releases whatever is in flight, so the disable
 		// runs in seconds rather than waiting a bound out.
 		v.preempt()
-		return v.runGuarded(func() *wire.SyncResult { return v.disable(ctx, verb) })
+		return v.runGuarded(func() *SyncResult { return v.disable(ctx, verb) })
 	default:
-		return &wire.SyncResult{
+		return &SyncResult{
 			OK:      false,
-			Code:    wire.SyncCodeInvalid,
+			Code:    SyncCodeInvalid,
 			Message: "sync: no such verb",
 		}
 	}
@@ -140,16 +137,16 @@ func (v *Runner) Run(ctx context.Context, verb *wire.SyncVerb, token []byte) *wi
 // because both record the same markers and both hold the same local file. A
 // verb waits its turn rather than dropping like queueSync does a trigger,
 // because a caller asked for it explicitly.
-func (v *Runner) runGuarded(fn func() *wire.SyncResult) *wire.SyncResult {
+func (v *Runner) runGuarded(fn func() *SyncResult) *SyncResult {
 	if v.Serialize == nil {
 		return fn()
 	}
-	var out *wire.SyncResult
+	var out *SyncResult
 	v.Serialize(func() { out = fn() })
 	if out == nil {
-		return &wire.SyncResult{
+		return &SyncResult{
 			OK:      false,
-			Code:    wire.SyncCodeInternal,
+			Code:    SyncCodeInternal,
 			Message: "sync: the verb did not run",
 		}
 	}
@@ -262,27 +259,27 @@ func (v *Runner) setClient(transport synclog.LogTransport) {
 // window an automatic rebuild waits out -- the human asked for it -- and it
 // writes the record that restarts that window, so a machine that keeps going
 // corrupt is not answered with a move on every tick.
-func (v *Runner) retry(rebuild bool) *wire.SyncResult {
+func (v *Runner) retry(rebuild bool) *SyncResult {
 	if v.Runner == nil {
-		return Refusal(wire.SyncCodeInvalid,
+		return Refusal(SyncCodeInvalid,
 			fmt.Errorf("sync: retry: no runner is installed: %w", db.ErrInvalid))
 	}
 	if err := v.Runner.Retry(); err != nil {
 		return Refusal(Classify(err), err)
 	}
 	if !rebuild {
-		return &wire.SyncResult{OK: true}
+		return &SyncResult{OK: true}
 	}
 	out, err := v.Runner.RebuildReplica(time.Now())
 	if errors.Is(err, relevosync.ErrNoReplica) {
 		// The latch is already cleared and a missing replica is bootstrapped by
 		// the next attempt anyway, so there is nothing left to refuse.
-		return &wire.SyncResult{OK: true}
+		return &SyncResult{OK: true}
 	}
 	if err != nil {
 		return Refusal(Classify(err), err)
 	}
-	return &wire.SyncResult{OK: true, Aside: out.Aside}
+	return &SyncResult{OK: true, Aside: out.Aside}
 }
 
 // drive returns the log a one-shot drives. A worker an enable left on the runner
@@ -329,9 +326,9 @@ func transportReady(transport synclog.LogTransport) bool {
 // worker. A failed run closes the transport it opened, because a worker left
 // behind holds the replica open against the next one; a finished run leaves it
 // on the runner.
-func (v *Runner) enable(ctx context.Context, verb *wire.SyncVerb, tail []byte) *wire.SyncResult {
+func (v *Runner) enable(ctx context.Context, verb *SyncVerb, tail []byte) *SyncResult {
 	// A panic on the enable path leaves the same trace a failure does, then
-	// re-panics so the owner answers as it does today.
+	// re-panics, so a defect is never answered as a refusal.
 	defer v.recordJoinPanic()
 	token, passphrase, r2, err := EnableIntake(verb, tail)
 	if err != nil {
@@ -396,12 +393,12 @@ func closeTransportErr(transport synclog.LogTransport) error {
 // recorded and skipped. The worker is stopped before its replica goes, and the
 // client is dropped last so a later attempt rebuilds it rather than driving a
 // state that is gone.
-func (v *Runner) disable(ctx context.Context, verb *wire.SyncVerb) *wire.SyncResult {
+func (v *Runner) disable(ctx context.Context, verb *SyncVerb) *SyncResult {
 	// The section is read only to refuse a machine whose stored settings will
 	// not parse before anything else happens. Nothing here reads it again: the
 	// turn-off's own rows are the mark, the marker and the token.
 	if _, err := relevosync.ReadSettings(v.Local); err != nil {
-		return Refusal(wire.SyncCodeInvalid, err)
+		return Refusal(SyncCodeInvalid, err)
 	}
 
 	transport := v.disableTransport(ctx)
@@ -420,7 +417,7 @@ func (v *Runner) disable(ctx context.Context, verb *wire.SyncVerb) *wire.SyncRes
 	if err != nil {
 		return Refusal(Classify(err), err)
 	}
-	out := &wire.SyncResult{OK: true, Steps: res.Steps, FinalPush: res.FinalPush}
+	out := &SyncResult{OK: true, Steps: res.Steps, FinalPush: res.FinalPush}
 	if res.FinalPushErr != nil {
 		out.Warning = res.FinalPushErr.Error()
 	}
@@ -511,16 +508,9 @@ func (v *Runner) dropClient() error {
 // package default, which is the runner's own bound: a machine that cannot reach
 // its remote must be able to stop syncing without waiting on a network that is
 // not answering.
-func verbTimeout(verb *wire.SyncVerb) time.Duration {
+func verbTimeout(verb *SyncVerb) time.Duration {
 	if verb.TimeoutMS > 0 {
 		return time.Duration(verb.TimeoutMS) * time.Millisecond
 	}
 	return relevosync.DefaultTimeout
-}
-
-// OwnerVerb is the owner.Server hook that makes a verb run with this daemon's
-// handles. It is a method rather than a closure so the daemon, a test and the
-// re-exec'd image all install exactly the same function.
-func (v *Runner) OwnerVerb(ctx context.Context, verb *wire.SyncVerb, token []byte) *wire.SyncResult {
-	return v.Run(ctx, verb, token)
 }

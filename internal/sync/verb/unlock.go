@@ -4,13 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
 // unlock derives the sync key from the passphrase in the frame's tail. The
 // passphrase is never formatted into a result.
-func (v *Runner) unlock(ctx context.Context, verb *wire.SyncVerb, passphrase []byte) *wire.SyncResult {
+func (v *Runner) unlock(ctx context.Context, verb *SyncVerb, passphrase []byte) *SyncResult {
 	transport, err := v.drive(ctx)
 	if err != nil {
 		return Refusal(Classify(err), err)
@@ -40,5 +39,5 @@ func (v *Runner) unlock(ctx context.Context, verb *wire.SyncVerb, passphrase []b
 	if err != nil {
 		return Refusal(Classify(err), err)
 	}
-	return &wire.SyncResult{OK: true, Created: created, Sending: owing}
+	return &SyncResult{OK: true, Created: created, Sending: owing}
 }

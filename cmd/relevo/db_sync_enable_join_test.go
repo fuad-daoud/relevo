@@ -2,7 +2,7 @@ package main
 
 // The enable intake rules: the code, the three secrets and the one stdin they
 // share. Like the rest of this package's tests these parse flags and build a
-// frame; none of them dials an owner, opens a database or reaches a network.
+// frame; none of them opens a database or reaches a network.
 
 import (
 	"errors"
@@ -16,7 +16,7 @@ import (
 
 const enableJoinRemote = "libsql://fleet.invalid"
 
-// The tail a client builds and the tail the owner splits are the same
+// The tail a client builds and the tail the verb splits are the same
 // arrangement. Both ends of that are pinned here because the split runs from the
 // end: if either side were reordered, a credential would be stored under another
 // one's name and nothing else in the tree would notice.
@@ -36,7 +36,7 @@ func TestEnableTailRoundTripsThroughTheFrame(t *testing.T) {
 		t.Fatalf("lengths = (%d, %d), want (%d, %d)",
 			opts.R2SecretLen, opts.PassphraseLen, len("R2-FROM-ENV"), len("PASSPHRASE"))
 	}
-	// The last two lengths are what the owner splits from the end with.
+	// The last two lengths are what the verb splits from the end with.
 	cut := len(tail) - opts.R2SecretLen
 	if string(tail[:cut-opts.PassphraseLen]) != "TOKEN" || string(tail[cut-opts.PassphraseLen:cut]) != "PASSPHRASE" {
 		t.Errorf("the frame's own lengths do not split the tail back into its three secrets")

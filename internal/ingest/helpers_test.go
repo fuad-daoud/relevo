@@ -2,8 +2,6 @@ package ingest
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -319,8 +317,7 @@ func (f *txProbingGitFacts) RepoFacts(ctx context.Context, dir string) (string, 
 	return "git@github.com:o/r.git", "/work/fixture/.git", nil
 }
 
-// dedupeAt is the created_at every seeded mirror binding and record shares.
-var dedupeAt = time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+var mirrorAt = time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
 
 func seedMirrorBinding(t *testing.T, d *db.DB, name string) string {
 	t.Helper()
@@ -328,7 +325,7 @@ func seedMirrorBinding(t *testing.T, d *db.DB, name string) string {
 		Name:         name,
 		CWD:          "/tmp/" + name,
 		BuilderMode:  "headless",
-		CreatedAt:    dedupeAt,
+		CreatedAt:    mirrorAt,
 		IngestSource: db.IngestLive,
 	})
 	if err != nil {
@@ -339,7 +336,7 @@ func seedMirrorBinding(t *testing.T, d *db.DB, name string) string {
 
 func seedMirrorRound(t *testing.T, d *db.DB, bindingID string, number int) string {
 	t.Helper()
-	id, err := d.UpsertRound(db.Round{BindingID: bindingID, Number: number, StartedAt: dedupeAt, Outcome: db.OutcomeOpen})
+	id, err := d.UpsertRound(db.Round{BindingID: bindingID, Number: number, StartedAt: mirrorAt, Outcome: db.OutcomeOpen})
 	if err != nil {
 		t.Fatalf("UpsertRound(%d): %v", number, err)
 	}
@@ -348,129 +345,3 @@ func seedMirrorRound(t *testing.T, d *db.DB, bindingID string, number int) strin
 
 // recordJSON is the binding_record JSON for name whose builder harness kind is
 // builderKind.
-func recordJSON(t *testing.T, name, builderKind string) string {
-	t.Helper()
-	data, err := json.Marshal(store.Binding{
-		Name:    name,
-		CWD:     "/tmp/" + name,
-		Builder: store.Endpoint{Kind: builderKind},
-	})
-	if err != nil {
-		t.Fatalf("marshal record JSON: %v", err)
-	}
-	return string(data)
-}
-
-// seedRecordAt inserts a live record named name, created at at.
-func seedRecordAt(t *testing.T, d *db.DB, name, builderKind string, at time.Time) string {
-	t.Helper()
-	id, err := d.RecordPut(db.Record{
-		Owner:     "",
-		Name:      name,
-		State:     "active",
-		Round:     1,
-		CWD:       "/tmp/" + name,
-		JSON:      recordJSON(t, name, builderKind),
-		CreatedAt: at,
-		UpdatedAt: at,
-	})
-	if err != nil {
-		t.Fatalf("RecordPut(%s): %v", name, err)
-	}
-	return id
-}
-
-func putArtifact(t *testing.T, d *db.DB, roundID, kind, text string) db.Artifact {
-	t.Helper()
-	textSum := sha256.Sum256([]byte(text))
-	a := db.Artifact{
-		ID:         db.NewID(),
-		RoundID:    roundID,
-		Kind:       kind,
-		Text:       text,
-		Bytes:      int64(len(text)),
-		SHA256:     hex.EncodeToString(textSum[:]),
-		CapturedAt: time.Now(),
-	}
-	if err := d.UpsertArtifact(a); err != nil {
-		t.Fatalf("UpsertArtifact(%s): %v", kind, err)
-	}
-	return a
-}
-
-func putRoundFile(t *testing.T, d *db.DB, recordID, name string, round int, body string) {
-	t.Helper()
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	if err := d.Tx(func(tx *db.Tx) error {
-		return tx.RoundFilePut(recordID, name, round, []byte(body), now, now)
-	}); err != nil {
-		t.Fatalf("RoundFilePut(%s): %v", name, err)
-	}
-}
-
-func appendTranscript(t *testing.T, d *db.DB, ownerKind, ownerID string, recs []db.TranscriptRecord) {
-	t.Helper()
-	if _, err := d.AppendTranscript(ownerKind, ownerID, recs); err != nil {
-		t.Fatalf("AppendTranscript(%s, %s): %v", ownerKind, ownerID, err)
-	}
-}
-
-func mustPlan(t *testing.T, d *db.DB) dedupePlan {
-	t.Helper()
-	plan, err := DedupeMirror(d)
-	if err != nil {
-		t.Fatalf("DedupeMirror: %v", err)
-	}
-	return plan
-}
-
-func copyRehearsalFile(t *testing.T, src, dst string) {
-	t.Helper()
-	data, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatalf("read %s: %v", src, err)
-	}
-	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		t.Fatalf("write %s: %v", dst, err)
-	}
-}
-
-// seedPlannedScene seeds one mapped binding with a report artifact identical to
-// its round file, an answer artifact, and a two-row round transcript re-derivable
-// from the round's stream.
-func seedPlannedScene(t *testing.T, d *db.DB) string {
-	t.Helper()
-	const name = "webshop"
-	bindingID := seedMirrorBinding(t, d, name)
-	recordID := seedRecordAt(t, d, name, "claude", dedupeAt)
-	round3 := seedMirrorRound(t, d, bindingID, 3)
-
-	body := "003-report.md: the builder's report\n"
-	putRoundFile(t, d, recordID, "003-report.md", 3, body)
-	putArtifact(t, d, round3, db.ArtifactReport, body)
-	putArtifact(t, d, round3, db.ArtifactAnswer, "the answer\n")
-
-	line1 := `{"ts":"2026-09-01T10:00:00Z","type":"assistant","message":{"content":"hello"}}`
-	line2 := `{"ts":"2026-09-01T10:00:01Z","type":"user","message":{"content":"go on"}}`
-	putRoundFile(t, d, recordID, "003-builder.jsonl", 3, line1+"\n"+line2+"\n")
-	recs, _ := streamTranscriptRecords("claude", [][]byte{[]byte(line1), []byte(line2)}, 0)
-	appendTranscript(t, d, db.OwnerRound, round3, recs)
-
-	return round3
-}
-
-func dedupeBackupPath(backupDir string, now time.Time) string {
-	return filepath.Join(backupDir, "relevo.db.pre-dedupe-"+now.UTC().Format("20060102-150405"))
-}
-
-func seedPlannedSceneCounts() DedupeStats {
-	return DedupeStats{
-		MirrorBindings:          1,
-		Unmapped:                0,
-		ArtifactsDeleted:        1,
-		ArtifactsKept:           1,
-		TranscriptRoundsDeleted: 1,
-		TranscriptRowsDeleted:   2,
-		TranscriptRoundsKept:    0,
-	}
-}

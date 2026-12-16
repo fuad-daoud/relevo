@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
@@ -205,9 +203,6 @@ func TestAJoinerAfterTheRekeyVerifiesTheHistoryAndReadsTheSecrets(t *testing.T) 
 	// and the fleet's new passphrase. The origin gate runs first, the way a
 	// real join's preflight does.
 	d := newCfgMachine(t, log, nil, false)
-	if _, _, err := db.CompressHistoryOnce(d.mdb, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	runner := &syncverb.Runner{
 		Shared: d.mdb,
 		Local:  d.local,
@@ -215,8 +210,8 @@ func TestAJoinerAfterTheRekeyVerifiesTheHistoryAndReadsTheSecrets(t *testing.T) 
 		Runner: &relevosync.Runner{Local: d.local},
 		Open:   func(context.Context) (synclog.LogTransport, error) { return d.transport(), nil },
 	}
-	verb := &wire.SyncVerb{
-		Verb:          wire.SyncVerbEnable,
+	verb := &syncverb.SyncVerb{
+		Verb:          syncverb.SyncVerbEnable,
 		RemoteURL:     joinRemote,
 		Join:          true,
 		PassphraseLen: len(fleetPassNew),
@@ -270,7 +265,7 @@ func TestARekeyTheRemoteHoldsButTheStoreDoesNotRecoversThroughUnlock(t *testing.
 		Runner: &relevosync.Runner{Local: a.local},
 		Open:   func(context.Context) (synclog.LogTransport, error) { return a.transport(), nil },
 	}
-	if res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbUnlock}, fleetPassNew); !res.OK {
+	if res := runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbUnlock}, fleetPassNew); !res.OK {
 		t.Fatalf("unlock refused: (%s) %s", res.Code, res.Message)
 	}
 	a.attemptOut(t)

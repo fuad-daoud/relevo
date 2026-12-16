@@ -151,21 +151,13 @@ func (t *Tx) assertMasterMindKeyFree(id, kind, session string) error {
 // byte.
 const sqliteConstraint = 19
 
-// sqliteConstraintUnique is SQLITE_CONSTRAINT_UNIQUE, the extended code a UNIQUE
-// index violation reports. It is separate from sqliteConstraint because the two
-// refusals are decided differently: a UNIQUE failure on a repoint means the live
-// row already holds what the pointer would bring, while the base code alone
-// says only that some constraint was hit.
-const sqliteConstraintUnique = 2067
-
 // mapMasterMindKey turns a sqlite constraint violation into ErrInvalid. It
-// matches any error carrying the code, so a value rebuilt on the client from
-// the wire maps the same way the driver's own error does.
+// matches any error carrying the code.
 func mapMasterMindKey(err error) error {
 	if err == nil {
 		return nil
 	}
-	if code, _, ok := errCode(err); ok && code&0xff == sqliteConstraint {
+	if code, ok := errCode(err); ok && code&0xff == sqliteConstraint {
 		return fmt.Errorf("mastermind (harness_kind, session_id) already exists: %w", ErrInvalid)
 	}
 	if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -325,36 +317,6 @@ func (t *Tx) UpsertArtifact(a Artifact) error {
 		return fmt.Errorf("db: upsert artifact: insert: %w", mapBusy(err))
 	}
 	return nil
-}
-
-// DeleteArtifact removes the artifact row with this id. A missing id is not an
-// error: the caller may be applying a plan built against a database that has
-// since lost the row, and the end state it wants already holds.
-func (t *Tx) DeleteArtifact(id string) error {
-	if err := t.guardArtifact(id); err != nil {
-		return err
-	}
-	if _, err := t.exec(`DELETE FROM artifact WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("db: delete artifact %s: %w", id, mapBusy(err))
-	}
-	return nil
-}
-
-// DeleteRoundTranscript removes every transcript row of one mirror round and
-// returns how many rows went. The owner kind is hard-coded to OwnerRound.
-func (t *Tx) DeleteRoundTranscript(roundID string) (int64, error) {
-	if err := t.guardRound(roundID); err != nil {
-		return 0, err
-	}
-	res, err := t.exec(`DELETE FROM transcript WHERE owner_kind = ? AND owner_id = ?`, OwnerRound, roundID)
-	if err != nil {
-		return 0, fmt.Errorf("db: delete round transcript %s: %w", roundID, mapBusy(err))
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("db: delete round transcript %s: rows affected: %w", roundID, err)
-	}
-	return n, nil
 }
 
 // AppendTranscript inserts every record not already present, keyed on

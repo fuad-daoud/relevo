@@ -71,21 +71,18 @@ func openPool(path string, busy time.Duration, readOnly bool) (*sql.DB, error) {
 			"&_pragma=foreign_keys(ON)&_pragma=journal_size_limit(%d)", journalSizeLimit)
 	}
 	// The connector rather than sql.Open, which offers no place to interpose the
-	// wrapper that repairs a string argument on the way in.
+	// wrappers that repair a string argument on the way in and hold a
+	// transaction the engine ended.
 	connector, err := sqlite.NewConnector(fileDSN(path, params))
 	if err != nil {
 		return nil, err
 	}
-	pool := sql.OpenDB(repairConnector{Connector: connector})
+	pool := sql.OpenDB(engineConnector{Connector: connector})
 	pool.SetMaxOpenConns(maxOpenConns)
 	pool.SetMaxIdleConns(maxIdleConns)
 	pool.SetConnMaxIdleTime(idleConnTime)
 	return pool, nil
 }
-
-// engineCode reports no code of its own: the driver's error already carries
-// one, so wire.CodeOf reads it directly.
-func engineCode(error) (int, int, bool) { return 0, 0, false }
 
 // engineStatus names the engine. It carries no external library, so nothing
 // under the state root can be missing or damaged.

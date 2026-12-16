@@ -51,18 +51,18 @@ func CountOpenRounds(st *store.Store, bindings []store.Binding) int {
 			slog.Warn("rounds: read the log for the idle count", "binding", b.Name, "err", err)
 			continue
 		}
-		if roundInFlight(b, entries) {
+		if RoundInFlight(b, entries) {
 			open++
 		}
 	}
 	return open
 }
 
-// roundInFlight is store.RoundOpen for a local binding. A remote binding's
+// RoundInFlight is store.RoundOpen for a local binding. A remote binding's
 // round can be prompted on its server -- a chain started there sends its own
 // prompts -- so its log here may hold no prompt for a round that is running;
 // for it, a current round with no report yet is in flight.
-func roundInFlight(b store.Binding, entries []store.LogEntry) bool {
+func RoundInFlight(b store.Binding, entries []store.LogEntry) bool {
 	if b.Builder.Remote() {
 		return b.Round > 0 && !store.HasKind(entries, b.Round, store.DirToMasterMind, store.KindReport)
 	}

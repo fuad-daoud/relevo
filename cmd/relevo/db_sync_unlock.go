@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 const dbSyncPassphraseEnv = "RELEVO_SYNC_PASSPHRASE"
@@ -64,12 +64,8 @@ type dbSyncUnlockDoc struct {
 	Pending bool `json:"pending,omitempty"`
 }
 
-// unlockContinuesLine is what an unlock prints when the client's own wait runs out
-// first: the daemon still has the passphrase, so a second unlock would only queue.
-const unlockContinuesLine = "sync unlock: still running in the daemon; `relevo db sync status` shows the key once it is done"
-
 // unlockedLine is what a finished unlock prints.
-func unlockedLine(res *wire.SyncResult) string {
+func unlockedLine(res *syncverb.SyncResult) string {
 	if res.Sending {
 		return "unlocked; this machine's history is still being sent, `relevo db sync status` shows it"
 	}
@@ -135,31 +131,25 @@ func cmdDBSyncUnlock(args []string) error {
 	if fs.NArg() != 0 {
 		return fail(codeUsage, "relevo db sync unlock takes no arguments, got %d", fs.NArg())
 	}
-	pass, err := dbSyncPassphrase(*v.passphraseStdin, *v.isNew)
-	if err != nil {
-		return err
-	}
-
 	shared, err := dialSyncVerb()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = shared.Close() }()
 
+	// The dial comes first, so a refusal asks for no secret.
+	pass, err := dbSyncPassphrase(*v.passphraseStdin, *v.isNew)
+	if err != nil {
+		return err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), dbSyncDefaultTimeout+verbDialSlack)
 	defer cancel()
 
-	res, err := sendSyncVerbToken(ctx, shared, wire.SyncVerbUnlock, pass,
+	res, err := sendSyncVerbToken(ctx, shared, syncverb.SyncVerbUnlock, pass,
 		dbSyncVerbOptions{Timeout: dbSyncDefaultTimeout, New: *v.isNew})
 	if err != nil {
-		if !verbContinuesInDaemon(err) {
-			return err
-		}
-		if *v.asJSON {
-			return printDoc(dbSyncUnlockDoc{Pending: true})
-		}
-		fmt.Println(unlockContinuesLine)
-		return nil
+		return err
 	}
 	if *v.asJSON {
 		return printDoc(dbSyncUnlockDoc{Unlocked: true, Created: res.Created, Sending: res.Sending})

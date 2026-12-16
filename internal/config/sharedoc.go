@@ -367,7 +367,7 @@ func (s *Store) deleteRecord(t *db.Tx, before snapshot, sec Section) error {
 // transaction so the shared rows and overrides read back are the same snapshot.
 func (s *Store) mergedDoc() (Doc, error) {
 	var out Doc
-	err := s.db.Tx(func(t *db.Tx) error {
+	err := s.db.ReadTx(func(t *db.ReadTx) error {
 		shared, err := readDoc(t)
 		if err != nil {
 			return err

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -22,9 +21,6 @@ func TestMirrorArchivedFeedsOnce(t *testing.T) {
 		t.Fatalf("db.OpenSplit: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	if _, _, err := db.SplitOnce(d, t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("first SplitOnce: %v", err)
-	}
 	rt.DB = d
 
 	if err := rt.Store.Save(store.Binding{Name: "webshop", CWD: "/repo", Round: 2, State: store.StateDone}); err != nil {
@@ -71,10 +67,8 @@ func TestMirrorArchivedFeedsOnce(t *testing.T) {
 			t.Errorf("a second pass changed Rows[%s]: before %d, after %d", tbl, n, after.Rows[tbl])
 		}
 	}
-	if stats, ran, err := db.SplitOnce(d, t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("second SplitOnce: %v", err)
-	} else if ran {
-		t.Errorf("the split pass moved %d kv keys the mirror left in the shared file, want none", stats.KVKeysMoved)
+	if keys, err := d.KVKeys(""); err != nil || len(keys) != 0 {
+		t.Errorf("the mirror left kv keys %v in the shared file, err %v; want none", keys, err)
 	}
 }
 
@@ -92,9 +86,6 @@ func TestMirrorArchivedReingestsALegacyMark(t *testing.T) {
 		t.Fatalf("db.OpenSplit: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	if _, _, err := db.SplitOnce(d, t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("first SplitOnce: %v", err)
-	}
 	rt.DB = d
 
 	const cand = "agy/google/gemini-3.8-flash-high"

@@ -1,6 +1,8 @@
 package db
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -24,17 +26,12 @@ func openTestDB(t *testing.T) *DB {
 	return d
 }
 
-// directOpen opens path with the direct opener and never through the owner hop:
-// a test of a direct-only operation -- a vacuum, the per-path handle count, a
-// raw driver error -- must hold a direct handle even when the owner-mode switch
-// is installed. The hop wraps openDirect, so calling it bypasses the hop. A
-// dbtest helper cannot serve here, because dbtest imports this package and the
-// internal tests would then form an import cycle.
+// directOpen opens path with o and closes it when the test ends.
 func directOpen(t *testing.T, path string, o Options) *DB {
 	t.Helper()
-	d, err := openDirect(path, o)
+	d, err := OpenWith(path, o)
 	if err != nil {
-		t.Fatalf("openDirect: %v", err)
+		t.Fatalf("OpenWith: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d
@@ -174,20 +171,6 @@ func eventSeqs(evs []RecordEvent) []int {
 		out[i] = e.Seq
 	}
 	return out
-}
-
-// seedMirrorRow inserts one mirror binding and one round of it.
-func seedMirrorRow(t *testing.T, d *DB, name string, at time.Time, number int) string {
-	t.Helper()
-	bindingID, err := d.UpsertBinding(newTestBinding(name, at))
-	if err != nil {
-		t.Fatalf("UpsertBinding: %v", err)
-	}
-	roundID, err := d.UpsertRound(Round{BindingID: bindingID, Number: number, StartedAt: at, Outcome: OutcomeOpen})
-	if err != nil {
-		t.Fatalf("UpsertRound: %v", err)
-	}
-	return roundID
 }
 
 type pair struct {
@@ -345,21 +328,6 @@ func isCrockford(c byte) bool {
 	return false
 }
 
-// envWithout copies env with every entry named key removed, so a value this
-// process sets cannot be shadowed by an inherited duplicate the child reads
-// first.
-func envWithout(env []string, key string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env))
-	for _, e := range env {
-		if len(e) >= len(prefix) && e[:len(prefix)] == prefix {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
-}
-
 // pollUntil polls cond in short steps until it returns true or the test's
 // deadline arrives. If t.Deadline() is set, it stops slightly before the
 // deadline and fails with msg. If no deadline is set, it polls indefinitely.
@@ -382,5 +350,18 @@ func pollUntil(t *testing.T, cond func() bool, msg string) {
 			t.Fatal(msg)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// insertPlainRoundFile writes a row holding its value as a pre-codec database
+// did: the codec column keeps its default 0.
+func insertPlainRoundFile(t *testing.T, d *DB, recordID, name, body string) {
+	t.Helper()
+	now := time.Now().UTC()
+	sum := sha256.Sum256([]byte(body))
+	if _, err := d.sqlDB.Exec(`INSERT INTO round_file (record_id, name, round, body, body_codec, bytes, sha256, mtime, sealed_at)
+		VALUES (?,?,?,?,0,?,?,?,?)`,
+		recordID, name, 1, []byte(body), len(body), hex.EncodeToString(sum[:]), formatMTime(now), formatTime(now)); err != nil {
+		t.Fatalf("insert round_file %s: %v", name, err)
 	}
 }

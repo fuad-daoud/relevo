@@ -14,7 +14,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/blobstore"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
@@ -118,7 +117,7 @@ func TestSyncPushAndPullMoveTheLog(t *testing.T) {
 	}
 
 	f.opens, f.client.Calls = 0, nil
-	push := f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbPush}, nil)
+	push := f.runner.Run(ctx, &SyncVerb{Verb: SyncVerbPush}, nil)
 	if !push.OK {
 		t.Fatalf("push refused: %s", push.Message)
 	}
@@ -130,7 +129,7 @@ func TestSyncPushAndPullMoveTheLog(t *testing.T) {
 	}
 
 	f.client.Calls = nil
-	pull := f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbPull}, nil)
+	pull := f.runner.Run(ctx, &SyncVerb{Verb: SyncVerbPull}, nil)
 	if !pull.OK {
 		t.Fatalf("pull refused: %s", pull.Message)
 	}
@@ -165,7 +164,7 @@ func TestSyncPushAndPullMoveNothingFromTheHistoryTables(t *testing.T) {
 	}
 
 	f.opens, f.client.Calls = 0, nil
-	push := f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbPush}, nil)
+	push := f.runner.Run(ctx, &SyncVerb{Verb: SyncVerbPush}, nil)
 	if !push.OK {
 		t.Fatalf("push refused: %s", push.Message)
 	}
@@ -174,7 +173,7 @@ func TestSyncPushAndPullMoveNothingFromTheHistoryTables(t *testing.T) {
 	}
 
 	f.client.Calls = nil
-	pull := f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbPull}, nil)
+	pull := f.runner.Run(ctx, &SyncVerb{Verb: SyncVerbPull}, nil)
 	if !pull.OK {
 		t.Fatalf("pull refused: %s", pull.Message)
 	}
@@ -248,9 +247,6 @@ func TestSyncVerbEnableJoins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LocalHandle: %v", err)
 	}
-	if _, _, err := db.CompressHistoryOnce(shared, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	// The enable preflight refuses a machine with no bucket credentials, so this
 	// one stores a complete set before the verb runs.
 	if err := relevosync.SetR2(local, verbFixtureR2, time.Unix(0, 0).UTC()); err != nil {
@@ -264,8 +260,8 @@ func TestSyncVerbEnableJoins(t *testing.T) {
 		Runner: &relevosync.Runner{Local: local},
 		Open:   func(context.Context) (synclog.LogTransport, error) { return log, nil },
 	}
-	res := runner.Run(context.Background(), &wire.SyncVerb{
-		Verb:      wire.SyncVerbEnable,
+	res := runner.Run(context.Background(), &SyncVerb{
+		Verb:      SyncVerbEnable,
 		RemoteURL: "libsql://join.invalid",
 	}, []byte(verbFixtureToken))
 	if !res.OK {
@@ -308,9 +304,6 @@ func TestSyncVerbEnableTakesTheStoredTokenOnAnEmptyTail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LocalHandle: %v", err)
 	}
-	if _, _, err := db.CompressHistoryOnce(shared, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	if err := relevosync.SetR2(local, verbFixtureR2, time.Unix(0, 0).UTC()); err != nil {
 		t.Fatalf("SetR2: %v", err)
 	}
@@ -326,14 +319,14 @@ func TestSyncVerbEnableTakesTheStoredTokenOnAnEmptyTail(t *testing.T) {
 		Runner: &relevosync.Runner{Local: local},
 		Open:   func(context.Context) (synclog.LogTransport, error) { return log, nil },
 	}
-	res := runner.Run(context.Background(), &wire.SyncVerb{
-		Verb:      wire.SyncVerbEnable,
+	res := runner.Run(context.Background(), &SyncVerb{
+		Verb:      SyncVerbEnable,
 		RemoteURL: "libsql://stored.invalid",
 	}, nil)
 	if !res.OK {
 		t.Fatalf("a tokenless enable on a machine holding a token was refused: %s", res.Message)
 	}
-	if res.Code == wire.SyncCodeNoToken {
+	if res.Code == SyncCodeNoToken {
 		t.Error("the executor answered a token refusal where it should have joined")
 	}
 	on, err := relevosync.Enabled(local)
@@ -373,15 +366,15 @@ func TestSyncVerbEnableRefusesTheStoredTokenWhenThereIsNone(t *testing.T) {
 		Path:   shared.Path(),
 		Runner: &relevosync.Runner{Local: local},
 	}
-	res := runner.Run(context.Background(), &wire.SyncVerb{
-		Verb:      wire.SyncVerbEnable,
+	res := runner.Run(context.Background(), &SyncVerb{
+		Verb:      SyncVerbEnable,
 		RemoteURL: "libsql://stored.invalid",
 	}, nil)
 	if res.OK {
 		t.Fatal("an enable joined a machine holding no token at all")
 	}
-	if res.Code != wire.SyncCodeNoToken {
-		t.Errorf("code = %q, want %q", res.Code, wire.SyncCodeNoToken)
+	if res.Code != SyncCodeNoToken {
+		t.Errorf("code = %q, want %q", res.Code, SyncCodeNoToken)
 	}
 	if !strings.Contains(res.Message, relevosync.EnvToken) {
 		t.Errorf("the refusal does not name the environment route: %q", res.Message)
@@ -409,7 +402,7 @@ func TestSyncVerbDisableStillRuns(t *testing.T) {
 	}
 
 	f.opens = 0
-	res := f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbDisable}, nil)
+	res := f.runner.Run(ctx, &SyncVerb{Verb: SyncVerbDisable}, nil)
 	if !res.OK {
 		t.Fatalf("disable refused: %s", res.Message)
 	}
@@ -441,15 +434,15 @@ func TestSyncVerbDisableStillRuns(t *testing.T) {
 // and a name outside the set is still refused rather than run.
 func TestSyncVerbNamesAreTheClosedSet(t *testing.T) {
 	f := newVerbFixture(t)
-	for _, verb := range []string{wire.SyncVerbEnable, wire.SyncVerbDisable, wire.SyncVerbPush, wire.SyncVerbPull, wire.SyncVerbRetry} {
-		res := f.runner.Run(context.Background(), &wire.SyncVerb{Verb: verb}, nil)
-		if res.Code == wire.SyncCodeInvalid && res.Message == "sync: no such verb" {
+	for _, verb := range []string{SyncVerbEnable, SyncVerbDisable, SyncVerbPush, SyncVerbPull, SyncVerbRetry} {
+		res := f.runner.Run(context.Background(), &SyncVerb{Verb: verb}, nil)
+		if res.Code == SyncCodeInvalid && res.Message == "sync: no such verb" {
 			t.Errorf("the executor does not know the verb %q", verb)
 		}
 	}
 
-	res := f.runner.Run(context.Background(), &wire.SyncVerb{Verb: "delete-everything"}, nil)
-	if res.OK || res.Code != wire.SyncCodeInvalid {
+	res := f.runner.Run(context.Background(), &SyncVerb{Verb: "delete-everything"}, nil)
+	if res.OK || res.Code != SyncCodeInvalid {
 		t.Errorf("an unknown verb answered %+v, want an invalid refusal", res)
 	}
 }
@@ -503,9 +496,9 @@ func TestSyncVerbOverOwnerNeverOpensASecondHandle(t *testing.T) {
 		ClientName: "relevo",
 	}
 
-	for _, verb := range []string{wire.SyncVerbEnable, wire.SyncVerbPush, wire.SyncVerbPull, wire.SyncVerbRetry, wire.SyncVerbDisable} {
-		res := runner.Run(context.Background(), &wire.SyncVerb{Verb: verb}, nil)
-		if res.Code == wire.SyncCodeInternal {
+	for _, verb := range []string{SyncVerbEnable, SyncVerbPush, SyncVerbPull, SyncVerbRetry, SyncVerbDisable} {
+		res := runner.Run(context.Background(), &SyncVerb{Verb: verb}, nil)
+		if res.Code == SyncCodeInternal {
 			t.Errorf("%s met the lock this handle holds: %s", verb, res.Message)
 		}
 	}
@@ -528,8 +521,8 @@ func TestSyncTokenAbsentFromBothEndsLogs(t *testing.T) {
 	logs, restore := captureSyncLogs(t)
 	defer restore()
 
-	f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbEnable}, []byte(verbFixtureToken))
-	f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbDisable}, nil)
+	f.runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbEnable}, []byte(verbFixtureToken))
+	f.runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbDisable}, nil)
 
 	if strings.Contains(logs.String(), verbFixtureToken) {
 		t.Errorf("the fixture token reached a log line:\n%s", logs.String())
@@ -545,12 +538,12 @@ func TestSyncTokenAbsentFromBothEndsLogs(t *testing.T) {
 // not.
 func TestSyncVerbResultNeverCarriesTheToken(t *testing.T) {
 	f := newVerbFixture(t)
-	verbs := []*wire.SyncVerb{
-		{Verb: wire.SyncVerbPush},
-		{Verb: wire.SyncVerbPull},
-		{Verb: wire.SyncVerbEnable},
-		{Verb: wire.SyncVerbDisable},
-		{Verb: wire.SyncVerbEnable, RemoteURL: "libsql://elsewhere.invalid"},
+	verbs := []*SyncVerb{
+		{Verb: SyncVerbPush},
+		{Verb: SyncVerbPull},
+		{Verb: SyncVerbEnable},
+		{Verb: SyncVerbDisable},
+		{Verb: SyncVerbEnable, RemoteURL: "libsql://elsewhere.invalid"},
 	}
 	for _, verb := range verbs {
 		res := f.runner.Run(context.Background(), verb, []byte(verbFixtureToken))
@@ -733,11 +726,11 @@ func TestSyncStatusUnchanged(t *testing.T) {
 // error rather than a sentence written here.
 func TestSyncVerbRefusalNeverCarriesTheToken(t *testing.T) {
 	f := newVerbFixture(t)
-	cases := []*wire.SyncVerb{
+	cases := []*SyncVerb{
 		// No token on either route.
-		{Verb: wire.SyncVerbEnable},
+		{Verb: SyncVerbEnable},
 		// A remote this machine is not pointed at.
-		{Verb: wire.SyncVerbEnable, RemoteURL: "libsql://elsewhere.invalid"},
+		{Verb: SyncVerbEnable, RemoteURL: "libsql://elsewhere.invalid"},
 		// A verb that does not exist.
 		{Verb: "nope"},
 	}
@@ -766,23 +759,23 @@ func TestSyncVerbClassificationIsTotal(t *testing.T) {
 		err  error
 		want string
 	}{
-		{relevosync.ErrNoToken, wire.SyncCodeNoToken},
-		{relevosync.ErrNoRemote, wire.SyncCodeNoRemote},
-		{relevosync.ErrNoR2, wire.SyncCodeNoR2},
-		{synclog.ErrBlobMissing, wire.SyncCodeRemoteRefused},
-		{relevosync.ErrAlreadyEnabled, wire.SyncCodeAlreadyEnabled},
-		{relevosync.ErrRemoteConflict, wire.SyncCodeRemoteConflict},
-		{relevosync.ErrAuthRefused, wire.SyncCodeAuthRefused},
-		{relevosync.ErrRemoteRefused, wire.SyncCodeRemoteRefused},
-		{relevosync.ErrRemoteSchema, wire.SyncCodeRemoteSchemaMissing},
-		{relevosync.ErrJoinOverQuota, wire.SyncCodeOverQuota},
-		{fmt.Errorf("sync: enable: estimate the join: %w", blobstore.ErrCredentialsRefused), wire.SyncCodeBucketRefused},
-		{relevosync.ErrQuotaReached, wire.SyncCodeRemoteRefused},
-		{db.ErrPreflightRefused, wire.SyncCodePreflightRefused},
-		{db.ErrContended, wire.SyncCodeContended},
-		{relevosync.ErrBackingOff, wire.SyncCodeBackingOff},
-		{db.ErrInvalid, wire.SyncCodeInvalid},
-		{errors.New("something else"), wire.SyncCodeInternal},
+		{relevosync.ErrNoToken, SyncCodeNoToken},
+		{relevosync.ErrNoRemote, SyncCodeNoRemote},
+		{relevosync.ErrNoR2, SyncCodeNoR2},
+		{synclog.ErrBlobMissing, SyncCodeRemoteRefused},
+		{relevosync.ErrAlreadyEnabled, SyncCodeAlreadyEnabled},
+		{relevosync.ErrRemoteConflict, SyncCodeRemoteConflict},
+		{relevosync.ErrAuthRefused, SyncCodeAuthRefused},
+		{relevosync.ErrRemoteRefused, SyncCodeRemoteRefused},
+		{relevosync.ErrRemoteSchema, SyncCodeRemoteSchemaMissing},
+		{relevosync.ErrJoinOverQuota, SyncCodeOverQuota},
+		{fmt.Errorf("sync: enable: estimate the join: %w", blobstore.ErrCredentialsRefused), SyncCodeBucketRefused},
+		{relevosync.ErrQuotaReached, SyncCodeRemoteRefused},
+		{db.ErrPreflightRefused, SyncCodePreflightRefused},
+		{db.ErrContended, SyncCodeContended},
+		{relevosync.ErrBackingOff, SyncCodeBackingOff},
+		{db.ErrInvalid, SyncCodeInvalid},
+		{errors.New("something else"), SyncCodeInternal},
 	}
 	for _, tc := range cases {
 		if got := Classify(tc.err); got != tc.want {
@@ -800,7 +793,7 @@ func TestSyncVerbClassificationIsTotal(t *testing.T) {
 func TestABackingOffVerbIsARefusal(t *testing.T) {
 	t.Parallel()
 
-	for _, verb := range []string{wire.SyncVerbPush, wire.SyncVerbPull} {
+	for _, verb := range []string{SyncVerbPush, SyncVerbPull} {
 		t.Run(verb, func(t *testing.T) {
 			t.Parallel()
 
@@ -808,8 +801,8 @@ func TestABackingOffVerbIsARefusal(t *testing.T) {
 			if res.OK {
 				t.Fatalf("the %s refusal reports OK", verb)
 			}
-			if res.Code != wire.SyncCodeBackingOff {
-				t.Fatalf("code = %q, want %q", res.Code, wire.SyncCodeBackingOff)
+			if res.Code != SyncCodeBackingOff {
+				t.Fatalf("code = %q, want %q", res.Code, SyncCodeBackingOff)
 			}
 			if !strings.Contains(res.Message, "backing off") {
 				t.Errorf("message %q must say the machine is backing off", res.Message)
@@ -831,12 +824,12 @@ func TestARemoteRefusalIsAClassNotAnInternal(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"a constraint refusal", relevosync.ErrRemoteRefused, wire.SyncCodeRemoteRefused},
-		{"a remote without the table", relevosync.ErrRemoteSchema, wire.SyncCodeRemoteSchemaMissing},
+		{"a constraint refusal", relevosync.ErrRemoteRefused, SyncCodeRemoteRefused},
+		{"a remote without the table", relevosync.ErrRemoteSchema, SyncCodeRemoteSchemaMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := Classify(tc.err); got == wire.SyncCodeInternal {
+			if got := Classify(tc.err); got == SyncCodeInternal {
 				t.Errorf("Classify(%v) = internal, want %q", tc.err, tc.want)
 			} else if got != tc.want {
 				t.Errorf("Classify(%v) = %q, want %q", tc.err, got, tc.want)
@@ -853,10 +846,10 @@ func TestARemoteRefusalIsAClassNotAnInternal(t *testing.T) {
 // rather than a hung round. A verb that inherited an unbounded context would put
 // that back.
 func TestSyncVerbTimeoutBoundsTheWork(t *testing.T) {
-	if got := verbTimeout(&wire.SyncVerb{Verb: wire.SyncVerbPush}); got != relevosync.DefaultTimeout {
+	if got := verbTimeout(&SyncVerb{Verb: SyncVerbPush}); got != relevosync.DefaultTimeout {
 		t.Errorf("an unbounded verb got %s, want the %s default", got, relevosync.DefaultTimeout)
 	}
-	if got := verbTimeout(&wire.SyncVerb{Verb: wire.SyncVerbPush, TimeoutMS: 1500}); got != 1500*time.Millisecond {
+	if got := verbTimeout(&SyncVerb{Verb: SyncVerbPush, TimeoutMS: 1500}); got != 1500*time.Millisecond {
 		t.Errorf("a bounded verb got %s, want 1.5s", got)
 	}
 }
@@ -893,7 +886,7 @@ func TestSyncVerbWritesNoLogsItself(t *testing.T) {
 	buf, restore := captureSyncLogs(t)
 	defer restore()
 
-	f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbPush}, nil)
+	f.runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbPush}, nil)
 	if buf.Len() != 0 {
 		t.Errorf("a refused push logged %q, want nothing", buf.String())
 	}

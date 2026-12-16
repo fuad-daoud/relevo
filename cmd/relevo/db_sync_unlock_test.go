@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 // withPassphraseSources installs the three sources for one test; tests that use
@@ -102,18 +102,13 @@ func TestStatusSaysLockedWhenTheRemoteHasAKeyAndThisMachineDoesNot(t *testing.T)
 
 func TestUnlockedLineSaysWhenHistoryIsStillGoing(t *testing.T) {
 	t.Parallel()
-	if got := unlockedLine(&wire.SyncResult{OK: true}); got != "unlocked" {
+	if got := unlockedLine(&syncverb.SyncResult{OK: true}); got != "unlocked" {
 		t.Errorf("nothing owed prints %q, want just unlocked", got)
 	}
-	got := unlockedLine(&wire.SyncResult{OK: true, Sending: true})
+	got := unlockedLine(&syncverb.SyncResult{OK: true, Sending: true})
 	for _, want := range []string{"unlocked", "still being sent", "relevo db sync status"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("owing history prints %q, which does not name %q", got, want)
-		}
-	}
-	for _, want := range []string{"still running in the daemon", "relevo db sync status"} {
-		if !strings.Contains(unlockContinuesLine, want) {
-			t.Errorf("the continue line %q does not name %q", unlockContinuesLine, want)
 		}
 	}
 }

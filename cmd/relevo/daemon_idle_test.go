@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
@@ -20,7 +24,8 @@ func TestIdleExit(t *testing.T) {
 		after   time.Duration
 		want    bool
 	}{
-		{"live connection", daemonActivity{Conns: 1, RootHeld: true}, time.Hour, time.Minute, false},
+		{"open round", daemonActivity{Open: true, RootHeld: true}, time.Hour, time.Minute, false},
+		{"report not delivered", daemonActivity{Owed: true, RootHeld: true}, time.Hour, time.Minute, false},
 		{"running builder", daemonActivity{Running: true, RootHeld: true}, time.Hour, time.Minute, false},
 		{"queued round", daemonActivity{Queued: true, RootHeld: true}, time.Hour, time.Minute, false},
 		{"sync on", daemonActivity{SyncOn: true, RootHeld: true}, time.Hour, time.Minute, false},
@@ -28,7 +33,7 @@ func TestIdleExit(t *testing.T) {
 		{"sync on with the root gone", daemonActivity{SyncOn: true}, 0, time.Minute, true},
 		{"all idle under the period", daemonActivity{RootHeld: true}, 30 * time.Second, time.Minute, false},
 		{"all idle past the period", daemonActivity{RootHeld: true}, 2 * time.Minute, time.Minute, true},
-		{"root gone while busy", daemonActivity{Conns: 1, Running: true, Queued: true}, 0, time.Minute, true},
+		{"root gone while busy", daemonActivity{Running: true, Queued: true}, 0, time.Minute, true},
 		{"after zero never exits", daemonActivity{RootHeld: true}, time.Hour, 0, false},
 		{"no activity past the period", daemonActivity{RootHeld: true}, time.Hour, time.Minute, true},
 	} {
@@ -59,8 +64,8 @@ func TestDaemonActivityFromStore(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Save: %v", err)
 		}
-		a := daemonActivityNow(root, nil, nil, s)
-		if !a.RootHeld || !a.Running || a.Queued || a.Conns != 0 {
+		a := daemonActivityNow(root, nil, s)
+		if !a.RootHeld || !a.Running || a.Queued {
 			t.Errorf("activity = %+v, want running with the root present", a)
 		}
 	})
@@ -73,7 +78,7 @@ func TestDaemonActivityFromStore(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Save: %v", err)
 		}
-		a := daemonActivityNow(root, nil, nil, s)
+		a := daemonActivityNow(root, nil, s)
 		if !a.Queued || a.Running {
 			t.Errorf("activity = %+v, want queued and not running", a)
 		}
@@ -91,7 +96,7 @@ func TestDaemonActivityFromStore(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Save: %v", err)
 		}
-		a := daemonActivityNow(root, nil, nil, s)
+		a := daemonActivityNow(root, nil, s)
 		if !a.Queued || a.Running {
 			t.Errorf("activity = %+v, want queued and not running", a)
 		}
@@ -105,11 +110,68 @@ func TestDaemonActivityFromStore(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Save: %v", err)
 		}
-		a := daemonActivityNow(root, nil, nil, s)
+		a := daemonActivityNow(root, nil, s)
 		if !a.Running || a.Queued {
 			t.Errorf("activity = %+v, want running and not queued", a)
 		}
 	})
+
+	// log gives the binding its current round's prompt and, when reported, the
+	// report nobody has read.
+	log := func(t *testing.T, s *store.Store, name string, reported bool, at time.Time) {
+		t.Helper()
+		entries := []store.LogEntry{{TS: at, Round: 1, Direction: store.DirToBuilder, Kind: store.KindPrompt, Confirmed: true}}
+		if reported {
+			entries = append(entries, store.LogEntry{TS: at, Round: 1, Direction: store.DirToMasterMind, Kind: store.KindReport})
+		}
+		for _, e := range entries {
+			if err := s.AppendLog(name, e); err != nil {
+				t.Fatalf("AppendLog: %v", err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		state      store.State
+		reported   bool
+		at         time.Time
+		open, owed bool
+	}{
+		{"remote round in progress", store.StateActive, false, time.Now(), true, false},
+		{"remote round waiting for a person", store.StateNeedsYou, false, time.Now(), false, false},
+		{"report just queued", store.StateActive, true, time.Now(), false, true},
+		{"report nobody took for days", store.StateActive, true, time.Now().Add(-2 * owedFor), false, false},
+		{"finished binding", store.StateDone, false, time.Now(), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, s := newStore(t)
+			if err := s.Save(store.Binding{
+				Name: "remote", CWD: filepath.Join(root, "w"), Round: 1, State: tc.state,
+				Builder: store.Endpoint{Mode: store.ModeRemote, Server: "relevo.example.test"},
+			}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			log(t, s, "remote", tc.reported, tc.at)
+			a := daemonActivityNow(root, nil, s)
+			if a.Open != tc.open || a.Owed != tc.owed || a.Running || a.Queued {
+				t.Errorf("activity = %+v, want open %v and owed %v", a, tc.open, tc.owed)
+			}
+		})
+	}
+
+	for status, open := range map[chain.Status]bool{chain.StatusRunning: true, chain.StatusDone: false} {
+		t.Run("chain "+string(status), func(t *testing.T) {
+			root, s := newStore(t)
+			if err := s.WithLock(func(tx *store.Tx) error {
+				return tx.ChainPut(db.ChainRow{ID: "ch_1", Name: "c", Status: string(status), Phase: "build", Step: "building", Plan: 1, Plans: 1})
+			}); err != nil {
+				t.Fatalf("ChainPut: %v", err)
+			}
+			if a := daemonActivityNow(root, nil, s); a.Open != open {
+				t.Errorf("activity = %+v, want open %v", a, open)
+			}
+		})
+	}
 
 	t.Run("unreadable database", func(t *testing.T) {
 		root := t.TempDir()
@@ -118,7 +180,7 @@ func TestDaemonActivityFromStore(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(root, "relevo.db"), 0o755); err != nil {
 			t.Fatalf("mkdir relevo.db: %v", err)
 		}
-		a := daemonActivityNow(root, nil, nil, store.New(root))
+		a := daemonActivityNow(root, nil, store.New(root))
 		if !a.RootHeld || !a.Running {
 			t.Errorf("activity = %+v, want busy with the root present", a)
 		}
@@ -131,7 +193,7 @@ func TestDaemonActivityFromStore(t *testing.T) {
 			t.Fatalf("acquire: %v", err)
 		}
 		defer func() { _ = lock.Close() }()
-		a := daemonActivityNow(root, lock, nil, s)
+		a := daemonActivityNow(root, lock, s)
 		if !a.RootHeld {
 			t.Errorf("activity = %+v, want the root held", a)
 		}
@@ -155,7 +217,7 @@ func TestDaemonActivityFromStore(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "relevo.db"), nil, 0o600); err != nil {
 			t.Fatalf("write empty database: %v", err)
 		}
-		a := daemonActivityNow(root, lock, nil, store.New(root))
+		a := daemonActivityNow(root, lock, store.New(root))
 		if a.RootHeld {
 			t.Errorf("activity = %+v, want the root reported no longer held", a)
 		}
@@ -166,7 +228,7 @@ func TestDaemonActivityFromStore(t *testing.T) {
 
 	t.Run("missing root", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "gone")
-		a := daemonActivityNow(root, nil, nil, store.New(root))
+		a := daemonActivityNow(root, nil, store.New(root))
 		if a.RootHeld {
 			t.Errorf("activity = %+v, want the root reported gone", a)
 		}
@@ -282,7 +344,7 @@ func TestDaemonActivityReadsTheSyncMarker(t *testing.T) {
 					t.Fatalf("KVPut: %v", err)
 				}
 			}
-			a := daemonActivityNow(root, nil, nil, s)
+			a := daemonActivityNow(root, nil, s)
 			if a.SyncOn != tc.on {
 				t.Errorf("activity = %+v, want SyncOn %v", a, tc.on)
 			}
@@ -318,4 +380,88 @@ func TestWatchDaemonIdleStaysWhileSyncIsOn(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// TestIdleDaemonExitsWithNoConnections runs the real sampler over a real store
+// with nothing to do: no client holds the daemon up, and it leaves once the idle
+// period is over.
+func TestIdleDaemonExitsWithNoConnections(t *testing.T) {
+	root := t.TempDir()
+	st := store.New(root)
+	if _, err := st.DB(); err != nil {
+		t.Fatalf("store db: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var left atomic.Bool
+	watchDaemonIdle(ctx, func() { left.Store(true) }, 20*time.Millisecond, time.Millisecond, time.Now,
+		func() daemonActivity { return daemonActivityNow(root, nil, st) })
+	if !left.Load() {
+		t.Fatal("a daemon with nothing to do did not leave")
+	}
+}
+
+// TestALeavingDaemonHandsOverWorkThatJustArrived covers the moment between the
+// last sample and the free lock: a verb that stored work then saw a daemon and
+// started none.
+func TestALeavingDaemonHandsOverWorkThatJustArrived(t *testing.T) {
+	starts := countStarts(t)
+	root := t.TempDir()
+	st := store.New(root)
+	if _, err := st.DB(); err != nil {
+		t.Fatalf("store db: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	relieveIdleDaemon(root)
+	if got := starts(); len(got) != 0 {
+		t.Fatalf("started %v with nothing to do", got)
+	}
+	if err := st.Save(store.Binding{
+		Name: "late", CWD: filepath.Join(root, "w"), Round: 1, State: store.StateActive, QueuedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	relieveIdleDaemon(root)
+	if got := starts(); len(got) != 1 || got[0] != root {
+		t.Errorf("starts = %v, want one for %s", got, root)
+	}
+
+	daemonStarter = func(string) error { return errors.New("no room for a daemon") }
+	relieveIdleDaemon(root) // the next verb starts one, so this only warns
+
+	gone := filepath.Join(t.TempDir(), "gone")
+	relieveIdleDaemon(gone)
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Errorf("a removed state root came back: %v", err)
+	}
+	if got := starts(); len(got) != 1 {
+		t.Errorf("starts = %v, want none for a removed root", got)
+	}
+}
+
+// TestAnUnreadableSampleIsBusy pins that a daemon that cannot tell what it has
+// to do stays.
+func TestAnUnreadableSampleIsBusy(t *testing.T) {
+	for table, column := range map[string]string{"chains": "status", "binding_event": "direction"} {
+		t.Run(table, func(t *testing.T) {
+			root := t.TempDir()
+			st := store.New(root)
+			t.Cleanup(func() { _ = st.Close() })
+			if err := st.Save(store.Binding{Name: "b", CWD: filepath.Join(root, "w"), Round: 1, State: store.StateActive}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			if a := daemonActivityNow(root, nil, st); a.busy() {
+				t.Fatalf("activity before = %+v, want idle", a)
+			}
+			if _, err := dbtest.RawOpen(t, filepath.Join(root, "relevo.db")).Exec("ALTER TABLE " + table + " RENAME COLUMN " + column + " TO gone"); err != nil {
+				t.Fatalf("rename a column of %s: %v", table, err)
+			}
+			if a := daemonActivityNow(root, nil, st); !a.Running {
+				t.Errorf("activity = %+v, want a failed read to count as busy", a)
+			}
+		})
+	}
 }

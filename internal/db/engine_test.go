@@ -128,7 +128,7 @@ func TestTheDriverNamesBusyAndConstraintErrors(t *testing.T) {
 
 	// Version 1 is already present, so this violates the primary key.
 	_, err := d.sqlDB.ExecContext(ctx, `INSERT INTO schema_version (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z')`)
-	if code, _, ok := errCode(err); !ok || code&0xff != sqliteConstraint {
+	if code, ok := errCode(err); !ok || code&0xff != sqliteConstraint {
 		t.Errorf("errCode(%v) = %d, %t; want a constraint code", err, code, ok)
 	}
 
@@ -144,7 +144,7 @@ func TestTheDriverNamesBusyAndConstraintErrors(t *testing.T) {
 		t.Fatalf("BEGIN IMMEDIATE on the holder: %v", err)
 	}
 	_, err = d.sqlDB.ExecContext(ctx, "BEGIN IMMEDIATE")
-	if code, _, ok := errCode(err); !ok || code&0xff != sqliteBusy {
+	if code, ok := errCode(err); !ok || code&0xff != sqliteBusy {
 		t.Errorf("errCode(%v) = %d, %t; want a busy code", err, code, ok)
 	}
 	if !errors.Is(mapBusy(err), ErrBusy) || !IsTransient(err) {

@@ -10,9 +10,8 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
-	"github.com/fuad-daoud/relevo/internal/db/wire/client"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 // dbSyncUsage is what a bare `relevo db sync` prints. Each verb parses its own
@@ -74,11 +73,6 @@ const dbSyncUsage = "usage: relevo db sync enable [--url URL] [--token-stdin] [-
 	"deletes relevo-sync.db and the driver's files beside it, and drops the\n" +
 	"handle. Local files keep every row and stay servable, and the remote is\n" +
 	"left alone.\n"
-
-// dbSyncHandleName is the name the remote is told this client is called. It is
-// fixed rather than configurable because it is identification, not a setting,
-// and a per-machine value would make the remote's view of a fleet unreadable.
-const dbSyncHandleName = "relevo"
 
 // dbSyncDefaultTimeout bounds one sync verb. A machine that cannot reach its
 // remote must still stop syncing, and answer a status, without waiting on a
@@ -288,16 +282,17 @@ func cmdDBSyncEnable(args []string) error {
 		return fail(codeUsage, "relevo db sync enable takes no arguments, got %d", fs.NArg())
 	}
 
-	join, token, pass, err := resolveDBSyncEnableSecrets(v)
-	if err != nil {
-		return err
-	}
-
 	shared, err := dialSyncVerb()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = shared.Close() }()
+
+	// The dial comes first, so a refusal asks for no secret.
+	join, token, pass, err := resolveDBSyncEnableSecrets(v)
+	if err != nil {
+		return err
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), *v.timeout+verbDialSlack)
 	defer cancel()
@@ -310,16 +305,9 @@ func cmdDBSyncEnable(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := sendSyncVerbToken(ctx, shared, wire.SyncVerbEnable, tail, opts)
+	res, err := sendSyncVerbToken(ctx, shared, syncverb.SyncVerbEnable, tail, opts)
 	if err != nil {
-		if !verbContinuesInDaemon(err) {
-			return err
-		}
-		if *v.asJSON {
-			return printDoc(dbSyncOutcomeDoc{Joining: true})
-		}
-		fmt.Println(enableContinuesLine)
-		return nil
+		return err
 	}
 	if *v.asJSON {
 		return printDoc(dbSyncOutcomeDoc{
@@ -337,19 +325,6 @@ func cmdDBSyncEnable(args []string) error {
 	}
 	fmt.Println("sync enabled on this machine")
 	return nil
-}
-
-// enableContinuesLine is what an enable prints when the client's own wait runs
-// out first. The daemon finishes the join with its own handles, so the line says
-// where to watch it and how to resume it.
-const enableContinuesLine = "sync enable: the join is still running in the daemon; `relevo db sync status` shows it"
-
-// verbContinuesInDaemon reports whether a failed call is the client's own bound
-// ending a reply wait after the frame reached the daemon. Only then is the verb
-// still running; a deadline from the dial, the handshake or a partly written frame
-// started nothing, so there is nothing still running to report.
-func verbContinuesInDaemon(err error) bool {
-	return errors.Is(err, client.ErrAwaitingReply) && errors.Is(err, context.DeadlineExceeded)
 }
 
 // verbDialSlack is what the local bound adds on top of the caller's timeout,
@@ -415,7 +390,7 @@ func cmdDBSyncDisable(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *v.timeout+verbDialSlack)
 	defer cancel()
 
-	res, err := sendSyncVerb(ctx, shared, wire.SyncVerbDisable, dbSyncVerbOptions{Timeout: *v.timeout})
+	res, err := sendSyncVerb(ctx, shared, syncverb.SyncVerbDisable, dbSyncVerbOptions{Timeout: *v.timeout})
 	if err != nil {
 		return err
 	}
@@ -456,7 +431,7 @@ func cmdDBSyncRetry(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), dbSyncDefaultTimeout+verbDialSlack)
 	defer cancel()
 
-	res, err := sendSyncVerb(ctx, shared, wire.SyncVerbRetry, dbSyncVerbOptions{Rebuild: *v.rebuild})
+	res, err := sendSyncVerb(ctx, shared, syncverb.SyncVerbRetry, dbSyncVerbOptions{Rebuild: *v.rebuild})
 	if err != nil {
 		return err
 	}
@@ -522,7 +497,7 @@ func dbSyncClassify(err error) error {
 		// A busy database is a refusal the reader can act on: nothing was
 		// written, the hold was another writer, and the verb may be run again.
 		return failWrap(codeRefused, err, "relevo db sync")
-	case errors.Is(err, db.ErrInvalid), errors.Is(err, db.ErrLocked):
+	case errors.Is(err, db.ErrInvalid):
 		return failWrap(codeRefused, err, "relevo db sync")
 	}
 	return failWrap(codeInternal, err, "relevo db sync")

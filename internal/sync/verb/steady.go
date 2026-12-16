@@ -3,7 +3,6 @@ package verb
 import (
 	"context"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
@@ -12,7 +11,7 @@ import (
 
 // push drains this machine's outbox into the log. It appends only owned rows, so
 // an imported row never travels back.
-func (v *Runner) push(ctx context.Context) *wire.SyncResult {
+func (v *Runner) push(ctx context.Context) *SyncResult {
 	transport, err := v.drive(ctx)
 	if err != nil {
 		return Refusal(Classify(err), err)
@@ -24,12 +23,12 @@ func (v *Runner) push(ctx context.Context) *wire.SyncResult {
 	if err != nil {
 		return Refusal(Classify(err), err)
 	}
-	return &wire.SyncResult{OK: true, Applied: res.Appended > 0}
+	return &SyncResult{OK: true, Applied: res.Appended > 0}
 }
 
 // pull reads every other origin and applies it. An unactionable batch is dropped,
 // not failed, so one unreadable entry cannot stop every other origin.
-func (v *Runner) pull(ctx context.Context) *wire.SyncResult {
+func (v *Runner) pull(ctx context.Context) *SyncResult {
 	transport, err := v.drive(ctx)
 	if err != nil {
 		return Refusal(Classify(err), err)
@@ -43,5 +42,5 @@ func (v *Runner) pull(ctx context.Context) *wire.SyncResult {
 	}
 	trouble := relevosync.TroubleFrom(res)
 	relevosync.RecordTrouble(v.Local, trouble)
-	return &wire.SyncResult{OK: true, Applied: res.Applied > 0, Holds: trouble.Holds()}
+	return &SyncResult{OK: true, Applied: res.Applied > 0, Holds: trouble.Holds()}
 }

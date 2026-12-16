@@ -105,10 +105,8 @@ type surface struct {
 // that list what is stored, the ones that report on the machine, and the
 // revision log.
 //
-// `db sync status` is not here because it answers through the running daemon's
-// socket, and a machine with no daemon has nothing for it to report; the text
-// that surface would show is the trouble marker, which the sync package pins
-// without a socket.
+// `db sync status` is not here because it answers only that cloud sync was
+// removed. The sync package pins the text of the trouble marker.
 func surfacesToCheck() []surface {
 	return []surface{
 		{args: []string{"config"}},

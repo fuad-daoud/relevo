@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/flock"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
@@ -47,7 +49,6 @@ const (
 	// holds it for its entire lifetime: sharing one would block every other
 	// command forever.
 	daemonLockFileName = ".daemon.lock"
-	lockRetryDelay     = 50 * time.Millisecond
 
 	// lockAcquireLimit must exceed the longest possible hold, or a slow
 	// external call turns every other caller's wait into a failure. The longest
@@ -233,12 +234,14 @@ func ValidName(name string) error {
 // WithLock runs fn while holding an exclusive advisory lock on the state root.
 // Every load-modify-save sequence must run inside it.
 //
-// The lock is an flock, so the kernel drops it if a holder is killed and there
-// is no stale lock file to reap. Acquisition is bounded, so a wedged holder
-// surfaces as an error instead of hanging the caller forever. The in-process
-// mutex serialises callers so they block on a cheap mutex rather than
-// busy-polling the flock.
-func (s *Store) WithLock(fn func(tx *Tx) error) (err error) {
+// Acquisition is bounded, so a wedged holder surfaces as an error instead of
+// hanging the caller forever. The in-process mutex serialises callers so they
+// block on a cheap mutex rather than each queueing for the file.
+//
+// It is never called inside a database transaction: a writer takes this lock
+// first and the database's own write lock second, and the other order lets two
+// processes wait for each other.
+func (s *Store) WithLock(fn func(tx *Tx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -246,43 +249,14 @@ func (s *Store) WithLock(fn func(tx *Tx) error) (err error) {
 		return fmt.Errorf("create state root: %w", err)
 	}
 
-	f, err := os.OpenFile(filepath.Join(s.root, lockFileName), os.O_CREATE|os.O_RDWR, bindingFileMode)
+	release, err := flock.Acquire(context.Background(), filepath.Join(s.root, lockFileName), lockAcquireLimit)
+	if errors.Is(err, flock.ErrTimeout) {
+		return fmt.Errorf("state lock still held after %s: %w", lockAcquireLimit, err)
+	}
 	if err != nil {
-		return fmt.Errorf("open state lock: %w", err)
+		return fmt.Errorf("lock state root: %w", err)
 	}
-
-	// Closing the descriptor releases the flock, so this defer is both the
-	// unlock and the cleanup.
-	defer func() {
-		if cerr := f.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("close state lock: %w", cerr)
-		}
-	}()
-
-	if err := acquireFlock(f, lockAcquireLimit); err != nil {
-		return err
-	}
+	defer release()
 
 	return fn(&Tx{s: s})
-}
-
-// acquireFlock polls for the exclusive lock until limit elapses; the
-// platform-specific half is tryLockExclusive, in lock_unix.go.
-func acquireFlock(f *os.File, limit time.Duration) error {
-	deadline := time.Now().Add(limit)
-
-	for {
-		locked, err := tryLockExclusive(f)
-		if err != nil {
-			return fmt.Errorf("lock state root: %w", err)
-		}
-		if locked {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("state lock still held after %s", limit)
-		}
-
-		time.Sleep(lockRetryDelay)
-	}
 }

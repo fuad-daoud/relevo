@@ -3,7 +3,6 @@ package verb
 import (
 	"context"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
@@ -11,7 +10,7 @@ import (
 // stale rows, deletes for vanished ones. It repairs writes the outbox cannot
 // answer, holding only post-export writes. The dry run walks the same differences
 // and appends nothing.
-func (v *Runner) reconcile(ctx context.Context, verb *wire.SyncVerb) *wire.SyncResult {
+func (v *Runner) reconcile(ctx context.Context, verb *SyncVerb) *SyncResult {
 	transport, err := v.drive(ctx)
 	if err != nil {
 		return Refusal(Classify(err), err)
@@ -27,12 +26,12 @@ func (v *Runner) reconcile(ctx context.Context, verb *wire.SyncVerb) *wire.SyncR
 		if err != nil {
 			return Refusal(Classify(err), err)
 		}
-		return &wire.SyncResult{OK: true, Report: relevosync.FormatPreview(preview)}
+		return &SyncResult{OK: true, Report: relevosync.FormatPreview(preview)}
 	}
 	defer v.Runner.CountMoved(ctx, stop)
 	res, err := reconciler.Reconcile()
 	if err != nil {
 		return Refusal(Classify(err), err)
 	}
-	return &wire.SyncResult{OK: true, Applied: res.Batches > 0, Report: relevosync.FormatReconcile(res)}
+	return &SyncResult{OK: true, Applied: res.Batches > 0, Report: relevosync.FormatReconcile(res)}
 }

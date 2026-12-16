@@ -686,7 +686,7 @@ func TestUpsertAnswerIfChanged(t *testing.T) {
 func TestLogEntryToEventOptionalFields(t *testing.T) {
 	delivered := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	ev := logEntryToEvent("b1", 7, `{"round":1}`, store.LogEntry{
-		TS: dedupeAt, Kind: store.KindPrompt, Note: "n", Path: "/p",
+		TS: mirrorAt, Kind: store.KindPrompt, Note: "n", Path: "/p",
 		Confirmed: true, Late: true, DeliveredAt: &delivered, Flagged: 3, FlaggedBy: "someone",
 	})
 	if ev.BindingID != "b1" || ev.Seq != 7 || ev.EntryJSON != `{"round":1}` {

@@ -18,7 +18,6 @@ import (
 func lockedJoin(t *testing.T) (*db.DB, Local, *synclog.MemTransport) {
 	t.Helper()
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	seedJoin(t, shared, joinBinding("b1", "m1"))
 	log := synclog.NewMemTransport("m1")
 	_, known := shared.SchemaVersions()

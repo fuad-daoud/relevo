@@ -9,7 +9,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
@@ -17,9 +16,9 @@ import (
 
 // rekeyTail builds the frame tail and its two lengths from the pair of
 // passphrases a caller holds.
-func rekeyTail(current, newPass []byte) (*wire.SyncVerb, []byte) {
-	verb := &wire.SyncVerb{
-		Verb:             wire.SyncVerbRekey,
+func rekeyTail(current, newPass []byte) (*syncverb.SyncVerb, []byte) {
+	verb := &syncverb.SyncVerb{
+		Verb:             syncverb.SyncVerbRekey,
 		PassphraseLen:    len(current),
 		NewPassphraseLen: len(newPass),
 	}
@@ -86,7 +85,7 @@ func TestRekeyVerbRotatesTheMachine(t *testing.T) {
 	t.Parallel()
 	log := synclog.NewMemTransport("m1")
 	runner := rekeyRunner(t, log)
-	if res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbUnlock, New: true}, rekeyPassphrase); !res.OK {
+	if res := runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbUnlock, New: true}, rekeyPassphrase); !res.OK {
 		t.Fatalf("unlock refused: %s", res.Message)
 	}
 	verb, tail := rekeyTail(rekeyPassphrase, rekeyPassphraseNew)
@@ -113,17 +112,17 @@ func TestRekeyVerbRefusalsCarryTheirCodes(t *testing.T) {
 
 	// Locked: no key on this machine, whatever the remote holds.
 	verb, tail := rekeyTail(rekeyPassphrase, rekeyPassphraseNew)
-	if res := runner.Run(context.Background(), verb, tail); res.OK || res.Code != wire.SyncCodeMachineLocked {
-		t.Fatalf("locked rekey = (ok %v, code %q), want %q", res.OK, res.Code, wire.SyncCodeMachineLocked)
+	if res := runner.Run(context.Background(), verb, tail); res.OK || res.Code != syncverb.SyncCodeMachineLocked {
+		t.Fatalf("locked rekey = (ok %v, code %q), want %q", res.OK, res.Code, syncverb.SyncCodeMachineLocked)
 	}
 
 	// Unlocked, then a wrong current passphrase.
-	if res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbUnlock, New: true}, rekeyPassphrase); !res.OK {
+	if res := runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbUnlock, New: true}, rekeyPassphrase); !res.OK {
 		t.Fatalf("unlock refused: %s", res.Message)
 	}
 	wrong, wrongTail := rekeyTail([]byte("not the passphrase"), rekeyPassphraseNew)
-	if res := runner.Run(context.Background(), wrong, wrongTail); res.OK || res.Code != wire.SyncCodeWrongPassphrase {
-		t.Fatalf("wrong rekey = (ok %v, code %q), want %q", res.OK, res.Code, wire.SyncCodeWrongPassphrase)
+	if res := runner.Run(context.Background(), wrong, wrongTail); res.OK || res.Code != syncverb.SyncCodeWrongPassphrase {
+		t.Fatalf("wrong rekey = (ok %v, code %q), want %q", res.OK, res.Code, syncverb.SyncCodeWrongPassphrase)
 	}
 	if meta, err := log.KeyMeta(context.Background()); err != nil || meta.Epoch != 1 {
 		t.Fatalf("the remote moved to epoch %d, %v; a refused rekey writes nothing", meta.Epoch, err)
@@ -152,8 +151,8 @@ func TestRekeyVerbRefusalsCarryTheirCodes(t *testing.T) {
 		Runner: &relevosync.Runner{Local: runner.Local},
 		Open:   func(context.Context) (synclog.LogTransport, error) { return mover, nil },
 	}
-	if res := racer.Run(context.Background(), verb, tail); res.OK || res.Code != wire.SyncCodeEpochRace {
-		t.Fatalf("raced rekey = (ok %v, code %q), want %q", res.OK, res.Code, wire.SyncCodeEpochRace)
+	if res := racer.Run(context.Background(), verb, tail); res.OK || res.Code != syncverb.SyncCodeEpochRace {
+		t.Fatalf("raced rekey = (ok %v, code %q), want %q", res.OK, res.Code, syncverb.SyncCodeEpochRace)
 	}
 }
 
@@ -161,13 +160,13 @@ func TestRekeyVerbRefusalsCarryTheirCodes(t *testing.T) {
 // the two rekey sentinels land on their own codes, not on internal.
 func TestVerbClassifyNamesTheRekeyCodes(t *testing.T) {
 	t.Parallel()
-	if got := syncverb.Classify(relevosync.ErrMachineLocked); got != wire.SyncCodeMachineLocked {
-		t.Errorf("ErrMachineLocked = %q, want %q", got, wire.SyncCodeMachineLocked)
+	if got := syncverb.Classify(relevosync.ErrMachineLocked); got != syncverb.SyncCodeMachineLocked {
+		t.Errorf("ErrMachineLocked = %q, want %q", got, syncverb.SyncCodeMachineLocked)
 	}
-	if got := syncverb.Classify(relevosync.ErrEpochRace); got != wire.SyncCodeEpochRace {
-		t.Errorf("ErrEpochRace = %q, want %q", got, wire.SyncCodeEpochRace)
+	if got := syncverb.Classify(relevosync.ErrEpochRace); got != syncverb.SyncCodeEpochRace {
+		t.Errorf("ErrEpochRace = %q, want %q", got, syncverb.SyncCodeEpochRace)
 	}
-	if got := syncverb.Classify(errors.Join(relevosync.ErrEpochRace)); got != wire.SyncCodeEpochRace {
+	if got := syncverb.Classify(errors.Join(relevosync.ErrEpochRace)); got != syncverb.SyncCodeEpochRace {
 		t.Errorf("a wrapped ErrEpochRace = %q, want the same code", got)
 	}
 }

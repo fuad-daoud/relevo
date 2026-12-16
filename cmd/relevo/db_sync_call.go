@@ -10,27 +10,23 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
-	"github.com/fuad-daoud/relevo/internal/db/wire/client"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
-	"github.com/fuad-daoud/relevo/internal/tmpdir"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 // cmdDBSyncPush sends this machine's local change set. Push and pull share the
 // body below so the next flag cannot land in one and not the other.
 func cmdDBSyncPush(args []string) error {
-	return dbSyncOneShot("db sync push", args, dbSyncPushFlagSet, wire.SyncVerbPush)
+	return dbSyncOneShot("db sync push", args, dbSyncPushFlagSet, syncverb.SyncVerbPush)
 }
 
 // cmdDBSyncPull fetches the remote's changes and rebases the local ones on top.
 func cmdDBSyncPull(args []string) error {
-	return dbSyncOneShot("db sync pull", args, dbSyncPullFlagSet, wire.SyncVerbPull)
+	return dbSyncOneShot("db sync pull", args, dbSyncPullFlagSet, syncverb.SyncVerbPull)
 }
 
-// dbSyncOneShot is the body push and pull share: dial the owner, send one verb,
-// and print what it says. Nothing here opens a Turso handle: the daemon holds
-// the file under its lock and performs the verb with its own handles, so a
-// writer here never competes for the lock.
+// dbSyncOneShot is the body push and pull share: send one verb and
+// print what it says.
 func dbSyncOneShot(name string, args []string, set func(*flag.FlagSet) *dbSyncCallFlagValues, verb string) error {
 	fs := flag.NewFlagSet("relevo "+name, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -64,7 +60,7 @@ func dbSyncOneShot(name string, args []string, set func(*flag.FlagSet) *dbSyncCa
 
 // syncCallDoc is the --json answer of a push or pull: the applied flag, each
 // hold a pull found, and the command that reads them again.
-func syncCallDoc(res *wire.SyncResult) dbSyncCallDoc {
+func syncCallDoc(res *syncverb.SyncResult) dbSyncCallDoc {
 	doc := dbSyncCallDoc{Applied: res.Applied, Holds: res.Holds}
 	if len(res.Holds) > 0 {
 		doc.Next = dbSyncHoldNext
@@ -77,7 +73,7 @@ const dbSyncHoldNext = "relevo db sync status"
 
 // syncCallText is the text answer of a push or pull. A pull that held an origin
 // names each hold, so a run that stopped short does not read as one that finished.
-func syncCallText(name string, res *wire.SyncResult) string {
+func syncCallText(name string, res *syncverb.SyncResult) string {
 	var b strings.Builder
 	if res.Applied {
 		fmt.Fprintf(&b, "relevo %s applied\n", name)
@@ -93,21 +89,15 @@ func syncCallText(name string, res *wire.SyncResult) string {
 	return b.String()
 }
 
-// dialSyncVerb reaches the owner serving this root, the only route a sync verb
-// has. The verb reads the settings and the token itself on the daemon's side, so
-// the token never travels between two processes and this client holds nothing
-// but the socket.
-func dialSyncVerb() (*db.DB, error) {
-	root, err := tmpdir.DefaultRoot()
-	if err != nil {
-		return nil, failWrap(codeRefused, err, "relevo db sync: no state root")
-	}
-	shared, err := dialOwner(context.Background(), root, verbDialBudget)
-	if err != nil {
-		sock, _ := ownerSocket(root)
-		return nil, failWrap(codeRefused, err, "relevo db sync: the owner at %s did not answer", sock)
-	}
-	return shared, nil
+// cloudSyncRemoved is what every sync verb answers: the daemon carries no sync.
+func cloudSyncRemoved() error { return fail(codeRefused, "cloud sync was removed") }
+
+// dialSyncVerb refuses: no process runs a sync verb.
+func dialSyncVerb() (*db.DB, error) { return nil, cloudSyncRemoved() }
+
+// runSyncVerb refuses for the same reason, behind a handle from dialSyncVerb.
+func runSyncVerb(context.Context, *db.DB, *syncverb.SyncVerb, []byte) (*syncverb.SyncResult, error) {
+	return nil, cloudSyncRemoved()
 }
 
 // dbSyncVerbOptions is what a verb request carries beyond its name: the flags
@@ -145,24 +135,22 @@ type dbSyncVerbOptions struct {
 	Rebuild bool
 }
 
-// sendSyncVerb sends one verb over the framed surface and classifies the answer.
+// sendSyncVerb sends one verb and classifies the answer.
 //
 // The refusal arrives as a result rather than as an error, so the mapping from
-// the owner's code onto this CLI's exit codes happens here, on the closed set of
+// the refusal's code onto this CLI's exit codes happens here, on the closed set of
 // codes. The token is not an argument: the daemon reads the stored one with its
 // own handle, so no credential crosses this call.
-func sendSyncVerb(ctx context.Context, shared *db.DB, verb string, opts dbSyncVerbOptions) (*wire.SyncResult, error) {
+func sendSyncVerb(ctx context.Context, shared *db.DB, verb string, opts dbSyncVerbOptions) (*syncverb.SyncResult, error) {
 	return sendSyncVerbToken(ctx, shared, verb, nil, opts)
 }
 
 // sendSyncVerbToken is sendSyncVerb for the one verb that carries a credential.
 //
-// The token is the frame's raw tail and nothing else: it is not logged or
-// formatted into an error, and the socket's uid check means sender and daemon
-// are the same user, so the value crosses the stream between them and nowhere else.
-func sendSyncVerbToken(ctx context.Context, shared *db.DB, verb string, token []byte, opts dbSyncVerbOptions) (*wire.SyncResult, error) {
-	req := &wire.SyncVerb{
-		Header:           wire.Header{Type: wire.TypeSyncVerb},
+// The token is an argument of its own, so no error or log line that formats the
+// request can carry it.
+func sendSyncVerbToken(ctx context.Context, shared *db.DB, verb string, token []byte, opts dbSyncVerbOptions) (*syncverb.SyncResult, error) {
+	req := &syncverb.SyncVerb{
 		Verb:             verb,
 		RemoteURL:        opts.RemoteURL,
 		TimeoutMS:        opts.Timeout.Milliseconds(),
@@ -179,18 +167,18 @@ func sendSyncVerbToken(ctx context.Context, shared *db.DB, verb string, token []
 		New:              opts.New,
 		Rebuild:          opts.Rebuild,
 	}
-	res, err := shared.SyncVerb(ctx, req, token)
+	res, err := runSyncVerb(ctx, shared, req, token)
 	if err != nil {
-		return nil, dbSyncVerbTransport(err)
+		return nil, err
 	}
-	if verr := client.VerbError(res); verr != nil {
+	if verr := syncverb.VerbError(res); verr != nil {
 		return nil, dbSyncVerbRefusalFor(verb, opts.RemoteURL, verr)
 	}
 	return res, nil
 }
 
-// dbSyncVerbRefusal maps the owner's refusal code onto this CLI's exit codes,
-// total over the closed set the owner can send: an unknown code is an internal
+// dbSyncVerbRefusal maps a refusal code onto this CLI's exit codes,
+// total over the closed set of codes: an unknown code is an internal
 // failure rather than a silent success. The messages pass through untouched:
 // fixed text, and every one of them names the fix.
 func dbSyncVerbRefusal(verb string, err error) error {
@@ -211,44 +199,44 @@ func remoteConflictNext(conflict *relevosync.RemoteConflictError) string {
 // dbSyncVerbRefusalFor is dbSyncVerbRefusal for a caller whose --url a
 // remote-conflict refusal's next command repeats.
 func dbSyncVerbRefusalFor(verb, url string, err error) error {
-	var refusal *client.VerbRefusal
+	var refusal *syncverb.VerbRefusal
 	if !errors.As(err, &refusal) {
 		return dbSyncClassify(err)
 	}
 	name := "relevo db sync " + verb
 	switch refusal.Code {
-	case wire.SyncCodeNoToken, wire.SyncCodeNoRemote, wire.SyncCodeNoR2, wire.SyncCodeOverQuota:
+	case syncverb.SyncCodeNoToken, syncverb.SyncCodeNoRemote, syncverb.SyncCodeNoR2, syncverb.SyncCodeOverQuota:
 		return fail(codeUsage, "%s", refusal.Message)
-	case wire.SyncCodeAlreadyEnabled:
+	case syncverb.SyncCodeAlreadyEnabled:
 		return failNext(codeRefused, "relevo db sync status", "%s", refusal.Message)
-	case wire.SyncCodeAuthRefused:
+	case syncverb.SyncCodeAuthRefused:
 		return fail(codeRemoteAuth, "%s", refusal.Message)
-	case wire.SyncCodeBucketRefused:
+	case syncverb.SyncCodeBucketRefused:
 		return failNext(codeRemoteAuth, name,
 			"%s; check the R2 key, and a key seconds old can need a minute to work", refusal.Message)
-	case wire.SyncCodeRemoteConflict:
+	case syncverb.SyncCodeRemoteConflict:
 		return failNext(codeRefused, remoteConflictNext(&relevosync.RemoteConflictError{URL: url}), "%s", refusal.Message)
-	case wire.SyncCodePreflightRefused,
-		wire.SyncCodeRemoteUnreachable, wire.SyncCodeInvalid:
+	case syncverb.SyncCodePreflightRefused,
+		syncverb.SyncCodeRemoteUnreachable, syncverb.SyncCodeInvalid:
 		return fail(codeRefused, "%s", refusal.Message)
-	case wire.SyncCodeContended:
+	case syncverb.SyncCodeContended:
 		// Nothing was written and the verb is idempotent over that, so the next
 		// hint is the verb itself rather than a report.
 		return failNext(codeRefused, "relevo db sync "+verb, "%s", refusal.Message)
-	case wire.SyncCodeNoKDF:
+	case syncverb.SyncCodeNoKDF:
 		return failNext(codeRefused, "relevo db sync unlock --new", "%s", refusal.Message)
-	case wire.SyncCodeWrongPassphrase:
+	case syncverb.SyncCodeWrongPassphrase:
 		return fail(codeRefused, "%s", refusal.Message)
-	case wire.SyncCodeMachineLocked, wire.SyncCodeEpochRace:
+	case syncverb.SyncCodeMachineLocked, syncverb.SyncCodeEpochRace:
 		// Both refusals name the act that fixes them in their own words, and
 		// nothing was written either way.
 		return fail(codeRefused, "%s", refusal.Message)
-	case wire.SyncCodeBackingOff:
+	case syncverb.SyncCodeBackingOff:
 		// Nothing was written and the delay ends on its own, so the reader is
 		// told that and given the verb that clears it now.
 		return failNext(codeRefused, "relevo db sync retry",
 			"%s; it ends on its own, or run `relevo db sync retry` now", refusal.Message)
-	case wire.SyncCodeRemoteRefused, wire.SyncCodeRemoteSchemaMissing:
+	case syncverb.SyncCodeRemoteRefused, syncverb.SyncCodeRemoteSchemaMissing:
 		// The remote refused the statement this machine's change set carried: the
 		// reader is told the constraint rather than sent to `relevo bugreport`.
 		return failNext(codeRefused, "relevo db sync status", "%s", refusal.Message)
@@ -257,57 +245,7 @@ func dbSyncVerbRefusalFor(verb, url string, err error) error {
 	return failWrap(codeInternal, err, "relevo db sync %s", verb)
 }
 
-// dbSyncVerbTransport classifies a verb that never reached a refusal. An owner
-// without the verb names the upgrade and is refused rather than internal: the
-// caller can act on it by upgrading the daemon.
-func dbSyncVerbTransport(err error) error {
-	var refused *wire.Refusal
-	if errors.As(err, &refused) {
-		if refused.Code == wire.RefuseNoSyncVerb {
-			return fail(codeRefused, "%s", refused.Message)
-		}
-		return fail(codeRefused, "relevo db sync: %s", refused.Message)
-	}
-	return failWrap(codeRefused, err, "relevo db sync")
-}
-
-// openDBSyncStatus reaches the rows the read-only status verb answers from: it
-// dials the owner and takes the machine-local file off the dialled handle.
-// Status reads the three local rows itself because a verb would ask the daemon
-// to change something in order to describe the machine, and nothing here starts
-// a daemon: a status that had to bring one up would answer by changing the machine.
-//
-// The local handle is not optional. An owner that serves none is refused rather
-// than answered from the shared file, which holds no sync section and no token,
-// so a silent downgrade would report a configured machine as unconfigured. It
-// is the same rule RefuseNoLocal enforces on the wire.
+// openDBSyncStatus refuses for the verbs that read the machine's own sync rows.
 func openDBSyncStatus() (shared *db.DB, local *db.DB, err error) {
-	path := machineDBPath()
-	if path == "" {
-		return nil, nil, fail(codeRefused, "no state root: set XDG_STATE_HOME or HOME")
-	}
-	if !fileExists(path) {
-		return nil, nil, fail(codeRefused, "no relevo.db at %s", path)
-	}
-	root, err := tmpdir.DefaultRoot()
-	if err != nil {
-		return nil, nil, failWrap(codeRefused, err, "relevo db sync status: no state root")
-	}
-	sock, err := ownerSocket(root)
-	if err != nil {
-		return nil, nil, failWrap(codeRefused, err, "relevo db sync status: no owner socket for this root")
-	}
-	shared, err = dialOwner(context.Background(), root, verbDialBudget)
-	if err != nil {
-		return nil, nil, failWrap(codeRefused, err, "relevo db sync status: the owner at %s did not answer", sock)
-	}
-	local, err = relevosync.LocalHandle(shared)
-	if err != nil {
-		_ = shared.Close()
-		return nil, nil, dbSyncClassify(err)
-	}
-	return shared, local, nil
+	return nil, nil, cloudSyncRemoved()
 }
-
-// The CLI holds no remote open: the verb surface removes a direct open from a
-// client process, so there is no second copy of the enable path's handle decision here.

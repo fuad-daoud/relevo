@@ -38,7 +38,7 @@ Inside the shell, everything resolves under
 
 | Variable | Points at | What reads it |
 | --- | --- | --- |
-| `XDG_STATE_HOME` | `<sandbox>/state` | `store.DefaultRoot` returns `$XDG_STATE_HOME/relevo`, so the database, the daemon socket and every binding land in the sandbox |
+| `XDG_STATE_HOME` | `<sandbox>/state` | `store.DefaultRoot` returns `$XDG_STATE_HOME/relevo`, so the database, the daemon's lock and every binding land in the sandbox |
 | `XDG_CONFIG_HOME` | `<sandbox>/config` | `userConfigRoot()`, so candidates, actors and policy land in the sandbox |
 | `XDG_DATA_HOME` | `<sandbox>/data` | anything that follows the XDG data base |
 | `XDG_CACHE_HOME` | `<sandbox>/cache` | anything that follows the XDG cache base |
@@ -170,6 +170,18 @@ home -- it copies the already-installed claude and codex definitions into the
 sandbox instead, and seeds candidates with `config init --no-agents`, which
 writes only the sandbox database. The binary lands in `<sandbox>/bin`, ahead
 of `PATH`, so the sandbox's own build is the one a sandboxed shell finds.
+
+## Comparing two binaries
+
+```
+scripts/measure-stores.sh --idle 3600 old=/path/to/relevo new="$SB/bin/relevo"
+```
+
+Run inside a sandbox shell, `scripts/measure-stores.sh` gives each binary its own
+copy of the sandbox's state and prints the median and worst time of `relevo
+status --line` and `relevo status`, and the CPU share of a daemon with nothing to
+do. A copy of real data still names real worktrees and servers by their absolute
+paths and addresses, so measure one only where they cannot be reached.
 
 ## Listing and rollback
 

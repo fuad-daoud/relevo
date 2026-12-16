@@ -8,7 +8,7 @@ package e2e
 // The scenario the plan pins:
 //
 //	1  the same isolation TestChainE2E runs under -- HOME and the XDG dirs under
-//	   a temp root, the fork fake harness first on PATH, dbtest.InstallOwner, and
+//	   a temp root, the fork fake harness first on PATH, and
 //	   a throwaway repo to cut the chain's tree from;
 //	2  a mastermind is registered, and two chains run the same parent workflow
 //	   file: a build step, a split fork of two children off one one-step child
@@ -39,7 +39,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
-	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -85,12 +84,6 @@ func TestChainForkE2E(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("CLAUDECODE", "1")
-
-	ownerCleanup, err := dbtest.InstallOwner()
-	if err != nil {
-		t.Fatalf("install the in-process owner: %v", err)
-	}
-	t.Cleanup(ownerCleanup)
 
 	t.Setenv("PATH", writeForkFakeHarness(t)+string(os.PathListSeparator)+os.Getenv("PATH"))
 

@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/fuad-daoud/relevo/internal/db"
 )
 
 func TestDaemonInfoRoundTrip(t *testing.T) {
@@ -130,24 +128,18 @@ func TestRemoveDaemonInfo(t *testing.T) {
 	}
 }
 
-// The daemon record is machine-local: written to the shared file, the split
-// pass moves it out, with a full backup, on every daemon start.
-func TestDaemonInfoLeavesTheSplitNothingToMove(t *testing.T) {
+// The daemon record is machine-local, so no write of it reaches the shared file.
+func TestDaemonInfoStaysOutOfTheSharedFile(t *testing.T) {
 	s := newStore(t)
 	d, err := s.DB()
 	if err != nil {
 		t.Fatalf("DB: %v", err)
 	}
-	if _, _, err := db.SplitOnce(d, t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("first SplitOnce: %v", err)
-	}
 	if err := s.WriteDaemonInfo(DaemonInfo{Version: "v1.2.3", PID: 4242}); err != nil {
 		t.Fatalf("WriteDaemonInfo: %v", err)
 	}
-	if _, ran, err := db.SplitOnce(d, t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("second SplitOnce: %v", err)
-	} else if ran {
-		t.Error("the split pass found the daemon record in the shared file")
+	if _, ok, err := d.KVGet(daemonInfoKey); err != nil || ok {
+		t.Errorf("shared kv %s = (ok %v, err %v), want absent", daemonInfoKey, ok, err)
 	}
 	if got, ok, err := s.ReadDaemonInfo(); err != nil || !ok || got.PID != 4242 {
 		t.Errorf("ReadDaemonInfo = %+v, %v, %v; want PID 4242", got, ok, err)

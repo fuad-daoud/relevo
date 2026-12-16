@@ -139,3 +139,28 @@ func TestRepairInvalidTextBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	setBeginHook(t, nil)
 	requirePooledConnBegins(t, d)
 }
+
+// TestTxDoesNotRetryOnAConnectionItCouldNotRollBack covers a busy BEGIN whose
+// rollback fails: the connection may still be inside a transaction, so another
+// BEGIN on it is not tried.
+func TestTxDoesNotRetryOnAConnectionItCouldNotRollBack(t *testing.T) {
+	d := openBusyTestDB(t)
+	begins := 0
+	setBeginHook(t, func(_ context.Context, conn *sql.Conn) error {
+		begins++
+		if err := conn.Close(); err != nil {
+			return err
+		}
+		return errSimulatedBusy
+	})
+
+	err := d.Tx(func(*Tx) error { return errors.New("the transaction ran") })
+	if !errors.Is(err, ErrBusy) {
+		t.Errorf("Tx = %v, want busy", err)
+	}
+	if begins != 1 {
+		t.Errorf("BEGIN ran %d times, want once", begins)
+	}
+	beginHook = nil
+	requirePooledConnBegins(t, d)
+}

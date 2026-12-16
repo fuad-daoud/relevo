@@ -36,7 +36,7 @@ func (s *Store) WithClock(now func() time.Time) *Store {
 
 // readDoc reads every stored section in Sections order; secrets are never
 // part of it.
-func readDoc(t *db.Tx) (Doc, error) {
+func readDoc(t docReader) (Doc, error) {
 	doc := Doc{}
 	for _, sec := range Sections {
 		body, ok, err := t.ConfigGet(string(sec))

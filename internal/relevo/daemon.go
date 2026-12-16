@@ -41,13 +41,6 @@ type Daemon struct {
 	// re-execs.
 	upgrade func(ctx context.Context) bool
 
-	// walHeal, when set, runs after every completed tick and only while ctx
-	// is live. True means the daemon's database pool is poisoned past use,
-	// and Run returns ErrReexec so the caller execs into an image whose
-	// pools are rebuilt. Nil means the daemon never re-execs for a poisoned
-	// pool.
-	walHeal func(ctx context.Context) bool
-
 	// releaseRetryAt is when a release fetch that failed may be tried again.
 	// The zero time means "no failure to back off from".
 	releaseRetryAt time.Time
@@ -123,15 +116,14 @@ type Daemon struct {
 	tmpSweptAt time.Time
 	// syncNow is the clock the idle window reads. Nil means time.Now.
 	syncNow func() time.Time
-	// syncVerbs is the verb runner the owner serves, set once the Daemon
-	// exists. Nil means the tick drives rt.Sync directly. When set,
-	// the tick drives the runner it shares with the verbs, so one client is
-	// reused instead of each path opening its own. Set through SetSyncVerbs:
-	// cmd/relevo owns the hook installation while this type owns the field.
+	// syncVerbs runs the sync verbs, set through SetSyncVerbs once the Daemon
+	// exists. Nil means the tick drives rt.Sync directly. When set, the tick
+	// drives the runner it shares with the verbs, so one client is reused
+	// instead of each path opening its own.
 	syncVerbs *verb.Runner
 }
 
-// SetSyncVerbs shares the owner's verb runner with the tick, so background
+// SetSyncVerbs shares the verb runner with the tick, so background
 // attempts reuse the client a verb built lazily instead of each path opening
 // its own handle to the same remote. A restart that stranded a join is
 // recorded here, once per bind: after a restart no enable is running, so a
@@ -215,14 +207,6 @@ func (d *Daemon) WithUpgrade(f func(ctx context.Context) bool) *Daemon {
 	return d
 }
 
-// WithWALHeal installs a post-tick hook that decides whether to re-exec onto
-// a fresh image to heal a poisoned WAL pool. nil means no heal. Returns d
-// for chaining.
-func (d *Daemon) WithWALHeal(f func(ctx context.Context) bool) *Daemon {
-	d.walHeal = f
-	return d
-}
-
 // TmpSweptAt and SetTmpSweptAt carry the sweep's pace across Daemons: serve
 // builds a fresh Daemon per owner on every tick, so it keeps each owner's last
 // sweep itself and hands it back to the next tick's Daemon.
@@ -301,9 +285,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 				return nil
 			}
 			if d.upgrade != nil && d.upgrade(ctx) {
-				return ErrReexec
-			}
-			if d.walHeal != nil && d.walHeal(ctx) {
 				return ErrReexec
 			}
 		}

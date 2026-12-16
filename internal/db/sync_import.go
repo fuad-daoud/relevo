@@ -304,7 +304,7 @@ func mapRefused(err error) error {
 	if err == nil {
 		return nil
 	}
-	if code, _, ok := errCode(err); ok && code&0xff == sqliteConstraint {
+	if code, ok := errCode(err); ok && code&0xff == sqliteConstraint {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	// A value rebuilt on the client from the wire can arrive without its code,

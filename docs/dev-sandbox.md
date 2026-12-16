@@ -16,7 +16,7 @@ The per-user flow is this: `rv-<name>` is a real Unix account with its own home 
 systemd user unit and its own harness credentials.
 `scripts/relevo-dev-user.sh` creates and destroys them.
 
-Two sandboxes cannot collide on a branch, a socket, a port or a login, because
+Two sandboxes cannot collide on a branch, a port or a login, because
 none of those are shared.
 
 ## Setup
@@ -97,22 +97,12 @@ by another uid.
 - Sandboxes start at 7801 and go up, one number each. `create` refuses 7777 and
   refuses any number another sandbox's marker already records.
 
-`relevo daemon` opens no TCP port at all -- it serves only the database socket
-and a pprof socket -- so the port question applies to `relevo serve`. A
+`relevo daemon` opens no TCP port at all, so the port question applies to `relevo serve`. A
 sandbox that runs no `relevo serve` has nothing to collide with.
 
 The `port` doctor row warns when a sandbox's serve is on 7777, and when it is
 on a port other than the one the sandbox was created for. The fix is
 `relevo serve --listen :<marker port>`.
-
-## The socket length limit
-
-The owner's socket path is
-`/home/rv-<name>/.local/state/relevo/relevo.sock`, and it has to fit the
-kernel's `sun_path` (104 bytes on Linux, 104 on macOS). A path that does not
-fit can never bind, so `create` refuses the name up front, naming the path and
-the limit, rather than leaving you with an account whose daemon cannot start.
-This is why the home is the short `/home/rv-<name>`.
 
 ## Lingering
 

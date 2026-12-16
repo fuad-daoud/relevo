@@ -98,7 +98,7 @@ func (s *Store) ConfigRoot() string { return s.root }
 
 // sharedHooksDoc reads the shared body with this machine's config root attached for
 // checking every relative name.
-func (s *Store) sharedHooksDoc(t *db.Tx) (HookDoc, json.RawMessage, error) {
+func (s *Store) sharedHooksDoc(t docReader) (HookDoc, json.RawMessage, error) {
 	empty := json.RawMessage(`{}`)
 	raw, ok, err := t.ConfigGet(string(Hooks))
 	if err != nil {
@@ -119,7 +119,7 @@ func (s *Store) sharedHooksDoc(t *db.Tx) (HookDoc, json.RawMessage, error) {
 // machine's overrides over it.
 func (s *Store) HookDoc() (HookDoc, error) {
 	var doc HookDoc
-	err := s.db.Tx(func(t *db.Tx) error {
+	err := s.db.ReadTx(func(t *db.ReadTx) error {
 		_, raw, err := s.sharedHooksDoc(t)
 		if err != nil {
 			return err
@@ -143,7 +143,7 @@ func (s *Store) HookDoc() (HookDoc, error) {
 func (s *Store) sharedHooksDocInTx() (HookDoc, json.RawMessage, error) {
 	var doc HookDoc
 	var raw json.RawMessage
-	err := s.db.Tx(func(t *db.Tx) error {
+	err := s.db.ReadTx(func(t *db.ReadTx) error {
 		var err error
 		doc, raw, err = s.sharedHooksDoc(t)
 		return err

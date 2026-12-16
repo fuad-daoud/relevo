@@ -404,7 +404,7 @@ fi
 
 # destroy stops a running daemon before removing the sandbox: a
 # CLI-spawned daemon outlives the sandbox shell, and rm -rf alone left it
-# listening on the deleted socket. The fixture daemon is a background holder
+# writing into the deleted directory. The fixture daemon is a background holder
 # of the real lock path, and the sandbox bin/relevo is a stub answering
 # `daemon stop` the way the real one does: it SIGTERMs the holder, waits
 # bounded for the lock to clear, and reports. The stub records that it ran

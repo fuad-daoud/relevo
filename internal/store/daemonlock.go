@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/fuad-daoud/relevo/internal/flock"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
@@ -17,8 +19,16 @@ type DaemonLock struct {
 	f *os.File
 }
 
+// A probe holds the lock shared for a moment, which keeps a starting daemon out
+// of it. The start asks again this often and for this long, so a verb that looks
+// for a daemon can never turn one away.
+const (
+	daemonLockRetry = 25 * time.Millisecond
+	daemonLockLimit = 500 * time.Millisecond
+)
+
 // AcquireDaemonLock takes the exclusive daemon lock, returning ErrDaemonRunning
-// if another process holds it.
+// if another process keeps it.
 //
 // It deliberately does not take s.mu: the daemon holds this lock for its whole
 // lifetime and s.mu serialises WithLock, so holding both would deadlock every
@@ -29,21 +39,25 @@ func (s *Store) AcquireDaemonLock() (*DaemonLock, error) {
 		return nil, err
 	}
 
-	locked, err := tryLockExclusive(f)
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
+	for start := time.Now(); ; time.Sleep(daemonLockRetry) {
+		locked, err := flock.Try(f)
+		if err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
+		}
+		if locked {
+			return &DaemonLock{f: f}, nil
+		}
+		if time.Since(start) >= daemonLockLimit {
+			_ = f.Close()
+			return nil, ErrDaemonRunning
+		}
 	}
-	if !locked {
-		_ = f.Close()
-		return nil, ErrDaemonRunning
-	}
-
-	return &DaemonLock{f: f}, nil
 }
 
-// DaemonRunning reports whether a daemon holds the lock, by trying to take it
-// and releasing it immediately.
+// DaemonRunning reports whether a daemon holds the lock, by trying to share it
+// and letting go at once. Two probes share it, so neither takes the other for a
+// daemon.
 func (s *Store) DaemonRunning() (bool, error) {
 	f, err := s.openDaemonLockFile()
 	if err != nil {
@@ -51,20 +65,22 @@ func (s *Store) DaemonRunning() (bool, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	locked, err := tryLockExclusive(f)
+	free, err := flock.TryShared(f)
 	if err != nil {
 		return false, fmt.Errorf("lock %s: %w", f.Name(), err)
 	}
 
-	return !locked, nil
+	return !free, nil
 }
+
+func (s *Store) daemonLockPath() string { return filepath.Join(s.root, daemonLockFileName) }
 
 func (s *Store) openDaemonLockFile() (*os.File, error) {
 	if err := os.MkdirAll(s.root, tmpdir.StateRootMode); err != nil {
 		return nil, fmt.Errorf("create state root: %w", err)
 	}
 
-	path := filepath.Join(s.root, daemonLockFileName)
+	path := s.daemonLockPath()
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, bindingFileMode)
 	if err != nil {
 		return nil, fmt.Errorf("open daemon lock: %w", err)

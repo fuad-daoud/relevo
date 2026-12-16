@@ -12,7 +12,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 const dbSyncNewPassphraseEnv = "RELEVO_SYNC_NEW_PASSPHRASE"
@@ -102,22 +102,23 @@ func cmdDBSyncRekey(args []string) error {
 	if fs.NArg() != 0 {
 		return fail(codeUsage, "relevo db sync rekey takes no arguments, got %d", fs.NArg())
 	}
-	current, newPass, err := dbSyncRekeyPassphrases(*v.passphraseStdin)
-	if err != nil {
-		return err
-	}
-
 	shared, err := dialSyncVerb()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = shared.Close() }()
 
+	// The dial comes first, so a refusal asks for no secret.
+	current, newPass, err := dbSyncRekeyPassphrases(*v.passphraseStdin)
+	if err != nil {
+		return err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), dbSyncDefaultTimeout+verbDialSlack)
 	defer cancel()
 
 	tail := append(append([]byte{}, current...), newPass...)
-	if _, err := sendSyncVerbToken(ctx, shared, wire.SyncVerbRekey, tail, dbSyncVerbOptions{
+	if _, err := sendSyncVerbToken(ctx, shared, syncverb.SyncVerbRekey, tail, dbSyncVerbOptions{
 		Timeout:          dbSyncDefaultTimeout,
 		PassphraseLen:    len(current),
 		NewPassphraseLen: len(newPass),

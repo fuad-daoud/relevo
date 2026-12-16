@@ -45,15 +45,6 @@ func joinPair(t *testing.T, origin string) (*db.DB, Local) {
 	return shared, local
 }
 
-// passGate runs the compress pass the origin gate names, so a case that wants
-// the gate to pass has a database that may leave the machine.
-func passGate(t *testing.T, shared *db.DB) {
-	t.Helper()
-	if _, _, err := db.CompressHistoryOnce(shared, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
-}
-
 // seedJoin writes the rows a case starts from. The statements go through the
 // file's own triggers, so an owned row is one this installation owns by its
 // origin column rather than by the test naming it.
@@ -210,6 +201,7 @@ func TestEnablePreflightOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			shared, local := joinPair(t, "m1")
+			seedJoin(t, shared, joinBinding("unstamped", ""))
 			tc.setup(t, local)
 			_, err := EnableRequest{Local: local, Shared: shared, URL: tc.url}.Preflight()
 			if !errors.Is(err, tc.want) {
@@ -224,7 +216,6 @@ func TestEnablePreflightOrder(t *testing.T) {
 func TestEnablePreflightResolvesTheRemote(t *testing.T) {
 	t.Parallel()
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	storeR2(t, local)
 	plan, err := EnableRequest{
 		Local:  local,
@@ -254,7 +245,6 @@ func TestEnablePreflightResolvesTheRemote(t *testing.T) {
 func TestJoinResumesFromTheJoinMarker(t *testing.T) {
 	const total = 300
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	statements := make([]string, 0, total)
 	for i := 0; i < total; i++ {
 		statements = append(statements, joinBinding(fmt.Sprintf("b%03d", i), "m1"))
@@ -320,7 +310,6 @@ func TestJoinResumesFromTheJoinMarker(t *testing.T) {
 func TestJoinExportsInBoundedResumableChunks(t *testing.T) {
 	const total = 300
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	statements := []string{joinRecord("r1", "m1"), joinRoundFile("r1")}
 	for i := 0; i < total; i++ {
 		statements = append(statements, joinBinding(fmt.Sprintf("b%03d", i), "m1"))
@@ -377,7 +366,6 @@ func carriesRoundFileBody(entries []synclog.Entry) bool {
 func TestEnableRefusedRemoteWritesNoMark(t *testing.T) {
 	t.Parallel()
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 
 	refusal := fmt.Errorf("sync: refusing remote %s: it is not a relevo sync log: %w", joinRemote, ErrRemoteRefused)
 	_, err := runEnable(t, shared, local, []byte(joinToken), &runningLog{err: refusal})
@@ -417,7 +405,6 @@ func (s *stoppedLog) Pull(marks map[string]int) ([]synclog.Entry, error) {
 // guard keeps the machine off.
 func TestACancelledJoinDoesNotTurnTheMachineOn(t *testing.T) {
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	storeR2(t, local)
 
 	stopped := false

@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
 
@@ -258,7 +258,7 @@ func TestRetryRebuildMovesTheReplicaAside(t *testing.T) {
 	t.Parallel()
 
 	fx, dir := verbReplicaFixture(t)
-	res := fx.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbRetry, Rebuild: true}, nil)
+	res := fx.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbRetry, Rebuild: true}, nil)
 	if !res.OK {
 		t.Fatalf("retry --rebuild refused: %s", res.Message)
 	}
@@ -297,7 +297,7 @@ func TestRetryRebuildIgnoresTheWindow(t *testing.T) {
 	if err := relevosync.WriteRebuild(fx.local, now, ""); err != nil {
 		t.Fatalf("WriteRebuild: %v", err)
 	}
-	res := fx.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbRetry, Rebuild: true}, nil)
+	res := fx.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbRetry, Rebuild: true}, nil)
 	if !res.OK {
 		t.Fatalf("retry --rebuild refused inside the window: %s", res.Message)
 	}
@@ -325,7 +325,7 @@ func TestRetryWithoutTheFlagMovesNothing(t *testing.T) {
 	t.Parallel()
 
 	fx, dir := verbReplicaFixture(t)
-	res := fx.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbRetry}, nil)
+	res := fx.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbRetry}, nil)
 	if !res.OK {
 		t.Fatalf("plain retry refused: %s", res.Message)
 	}
@@ -362,7 +362,7 @@ func TestRetryRebuildWithNoReplicaClearsTheLatch(t *testing.T) {
 	if err := relevosync.LatchCorruptReplica(fx.local, time.Now()); err != nil {
 		t.Fatalf("LatchCorruptReplica: %v", err)
 	}
-	res := fx.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbRetry, Rebuild: true}, nil)
+	res := fx.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbRetry, Rebuild: true}, nil)
 	if !res.OK || res.Aside != "" {
 		t.Fatalf("retry --rebuild with no replica = %+v, want OK with no aside", res)
 	}

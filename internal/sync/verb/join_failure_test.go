@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
@@ -69,10 +68,10 @@ func TestARefusedEnableWithNoMarkerLeavesNoRecord(t *testing.T) {
 	t.Parallel()
 
 	runner, local := joinRunner(t)
-	res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbEnable, RemoteURL: joinRemote},
+	res := runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbEnable, RemoteURL: joinRemote},
 		[]byte(verbFixtureToken))
-	if res.OK || res.Code != wire.SyncCodeNoR2 {
-		t.Fatalf("enable = (ok %v, code %q), want refused as %q", res.OK, res.Code, wire.SyncCodeNoR2)
+	if res.OK || res.Code != SyncCodeNoR2 {
+		t.Fatalf("enable = (ok %v, code %q), want refused as %q", res.OK, res.Code, SyncCodeNoR2)
 	}
 	if _, marked, err := relevosync.ReadJoin(local); err != nil || marked {
 		t.Fatalf("a refused enable wrote a join marker: (marked %v, err %v)", marked, err)
@@ -122,7 +121,7 @@ func TestALaterEnableClearsAPlantedFailureAndProceeds(t *testing.T) {
 	if err := relevosync.WriteJoinFailure(local, time.Unix(0, 0).UTC(), "sync: enable: import: an old failure"); err != nil {
 		t.Fatalf("WriteJoinFailure: %v", err)
 	}
-	res := runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbEnable, RemoteURL: "libsql://join.invalid"},
+	res := runner.Run(context.Background(), &SyncVerb{Verb: SyncVerbEnable, RemoteURL: "libsql://join.invalid"},
 		[]byte(verbFixtureToken))
 	if !res.OK {
 		t.Fatalf("enable refused: %s", res.Message)
@@ -159,8 +158,8 @@ func (l *panicStats) Stats() (synclog.Stats, error) {
 	panic("test-panic-token-shaped-value")
 }
 
-// A panic on the enable path records a fixed-text failure and re-panics, so
-// the owner still answers as it does today. The panic value stays out of both
+// A panic on the enable path records a fixed-text failure and re-panics, so a
+// defect is never answered as a refusal. The panic value stays out of both
 // the record and the log because a token can be on that stack.
 func TestAJoinPanicRecordsAFixedFailureAndRepanics(t *testing.T) {
 	runner, local, log := joinMachine(t, joinPassphrase)
@@ -252,8 +251,8 @@ func TestAPlainEnableRefusedAtVerifyStillRecordsItsFailure(t *testing.T) {
 		t.Fatalf("WriteJoinFailure: %v", err)
 	}
 	wrong := "not the passphrase"
-	verb := &wire.SyncVerb{
-		Verb:          wire.SyncVerbEnable,
+	verb := &SyncVerb{
+		Verb:          SyncVerbEnable,
 		RemoteURL:     joinRemote,
 		PassphraseLen: len(wrong),
 		R2Endpoint:    verbFixtureR2.Endpoint,

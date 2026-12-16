@@ -12,8 +12,7 @@ import (
 const PreviewKeyLimit = 10
 
 // FormatPreview renders a reconcile preview for a terminal. It is a pure
-// function of the preview so the output is pinned by bytes, whichever side of
-// the owner socket renders it.
+// function of the preview so the output is pinned by bytes.
 func FormatPreview(p synclog.Preview) string {
 	if p.Empty() {
 		return "in step with the log; nothing to append\n"

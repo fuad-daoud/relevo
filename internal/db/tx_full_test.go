@@ -7,15 +7,12 @@ import (
 	"testing/fstest"
 )
 
-// sqliteFull is the code of a write that found no room, as on a full disk.
-const sqliteFull = 13
-
 // requireFullAlone fails the test unless err is the full database's own error,
 // with no word of a rollback: SQLite has ended the transaction by then, so the
 // rollback has nothing left to undo and that is not a second failure.
 func requireFullAlone(t *testing.T, err error) {
 	t.Helper()
-	if code, _, ok := errCode(err); !ok || code&0xff != sqliteFull {
+	if code, ok := errCode(err); !ok || code&0xff != sqliteFull {
 		t.Fatalf("error = %v, want one carrying the full code", err)
 	}
 	if strings.Contains(err.Error(), "rollback") {

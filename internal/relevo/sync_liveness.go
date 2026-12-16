@@ -183,8 +183,8 @@ func (d *Daemon) holdsSigningKey() bool {
 
 // Freshen is a hint from a reader that it wants current data: it queues an
 // attempt unless one began within exportDebounce. It never waits and never
-// blocks the owner connection that carried the hint, going through the same
-// slot and breaker as every other trigger.
+// blocks the caller that carried the hint, going through the same slot and
+// breaker as every other trigger.
 func (d *Daemon) Freshen(ctx context.Context) {
 	now := d.syncClock()()
 	d.syncMu.Lock()

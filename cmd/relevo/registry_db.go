@@ -11,7 +11,7 @@ var registryDBVerbs = []verbEntry{
 	},
 	{
 		Name:    "db query",
-		Summary: "run one read-only SQL statement against relevo.db; RECURSIVE is refused as a first line, not the guarantee",
+		Summary: "run one read-only SQL statement against relevo.db",
 		Args:    "<SQL> [--json] [--limit N] [--timeout D] [--max-bytes N]",
 		Flags:   []string{"--json", "--limit", "--max-bytes", "--timeout"},
 		Output:  "json:{columns,rows}",

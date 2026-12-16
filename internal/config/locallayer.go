@@ -25,7 +25,7 @@ import (
 // readLocalPatches returns every override whose key belongs to sec, keyed by
 // doc key. It reads through the transaction so a validated prospective
 // document is one snapshot rather than two.
-func readLocalPatches(t *db.Tx, sec Section) (map[string]json.RawMessage, error) {
+func readLocalPatches(t docReader, sec Section) (map[string]json.RawMessage, error) {
 	keys, err := t.ConfigLocalKeys(string(sec))
 	if err != nil {
 		return nil, err
@@ -138,7 +138,7 @@ func writeLocalPatches(t *db.Tx, patches map[string]json.RawMessage, now time.Ti
 
 // mergedDoc overlays every section's overrides on the shared document, the
 // only document any reader or writer validates or decodes.
-func mergedDoc(t *db.Tx, shared Doc) (Doc, error) {
+func mergedDoc(t docReader, shared Doc) (Doc, error) {
 	out := make(Doc, len(shared))
 	for sec, body := range shared {
 		patches, err := readLocalPatches(t, sec)
@@ -154,7 +154,7 @@ func mergedDoc(t *db.Tx, shared Doc) (Doc, error) {
 	return out, nil
 }
 
-func mergedBody(t *db.Tx, sec Section, body json.RawMessage) (json.RawMessage, error) {
+func mergedBody(t docReader, sec Section, body json.RawMessage) (json.RawMessage, error) {
 	patches, err := readLocalPatches(t, sec)
 	if err != nil {
 		return nil, err

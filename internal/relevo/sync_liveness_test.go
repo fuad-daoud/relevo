@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/sync/verb"
@@ -558,7 +557,7 @@ func TestSyncAttemptVerbStartsAnAttempt(t *testing.T) {
 	f.setNow(at)
 	runner := &verb.Runner{Local: f.local, Runner: f.d.rt.Sync, Serialize: f.d.WaitSyncSlot}
 	runner.Trigger = func() { f.d.SyncNow(ctx) }
-	if res := runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbAttempt}, nil); !res.OK {
+	if res := runner.Run(ctx, &verb.SyncVerb{Verb: verb.SyncVerbAttempt}, nil); !res.OK {
 		t.Fatalf("attempt verb answered %+v", res)
 	}
 	waitSyncIdle(t, f.d)

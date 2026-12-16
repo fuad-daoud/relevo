@@ -3,14 +3,12 @@ package db
 import (
 	"errors"
 	"testing"
-
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 )
 
-// TestMapBusyReadsTheExtendedCode pins that the code alone decides: the text of
-// a rebuilt error need not say the database is locked.
+// TestMapBusyReadsTheExtendedCode pins that the code alone decides: the text need
+// not say the database is locked.
 func TestMapBusyReadsTheExtendedCode(t *testing.T) {
-	if err := mapBusy(wire.NewError(1, 517, 517, "busy")); !errors.Is(err, ErrBusy) {
+	if err := mapBusy(codedError(517)); !errors.Is(err, ErrBusy) {
 		t.Errorf("mapBusy of an extended busy code = %v, want ErrBusy", err)
 	}
 }
@@ -32,23 +30,23 @@ func TestIsTransient(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "wire-busy-code-5",
-			err:  wire.NewError(1, 5, 5, "busy"),
+			name: "busy-code-5",
+			err:  codedError(5),
 			want: true,
 		},
 		{
-			name: "wire-io-code-10",
-			err:  wire.NewError(1, 10, 10, "disk I/O error: quota exceeded"),
+			name: "io-code-10",
+			err:  codedError(10),
 			want: true,
 		},
 		{
-			name: "wire-extended-io-write-code-778",
-			err:  wire.NewError(1, 778, 778, "disk I/O error (778)"),
+			name: "extended-io-write-code-778",
+			err:  codedError(778),
 			want: true,
 		},
 		{
-			name: "wire-extended-busy-snapshot-code-517",
-			err:  wire.NewError(1, 517, 517, "busy"),
+			name: "extended-busy-snapshot-code-517",
+			err:  codedError(517),
 			want: true,
 		},
 		{
@@ -62,18 +60,13 @@ func TestIsTransient(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "wire-constraint-code-19",
-			err:  wire.NewError(1, 19, 19, "constraint failed"),
+			name: "constraint-code-19",
+			err:  codedError(19),
 			want: false,
 		},
 		{
 			name: "plain-generic",
 			err:  errors.New("something went wrong"),
-			want: false,
-		},
-		{
-			name: "refusal",
-			err:  &wire.Refusal{Code: wire.RefuseRestarting},
 			want: false,
 		},
 	}
@@ -84,5 +77,18 @@ func TestIsTransient(t *testing.T) {
 				t.Errorf("IsTransient(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestConstraintMapsToErrInvalid(t *testing.T) {
+	for _, code := range []int{19, 2067} {
+		err := mapMasterMindKey(codedError(code))
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("mapMasterMindKey(code %d) = %v, want ErrInvalid", code, err)
+		}
+	}
+	fallback := mapMasterMindKey(errors.New("UNIQUE constraint failed: mastermind.session_id"))
+	if !errors.Is(fallback, ErrInvalid) {
+		t.Errorf("text fallback = %v, want ErrInvalid", fallback)
 	}
 }

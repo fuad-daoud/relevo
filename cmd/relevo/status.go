@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/doctor"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -199,7 +200,6 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return fail(codeInternal, "%v", err)
 	}
-	hintFreshen(*line, nil)
 	if rt.Remote != nil {
 		if _, _, serr := relevo.SyncRemoteUnlessDaemon(context.Background(), rt); serr != nil {
 			fmt.Fprintf(os.Stderr, "relevo: sync remote bindings: %v\n", serr)
@@ -243,7 +243,7 @@ func cmdStatus(args []string) error {
 }
 
 // runStatusline is statusline's body: the same scoped report every other status
-// surface reads, or StatusLineDoc with asJSON. A store or owner that cannot
+// surface reads, or StatusLineDoc with asJSON. A store that cannot
 // answer still prints nothing: the statusline runs inside a prompt and must
 // never fail one. The scope is the exception: a statusline that cannot say whose
 // builders it is would read like a healthy session.
@@ -256,7 +256,7 @@ func runStatusline(asJSON bool, mastermindRef string) error {
 		// A sandboxed refusal is silence too: the prompt is not the place to
 		// argue with the shell's sandbox, and the line cannot say anything
 		// true about a session it cannot read.
-		if errors.Is(err, errOwnerUnavailable) || errors.Is(err, errOwnerSandboxDenied) {
+		if errors.Is(err, db.ErrNotWritable) || errors.Is(err, db.ErrBusy) {
 			return nil
 		}
 		if asJSON {

@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
 
@@ -48,9 +46,6 @@ func (h *hungEnablePull) Cancel() {
 // tests, which the verb package must not import.
 func TestDisableTransportReachesTheEnableInFlight(t *testing.T) {
 	f := newVerbFixture(t)
-	if _, _, err := db.CompressHistoryOnce(f.shared, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	hung := &hungEnablePull{
 		recordTransport: &recordTransport{},
 		entered:         make(chan struct{}),
@@ -59,9 +54,9 @@ func TestDisableTransportReachesTheEnableInFlight(t *testing.T) {
 	f.runner.Open = func(context.Context) (synclog.LogTransport, error) { return hung, nil }
 
 	ctx := context.Background()
-	enableDone := make(chan *wire.SyncResult, 1)
+	enableDone := make(chan *SyncResult, 1)
 	go func() {
-		enableDone <- f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbEnable}, []byte(verbFixtureToken))
+		enableDone <- f.runner.Run(ctx, &SyncVerb{Verb: SyncVerbEnable}, []byte(verbFixtureToken))
 	}()
 	select {
 	case <-hung.entered:

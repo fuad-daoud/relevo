@@ -5,9 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 )
 
@@ -61,16 +59,6 @@ func cmdTakeover(args []string) error {
 	return nil
 }
 
-// drainImport asks the daemon for one pull, so the fence is read after the old
-// writer's log was imported as far as it goes.
-func drainImport(ctx context.Context) error {
-	shared, err := dialSyncVerb()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = shared.Close() }()
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	_, err = sendSyncVerb(ctx, shared, wire.SyncVerbPull, dbSyncVerbOptions{Timeout: time.Minute})
-	return err
-}
+// drainImport refuses: reading the fence needs the old writer's log imported
+// first, and nothing imports it.
+func drainImport(context.Context) error { return cloudSyncRemoved() }

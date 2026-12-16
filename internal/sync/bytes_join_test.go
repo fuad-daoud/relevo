@@ -26,7 +26,6 @@ func (c *cumulative) Stats() (synclog.Stats, error) { return c.total, nil }
 // month a second time, which reads as every byte moved twice.
 func TestJoinThenSteadyCountsTheWorkersTotalsOnce(t *testing.T) {
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	total := synclog.Stats{TursoSent: 4000, TursoReceived: 900, R2Put: 7000, R2Get: 300}
 	log := &cumulative{MemTransport: synclog.NewMemTransport("m1"), total: total}
 

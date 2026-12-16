@@ -5,11 +5,10 @@ import (
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 )
 
 // The tail carries three secrets and each is found again by the split alone. The
-// order is fixed at both ends -- the client builds it in one place and the owner
+// order is fixed at both ends -- the client builds it in one place and the verb
 // splits it from the end in one place -- so this is what catches either end
 // drifting from the other, which is the only way a credential ends up written
 // into the row of a different one.
@@ -32,8 +31,8 @@ func TestEnableTailSplitsTheThreeSecretsApart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tail := []byte(tc.token + tc.passphrase + tc.r2)
-			verb := &wire.SyncVerb{
-				Verb:          wire.SyncVerbEnable,
+			verb := &SyncVerb{
+				Verb:          SyncVerbEnable,
 				R2SecretLen:   len(tc.r2),
 				PassphraseLen: len(tc.passphrase),
 			}
@@ -73,7 +72,7 @@ func TestEnableIntakeRefusesALengthTheTailCannotHold(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			verb := &wire.SyncVerb{R2SecretLen: tc.secretLen, PassphraseLen: tc.passLen}
+			verb := &SyncVerb{R2SecretLen: tc.secretLen, PassphraseLen: tc.passLen}
 			token, passphrase, _, err := EnableIntake(verb, tail)
 			if err == nil {
 				t.Fatalf("EnableIntake = (%q, %q, nil), want a refusal", token, passphrase)
@@ -89,7 +88,7 @@ func TestEnableIntakeRefusesALengthTheTailCannotHold(t *testing.T) {
 // carried, so a machine with nothing stored ends up holding all four.
 func TestEnableIntakePairsTheSecretWithTheFrameBucketFlags(t *testing.T) {
 	t.Parallel()
-	verb := &wire.SyncVerb{
+	verb := &SyncVerb{
 		R2Endpoint:  "https://acct.r2.invalid",
 		R2Bucket:    "bodies",
 		R2KeyID:     "key-id",

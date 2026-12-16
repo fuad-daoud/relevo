@@ -1,10 +1,6 @@
-//go:build unix
-
 package config
 
 import (
-	"net"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,37 +10,18 @@ import (
 )
 
 // A machine that has run the split keeps its config and secrets in the local
-// file. Every reader has to find them there, whether it reached the database
-// directly or through the owner, or a config that is on disk reads back empty
-// exactly when the daemon is the one serving it.
+// file. Every reader has to find them there, or a config that is on disk reads
+// back empty.
 
-// serveSplit opens a split pair in a fresh directory, serves the shared file on
-// a socket short enough for sun_path, and returns the direct handle and the
-// socket.
-func serveSplit(t *testing.T) (*db.DB, string) {
+// openSplit opens a split pair in a fresh directory.
+func openSplit(t *testing.T) *db.DB {
 	t.Helper()
 	shared, err := db.OpenSplit(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "01ORIGIN"})
 	if err != nil {
 		t.Fatalf("OpenSplit: %v", err)
 	}
-	dir, err := os.MkdirTemp("/tmp", "rvo-cfg-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "o.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatalf("Listen: %v", err)
-	}
-	srv := db.NewOwner(shared)
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() {
-		_ = srv.Close()
-		_ = ln.Close()
-		_ = shared.Close()
-	})
-	return shared, sock
+	t.Cleanup(func() { _ = shared.Close() })
+	return shared
 }
 
 // seedEverySection stores every section the registry names, plus one shared
@@ -138,35 +115,17 @@ func assertFullConfig(t *testing.T, s *Store) {
 // pair opened directly: a store built over the shared handle still reads every
 // section and the shared secret, because the split moved them to the local file.
 func TestOpenReadsTheMachineLocalFileAfterTheSplit(t *testing.T) {
-	shared, _ := serveSplit(t)
+	shared := openSplit(t)
 	seedLocalFile(t, shared.Local())
 	assertFullConfig(t, Open(shared))
 }
 
-// TestOpenReadsTheMachineLocalFileThroughTheOwner pins the same routing when the
-// handle reached the database through the owner, which is how a client
-// reads it. A dialled handle carries its own local file, and the store
-// has to bind that one: the shared file behind the same socket is right there
-// and answers with an empty config if the binding picks it.
-func TestOpenReadsTheMachineLocalFileThroughTheOwner(t *testing.T) {
-	shared, sock := serveSplit(t)
-	seedLocalFile(t, shared.Local())
-
-	dialled, err := db.Dial(sock)
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	t.Cleanup(func() { _ = dialled.Close() })
-
-	assertFullConfig(t, Open(dialled))
-}
-
 // TestTheSplitMovedEveryConfigRowOutOfTheSharedFile pins the other half of the
-// routing, so the two tests above cannot both pass by reading the shared file
+// routing, so the test above cannot pass by reading the shared file
 // anyway: after the store has written every section, the shared file carries
 // none of them and the local file carries all of them.
 func TestTheSplitMovedEveryConfigRowOutOfTheSharedFile(t *testing.T) {
-	shared, _ := serveSplit(t)
+	shared := openSplit(t)
 	seedEverySection(t, Open(shared))
 
 	for _, sec := range Sections {
@@ -215,7 +174,7 @@ func TestAHandleWithoutALocalFileKeepsAnswering(t *testing.T) {
 // machine's local file, even though the literal it was built with names the
 // shared handle.
 func TestTheSecretStoreReadsAndWritesLocallyAfterTheSplit(t *testing.T) {
-	shared, _ := serveSplit(t)
+	shared := openSplit(t)
 	const secret, value = "serve.tls.cert", "local-only"
 
 	dbStore := db.SecretStore{DB: shared}

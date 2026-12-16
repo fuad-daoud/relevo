@@ -32,19 +32,6 @@ func (c repairConn) CheckNamedValue(nv *driver.NamedValue) error {
 	return nil
 }
 
-// repairConnector wraps a driver.Connector so every connection it opens repairs
-// string arguments. database/sql asks the connection for its NamedValueChecker,
-// so wrapping Connect is enough to cover Exec, Query and prepared statements.
-type repairConnector struct{ driver.Connector }
-
-func (c repairConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.Connector.Connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return repairConn{Conn: conn}, nil
-}
-
 // ColumnRepair is one column's share of a repair: how many values
 // held invalid UTF-8 and were rewritten.
 type ColumnRepair struct {

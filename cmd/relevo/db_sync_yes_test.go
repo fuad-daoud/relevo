@@ -6,8 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
-	"github.com/fuad-daoud/relevo/internal/db/wire/client"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 func TestDBSyncEnableYesFlagParses(t *testing.T) {
@@ -32,7 +31,7 @@ func TestDBSyncEnableYesFlagParses(t *testing.T) {
 func TestDBSyncOverQuotaIsAUsageRefusalNamingYes(t *testing.T) {
 	t.Parallel()
 	const message = "sync: the join would use more Turso traffic than this month has left: pass --yes to join anyway"
-	classified := dbSyncVerbRefusal(wire.SyncVerbEnable, &client.VerbRefusal{Code: wire.SyncCodeOverQuota, Message: message})
+	classified := dbSyncVerbRefusal(syncverb.SyncVerbEnable, &syncverb.VerbRefusal{Code: syncverb.SyncCodeOverQuota, Message: message})
 	var got *cliError
 	if !errors.As(classified, &got) {
 		t.Fatalf("classified = %v, want a cliError", classified)

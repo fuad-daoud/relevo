@@ -58,14 +58,9 @@ Commands:
   doctor    preflight check: plugin, daemon, harness binaries, roles
   bugreport assemble a local, redacted bug-report bundle and print the gh line
   db        query '<SQL>' [--json]
-            read relevo.db with one read-only SQL statement, through the daemon
-            when it runs; use it instead of sqlite3, which the daemon's lock
-            keeps out
+            read relevo.db with one read-only SQL statement
   db sync   enable|disable|status|push|pull
-            turn this machine's cloud sync on and off; enable names the remote
-            with --url and reads the token with --token-stdin, both stored in the
-            machine-local file, never in the database that leaves this machine
-            (stop the daemon first)
+            cloud sync was removed; every verb says so and changes nothing
   chain     start a chain: build, review and correct across an ordered list of plans
               --plan F (repeatable) --feature L | --no-feature [--security[=false]] [--base R]
   update    replace this release binary with the latest release, checksum-verified [--check] [--to vX.Y.Z] [--release]
@@ -126,12 +121,18 @@ func main() {
 	// the XDG roots from the muse host before any path is resolved from them.
 	applyMuseHostEnv()
 
-	args := os.Args[1:]
+	os.Exit(runCommand(os.Args[1:]))
+}
+
+// runCommand runs one command line with everything that follows the verb, and
+// returns the process's exit code.
+func runCommand(args []string) int {
 	err := run(args)
+	ensureDaemonAtExit(args)
 	recordInternal(args, err)
 	code := report(os.Stderr, err, jsonRequested(args))
 	setup.FlushHint()
-	os.Exit(code)
+	return code
 }
 
 // report renders run's error on w and returns the process exit code: a coded
@@ -198,10 +199,10 @@ func prepareRun(args []string) ([]string, error) {
 	}
 
 	// Every verb captures the calling agy session's credentials, since
-	// whichever runs after an agy restart refreshes them. The route is
-	// installed first: the peek verbs must not capture, which opens and can
-	// migrate the database.
-	if peek := installRouteForArgs(args); !peek {
+	// whichever runs after an agy restart refreshes them. The peek verbs must
+	// not: the capture opens and can migrate the database.
+	verbArgs = args
+	if !isPeekArgs(args) {
 		captureAgyEnv()
 	}
 

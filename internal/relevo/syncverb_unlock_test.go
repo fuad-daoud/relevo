@@ -11,7 +11,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
@@ -19,7 +18,7 @@ import (
 
 // unlockVerb unlocks the machine through the verb a person runs, which is
 // where the steps that follow the key's storing live.
-func (m *cfgMachine) unlockVerb(t *testing.T, isNew bool) *wire.SyncResult {
+func (m *cfgMachine) unlockVerb(t *testing.T, isNew bool) *syncverb.SyncResult {
 	t.Helper()
 	runner := &syncverb.Runner{
 		Shared: m.mdb,
@@ -28,7 +27,7 @@ func (m *cfgMachine) unlockVerb(t *testing.T, isNew bool) *wire.SyncResult {
 		Runner: m.runner,
 		Open:   func(context.Context) (synclog.LogTransport, error) { return m.transport(), nil },
 	}
-	verb := &wire.SyncVerb{Verb: wire.SyncVerbUnlock, New: isNew}
+	verb := &syncverb.SyncVerb{Verb: syncverb.SyncVerbUnlock, New: isNew}
 	res := runner.Run(context.Background(), verb, fleetPass)
 	if !res.OK {
 		t.Fatalf("unlock refused: %s (%s)", res.Message, res.Code)

@@ -49,13 +49,15 @@ import (
 // of whoever happens to run `go test`. isolateTestEnv holds the rule; a test
 // that needs one of these variables sets it itself.
 func TestMain(m *testing.M) {
-	// The one-opener child answers before any isolation: it must keep the
-	// parent's state root so it dials the parent's in-process owner.
-	if os.Getenv(cmdTestHelperEnv) != "" {
-		os.Exit(runCmdTestHelper())
+	// No test may start a real daemon, and a child of one may not either.
+	daemonStarter = func(string) error { return nil }
+	// A detached spawn runs this binary as the daemon: it answers with its own
+	// command line and its session, and runs no test.
+	if os.Getenv(cmdTestSpawnEnv) != "" {
+		os.Exit(cmdTestSpawn())
 	}
-	// The daemon-runtime child keeps the parent's state root for the same
-	// reason: it opens the database the parent points it at.
+	// The daemon-runtime child answers before any isolation: it must keep the
+	// parent's state root, whose database it opens.
 	if os.Getenv(cmdTestDaemonHelperEnv) != "" {
 		os.Exit(runCmdTestDaemonHelper())
 	}
@@ -65,14 +67,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	isolateTestEnv(root)
-	// The production route stays off under `go test`: the tests that call run()
-	// keep opening the machine database directly, and a test that wants the
-	// switch installs it itself.
-	dbRouteFromArgs = false
 	// The doctor's cache row would start a real go and walk its build cache;
 	// the package answers as a host with no go instead.
 	doctor.DiskRun = func(context.Context, string, ...string) ([]byte, error) { return nil, exec.ErrNotFound }
-	installDBRoute(routeNone, verbDialBudget, 0)
 	cleanup, err := dbtest.Install()
 	if err != nil {
 		panic(err)
@@ -83,65 +80,16 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// cmdTestHelperEnv marks the one-opener child: TestMain answers it before any
-// isolation, so the child keeps the parent's state root.
-const cmdTestHelperEnv = "RELEVO_CMDTEST_HELPER"
+// cmdTestSpawnEnv marks the child TestSpawnDetachedDaemon starts and names the
+// file it lives as long as. cmdTestSpawn is what the child runs where a daemon can
+// be detached.
+const cmdTestSpawnEnv = "RELEVO_CMDTEST_SPAWN"
+
+var cmdTestSpawn = func() int { return 1 }
 
 // cmdTestDaemonHelperEnv marks the daemon-runtime child: TestMain answers it
 // before any isolation, so the child keeps the parent's state root too.
 const cmdTestDaemonHelperEnv = "RELEVO_CMDTEST_DAEMON_HELPER"
-
-// helperReport is what the one-opener child prints on stdout.
-type helperReport struct {
-	Version int      `json:"version"`
-	DBFDs   []string `json:"db_fds"`
-}
-
-// runCmdTestHelper is the child half of TestOneOpenerWithAnOwnerRunning: it
-// reaches the machine database through the parent's owner, proves the read,
-// and reports every descriptor it holds on the database.
-func runCmdTestHelper() int {
-	installDBRoute(routeOwner, verbDialBudget, 0)
-	d, err := openDB(machineDBPath())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "helper: open: %v\n", err)
-		return 1
-	}
-	defer func() { _ = d.Close() }()
-
-	version, err := d.Version()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "helper: read: %v\n", err)
-		return 1
-	}
-	report, err := json.Marshal(helperReport{Version: version, DBFDs: databaseFDs()})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "helper: marshal: %v\n", err)
-		return 1
-	}
-	fmt.Println(string(report))
-	return 0
-}
-
-// databaseFDs names the open descriptors that point at a relevo database or
-// its WAL siblings.
-func databaseFDs() []string {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, e := range entries {
-		target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
-		if err != nil {
-			continue
-		}
-		if strings.HasPrefix(filepath.Base(target), "relevo.db") {
-			out = append(out, target)
-		}
-	}
-	return out
-}
 
 // daemonHelperReport is what the daemon-runtime child prints on stdout.
 type daemonHelperReport struct {
@@ -153,7 +101,7 @@ type daemonHelperReport struct {
 }
 
 // runCmdTestDaemonHelper is the child half of TestDaemonRuntimeOpensTheDatabaseOnce
-// and TestDaemonServesANewerSchema: it opens the machine database directly the
+// and TestDaemonRunsOnANewerSchema: it opens the machine database directly the
 // way cmdDaemon does, builds the daemon runtime over it, applies the daemon's
 // own ingest decision, and reports the handle identity plus how many descriptors
 // the process holds on relevo.db itself.

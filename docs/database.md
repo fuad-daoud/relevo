@@ -8,17 +8,20 @@ log and rounds, gates, MasterMind records, and every file a closed round produce
 relevo never reads or records the MasterMind's own harness transcript. Nothing
 else is a source of truth, and no verb needs it closed.
 
-One process opens the file: `relevo daemon`. Every other process -- every verb,
-the lifecycle hooks, `mcp`, `wait` and `relevo serve` -- reaches it
-through the owner socket `$XDG_STATE_HOME/relevo/relevo.sock` beside it, and a
-process that finds no daemon starts one ("Running the daemon" below). The file
-at another path (a test's root, a serve root) is still opened directly.
-`relevo doctor` prints the database's `database` row, which names the route the
-reader reached it by: `via owner <socket>` or `via file`.
+Every process opens the file itself: the daemon, every verb, the lifecycle
+hooks, `mcp`, `wait` and `relevo serve`. The file is in WAL mode, so a read
+never waits for a writer. Writers take turns on the empty file `relevo.db.lock`
+beside it, and a write whose turn does not come within its limit fails with
+`busy` and changes nothing. The kernel drops a process's place in that queue
+when the process ends, so a killed writer never blocks the others. A relevo
+older than the file's schema never writes it, also when a newer one migrated
+the file while the older one had it open.
+A process that may not write the state root, as inside a harness's sandbox,
+stops with `owner_sandbox_denied`.
 
 The state root holds only what cannot be a row:
 
-- `relevo.db`, with its `-wal` and `-shm`;
+- `relevo.db` and `relevo-local.db`, each with its `-wal`, `-shm` and `.lock`;
 - `installation.json`, this installation's id and label (the origin stamped on
   the shared rows it writes), authoritative and never synced;
 - `.daemon.lock` and the per-root `.lock`, the two flocks the daemon and every
@@ -35,7 +38,7 @@ together with their origin, is classified in
 Nothing else is used. A file dropped into `~/.config/relevo` is imported on the
 next command and removed. `relevo doctor`
 prints the database's `database` row: its path, its size, the schema version,
-the live and archived binding counts, and the route it was read by.
+and the live and archived binding counts.
 `relevo db query` reads the database ad hoc, and `relevo db rename-repo` and
 `relevo db relabel` repair a renamed remote and finished labels;
 `relevo help --json db` lists the family.
@@ -47,19 +50,15 @@ live one does (see [relevo history](commands.md#relevo-history) and
 
 ## Cloud sync
 
-Cloud sync keeps this machine's rows in a shared remote log, so several
-machines share the same bindings. It is off until joined:
-`relevo db sync enable` joins this machine to the remote,
-`relevo db sync status` shows the exchange, and `push` and `pull` drive each
-half by hand. `relevo help --json db sync` lists every verb (`enable`,
-`disable`, `retry`, `status`, `push`, `pull`, `reconcile`, `unlock`, `invite`).
+Cloud sync was removed. Every `relevo db sync` verb says so and changes nothing.
 
 ## Running the daemon
 
-`relevo daemon` is the reconciler and the one process that opens `relevo.db`:
-it watches builders, queues reports back to the MasterMind, and flags stalled
-rounds. Every other process reaches the database through the daemon's owner
-socket, so a command that finds no daemon starts one itself:
+`relevo daemon` is the reconciler: it watches builders, queues reports back to
+the MasterMind, and flags stalled rounds. A command reads and writes without
+it, but what the command stores is carried out by the daemon, so a command that
+finds nobody on the daemon's lock starts one itself, and goes on without waiting
+for it:
 
 - `systemctl --user start --no-block relevo` when the user unit is installed;
 - `launchctl kickstart` on macOS when the LaunchAgent is installed;
@@ -68,7 +67,13 @@ socket, so a command that finds no daemon starts one itself:
 
 So the CLI works on its own -- you never have to start the daemon first -- and
 reports are delivered even when you run a single verb by hand instead of
-`relevo wait`.
+`relevo wait`. `relevo wait` and the MCP server look again while they wait, and
+bring back a daemon that died. The statusline, the lifecycle hooks and the
+read-only verbs (`daemon --check`, `bugreport`, `db query`) never start one.
+
+A daemon that a command started exits after ten minutes with nothing to do. An
+open round, a running chain and a report its MasterMind has not taken yet count
+as work, a report for a day at most.
 
 You can just run `relevo daemon` in any spare terminal. To have it start with
 your session:
@@ -82,6 +87,10 @@ On Linux that installs `dist/relevo.service` to
 `~/.config/systemd/user/relevo.service` and enables it. On macOS it renders
 `dist/com.github.fuad-daoud.relevo.plist.in` into `~/Library/LaunchAgents/` and
 loads it, logging to `~/Library/Logs/relevo.log`.
+
+When the binary is replaced, the daemon finishes its open transactions and
+re-execs the new one in place, with its lock held throughout, so no second
+daemon can start in between.
 
 Only one daemon runs at a time. `relevo daemon` takes an exclusive lock on
 `$XDG_STATE_HOME/relevo/.daemon.lock` and refuses to start if another one holds

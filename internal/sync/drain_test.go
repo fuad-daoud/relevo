@@ -43,7 +43,6 @@ func seedFarMany(t *testing.T, log *synclog.MemTransport, origin string, total, 
 // stops after the first page and leaves the rest behind.
 func TestJoinDrainsEveryPageOfAnOrigin(t *testing.T) {
 	shared, local := joinPair(t, "m1")
-	passGate(t, shared)
 	log := synclog.NewMemTransport("m1")
 	_, known := shared.SchemaVersions()
 	const total = drainPage + 1

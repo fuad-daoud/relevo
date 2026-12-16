@@ -164,8 +164,8 @@ func (d *Daemon) runSync(ctx context.Context, runner *relevosync.Runner, st *sto
 	return true
 }
 
-// syncRunner is the runner the tick drives: the one the owner's verbs share
-// when the owner is served, so a client built lazily for a verb is reused by
+// syncRunner is the runner the tick drives: the one the sync verbs use
+// when the daemon has them, so a client built lazily for a verb is reused by
 // the tick; otherwise the runtime's own seam, which is what a test hands a
 // daemon.
 func (d *Daemon) syncRunner() *relevosync.Runner {

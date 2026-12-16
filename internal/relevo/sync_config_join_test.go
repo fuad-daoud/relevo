@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
-	"github.com/fuad-daoud/relevo/internal/db"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
@@ -27,9 +26,6 @@ func (m *cfgMachine) join(t *testing.T) {
 // the fleet's values straight back.
 func (m *cfgMachine) joinWith(t *testing.T, joining bool, transport synclog.LogTransport) {
 	t.Helper()
-	if _, _, err := db.CompressHistoryOnce(m.mdb, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	enabler := &relevosync.Enabler{
 		Request: relevosync.EnableRequest{
 			Local: m.local, Shared: m.mdb, URL: "libsql://join.invalid", Token: []byte(cfgToken),

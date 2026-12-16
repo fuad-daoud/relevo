@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 // dbSyncReconcileFlagValues holds the pointers `db sync reconcile` parses into.
@@ -50,7 +50,7 @@ func cmdDBSyncReconcile(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *v.timeout)
 	defer cancel()
 
-	res, err := sendSyncVerb(ctx, shared, wire.SyncVerbReconcile,
+	res, err := sendSyncVerb(ctx, shared, syncverb.SyncVerbReconcile,
 		dbSyncVerbOptions{Timeout: *v.timeout, DryRun: *v.dryRun})
 	if err != nil {
 		return err

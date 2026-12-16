@@ -98,7 +98,7 @@ var dbSyncR2SecretStdin io.Reader = os.Stdin
 
 // dbSyncEnableR2Tail fills an enable's frame and returns the raw tail: the
 // token, then the passphrase, then the bucket secret. The order is the split the
-// owner reads back from the end, and it is fixed here so the two halves cannot
+// verb reads back from the end, and it is fixed here so the two halves cannot
 // disagree about where a secret starts. The bucket secret comes from
 // --r2-secret-stdin, else RELEVO_R2_SECRET; with neither the tail ends after the
 // passphrase. The passphrase is placed rather than read here: its route is

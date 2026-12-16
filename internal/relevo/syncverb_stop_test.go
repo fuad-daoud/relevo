@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
 
@@ -36,9 +36,9 @@ func TestDisableStopsASteadyAttemptHoldingTheSlot(t *testing.T) {
 		t.Fatal("the steady attempt never reached its pull")
 	}
 
-	done := make(chan *wire.SyncResult, 1)
+	done := make(chan *syncverb.SyncResult, 1)
 	go func() {
-		done <- f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbDisable}, nil)
+		done <- f.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbDisable}, nil)
 	}()
 	select {
 	case res := <-done:
@@ -107,9 +107,9 @@ func TestDisableBoundsTheFinalExport(t *testing.T) {
 	}
 	f.runner.Runner.Client = &hungAppend{dead: make(chan struct{})}
 
-	done := make(chan *wire.SyncResult, 1)
+	done := make(chan *syncverb.SyncResult, 1)
 	go func() {
-		done <- f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbDisable, TimeoutMS: 200}, nil)
+		done <- f.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbDisable, TimeoutMS: 200}, nil)
 	}()
 	select {
 	case res := <-done:
@@ -174,17 +174,14 @@ var _ synclog.LogTransport = (*heldJoin)(nil)
 // go on to reconcile through the transport the disable stopped.
 func TestDisableEndsAJoinBetweenItsCalls(t *testing.T) {
 	f := newVerbFixture(t)
-	if _, _, err := db.CompressHistoryOnce(f.shared, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	d := NewDaemon(Runtime{Sync: f.runner.Runner}, time.Hour)
 	f.runner.Serialize = d.WaitSyncSlot
 	join := &heldJoin{entered: make(chan struct{}), release: make(chan struct{}), cancelled: make(chan struct{})}
 	f.runner.Open = func(context.Context) (synclog.LogTransport, error) { return join, nil }
 
-	enabled := make(chan *wire.SyncResult, 1)
+	enabled := make(chan *syncverb.SyncResult, 1)
 	go func() {
-		enabled <- f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbEnable}, []byte(verbFixtureToken))
+		enabled <- f.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbEnable}, []byte(verbFixtureToken))
 	}()
 	select {
 	case <-join.entered:
@@ -192,9 +189,9 @@ func TestDisableEndsAJoinBetweenItsCalls(t *testing.T) {
 		t.Fatal("the join never reached its pull")
 	}
 
-	disabled := make(chan *wire.SyncResult, 1)
+	disabled := make(chan *syncverb.SyncResult, 1)
 	go func() {
-		disabled <- f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbDisable}, nil)
+		disabled <- f.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbDisable}, nil)
 	}()
 	// The disable preempts before it waits for the slot. The join's stop is in
 	// place before its worker is cancelled, so the cancel is the moment the
@@ -286,9 +283,9 @@ func TestDisableEndsAPushBetweenItsBatches(t *testing.T) {
 	log := &heldPush{entered: make(chan struct{}), release: make(chan struct{}), stopped: make(chan struct{})}
 	f.runner.Runner.Client = log
 
-	pushed := make(chan *wire.SyncResult, 1)
+	pushed := make(chan *syncverb.SyncResult, 1)
 	go func() {
-		pushed <- f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbPush}, nil)
+		pushed <- f.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbPush}, nil)
 	}()
 	select {
 	case <-log.entered:
@@ -296,9 +293,9 @@ func TestDisableEndsAPushBetweenItsBatches(t *testing.T) {
 		t.Fatal("the push never reached its first append")
 	}
 
-	disabled := make(chan *wire.SyncResult, 1)
+	disabled := make(chan *syncverb.SyncResult, 1)
 	go func() {
-		disabled <- f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbDisable}, nil)
+		disabled <- f.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbDisable}, nil)
 	}()
 	select {
 	case <-log.stopped:

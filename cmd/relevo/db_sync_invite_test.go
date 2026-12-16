@@ -2,7 +2,7 @@ package main
 
 // The invite verb's CLI shape. Like the rest of this file's tests these parse
 // flags, read the usage text and walk the dispatch: nothing here opens a
-// database, dials an owner or reaches a network. The rule invite implements
+// database or reaches a network. The rule invite implements
 // against the rows is covered where it lives, in internal/sync/verb.
 
 import (
@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
-	"github.com/fuad-daoud/relevo/internal/db/wire/client"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/sync/verb"
 )
@@ -105,8 +103,8 @@ func TestInviteRefusesAnUnreadableCodeAsUsage(t *testing.T) {
 func TestInviteNoKDFIsNotADefectReport(t *testing.T) {
 	t.Parallel()
 	var got *cliError
-	classified := dbSyncVerbRefusal(wire.SyncVerbEnable, &client.VerbRefusal{
-		Code:    wire.SyncCodeNoKDF,
+	classified := dbSyncVerbRefusal(verb.SyncVerbEnable, &verb.VerbRefusal{
+		Code:    verb.SyncCodeNoKDF,
 		Message: "sync: the remote holds no key yet",
 	})
 	if !errors.As(classified, &got) || got.code != codeRefused {

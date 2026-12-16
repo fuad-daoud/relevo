@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
@@ -216,7 +215,7 @@ func (v *Runner) openJoinTransport(ctx context.Context, joining bool) (synclog.L
 // The passphrase is required here, and the enable it hands off to resolves the
 // bucket credentials leniently: a code has nowhere to carry them and they arrive
 // in the secrets document, but bucket flags the joiner passed are honored.
-func (v *Runner) enableJoin(ctx context.Context, verb *wire.SyncVerb, token, passphrase []byte, r2 relevosync.R2Intake) *wire.SyncResult {
+func (v *Runner) enableJoin(ctx context.Context, verb *SyncVerb, token, passphrase []byte, r2 relevosync.R2Intake) *SyncResult {
 	v.beginJoin()
 	done, err := v.stageAndVerify(ctx, verb.RemoteURL, token, passphrase, true, r2)
 	if err != nil {
@@ -258,9 +257,9 @@ func (v *Runner) recordJoinFailure(err error) {
 }
 
 // recordJoinPanic records a panic on the enable path beside the join marker
-// and re-panics, so the owner's recover still answers as it does today. Both
-// the record and the log are fixed text: the panic value stays out because a
-// token can be on that stack.
+// and re-panics, so a defect is never answered as a refusal. Both the record and
+// the log are fixed text: the panic value stays out because a token can be on
+// that stack.
 func (v *Runner) recordJoinPanic() {
 	rec := recover()
 	if rec == nil {
@@ -290,7 +289,7 @@ func refusedForGood(err error, enabler *relevosync.Enabler) bool {
 //
 // joining relaxes the preflight's bucket check: a join's credentials may arrive
 // in the secrets document, so only flags actually passed are stored.
-func (v *Runner) enablePipeline(ctx context.Context, verb *wire.SyncVerb, token []byte, r2 relevosync.R2Intake, joining bool, staged *verified) *wire.SyncResult {
+func (v *Runner) enablePipeline(ctx context.Context, verb *SyncVerb, token []byte, r2 relevosync.R2Intake, joining bool, staged *verified) *SyncResult {
 	v.beginJoin()
 	var opened synclog.LogTransport
 	if staged != nil {
@@ -351,7 +350,7 @@ func (v *Runner) enablePipeline(ctx context.Context, verb *wire.SyncVerb, token 
 		// The worker was opened under the identity the machine just left; the
 		// daemon builds its own, as the adopted one, when it restarts.
 		closeTransport(enabler.Transport)
-		return &wire.SyncResult{OK: true, RemoteURL: res.Remote, TokenPresent: true, Warning: adoptedWarning(res.Adopted)}
+		return &SyncResult{OK: true, RemoteURL: res.Remote, TokenPresent: true, Warning: adoptedWarning(res.Adopted)}
 	}
 	client := enabler.Transport
 	if stop, ok := client.(*relevosync.StopTransport); ok {
@@ -361,7 +360,7 @@ func (v *Runner) enablePipeline(ctx context.Context, verb *wire.SyncVerb, token 
 	if v.Runner != nil {
 		v.Runner.SeedStats(res.Stats)
 	}
-	return &wire.SyncResult{OK: true, Applied: true, RemoteURL: res.Remote, TokenPresent: true, Warning: enableWarning(res)}
+	return &SyncResult{OK: true, Applied: true, RemoteURL: res.Remote, TokenPresent: true, Warning: enableWarning(res)}
 }
 
 // settleImportBucket decides what a join's import runs on.

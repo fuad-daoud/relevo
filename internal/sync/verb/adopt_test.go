@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/installation"
 )
 
@@ -16,10 +15,10 @@ func TestAdoptionIsOnlyBuiltForAnAsEnable(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	v := &Runner{Path: filepath.Join(root, "relevo.db")}
-	if got := v.adoption(&wire.SyncVerb{Verb: wire.SyncVerbEnable}); got != nil {
+	if got := v.adoption(&SyncVerb{Verb: SyncVerbEnable}); got != nil {
 		t.Fatalf("an enable without --as built an adoption: %+v", got)
 	}
-	a := v.adoption(&wire.SyncVerb{Verb: wire.SyncVerbEnable, AdoptAs: "inst-x"})
+	a := v.adoption(&SyncVerb{Verb: SyncVerbEnable, AdoptAs: "inst-x"})
 	if a == nil || a.ID != "inst-x" {
 		t.Fatalf("adoption = %+v, want one for inst-x", a)
 	}

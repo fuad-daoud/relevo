@@ -7,14 +7,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// splitPair opens a split pair whose split pass has already finished, as every
-// daemon's pair has: a later pass that finds a machine-local row in the shared
-// file moves it and takes a full backup first.
+// splitPair opens the shared database with its machine-local file beside it, as
+// every daemon does.
 func splitPair(t *testing.T) *db.DB {
 	t.Helper()
 	d, err := db.OpenSplit(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "01ORIGIN"})
@@ -22,23 +20,23 @@ func splitPair(t *testing.T) *db.DB {
 		t.Fatalf("OpenSplit: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	if _, _, err := db.SplitOnce(d, t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("first SplitOnce: %v", err)
-	}
 	return d
 }
 
-func TestIngestLeavesTheSplitNothingToMove(t *testing.T) {
+func TestIngestWritesNoMachineLocalRowToTheSharedFile(t *testing.T) {
 	d := splitPair(t)
 	if _, err := Ingest(context.Background(), DirSource(copyFixture(t)), d, Deps{}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	stats, ran, err := db.SplitOnce(d, t.TempDir(), time.Now())
+	stats, err := d.Stats()
 	if err != nil {
-		t.Fatalf("second SplitOnce: %v", err)
+		t.Fatalf("Stats: %v", err)
 	}
-	if ran {
-		t.Errorf("the split pass moved %d rows out of the shared file after an ingest, want none", stats.RowsMoved)
+	if n := stats.Rows["ingest_cursor"]; n != 0 {
+		t.Errorf("the ingest left %d cursors in the shared file, want none", n)
+	}
+	if keys, err := d.KVKeys(""); err != nil || len(keys) != 0 {
+		t.Errorf("the ingest left kv keys %v in the shared file, err %v; want none", keys, err)
 	}
 }
 
@@ -92,10 +90,8 @@ func TestIngestWithoutItsCursorAddsNoEventTwice(t *testing.T) {
 	}
 }
 
-// The first start after the cursor moved to the local file can resume from an
-// older cursor than the last ingest saved: the split pass keeps a local row
-// over a newer shared stray. The lines re-read from there are already in, and
-// must change no round.
+// A start can resume from an older cursor than the last ingest saved. The lines
+// re-read from there are already in, and must change no round.
 func TestIngestFromAnOlderCursorChangesNoRound(t *testing.T) {
 	d := splitPair(t)
 	dir := copyFixture(t)

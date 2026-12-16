@@ -173,7 +173,7 @@ func (s *Store) readAgentFiles(doc AgentEntryDoc, cache, hashes map[string]agent
 // transaction so the split and the read are the same snapshot.
 func (s *Store) storedAgentItems() (map[string]json.RawMessage, error) {
 	var items map[string]json.RawMessage
-	err := s.db.Tx(func(t *db.Tx) error {
+	err := s.db.ReadTx(func(t *db.ReadTx) error {
 		body, ok, err := t.ConfigGet(string(Agents))
 		if err != nil || !ok {
 			return err

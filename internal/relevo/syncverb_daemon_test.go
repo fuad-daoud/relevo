@@ -7,9 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	syncverb "github.com/fuad-daoud/relevo/internal/sync/verb"
 	"github.com/fuad-daoud/relevo/internal/synclog"
 )
 
@@ -65,7 +64,7 @@ func TestSyncVerbSerializesWithTheDaemonGuard(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			f.runner.Run(context.Background(), &wire.SyncVerb{Verb: wire.SyncVerbDisable}, nil)
+			f.runner.Run(context.Background(), &syncverb.SyncVerb{Verb: syncverb.SyncVerbDisable}, nil)
 		}()
 	}
 	// The daemon's own triggers run in the same window, which is the case the
@@ -167,9 +166,6 @@ var _ synclog.LogTransport = (*hangingJoin)(nil)
 // the join's own transport is pinned beside the runner in internal/sync/verb.
 func TestDisableStopsAnInFlightDaemonJoin(t *testing.T) {
 	f := newVerbFixture(t)
-	if _, _, err := db.CompressHistoryOnce(f.shared, t.TempDir(), time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
 	d := NewDaemon(Runtime{Sync: f.runner.Runner}, time.Hour)
 	f.runner.Serialize = d.WaitSyncSlot
 
@@ -181,7 +177,7 @@ func TestDisableStopsAnInFlightDaemonJoin(t *testing.T) {
 	enableDone := make(chan struct{})
 	go func() {
 		defer close(enableDone)
-		f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbEnable}, []byte(verbFixtureToken))
+		f.runner.Run(ctx, &syncverb.SyncVerb{Verb: syncverb.SyncVerbEnable}, []byte(verbFixtureToken))
 	}()
 
 	select {
@@ -190,8 +186,8 @@ func TestDisableStopsAnInFlightDaemonJoin(t *testing.T) {
 		t.Fatal("the join did not reach its pull")
 	}
 
-	done := make(chan *wire.SyncResult, 1)
-	go func() { done <- f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbDisable}, nil) }()
+	done := make(chan *syncverb.SyncResult, 1)
+	go func() { done <- f.runner.Run(ctx, &syncverb.SyncVerb{Verb: syncverb.SyncVerbDisable}, nil) }()
 	select {
 	case res := <-done:
 		if !res.OK {
@@ -255,12 +251,12 @@ func TestDisableStopsAHungSteadyPullAtTheDaemon(t *testing.T) {
 	f, hung, breaker := hungSteadyPull(t)
 	ctx := context.Background()
 
-	pullDone := make(chan *wire.SyncResult, 1)
-	go func() { pullDone <- f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbPull}, nil) }()
+	pullDone := make(chan *syncverb.SyncResult, 1)
+	go func() { pullDone <- f.runner.Run(ctx, &syncverb.SyncVerb{Verb: syncverb.SyncVerbPull}, nil) }()
 	waitForHungPull(t, hung)
 
-	done := make(chan *wire.SyncResult, 1)
-	go func() { done <- f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbDisable}, nil) }()
+	done := make(chan *syncverb.SyncResult, 1)
+	go func() { done <- f.runner.Run(ctx, &syncverb.SyncVerb{Verb: syncverb.SyncVerbDisable}, nil) }()
 	select {
 	case res := <-done:
 		if !res.OK {
@@ -283,7 +279,7 @@ func TestDisableStopsAHungSteadyPullAtTheDaemon(t *testing.T) {
 	// The disable dropped the runner's worker, so the next call opens a fresh
 	// one through the wiring's opener rather than driving the killed pipe.
 	f.opens = 0
-	if res := f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbPull}, nil); !res.OK {
+	if res := f.runner.Run(ctx, &syncverb.SyncVerb{Verb: syncverb.SyncVerbPull}, nil); !res.OK {
 		t.Fatalf("the pull after the disable refused: %s", res.Message)
 	}
 	if f.opens != 1 {
@@ -299,12 +295,12 @@ func TestRetryStopsAHungSteadyPullAtTheDaemon(t *testing.T) {
 	f, hung, breaker := hungSteadyPull(t)
 	ctx := context.Background()
 
-	pullDone := make(chan *wire.SyncResult, 1)
-	go func() { pullDone <- f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbPull}, nil) }()
+	pullDone := make(chan *syncverb.SyncResult, 1)
+	go func() { pullDone <- f.runner.Run(ctx, &syncverb.SyncVerb{Verb: syncverb.SyncVerbPull}, nil) }()
 	waitForHungPull(t, hung)
 
-	done := make(chan *wire.SyncResult, 1)
-	go func() { done <- f.runner.Run(ctx, &wire.SyncVerb{Verb: wire.SyncVerbRetry}, nil) }()
+	done := make(chan *syncverb.SyncResult, 1)
+	go func() { done <- f.runner.Run(ctx, &syncverb.SyncVerb{Verb: syncverb.SyncVerbRetry}, nil) }()
 	select {
 	case res := <-done:
 		if !res.OK {

@@ -37,7 +37,7 @@ func assertWants(t *testing.T, r PreflightRefusal, fragments ...string) {
 
 // TestEnableRefusesEmptyOrigin pins the origin gate: a database holding one
 // unstamped row in each origin-carrying table refuses enable, and the refusal
-// names every table with its count and the backfill that fixes it. Stamping the
+// names every table with its count and the way out. Stamping the
 // rows passes the gate.
 func TestEnableRefusesEmptyOrigin(t *testing.T) {
 	d := directOpenTestDB(t)
@@ -53,7 +53,7 @@ func TestEnableRefusesEmptyOrigin(t *testing.T) {
 
 	preflight := EnablePreflight(d)
 	refusal := refusalFor(t, preflight, checkEmptyOrigin)
-	assertWants(t, refusal, "binding_record=1", "binding=1", "repo=1", "mastermind=1", "chains=1", "BackfillOriginOnce")
+	assertWants(t, refusal, "binding_record=1", "binding=1", "repo=1", "mastermind=1", "chains=1", fixEmptyOrigin)
 	if preflight.EmptyOrigin.Empty() {
 		t.Error("EmptyOrigin reports empty while every table holds an unstamped row")
 	}
@@ -61,9 +61,17 @@ func TestEnableRefusesEmptyOrigin(t *testing.T) {
 		t.Errorf("Err() = %v, want the joined refusals and their count", err)
 	}
 
-	// The gate only counts, so the rows stay until something stamps them; the
-	// pass the refusal names is that something, and its own counts reach zero.
-	stampEveryOrigin(t, d, "inst-a")
+	// The gate only counts, so the rows stay until something stamps them.
+	for _, table := range originGateTables {
+		if _, err := d.sqlDB.Exec(`UPDATE ` + table + ` SET origin = 'inst-a'`); err != nil {
+			t.Fatalf("stamp %s: %v", table, err)
+		}
+	}
+	for _, table := range []string{"binding_record", "binding"} {
+		if _, err := d.sqlDB.Exec(`UPDATE ` + table + ` SET writer = 'inst-a'`); err != nil {
+			t.Fatalf("stamp the writer of %s: %v", table, err)
+		}
+	}
 	stamped, err := CountEmptyOrigins(d)
 	if err != nil {
 		t.Fatalf("CountEmptyOrigins after stamping: %v", err)
@@ -98,21 +106,10 @@ func seedOneEmptyOriginRowPerTable(t *testing.T, d *DB) {
 	}
 }
 
-// stampEveryOrigin clears the origin the gate counts, by running the pass the
-// gate's own refusal names. There is nothing to reach for besides that pass: a
-// table outside it would leave a count standing that the fix text cannot clear.
-func stampEveryOrigin(t *testing.T, d *DB, origin string) {
-	t.Helper()
-	if _, _, err := BackfillOriginOnce(d, origin, time.Now()); err != nil {
-		t.Fatalf("BackfillOriginOnce: %v", err)
-	}
-}
-
 // TestEnableRefusesSharedSecrets pins that the shared file is what the check
-// reads: a secret row still sitting there refuses enable and is named, and the
-// split that moves it is the fix. Once the split has run, the same check passes
-// -- and it passes because the shared file is empty, not because the check
-// looked at the local file the move filled.
+// reads: a secret row still sitting there refuses enable and is named. With the
+// secrets in the local file the same check passes -- and it passes because the
+// shared file is empty, not because the check looked at the local one.
 func TestEnableRefusesSharedSecrets(t *testing.T) {
 	now := time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "relevo.db")
@@ -130,87 +127,22 @@ func TestEnableRefusesSharedSecrets(t *testing.T) {
 	}
 
 	refusal := refusalFor(t, EnablePreflight(d), checkSharedSecrets)
-	assertWants(t, refusal, "2 secret row(s)", "client.key", "vendor.key", "SplitOnce")
+	assertWants(t, refusal, "2 secret row(s)", "client.key", "vendor.key", fixSharedSecs)
 
-	if _, _, err := SplitOnce(d, t.TempDir(), now); err != nil {
-		t.Fatalf("SplitOnce: %v", err)
-	}
-	names, err := d.SecretNames()
-	if err != nil {
-		t.Fatalf("SecretNames after the split: %v", err)
-	}
-	if len(names) != 0 {
-		t.Fatalf("the shared file still holds %v after the split", names)
+	// The same secrets in the local file are no reason to refuse.
+	for _, name := range []string{"client.key", "vendor.key"} {
+		if err := d.Tx(func(t *Tx) error { return t.SecretDelete(name) }); err != nil {
+			t.Fatalf("SecretDelete: %v", err)
+		}
+		if err := (SecretStore{DB: d}).SecretPut(name, []byte("k"), now); err != nil {
+			t.Fatalf("SecretPut local: %v", err)
+		}
 	}
 	for _, r := range EnablePreflight(d).Refusals {
 		if r.Check == checkSharedSecrets {
 			t.Errorf("the shared file is empty, yet the check still refuses: %q", r.Detail)
 		}
 	}
-}
-
-// TestEnableRefusesCompressIncomplete pins the compress-marker check: with no
-// finished-pass kv row the enable refuses and names the marker, and the pass
-// itself clears the refusal.
-func TestEnableRefusesCompressIncomplete(t *testing.T) {
-	d := directOpenTestDB(t)
-	if _, ok, err := d.KVGet(compressKVKey); err != nil || ok {
-		t.Fatalf("KVGet(%s) = (%v, %v), want an absent marker on a fresh database", compressKVKey, ok, err)
-	}
-
-	refusal := refusalFor(t, EnablePreflight(d), checkCompressDone)
-	assertWants(t, refusal, compressKVKey, "CompressHistoryOnce")
-
-	if _, _, err := CompressHistoryOnce(d, t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
-	for _, r := range EnablePreflight(d).Refusals {
-		if r.Check == checkCompressDone {
-			t.Errorf("the pass finished, yet the check still refuses: %q", r.Detail)
-		}
-	}
-}
-
-// TestPreflightReadsTheCompressMarkerWhereThePassWroteIt pins the compress
-// check against the split. CompressHistoryOnce records its finish through
-// LocalOrSelf, so post-split the marker is a row of the machine-local file and
-// not of the shared one; a check reading the shared handle asked a file the
-// marker was never in, and refused forever over a database the pass had already
-// converted. The shared handle is still the right place for the secrets check
-// above -- that one is what guards an upload -- so this test drives the pair
-// itself rather than a handle opened without one.
-func TestPreflightReadsTheCompressMarkerWhereThePassWroteIt(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := OpenSplit(path, Options{})
-	if err != nil {
-		t.Fatalf("OpenSplit: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if _, _, err := CompressHistoryOnce(d, t.TempDir(), time.Now()); err != nil {
-		t.Fatalf("CompressHistoryOnce: %v", err)
-	}
-	// The marker is where the pass put it, and not on the shared file: that is
-	// what makes the two files disagree if the check reads the wrong one.
-	if _, ok, err := d.KVGet(compressKVKey); err != nil || ok {
-		t.Fatalf("KVGet(%s) on the shared handle = (_, %v, %v), want absent: the pass writes local", compressKVKey, ok, err)
-	}
-
-	// The pass ran, so the check that reads the file it wrote must not refuse.
-	for _, r := range EnablePreflight(d).Refusals {
-		if r.Check == checkCompressDone {
-			t.Errorf("the pass finished and recorded its marker, yet the check refuses: %q", r.Detail)
-		}
-	}
-
-	// And it is still a real check: a marker nobody wrote still refuses, and it
-	// names the pass that writes one.
-	fresh, err := OpenSplit(filepath.Join(t.TempDir(), "fresh.db"), Options{})
-	if err != nil {
-		t.Fatalf("OpenSplit the fresh pair: %v", err)
-	}
-	t.Cleanup(func() { _ = fresh.Close() })
-	assertWants(t, refusalFor(t, EnablePreflight(fresh), checkCompressDone), compressKVKey, "CompressHistoryOnce")
 }
 
 // TestPreflightErrIsARefusalNotAFailure pins the class Err hands a caller: the
@@ -246,7 +178,7 @@ func TestPreflightErrIsARefusalNotAFailure(t *testing.T) {
 			t.Errorf("Err() dropped the %s refusal's own text: %v", r.Check, err)
 		}
 	}
-	for _, fix := range []string{fixEmptyOrigin, fixSharedSecs, fixCompress} {
+	for _, fix := range []string{fixEmptyOrigin, fixSharedSecs} {
 		if !strings.Contains(err.Error(), fix) {
 			t.Errorf("Err() = %v, want it to name the fix %q", err, fix)
 		}
