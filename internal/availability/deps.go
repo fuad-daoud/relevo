@@ -36,11 +36,6 @@ type Deps struct {
 	// file: the serve-wide ledger is nobody's gates document, so a write there
 	// is stamped nowhere and signals nothing.
 	Local *db.DB
-	// SyncNow asks for an attempt now rather than at the end of the export
-	// debounce, so the other machines see a gate a person just recorded in
-	// seconds. Nil is the normal case for a caller with no daemon behind it:
-	// the gate is written and the next ordinary trigger exports it.
-	SyncNow func()
 	// InFlight counts the rounds live on each candidate token, leaving out the
 	// binding named by except. Nil means no count is available, so every
 	// candidate reads as under its cap.

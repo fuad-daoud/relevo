@@ -404,11 +404,6 @@ func isPeekArgs(args []string) bool {
 	if args[0] == "bugreport" || args[0] == "db" {
 		return true
 	}
-	// The sync worker opens none of this installation's databases, so it must not
-	// capture the agy credentials either.
-	if args[0] == "sync-worker" {
-		return true
-	}
 	return args[0] == "daemon" && hasArg(args[1:], "--check", "--preflight")
 }
 

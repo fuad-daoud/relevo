@@ -48,9 +48,9 @@ type MigratedHistory struct {
 // exports and is refused on exactly the rule a row written today is.
 //
 // It runs where the runtime opens both files, before any reader or writer of
-// the histories, so the daemon, every verb and `db sync enable`/join all see
-// the rows rather than the documents. Running it twice is a no-op: the marker
-// says the move happened, and a document already deleted is not read again.
+// the histories, so the daemon and every verb see the rows rather than the
+// documents. Running it twice is a no-op: the marker says the move happened,
+// and a document already deleted is not read again.
 //
 // The order is rows, then the marker, then the deletes. Rows before the marker
 // means the marker never claims a move that did not happen -- a pass that

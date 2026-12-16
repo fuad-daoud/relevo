@@ -231,14 +231,14 @@ func (s *Store) sealedRoundFile(path string) (body []byte, mtime time.Time, foun
 
 // sealedLookup resolves path as a round file of the binding it names under
 // s.root and returns the record id whose round_file rows hold it: the name's
-// live record, or its most recently archived one, where archive() put its
-// round files. A flat path resolves to its base name; a path inside a
-// top-level NNN-<actor>/ directory resolves to its nested "NNN-<actor>/<rel>"
-// name.
+// live record, this machine's copy of one another machine writes, or its most
+// recently archived one, where archive() put its round files. A flat path
+// resolves to its base name; a path inside a top-level NNN-<actor>/ directory
+// resolves to its nested "NNN-<actor>/<rel>" name.
 //
-// found is false when the path is not such a path, when the name has neither a
-// live nor an archived record, and when the root has no database at all, so a
-// miss costs no error and leaves the caller's own ErrNotExist in place.
+// found is false when the path is not such a path, when the name has no such
+// record, and when the root has no database at all, so a miss costs no error
+// and leaves the caller's own ErrNotExist in place.
 func (s *Store) sealedLookup(path string) (d *db.DB, recordID, name string, found bool, err error) {
 	binding, name, ok := s.bindingRelOf(path)
 	if !ok {
@@ -254,6 +254,11 @@ func (s *Store) sealedLookup(path string) (d *db.DB, recordID, name string, foun
 		return nil, "", "", false, err
 	}
 	if !ok {
+		// Before an archived record of the same name, the order load reads in.
+		var away *HandedOverError
+		if errors.As(s.handedOver(d, binding), &away) && away.RecordID != "" {
+			return d, away.RecordID, name, true, nil
+		}
 		rec, ok, err = d.RecordGetArchivedByName(s.owner, binding)
 		if err != nil || !ok {
 			return nil, "", "", false, err

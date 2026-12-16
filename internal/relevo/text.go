@@ -16,6 +16,9 @@ import (
 // DoneText is what `relevo done` says on success: one line for the binding,
 // then at most one for its worktree.
 func DoneText(name string, r DoneResult) string {
+	if r.WrittenBy != "" {
+		return handedOverClosedText(name, r.WrittenBy)
+	}
 	lines := []string{
 		fmt.Sprintf("%s marked done; relaying stopped (relevo unbind --done archives it when you are finished with it)", name),
 	}
@@ -119,6 +122,9 @@ func dryRunBuilderLine(d DryRun) string {
 // UnbindText is what `relevo unbind` says on success: one line for the
 // binding, then at most one for its worktree, then at most one for a headless process.
 func UnbindText(name string, res UnbindResult) string {
+	if res.WrittenBy != "" {
+		return handedOverClosedText(name, res.WrittenBy)
+	}
 	var lines []string
 	if res.Archived {
 		lines = append(lines, fmt.Sprintf("archived %s", name))

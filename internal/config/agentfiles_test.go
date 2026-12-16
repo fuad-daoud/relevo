@@ -68,7 +68,7 @@ func agentItemBody(items map[string]string) []byte {
 	return body
 }
 
-// agentsStore is one store with the applier bound the way sharedDocs binds the
+// agentsStore is one store with the applier bound the way internal/relevo binds the
 // real one, over a temporary root. The applier is the disk one rather than the
 // memory one because the capture reads the disk directly -- that is how it
 // costs one stat per unchanged file -- so a memory applier would let a capture

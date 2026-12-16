@@ -314,7 +314,6 @@ func TestWantsDaemon(t *testing.T) {
 		"db query SELECT":                false,
 		"bugreport":                      false,
 		"bugreport --name a --logs":      false,
-		"sync-worker":                    false,
 		"status --line":                  false,
 		"mastermind notice --hook x":     false,
 		"daemon":                         false,

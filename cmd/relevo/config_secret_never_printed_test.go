@@ -104,9 +104,6 @@ type surface struct {
 // and something has to be looked at: the ones that read the config, the ones
 // that list what is stored, the ones that report on the machine, and the
 // revision log.
-//
-// `db sync status` is not here because it answers only that cloud sync was
-// removed. The sync package pins the text of the trouble marker.
 func surfacesToCheck() []surface {
 	return []surface{
 		{args: []string{"config"}},

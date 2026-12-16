@@ -64,9 +64,8 @@ func (f *remoteFetch) release() {
 //
 // The mirror of a running round is a file in the binding directory, not a
 // round_file row: a row is re-encoded whole on every write, so appending to one
-// costs the whole log per tick, and every rewrite is exported to sync as a new
-// full body. The round's close stores the log as a row once and removes the
-// file; a log the close never fetches is left for the seal pass.
+// costs the whole log per tick. The round's close stores the log as a row once
+// and removes the file; a log the close never fetches is left for the seal pass.
 type logMirror struct {
 	Path string // rt.Store.BuilderLogPath(name, round)
 	Base int64  // file length the range read started from; the apply half writes only if the

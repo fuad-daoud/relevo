@@ -131,8 +131,7 @@ func handedOverRows(rt Runtime) []view.HandedOverRow {
 		if to == "" {
 			to = l.ToWriter
 		}
-		pending, _ := d.OutboxPendingFor(l.RootID)
-		out = append(out, view.HandedOverRow{Name: l.Name, To: to, Kind: l.Kind, NotExported: pending > 0})
+		out = append(out, view.HandedOverRow{Name: l.Name, To: to, Kind: l.Kind})
 	}
 	return out
 }

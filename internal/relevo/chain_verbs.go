@@ -162,7 +162,7 @@ func chainStopWorkflow(ctx context.Context, rt Runtime, c db.ChainRow) (StopResu
 		return StopResult{Round: st.Awaiting.Round, Action: ChainStopActionStopped}, nil
 	}
 	res, err := Stop(ctx, rt, memberName, StopOptions{})
-	if errors.Is(err, ErrNothingToStop) || errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, ErrNothingToStop) || memberGone(err) {
 		if derr := chainStopWorkflowDirect(ctx, rt, c.Name); derr != nil {
 			return StopResult{}, derr
 		}
@@ -274,15 +274,11 @@ func ChainDone(ctx context.Context, rt Runtime, name string) (DoneResult, error)
 	// chain's tree.
 	var out DoneResult
 	for i, member := range view.EndMembers(rt.Store, c) {
-		res, derr := Done(ctx, rt, member)
-		if errors.Is(derr, store.ErrNotFound) {
-			// A member whose record is gone is already released.
-			continue
-		}
+		res, ok, derr := doneMember(ctx, rt, member)
 		if derr != nil {
 			return DoneResult{}, derr
 		}
-		if i == 0 {
+		if i == 0 && ok {
 			out = res
 		}
 	}

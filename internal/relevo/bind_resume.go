@@ -43,16 +43,9 @@ func resume(ctx context.Context, rt Runtime, opts BindOptions, mastermindEP stor
 
 func resumeRestoreWorktree(ctx context.Context, rt Runtime, opts BindOptions, mastermindEP store.Endpoint) (store.Binding, string, resolve.Resolution, bool, error) {
 	var res resolve.Resolution
-	b, err := resumeLoad(rt, opts.Name)
+	b, err := rt.Store.Load(opts.Name)
 	if err != nil {
 		return store.Binding{}, "", resolve.Resolution{}, false, err
-	}
-	if mine, err := handedToMe(rt, opts.Name); err != nil {
-		return store.Binding{}, "", resolve.Resolution{}, false, err
-	} else if mine && carriesOldPaths(rt, b) {
-		if b, err = resumeHandedOver(ctx, rt, opts, b); err != nil {
-			return store.Binding{}, "", resolve.Resolution{}, false, err
-		}
 	}
 
 	// A remote binding's mode is fixed at creation, so none of the

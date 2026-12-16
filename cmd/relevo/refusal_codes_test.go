@@ -314,12 +314,16 @@ func TestWriteErrorChainCreateFailuresAreCoded(t *testing.T) {
 	}
 }
 
-func TestWaitFailureMapsOnlyNotFoundToBindingNotFound(t *testing.T) {
+func TestWaitFailureMapsEachCauseToItsCode(t *testing.T) {
 	t.Parallel()
 
 	code, next, ok := codedOf(t, waitFailure(fmt.Errorf("smoke: %w", store.ErrNotFound)))
 	if !ok || code != codeBindingNotFound || next != "relevo status --all" {
 		t.Fatalf("waitFailure(ErrNotFound) = (%q, %q, %v)", code, next, ok)
+	}
+	code, next, ok = codedOf(t, waitFailure(&store.HandedOverError{Name: "smoke", To: "workshop-id"}))
+	if !ok || code != codeRefused || next != "" {
+		t.Fatalf("waitFailure(ErrHandedOver) = (%q, %q, %v), want refused", code, next, ok)
 	}
 	code, _, ok = codedOf(t, waitFailure(errors.New("boom")))
 	if !ok || code != codeInternal {

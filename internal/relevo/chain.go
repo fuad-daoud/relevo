@@ -154,13 +154,13 @@ func chainSeedView(rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definit
 
 // chainDeliveryMember names the member carrying a chain's end delivery: the
 // first surviving member binding in builder, reviewer, planner, security
-// order. ok is false when every record is gone, the one case a chain ends
+// order. ok is false when every member is gone, the one case a chain ends
 // silently. A read failure that is not "gone" is returned, not treated as
 // missing.
 func chainDeliveryMember(tx *store.Tx, c db.ChainRow) (name string, b store.Binding, ok bool, err error) {
 	for _, member := range view.EndMembers(tx, c) {
 		mb, lerr := tx.Load(member)
-		if errors.Is(lerr, store.ErrNotFound) {
+		if memberGone(lerr) {
 			continue
 		}
 		if lerr != nil {

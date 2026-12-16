@@ -298,8 +298,6 @@ type HandedOverRow struct {
 	To string `json:"to"`
 	// Kind is "handover" or "takeover".
 	Kind string `json:"kind"`
-	// NotExported is true while the flip still waits in this machine's outbox.
-	NotExported bool `json:"not_exported,omitempty"`
 }
 
 func ApplyRemoteLive(row *BindingStatus, lf *store.LiveFacts, stalled bool, logPath string, now time.Time) {

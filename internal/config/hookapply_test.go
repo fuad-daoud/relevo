@@ -149,7 +149,7 @@ func (a diskApplier) WriteAgentFile(path string, data []byte) (bool, error) {
 }
 
 // hooksRootStore is one store over a temporary config root, with the applier
-// bound the way sharedDocs binds the real one.
+// bound the way internal/relevo binds the real one.
 func hooksRootStore(t *testing.T) (*Store, *memApplier, string) {
 	t.Helper()
 	root := t.TempDir()

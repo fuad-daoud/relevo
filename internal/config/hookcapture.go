@@ -13,7 +13,7 @@ import (
 
 // FileApplier is where the hooks section's embedded scripts land on disk. The
 // document declares it because the document decides when to write; the
-// implementation is built from the config root and bound at sharedDocs.
+// implementation is built from the config root and bound with WithFiles.
 //
 // A store with no applier still carries the scripts and skips only the disk
 // write, so the document's pure tests run without a filesystem.

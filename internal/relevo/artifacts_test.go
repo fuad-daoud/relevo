@@ -19,8 +19,13 @@ import (
 // artifact directory full, for the Show and RoundArtifacts tests.
 func seedArtifactRound(t *testing.T, name string) *store.Store {
 	t.Helper()
-
 	st := storetest.New(t)
+	seedArtifactRoundIn(t, st, name)
+	return st
+}
+
+func seedArtifactRoundIn(t *testing.T, st *store.Store, name string) {
+	t.Helper()
 	b := store.Binding{
 		Name: name, CWD: "/repo", Round: 2, State: store.StateActive,
 		Shape: store.ShapeReader, Role: "reviewer",
@@ -48,7 +53,6 @@ func seedArtifactRound(t *testing.T, name string) *store.Store {
 	}
 	write("findings.md", "# the findings\n")
 	write("site/index.html", "<html>\n")
-	return st
 }
 
 // TestRoundArtifactsLiveAndSealed: a reader round with findings.md and

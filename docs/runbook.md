@@ -103,12 +103,6 @@ This is an ops step, not code.
   seeded binary's sha, so a new binary reads as new nodes and the old node
   rows drain. Expected after every upgrade, not a fault.
 - Deploy only when no chain round runs on that server.
-- Ownership rollout: every machine runs this build before anyone hands a
-  binding over. `relevo handover` refuses a target whose newest log entry was
-  written below schema 31, naming it, because a machine on an older build
-  cannot read the `writer` column the hand-over sets.
-  A hand-over pushes to origin; `--remote` is accepted only for a remote with
-  origin's URL, because the target's `bind --resume` fetches origin.
 
 ## Running chains
 

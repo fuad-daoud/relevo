@@ -82,15 +82,6 @@ var registryDoctorSend = []verbEntry{
 		Errors:  []string{"internal", "not_available", "policy_refused", "usage"},
 	},
 	{
-		Name:    "handover",
-		Summary: "give a binding to another machine: push its branch, release the tree, flip the writer",
-		Args:    "NAME --to MACHINE [--remote R] [--json]",
-		Flags:   []string{"--json", "--name", "--remote", "--to"},
-		Output:  "json:HandoverDoc",
-		Exit:    []int{0, 1, 2},
-		Errors:  []string{"binding_not_found", "internal", "refused", "usage"},
-	},
-	{
 		Name:    "help",
 		Summary: "print the usage text, or the registry document with --json",
 		Args:    "[--json [<verb>]]",
@@ -255,7 +246,7 @@ var registryTail = []verbEntry{
 		},
 		Output: "json:ShowResult; --log prints NDJSON events",
 		Exit:   []int{0, 1, 2},
-		Errors: []string{"artifact_not_found", "binding_not_found", "internal", "round_not_found", "usage"},
+		Errors: []string{"artifact_not_found", "binding_not_found", "internal", "refused", "round_not_found", "usage"},
 	},
 	{
 		Name:    "status",
@@ -272,15 +263,6 @@ var registryTail = []verbEntry{
 		Args:    "[NAME] [--json]",
 		Flags:   []string{"--json", "--name"},
 		Output:  "json:StopDoc",
-		Exit:    []int{0, 1, 2},
-		Errors:  []string{"binding_not_found", "internal", "usage"},
-	},
-	{
-		Name:    "takeover",
-		Summary: "make this machine the writer of a binding another machine writes",
-		Args:    "NAME --force [--json]",
-		Flags:   []string{"--force", "--json", "--name"},
-		Output:  "json:TakeoverDoc",
 		Exit:    []int{0, 1, 2},
 		Errors:  []string{"binding_not_found", "internal", "refused", "usage"},
 	},
@@ -321,7 +303,7 @@ var registryTail = []verbEntry{
 		Flags:   []string{"--any", "--json", "--name", "--peek", "--round", "--timeout"},
 		Output:  "json:WaitDoc",
 		Exit:    []int{0, 2, 3, 4, 5, 6, 124},
-		Errors:  []string{"binding_not_found", "internal", "round_not_found", "usage"},
+		Errors:  []string{"binding_not_found", "internal", "refused", "round_not_found", "usage"},
 	},
 }
 

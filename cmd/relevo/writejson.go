@@ -109,6 +109,9 @@ type DoneDoc struct {
 	Branch     string `json:"branch"`
 	KeptReason string `json:"kept_reason"`
 	Chain      bool   `json:"chain,omitempty"`
+	// WrittenBy is set when another machine writes the binding: it left this
+	// machine's list and nothing else changed.
+	WrittenBy string `json:"written_by,omitempty"`
 }
 
 // doneDocOf is done's document: released is true only when relevo removed the
@@ -120,6 +123,7 @@ func doneDocOf(name string, r relevo.DoneResult) DoneDoc {
 		Worktree:   cmp.Or(r.WorktreeRemoved, r.WorktreeKept, r.WorktreeGone),
 		Branch:     r.Branch,
 		KeptReason: r.KeptReason,
+		WrittenBy:  r.WrittenBy,
 	}
 }
 
@@ -141,6 +145,8 @@ type UnbindDoc struct {
 	Worktree       string `json:"worktree"`
 	KeptReason     string `json:"kept_reason"`
 	ProcessStopped int    `json:"process_stopped"`
+	// WrittenBy means what DoneDoc's does.
+	WrittenBy string `json:"written_by,omitempty"`
 }
 
 // unbindDocOf is unbind's document, the same fields UnbindText renders.
@@ -152,6 +158,7 @@ func unbindDocOf(name string, res relevo.UnbindResult) UnbindDoc {
 		Worktree:       cmp.Or(res.WorktreeRemoved, res.WorktreeKept, res.WorktreeGone),
 		KeptReason:     res.KeptReason,
 		ProcessStopped: res.ProcessStopped,
+		WrittenBy:      res.WrittenBy,
 	}
 }
 

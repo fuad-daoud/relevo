@@ -47,7 +47,7 @@ func saveLedger(d Deps, l Ledger, subjects []string) error {
 	if len(subjects) == 0 || d.Local == nil || db.KV(d.Local) != d.Gates {
 		return SaveLedger(d.Gates, l)
 	}
-	if err := d.Local.Tx(func(tx *db.Tx) error {
+	return d.Local.Tx(func(tx *db.Tx) error {
 		if err := SaveLedger(tx, l); err != nil {
 			return err
 		}
@@ -62,15 +62,5 @@ func saveLedger(d Deps, l Ledger, subjects []string) error {
 			}
 		}
 		return tx.SignalDoc(GatesName)
-	}); err != nil {
-		return err
-	}
-	syncNow(d)
-	return nil
-}
-
-func syncNow(d Deps) {
-	if d.SyncNow != nil {
-		d.SyncNow()
-	}
+	})
 }

@@ -53,12 +53,9 @@ func TestScopedStatusHandedOverAndTakenOverRows(t *testing.T) {
 		if err := tx.SetRootWriter("binding_record", recHW2, "worker-c1-id"); err != nil {
 			return err
 		}
-		if err := tx.RecordBindingLeft(db.BindingLeft{
+		return tx.RecordBindingLeft(db.BindingLeft{
 			RootID: recHW2, Owner: "", Name: "hw2", ToWriter: "worker-c1-id", Kind: db.LeftTakeover, At: now.Add(-time.Second),
-		}); err != nil {
-			return err
-		}
-		return tx.DiscardOutboxSince("binding_record", `["`+recHW2+`"]`, 0)
+		})
 	}); err != nil {
 		t.Fatalf("setup tx: %v", err)
 	}
@@ -75,14 +72,14 @@ func TestScopedStatusHandedOverAndTakenOverRows(t *testing.T) {
 		t.Fatalf("len(rep.HandedOver) = %d, want 2: %+v", len(rep.HandedOver), rep.HandedOver)
 	}
 
-	checkRow(t, rep.HandedOver[0], "hw", "worker-b", db.LeftHandover, true)
-	checkRow(t, rep.HandedOver[1], "hw2", "worker-c1-id", db.LeftTakeover, false)
+	checkRow(t, rep.HandedOver[0], "hw", "worker-b", db.LeftHandover)
+	checkRow(t, rep.HandedOver[1], "hw2", "worker-c1-id", db.LeftTakeover)
 
 	human := view.RenderStatus(rep)
-	if want := "hw · handed over to worker-b (not yet exported: relevo db sync)"; !strings.Contains(human, want) {
+	if want := "hw · handed over to worker-b\n"; !strings.Contains(human, want) {
 		t.Errorf("RenderStatus missing %q, got:\n%s", want, human)
 	}
-	if want := "hw2 · taken over by worker-c1-id"; !strings.Contains(human, want) {
+	if want := "hw2 · taken over by worker-c1-id\n"; !strings.Contains(human, want) {
 		t.Errorf("RenderStatus missing %q, got:\n%s", want, human)
 	}
 
@@ -94,7 +91,7 @@ func TestScopedStatusHandedOverAndTakenOverRows(t *testing.T) {
 	if !strings.Contains(docStr, `"bindings":[]`) && !strings.Contains(docStr, `"bindings": []`) {
 		t.Errorf("json missing empty bindings: %s", docStr)
 	}
-	if !strings.Contains(docStr, `"name":"hw"`) || !strings.Contains(docStr, `"to":"worker-b"`) || !strings.Contains(docStr, `"not_exported":true`) {
+	if !strings.Contains(docStr, `"name":"hw"`) || !strings.Contains(docStr, `"to":"worker-b"`) {
 		t.Errorf("json missing hw fields: %s", docStr)
 	}
 	if !strings.Contains(docStr, `"name":"hw2"`) || !strings.Contains(docStr, `"to":"worker-c1-id"`) {
@@ -107,9 +104,9 @@ func TestScopedStatusHandedOverAndTakenOverRows(t *testing.T) {
 	}
 }
 
-func checkRow(t *testing.T, row view.HandedOverRow, name, to, kind string, notExported bool) {
+func checkRow(t *testing.T, row view.HandedOverRow, name, to, kind string) {
 	t.Helper()
-	if row.Name != name || row.To != to || row.Kind != kind || row.NotExported != notExported {
-		t.Errorf("row = %+v, want Name=%s To=%s Kind=%s NotExported=%v", row, name, to, kind, notExported)
+	if row.Name != name || row.To != to || row.Kind != kind {
+		t.Errorf("row = %+v, want Name=%s To=%s Kind=%s", row, name, to, kind)
 	}
 }

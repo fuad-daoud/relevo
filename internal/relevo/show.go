@@ -77,7 +77,10 @@ type ShowResult struct {
 	Live       bool
 	Archived   bool
 	ArchivedAt time.Time
-	Section    ShowSection
+	// WrittenBy names the machine that writes the binding when this one only
+	// holds a copy of it, which is neither live nor archived here.
+	WrittenBy string `json:",omitempty"`
+	Section   ShowSection
 	// Text is the section's content; "" when Missing.
 	Text string
 	// Missing is true when the round has no such section (the file or the
@@ -138,6 +141,20 @@ func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error)
 				return ShowResult{}, perr
 			}
 		}
+		return res, nil
+	}
+	// This machine's copy of a binding another machine writes stays readable.
+	var gone *store.HandedOverError
+	if errors.As(err, &gone) && gone.RecordID != "" {
+		left, lerr := rt.Store.LeftRecord(gone.RecordID)
+		if lerr != nil {
+			return ShowResult{}, lerr
+		}
+		res, serr := showArchived(rt, left, opts)
+		if serr != nil {
+			return ShowResult{}, serr
+		}
+		res.Archived, res.WrittenBy = false, gone.Who()
 		return res, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {

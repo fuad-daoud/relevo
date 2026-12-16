@@ -40,16 +40,13 @@ func rateLimit(subject string, at, until time.Time) Entry {
 }
 
 // gatesDeps is the runtime a gates write runs against: the fixture's file as
-// the ledger and as the file the stamps and the signal live in, plus a counter
-// for the attempts the write asks for.
-func gatesDeps(t *testing.T, local *db.DB) (Deps, *int) {
+// the ledger and as the file the stamps and the signal live in.
+func gatesDeps(t *testing.T, local *db.DB) Deps {
 	t.Helper()
-	synced := 0
 	d := testDeps(t)
 	d.Gates = local
 	d.Local = local
-	d.SyncNow = func() { synced++ }
-	return d, &synced
+	return d
 }
 
 // seedLedger writes a chosen ledger straight into the file, so a test starts
@@ -427,24 +424,20 @@ func TestGatesOversizeValueIsRefused(t *testing.T) {
 	}
 }
 
-// TestGateWriteStampsSignalsAndSyncsNow pins that recording a rate limit as a
-// person does leaves all three marks behind: a write stamp naming the subject,
-// the export signal the exporter watches, and a request for an attempt now.
-// Each answers a different question -- when the key was written here, that it
-// changed at all, and whether anyone is going to send it soon -- so a write
-// leaving one of them behind is only half exported.
-func TestGateWriteStampsSignalsAndSyncsNow(t *testing.T) {
+// TestGateWriteStampsAndSignals pins that recording a rate limit as a person
+// does leaves both marks behind: a write stamp naming the subject, and the
+// export signal. Each answers a different question -- when the key was written
+// here, and that it changed at all -- so a write leaving one of them behind is
+// only half recorded.
+func TestGateWriteStampsAndSignals(t *testing.T) {
 	t.Parallel()
 	local := openGatesDB(t)
-	d, synced := gatesDeps(t, local)
+	d := gatesDeps(t, local)
 
 	if _, err := Unavailable(d, "test", baseTime.Add(time.Hour), "quota"); err != nil {
 		t.Fatalf("Unavailable: %v", err)
 	}
 
-	if *synced != 1 {
-		t.Errorf("SyncNow called %d times, want once for the gate write", *synced)
-	}
 	if got := gateSignals(t, local); len(got) != 1 {
 		t.Errorf("the gates signals = %+v, want one", got)
 	}
@@ -463,13 +456,10 @@ func TestGateWriteStampsSignalsAndSyncsNow(t *testing.T) {
 func TestSeedGateWriteIsUnstamped(t *testing.T) {
 	t.Parallel()
 	local := openGatesDB(t)
-	d, synced := gatesDeps(t, local)
+	d := gatesDeps(t, local)
 
 	RecordSpawnFailure(d, testAgyRef, "webshop", fmt.Errorf("boom"))
 
-	if *synced != 0 {
-		t.Errorf("SyncNow called %d times for a spawn failure, want none", *synced)
-	}
 	if got := gateSignals(t, local); len(got) != 0 {
 		t.Errorf("the gates signals = %+v, want none for a spawn failure", got)
 	}
@@ -487,7 +477,7 @@ func TestSeedGateWriteIsUnstamped(t *testing.T) {
 func TestGateClearStampsTheClearedSubjects(t *testing.T) {
 	t.Parallel()
 	local := openGatesDB(t)
-	d, synced := gatesDeps(t, local)
+	d := gatesDeps(t, local)
 
 	if _, err := Unavailable(d, "test", baseTime.Add(time.Hour), "quota"); err != nil {
 		t.Fatalf("Unavailable: %v", err)
@@ -499,9 +489,6 @@ func TestGateClearStampsTheClearedSubjects(t *testing.T) {
 	doc := OpenGates(local, nil)
 	if _, ok, err := doc.ItemWriteStamp("test"); err != nil || !ok {
 		t.Errorf("the cleared subject's write stamp = (ok %v, %v), want one", ok, err)
-	}
-	if *synced != 2 {
-		t.Errorf("SyncNow called %d times, want one for the set and one for the clear", *synced)
 	}
 }
 
@@ -515,7 +502,7 @@ func TestAppliedGateGatesTheRunningDaemon(t *testing.T) {
 	t.Parallel()
 	local, doc := gatesFixture(t)
 	set := candidateSet(t, testTwoProviderJSON)
-	d, synced := gatesDeps(t, local)
+	d := gatesDeps(t, local)
 	d.Candidates = set
 
 	if gates := LedgerGates(d, set.Refs()); len(gates) != 0 {
@@ -534,9 +521,6 @@ func TestAppliedGateGatesTheRunningDaemon(t *testing.T) {
 	}
 	if gates[0].Token != testOtherProviderRef || gates[0].Kind != RateLimited {
 		t.Errorf("the gate = %+v, want %q rate-limited", gates[0], testOtherProviderRef)
-	}
-	if *synced != 0 {
-		t.Errorf("SyncNow called %d times by an arriving apply, want none: it is not a local edit", *synced)
 	}
 }
 

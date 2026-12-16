@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -124,7 +123,7 @@ func (e *ChainsNotSettledError) Unwrap() []error {
 // selected member that is not done yet reads as would-clear, in the GCResult
 // shape the dry-run rendering already prints, ahead of the dry-run GC's own
 // rows. A member that is already done is left for the GC rows, so no name
-// prints twice, and a member whose record is gone names nothing.
+// prints twice, and a gone member names nothing.
 func gcDoneChainsDryRun(ctx context.Context, rt Runtime, opts housekeep.GCOptions, targets []db.ChainRow) ([]housekeep.GCResult, error) {
 	seen := map[string]bool{}
 	var out []housekeep.GCResult
@@ -134,7 +133,7 @@ func gcDoneChainsDryRun(ctx context.Context, rt Runtime, opts housekeep.GCOption
 		}
 		seen[name] = true
 		b, err := rt.Store.Load(name)
-		if errors.Is(err, store.ErrNotFound) {
+		if memberGone(err) {
 			continue
 		}
 		if err != nil {

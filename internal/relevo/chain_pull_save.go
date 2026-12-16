@@ -12,7 +12,7 @@ import (
 // clearSettledPollFacts drops the poll's queue and live facts once the round
 // has left the queue and stopped running. A queued or running round's facts are
 // the poll's: the chain view carries neither, so clearing them here would undo
-// the poll's write on every tick and resync the shared row.
+// the poll's write on every tick and rewrite the shared row.
 func clearSettledPollFacts(b *store.Binding, state remote.RoundState) {
 	if state == remote.RoundQueued || state == remote.RoundRunning {
 		return

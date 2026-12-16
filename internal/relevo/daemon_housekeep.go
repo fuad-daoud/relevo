@@ -81,15 +81,11 @@ func sweepReaderScratch(ctx context.Context, rt Runtime, bindings []store.Bindin
 // artifactMaxBytes is policy.artifact_max_mb in bytes: a round whose artifact
 // directory is over it is left on disk, so nothing is dropped, until a later
 // tick sees the cap raised.
-//
-// The return is how many files were sealed, telling the caller whether this
-// pass moved bytes at all.
-func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes int64) int {
-	sealed := 0
+func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes int64) {
 	rounds, err := st.RoundsOnDisk(b.Name)
 	if err != nil {
 		slog.Warn("seal: list rounds", "binding", b.Name, "err", err)
-		return sealed
+		return
 	}
 	for _, r := range rounds {
 		drained := st.StreamDrained(b, r)
@@ -106,7 +102,6 @@ func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes
 			continue
 		}
 		if n > 0 {
-			sealed += n
 			slog.Info("seal", "binding", b.Name, "round", r, "files", n)
 		}
 	}
@@ -125,7 +120,6 @@ func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes
 			_ = os.Remove(st.Dir(b.Name))
 		}
 	}
-	return sealed
 }
 
 func worktreeKept(wt string) bool {

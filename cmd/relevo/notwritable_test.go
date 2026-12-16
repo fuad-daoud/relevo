@@ -60,6 +60,17 @@ func TestWriteErrorKeepsOtherOpenFailuresInternal(t *testing.T) {
 	}
 }
 
+// TestWriteErrorKeepsACodedError covers a write path that already chose its
+// code and hint: classifying it again would answer internal.
+func TestWriteErrorKeepsACodedError(t *testing.T) {
+	coded := fmt.Errorf("outer: %w", failNext(codeConflict, "relevo status", "taken"))
+	got := writeError(coded)
+	_ = requireCLIError(t, got, codeConflict, "relevo status")
+	if got.Error() != coded.Error() {
+		t.Errorf("writeError = %q, want %q unchanged", got, coded)
+	}
+}
+
 func TestNotWritableHumanAndJSONCarryCodeAndHint(t *testing.T) {
 	err := writeError(refusedOpen(syscall.EACCES))
 

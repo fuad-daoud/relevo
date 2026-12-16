@@ -51,8 +51,7 @@ mutate() {
 	# Every file a case may edit, so one case cannot leave the next one building
 	# against a half-applied mutation.
 	for f in internal/config/secretdoc.go internal/config/secretstamp.go \
-		internal/config/import.go internal/sync/secretcrypt.go internal/sync/r2.go \
-		internal/relevo/syncdocs.go; do
+		internal/config/import.go internal/sync/secretcrypt.go internal/sync/r2.go; do
 		cp "$f" "$backup/$(basename "$f")"
 	done
 	"$@"
@@ -77,7 +76,6 @@ mutate() {
 	cp "$backup/import.go" internal/config/import.go
 	cp "$backup/secretcrypt.go" internal/sync/secretcrypt.go
 	cp "$backup/r2.go" internal/sync/r2.go
-	cp "$backup/syncdocs.go" internal/relevo/syncdocs.go
 	rm -rf "$backup"
 }
 
@@ -88,12 +86,18 @@ locked_is_empty() {
 	python3 - <<'PY'
 p = 'internal/config/secretdoc.go'
 s = open(p).read()
-old = '''	if !ok {
-		return nil, fmt.Errorf("config: the %s document needs the sync key: %w", Secrets, sync.ErrNoKey)
-	}'''
-new = '''	if !ok {
+old = '''	ring, err := readKeyringFrom(d.store.db)
+	if err != nil {
+		return nil, err
+	}
+	names, err := d.store.SecretNames()
+'''
+new = '''	ring, err := readKeyringFrom(d.store.db)
+	if err != nil {
 		return map[string]json.RawMessage{}, nil
-	}'''
+	}
+	names, err := d.store.SecretNames()
+'''
 assert old in s, 'the locked-Items refusal is not where this case expects it'
 open(p, 'w').write(s.replace(old, new))
 PY
@@ -134,8 +138,8 @@ envelope_version_ignored() {
 	python3 - <<'PY'
 p = 'internal/sync/secretcrypt.go'
 s = open(p).read()
-old = '''	if env.V != secretEnvelopeVersion {'''
-new = '''	if false && env.V != secretEnvelopeVersion {'''
+old = '''	if env.V != secretEnvelopeVersion && env.V != secretEnvelopeVersion2 {'''
+new = '''	if false && env.V != secretEnvelopeVersion && env.V != secretEnvelopeVersion2 {'''
 assert old in s, 'the version check is not where this case expects it'
 open(p, 'w').write(s.replace(old, new))
 PY
@@ -148,8 +152,8 @@ unknown_field_ignored() {
 	python3 - <<'PY'
 p = 'internal/sync/secretcrypt.go'
 s = open(p).read()
-old = '''		if field != "v" && field != "n" && field != "c" {'''
-new = '''		if false && field != "v" && field != "n" && field != "c" {'''
+old = '''		if field != "v" && field != "n" && field != "c" && field != "e" {'''
+new = '''		if false && field != "v" && field != "n" && field != "c" && field != "e" {'''
 assert old in s, 'the unknown-field check is not where this case expects it'
 open(p, 'w').write(s.replace(old, new))
 PY
@@ -202,14 +206,8 @@ import_secrets_unstamped() {
 	python3 - <<'PY'
 p = 'internal/config/import.go'
 s = open(p).read()
-old = '''		if err := sync.StampSecretWrites(t, []string{secret.name}, s.now); err != nil {
-			return nil, err
-		}
-'''
-new = '''		if err := sync.StampSecretWrites(t, nil, s.now); err != nil {
-			return nil, err
-		}
-'''
+old = '''	if err := sync.StampSecretWrites(t, []string{SecretClientKey}, s.now); err != nil {'''
+new = '''	if err := sync.StampSecretWrites(t, nil, s.now); err != nil {'''
 assert old in s, 'the import stamping is not where this case expects it'
 open(p, 'w').write(s.replace(old, new))
 PY
@@ -225,19 +223,6 @@ old = '''		return StampSecretWrites(t, r2Names(), func() time.Time { return now 
 new = '''		return nil'''
 assert old in s, 'the R2 stamping is not where this case expects it'
 open(p, 'w').write(s.replace(old, new))
-PY
-}
-
-# document_unbound drops the document from sharedDocs, which is the mutation the
-# construction-versus-bind audit exists for.
-document_unbound() {
-	python3 - <<'PY'
-p = 'internal/relevo/syncdocs.go'
-s = open(p).read()
-old = '''		machineConfig(shared).SecretsDoc(),
-'''
-assert old in s, 'the binding is not where this case expects it'
-open(p, 'w').write(s.replace(old, ''))
 PY
 }
 
@@ -268,21 +253,19 @@ esac
 case "$only" in
 all | stamp)
 	run "an unstamped client key is not exported" \
-		TestAnUnstampedClientKeyNeverCrossesTheLog ./internal/relevo/
+		TestAnUnstampedClientKeyIsNeverExported ./internal/config/
 	mutate "an unstamped client key is exported" \
-		TestAnUnstampedClientKeyNeverCrossesTheLog ./internal/relevo/ unstamped_client_key_exports
+		TestAnUnstampedClientKeyIsNeverExported ./internal/config/ unstamped_client_key_exports
 	run "a person's edit stamps and signals" \
 		TestAPersonsEditStampsAndSignals ./internal/config/
 	mutate "an arrival stamps" \
 		TestAnAppliedSecretIsNotStamped ./internal/config/ applied_secrets_stamp
 	mutate "an import does not stamp the secret files it carries" \
 		TestAnImportedSecretFileStamps ./internal/config/ import_secrets_unstamped
-	run "the R2 flags a person typed reach a peer" \
-		TestTheR2CredentialsAPersonTypedReachAPeer ./internal/relevo/
+	run "the R2 flags a person typed are stamped" \
+		TestSetR2StampsEveryCredential ./internal/sync/
 	mutate "the R2 flags an enable was given do not stamp" \
-		TestTheR2CredentialsAPersonTypedReachAPeer ./internal/relevo/ r2_flags_unstamped
-	run "a joiner receives the R2 credentials" \
-		TestAJoinerReceivesTheR2Credentials ./internal/relevo/
+		TestSetR2StampsEveryCredential ./internal/sync/ r2_flags_unstamped
 	;;
 esac
 
@@ -313,15 +296,6 @@ all | envelope)
 		TestSealRefusesAValueOverTheCap ./internal/sync/
 	mutate "the export cap is not checked" \
 		TestSealRefusesAValueOverTheCap ./internal/sync/ cap_ignored
-	;;
-esac
-
-case "$only" in
-all | wiring)
-	run "the document is bound in sharedDocs" \
-		TestSteadyAttemptCarriesASharedSecretToAPeer ./internal/relevo/
-	mutate "the document is not bound in sharedDocs" \
-		TestSteadyAttemptCarriesASharedSecretToAPeer ./internal/relevo/ document_unbound
 	;;
 esac
 

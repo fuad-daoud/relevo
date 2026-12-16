@@ -17,7 +17,7 @@ var ErrNoArtifact = errors.New("no such artifact")
 // RoundArtifacts lists round's artifact files, sorted output first, then
 // summary.md, then by Rel. output is the reader's output rel, or "" when the
 // caller only needs a total. A live binding lists through Store.RoundFiles;
-// one that is not live lists the newest archived record's sealed rows.
+// one that is not live lists its record's sealed rows.
 func RoundArtifacts(rt Runtime, name string, round int, actor, output string) ([]view.ArtifactFile, error) {
 	return view.RoundArtifacts(rt.Store, name, round, actor, output)
 }

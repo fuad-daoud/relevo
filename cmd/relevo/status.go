@@ -138,9 +138,8 @@ func statusReportOf(ctx context.Context, rt relevo.Runtime, sc relevo.Scope, isC
 }
 
 // printStatusNotices prints the lines above the rows: a newer release, a
-// restart that would kill a foreign process, the daemon's version, and the
-// Turso and export meters. A read error prints nothing, since a status must
-// never fail on a notice.
+// restart that would kill a foreign process, and the daemon's version. A read
+// error prints nothing, since a status must never fail on a notice.
 func printStatusNotices(rt relevo.Runtime) {
 	env := doctor.NewEnv(rt.Store, releaseInputs())
 	running, latest, ok, kind := env.ReleaseState()
@@ -156,10 +155,6 @@ func printStatusNotices(rt relevo.Runtime) {
 				fmt.Println(notice)
 			}
 		}
-	}
-	q, qok, idle, iok := syncMeter(rt.Store, time.Now())
-	if notice := syncMeterNotice(q, qok, idle, iok); notice != "" {
-		fmt.Println(notice)
 	}
 }
 

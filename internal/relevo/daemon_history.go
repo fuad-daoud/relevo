@@ -11,9 +11,7 @@ import (
 
 // The availability and latency histories' retention pass. It runs beside the
 // mastermind prune in the daemon's periodic maintenance and nowhere else: a
-// delete by age is not work a tick should do, and it needs no sync behind it
-// because an age delete is recorded nowhere (the tables carry an insert
-// trigger alone). A machine with no daemon still
+// delete by age is not work a tick should do. A machine with no daemon still
 // shows a 30-day window, because the readers prune in memory on the way out.
 
 // historyPruneInterval is how often the history prune runs: the same hourly

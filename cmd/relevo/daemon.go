@@ -421,7 +421,6 @@ func serveDaemon(h *daemonHandles, interval, autoExitAfter time.Duration) error 
 
 	// The idle watcher is the CLI-spawned daemon's own exit: the flag is
 	// internal, so a service-managed or hand-started daemon never gets it.
-	var running atomic.Pointer[relevo.Daemon]
 	if autoExitAfter > 0 {
 		rootHeld := false
 		leave := func() {
@@ -431,7 +430,6 @@ func serveDaemon(h *daemonHandles, interval, autoExitAfter time.Duration) error 
 		}
 		go watchDaemonIdle(ctx, leave, autoExitAfter, idlePoll, h.rt.Now, func() daemonActivity {
 			a := daemonActivityNow(h.root, h.lock, h.rt.Store)
-			a.Joining = running.Load().Joining()
 			rootHeld = a.RootHeld
 			return a
 		})
@@ -439,11 +437,6 @@ func serveDaemon(h *daemonHandles, interval, autoExitAfter time.Duration) error 
 
 	slog.Info("relevo daemon starting", "interval", interval)
 	daemon := relevo.NewDaemon(h.rt, interval).WithRefresh(h.watcher.Refresh).WithUpgrade(hook)
-	// A gate this daemon records has to reach the other machines now, so the
-	// runtime carries the daemon's own trigger and the daemon is bound
-	// afterwards: the trigger is the daemon asking itself for an attempt.
-	daemon.BindSyncNow(ctx)
-	running.Store(daemon)
 	err := daemon.Run(ctx)
 	if errors.Is(err, relevo.ErrReexec) {
 		stop()

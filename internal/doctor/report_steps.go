@@ -43,10 +43,6 @@ func appendInfraRows(rep *Report, rt relevo.Runtime, env Env, deps Deps, stateRo
 	rep.Checks = deps.InsertRestartRow(rep.Checks, deps.RestartCheck(rt))
 	// One `database` row carries the migrated state: every open migrates.
 	rep.Checks = InsertGlobalCheck(rep.Checks, databaseCheck(rt.Store))
-	// The sync quota row, read from the local file; no reading, no row.
-	if check, ok := syncQuotaRow(rt, deps.SyncMeter); ok {
-		rep.Checks = InsertGlobalCheck(rep.Checks, check)
-	}
 	if machineDB := serveMachineDB(rt); machineDB != nil {
 		if rounds, bindings, err := machineDB.OpenRoundsOnFinishedBindings(); err == nil {
 			rep.Checks = InsertGlobalCheck(rep.Checks, openRoundsCheck(rounds, bindings))

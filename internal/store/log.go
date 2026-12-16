@@ -132,6 +132,17 @@ func RoundOpen(entries []LogEntry, round int) bool {
 	return HasPrompt(entries, round) && !HasKind(entries, round, DirToMasterMind, KindReport)
 }
 
+// RoundInFlight is RoundOpen for a local binding. A remote binding's round can
+// be prompted on its server -- a chain started there sends its own prompts -- so
+// its log here may hold no prompt for a round that is running; for it, a current
+// round with no report yet is in flight.
+func RoundInFlight(b Binding, entries []LogEntry) bool {
+	if b.Builder.Remote() {
+		return b.Round > 0 && !HasKind(entries, b.Round, DirToMasterMind, KindReport)
+	}
+	return RoundOpen(entries, b.Round)
+}
+
 // LogEntry is one relayed message. An unconfirmed DirToMasterMind entry is also
 // relevo's pending-delivery record, which makes a crash mid-delivery
 // recoverable without a second file.

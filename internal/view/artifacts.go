@@ -46,38 +46,43 @@ func RoundArtifacts(st *store.Store, name string, round int, actor, output strin
 	return out, nil
 }
 
+// roundFileNames lists binding name's round files: the live binding's, this
+// machine's copy of one another machine writes, or the newest archived record's.
+func roundFileNames(st *store.Store, name string) ([]string, error) {
+	_, err := st.Load(name)
+	if err == nil {
+		return st.RoundFiles(name)
+	}
+	var gone *store.HandedOverError
+	if errors.As(err, &gone) && gone.RecordID != "" {
+		return st.ArchivedFiles(gone.RecordID)
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	archived, err := st.ListArchived()
+	if err != nil {
+		return nil, err
+	}
+	recordID := ""
+	for i := range archived {
+		if archived[i].Binding.Name == name {
+			recordID = archived[i].RecordID
+		}
+	}
+	if recordID == "" {
+		return nil, fmt.Errorf("binding %q not found (live or archived): %w", name, store.ErrNotFound)
+	}
+	return st.ArchivedFiles(recordID)
+}
+
 // ArtifactRels lists the Rel names of round's artifact files for actor in
-// binding name, from the live binding or the newest archived record.
+// binding name.
 func ArtifactRels(st *store.Store, name string, round int, actor string) ([]string, error) {
 	prefix := fmt.Sprintf("%03d-%s/", round, actor)
 
-	var names []string
-	if _, err := st.Load(name); err == nil {
-		all, lerr := st.RoundFiles(name)
-		if lerr != nil {
-			return nil, lerr
-		}
-		names = all
-	} else if errors.Is(err, store.ErrNotFound) {
-		archived, aerr := st.ListArchived()
-		if aerr != nil {
-			return nil, aerr
-		}
-		recordID := ""
-		for i := range archived {
-			if archived[i].Binding.Name == name {
-				recordID = archived[i].RecordID
-			}
-		}
-		if recordID == "" {
-			return nil, fmt.Errorf("binding %q not found (live or archived): %w", name, store.ErrNotFound)
-		}
-		sealed, lerr := st.ArchivedFiles(recordID)
-		if lerr != nil {
-			return nil, lerr
-		}
-		names = sealed
-	} else {
+	names, err := roundFileNames(st, name)
+	if err != nil {
 		return nil, err
 	}
 

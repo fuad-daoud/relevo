@@ -18,14 +18,12 @@ import (
 
 // dbUsage is what a bare `relevo db` prints: the verb only dispatches subcommands.
 const dbUsage = "usage: relevo db query '<SQL>' [--json] [--limit N] [--timeout D] [--max-bytes N]\n" +
-	"       relevo db sync <enable|disable|status|push|pull>\n" +
 	"       relevo db rename-repo --from <url> --to <url> [--adopt-cwd <prefix>]... [--dry-run] [--json]\n" +
 	"       relevo db relabel (--file <tsv> | --binding <id> --feature <label>) [--overwrite] [--dry-run] [--json]\n\n" +
 	"One read-only statement: SELECT, WITH or a read-only PRAGMA. --limit caps\n" +
 	"the rows printed (default 1000); --max-bytes caps the value bytes held\n" +
 	"(default 16777216, 16 MiB, at most 67108864, 64 MiB); --timeout bounds the\n" +
 	"open and the read (default and at most 10s).\n\n" +
-	"sync: cloud sync was removed; every verb says so and changes nothing.\n\n" +
 	"rename-repo folds the repo row of a renamed remote into the row of its new\n" +
 	"URL, or renames it, and rewrites the tickets and records that name the old\n" +
 	"owner/repo. --adopt-cwd P (repeatable) attaches repo-less bindings whose cwd\n" +
@@ -89,8 +87,6 @@ func cmdDB(args []string) error {
 	switch {
 	case len(args) > 0 && args[0] == "query":
 		return cmdDBQuery(args[1:])
-	case len(args) > 0 && args[0] == "sync":
-		return cmdDBSync(args[1:])
 	case len(args) > 0 && args[0] == "rename-repo":
 		return cmdDBRenameRepo(args[1:])
 	case len(args) > 0 && args[0] == "relabel":

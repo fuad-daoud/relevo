@@ -227,7 +227,7 @@ func chainPullPlan(rt Runtime, c db.ChainRow) (plan chainServerPlan, repoRef *st
 	}
 	for _, name := range view.MembersOf(c) {
 		b, lerr := rt.Store.Load(name)
-		if errors.Is(lerr, store.ErrNotFound) {
+		if memberGone(lerr) {
 			continue
 		}
 		if lerr != nil {
@@ -273,6 +273,11 @@ func chainPullMember(ctx context.Context, rt Runtime, mv remote.ChainMemberView)
 		return nil
 	}
 	b, err := rt.Store.Load(name)
+	if errors.Is(err, store.ErrHandedOver) {
+		// Its rounds are the writing machine's to install, and an error here
+		// would keep every other member's rounds and the chain's end away.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -476,6 +481,10 @@ func chainAllCaughtUp(tx *store.Tx, view remote.ChainView) bool {
 			continue
 		}
 		b, err := tx.Load(mv.Name)
+		if errors.Is(err, store.ErrHandedOver) {
+			// Nothing more of it is ever installed here.
+			continue
+		}
 		if err != nil {
 			return false
 		}

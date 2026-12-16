@@ -9,8 +9,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/store"
-	relevosync "github.com/fuad-daoud/relevo/internal/sync"
-	"github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 // idlePoll is how often an idle daemon is sampled; a test shortens it.
@@ -32,20 +30,12 @@ type daemonActivity struct {
 	Open bool
 	// Owed is a report that has not reached its MasterMind. Some sessions are
 	// told by the daemon, when their turn ends.
-	Owed bool
-	// SyncOn keeps the daemon alive: a machine whose sync is on needs a process
-	// to export and pull, and an idle exit would stop both until the next
-	// command happened to start one.
-	SyncOn bool
-	// Joining is an enable's join running in this process. The mark goes on
-	// only when the join ends, and a first join that uploads every large body
-	// can outlast the idle period with no client connected.
-	Joining  bool
+	Owed     bool
 	RootHeld bool
 }
 
 func (a daemonActivity) busy() bool {
-	return a.Running || a.Queued || a.Open || a.Owed || a.SyncOn || a.Joining
+	return a.Running || a.Queued || a.Open || a.Owed
 }
 
 // idleExit decides whether an idle daemon exits: the root is gone or
@@ -106,7 +96,6 @@ func daemonActivityNow(root string, lock *store.DaemonLock, st *store.Store) dae
 		for _, b := range bindings {
 			a.addBinding(st, b, time.Now())
 		}
-		a.SyncOn = syncSampledOn(st)
 	}
 	return a
 }
@@ -133,7 +122,7 @@ func (a *daemonActivity) addBinding(st *store.Store, b store.Binding, now time.T
 		a.Running = true
 		return
 	}
-	if b.State == store.StateActive && verb.RoundInFlight(b, entries) {
+	if b.State == store.StateActive && store.RoundInFlight(b, entries) {
 		a.Open = true
 	}
 	for _, e := range entries {
@@ -158,29 +147,6 @@ func relieveIdleDaemon(root string) {
 	if err := daemonStarter(root); err != nil {
 		slog.Warn("relevo daemon: work arrived while leaving and no daemon could be started", "err", err)
 	}
-}
-
-// syncSampledOn reads the machine-local enabled marker; a failed read counts
-// as busy, so the daemon never exits on a sample it could not take.
-func syncSampledOn(st *store.Store) bool {
-	mdb, err := st.DBIfExists()
-	if err != nil {
-		slog.Warn("relevo daemon: idle open database", "err", err)
-		return true
-	}
-	if mdb == nil {
-		return false
-	}
-	local, err := relevosync.LocalHandle(mdb)
-	if err != nil {
-		return false
-	}
-	state, err := relevosync.ReadState(local)
-	if err != nil {
-		slog.Warn("relevo daemon: idle read sync marker", "err", err)
-		return true
-	}
-	return state.Enabled
 }
 
 // watchDaemonIdle cancels the daemon's context once it has been idle for

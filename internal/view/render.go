@@ -30,11 +30,7 @@ func handedOverBlock(rows []HandedOverRow) string {
 		if row.Kind == "takeover" {
 			verb = "taken over by"
 		}
-		fmt.Fprintf(&sb, "%s · %s %s", sanitize.StripControls(row.Name), verb, sanitize.StripControls(row.To))
-		if row.NotExported {
-			sb.WriteString(" (not yet exported: relevo db sync)")
-		}
-		sb.WriteString("\n")
+		fmt.Fprintf(&sb, "%s · %s %s\n", sanitize.StripControls(row.Name), verb, sanitize.StripControls(row.To))
 	}
 	return sb.String()
 }

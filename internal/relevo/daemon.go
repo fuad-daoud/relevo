@@ -6,13 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"sync"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/store"
-	relevosync "github.com/fuad-daoud/relevo/internal/sync"
-	"github.com/fuad-daoud/relevo/internal/sync/verb"
 )
 
 // minInterval keeps a misconfigured interval from spinning the tick.
@@ -86,97 +83,12 @@ type Daemon struct {
 	// live store and database; tests set it to count or fail backend calls.
 	archiveBackend archiveBackend
 
-	// syncMu guards the two fields below, which are the whole of the state a
-	// sync trigger shares between the two goroutines that can start one.
-	syncMu sync.Mutex
-	// syncInFlight is whether a sync this daemon started is still running. A
-	// second trigger arriving while one is in flight sets live.dirty rather
-	// than starting another: the network is the slow part, and piling attempts
-	// behind it only makes the backlog worse.
-	syncInFlight bool
-	// live is the liveness state that qualifies the slot, guarded by syncMu.
-	live verb.Liveness
-	// syncIdle is signalled whenever syncInFlight goes false, so a caller
-	// waiting for the slot is woken rather than polling. Created once in
-	// NewDaemon and never replaced, so Wait and the triggers share one lock
-	// and one condition.
-	syncIdle *sync.Cond
-	// syncLast is when the idle window last opened. The zero time means no
-	// window has run yet, so a fresh daemon syncs once and then settles.
-	syncLast time.Time
-	// outboxTruncatedAt is when the outbox was last emptied while sync was
-	// off. The zero time means never, so a fresh daemon empties it on its
-	// first tick.
-	outboxTruncatedAt time.Time
 	// tmpSweptAt is when this daemon last ran the tmp sweep; the zero time
 	// means never, so a daemon's first tick sweeps. It is daemon state rather
 	// than package state because the sweep paces one root: one timer shared
 	// between daemons would let a sweep of one root postpone another root's
 	// first sweep.
 	tmpSweptAt time.Time
-	// syncNow is the clock the idle window reads. Nil means time.Now.
-	syncNow func() time.Time
-	// syncVerbs runs the sync verbs, set through SetSyncVerbs once the Daemon
-	// exists. Nil means the tick drives rt.Sync directly. When set, the tick
-	// drives the runner it shares with the verbs, so one client is reused
-	// instead of each path opening its own.
-	syncVerbs *verb.Runner
-}
-
-// SetSyncVerbs shares the verb runner with the tick, so background
-// attempts reuse the client a verb built lazily instead of each path opening
-// its own handle to the same remote. A restart that stranded a join is
-// recorded here, once per bind: after a restart no enable is running, so a
-// leftover marker must not read as running.
-func (d *Daemon) SetSyncVerbs(v *verb.Runner) {
-	d.syncVerbs = v
-	if v == nil || v.Local == nil {
-		return
-	}
-	wrote, err := relevosync.NoteDaemonRestart(v.Local, time.Now())
-	if err != nil {
-		slog.Warn("relevo daemon: the stranded join marker could not be examined", "err", err)
-		return
-	}
-	if wrote {
-		slog.Warn("relevo daemon: a stranded join was recorded as a failure")
-	}
-}
-
-// BindSyncNow installs this daemon's own trigger into its runtime, so a gate
-// the daemon records through that runtime reaches the other machines at once
-// rather than at the end of the export debounce. It needs no separate refresh
-// hook: a refresh is applied to this runtime, so whatever it derives carries
-// the trigger with it.
-//
-// The trigger is nil-safe from the gate write's side, so a caller that never
-// bound it writes the gate and leaves the export to the ordinary triggers.
-func (d *Daemon) BindSyncNow(ctx context.Context) {
-	d.rt.SyncNow = func() { d.SyncNow(ctx) }
-}
-
-// syncEngine adapts the Daemon to the verb package's Engine: the clock the
-// idle window reads, the signal that wakes the slot's waiters, and the trigger
-// that hands a sync to the background, so the verb package never imports this
-// one.
-type syncEngine struct {
-	d *Daemon
-}
-
-func (e syncEngine) Clock() func() time.Time {
-	return e.d.syncClock()
-}
-
-func (e syncEngine) SignalIdle() {
-	e.d.signalIdleLocked()
-}
-
-func (e syncEngine) QueueSync(ctx context.Context) {
-	e.d.queueSync(ctx)
-}
-
-func (e syncEngine) QueueSyncNow(ctx context.Context) {
-	e.d.queueSyncKind(ctx, true)
 }
 
 // NewDaemon returns a Daemon ticking at interval, floored at minInterval.
@@ -184,13 +96,11 @@ func NewDaemon(rt Runtime, interval time.Duration) *Daemon {
 	if interval < minInterval {
 		interval = minInterval
 	}
-	d := &Daemon{
+	return &Daemon{
 		rt:         rt,
 		interval:   interval,
 		tickPassed: make(map[string]string),
 	}
-	d.syncIdle = sync.NewCond(&d.syncMu)
-	return d
 }
 
 // WithRefresh installs a per-tick refresh on the daemon. nil means the Runtime
@@ -213,49 +123,6 @@ func (d *Daemon) WithUpgrade(f func(ctx context.Context) bool) *Daemon {
 func (d *Daemon) TmpSweptAt() time.Time { return d.tmpSweptAt }
 
 func (d *Daemon) SetTmpSweptAt(t time.Time) { d.tmpSweptAt = t }
-
-// WaitSyncSlot runs fn with this daemon's sync to itself, waiting its turn
-// rather than dropping the work. It takes the same guard the seal hook and
-// the idle window take. A trigger that finds the slot held marks it dirty for
-// one rerun, because piling attempts behind a slow network does not make the
-// backlog smaller; a verb waits for the in-flight attempt to finish and then
-// runs, because somebody asked for it explicitly and is waiting for the
-// answer.
-//
-// The wait is a condition rather than a poll, and the slot is released in a
-// defer, so a verb that panics still frees it: a stuck flag would wedge every
-// later sync on this machine.
-func (d *Daemon) WaitSyncSlot(fn func()) {
-	d.syncMu.Lock()
-	for d.syncInFlight {
-		d.syncIdle.Wait()
-	}
-	d.syncInFlight = true
-	d.syncMu.Unlock()
-
-	defer func() {
-		if r := recover(); r != nil {
-			slog.Error("turso sync panicked", "panic", r, "stack", string(debug.Stack()))
-		}
-		d.syncMu.Lock()
-		d.syncInFlight = false
-		// A trigger that arrived while the verb held the slot is dropped: the
-		// verb moved the same data.
-		d.live.Dirty = false
-		d.signalIdleLocked()
-		d.syncMu.Unlock()
-	}()
-	fn()
-}
-
-// signalIdleLocked wakes everything waiting for the sync slot. It is called
-// with syncMu held, from every site that ends a sync, so a waiter is released
-// whichever kind of sync finished.
-func (d *Daemon) signalIdleLocked() {
-	if d.syncIdle != nil {
-		d.syncIdle.Broadcast()
-	}
-}
 
 // Run ticks until ctx is cancelled. A failing tick is logged and retried on
 // the next interval rather than killing the daemon, because a transient
@@ -307,8 +174,7 @@ func (d *Daemon) Tick(ctx context.Context) error {
 	// ended is exactly the one left carrying stale records.
 	d.safely("mastermind prune", func() { d.pruneMasterMinds() })
 	// The availability and latency histories age out by SQL rather than in
-	// memory: a row is deleted only by age, and no sync is running to carry
-	// that away.
+	// memory: a row is deleted only by age.
 	d.safely("history prune", func() { d.pruneHistory() })
 	// A reader round's scratch worktree is throwaway: leftovers from a crash go
 	// away here, before the no-bindings early return, because a machine whose
@@ -343,19 +209,7 @@ func (d *Daemon) Tick(ctx context.Context) error {
 	// it was asked in, so it cannot wait on a round's completion marker.
 	d.safely("served check sweep", func() { tickServedChecks(ctx, d.rt) })
 
-	// The outbox is emptied here, while the machine's sync is off, and before
-	// the no-bindings early return: a machine with no binding is exactly the
-	// one still collecting entries nobody will drain, so returning first would
-	// leave it growing for exactly as long as it stays idle.
-	d.safely("outbox truncate", func() { d.truncateOutbox() })
-
-	// The idle-tick sync runs before the no-bindings return too: a machine with
-	// no binding still pulls the others' work. It only queues an attempt, so the
-	// network never holds up the binding phases; their writes go out next tick.
-	d.safely("turso sync", func() { d.idleSync(ctx) })
-
 	if len(bindings) == 0 {
-		d.noteRoundsOpen(nil)
 		return nil
 	}
 
@@ -366,11 +220,6 @@ func (d *Daemon) Tick(ctx context.Context) error {
 		}
 	}
 	d.pruneTickPassed(bindings)
-
-	// The count lands after the loop, so an attempt idleSync queued earlier
-	// this tick still classifies against the previous tick's count: one tick
-	// of lag, which an hourly rate never notices.
-	d.noteRoundsOpen(bindings)
 
 	// The chain's staged rounds are shipped here, outside every lock, once per
 	// tick and after the binding loop: a tick above may have staged the next
@@ -391,7 +240,7 @@ func (d *Daemon) Tick(ctx context.Context) error {
 
 	fresh, err := d.rt.Store.List()
 	if err != nil {
-		slog.Warn("list bindings for metadata sync", "err", err)
+		slog.Warn("list bindings for the ingest", "err", err)
 		return nil
 	}
 
@@ -444,10 +293,6 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 		return nil
 	}
 
-	// sealed is how many files this tick's seal pass moved into the database.
-	// It is read after the lock is released, which is the only place a sync
-	// may be started from.
-	var sealed int
 	err = d.rt.Store.WithLock(func(tx *store.Tx) error {
 		loaded, err := tx.Load(name)
 		if errors.Is(err, store.ErrNotFound) {
@@ -481,7 +326,7 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 		} else if moved > 0 {
 			slog.Info("out layout: migrated runner files into out/", "binding", name, "files", moved)
 		}
-		sealed = sealRounds(d.rt.Store, tx, loaded, d.rt.Policy.ArtifactMaxBytes())
+		sealRounds(d.rt.Store, tx, loaded, d.rt.Policy.ArtifactMaxBytes())
 
 		fresh := backfillMasterMindID(d.rt, loaded)
 
@@ -509,15 +354,6 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 		return err
 	}
 	d.noteTickPassed(b.Name, rev)
-	// A seal that moved bytes is the moment worth exporting on, when the export
-	// gap allows it: the bulk of what a machine has to hand another machine is a
-	// round's files, and inside the gap they ride the next due attempt with
-	// everything else. The check runs here rather than inside the seal or the
-	// lock, and is not waited on, because the seal is already committed and
-	// neither it nor the tick may wait on a network.
-	if sealed > 0 {
-		d.exportIfPending(ctx, d.syncClock()())
-	}
 	if pre != nil && pre.Settle != nil {
 		return settleCatchUp(ctx, d.rt, pre.Settle, true)
 	}

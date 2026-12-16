@@ -14,6 +14,9 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/capture"
 	"github.com/fuad-daoud/relevo/internal/config"
+	// Linked for its init: internal/db refuses to store a consent answer until
+	// this package has installed the stamp issuer.
+	_ "github.com/fuad-daoud/relevo/internal/consent"
 	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
@@ -30,7 +33,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
-	"github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
 
@@ -64,7 +66,6 @@ type Git interface {
 	// uses it when only origin/<name> exists, before CheckoutWorktree.
 	CreateTrackingBranch(ctx context.Context, dir, branch, upstream string) error
 	Remotes(ctx context.Context, dir string) ([]string, error)
-	RemoteURL(ctx context.Context, dir, remote string) (string, error)
 	DeleteBranch(ctx context.Context, dir, branch string) error
 	AddWorktree(ctx context.Context, dir, path, branch, commit string) error
 	// AddDetachedWorktree is AddWorktree without a branch: a throwaway tree
@@ -201,12 +202,6 @@ type Runtime struct {
 	// write lands in "serve.ledger", never in the host's own.
 	GatesLocal db.KV
 
-	// SyncNow asks for a sync attempt now rather than at the end of the export
-	// debounce, which is what a gate a person just recorded is worth. The daemon
-	// installs its own; nil on a CLI one-shot with no daemon to ask, and then
-	// the next ordinary trigger exports the gate.
-	SyncNow func()
-
 	// InFlight counts the live rounds per candidate token across every binding
 	// the resolver knows, leaving out the binding named by its argument. Nil
 	// means a walk over Store.
@@ -265,13 +260,6 @@ type Runtime struct {
 	Hooks     hooks.Dispatcher
 	Remote    RemoteClient
 	Transport remote.TreeTransport
-
-	// Sync is the machine-local sync seam: the bounded push-then-pull the
-	// daemon drives after a seal that wrote files and again on the idle
-	// window, with each outcome recorded in the local markers the statusline
-	// reads. Nil means this machine has no sync wired at all, so both
-	// triggers skip and the statusline reads markers nobody writes.
-	Sync *sync.Runner
 
 	// NewID mints a consult id. Nil means a crypto/rand id.
 	NewID func() string
@@ -416,13 +404,12 @@ func IngestDeps(rt Runtime) ingest.Deps {
 // registry is passed as the lazy builder rt.RoleRegistry, so availability
 // never builds it eagerly.
 //
-// History is historyDB(rt) -- the shared file, whose outbox is the one the sync
-// drains -- while Gates is rt.Gates, the machine-local kv view the ledger lives
-// in. A row that travels and a machine-local record that does not are not the
-// same thing, so they are not the same handle. A served runtime sets
-// GatesLocal beside a prefixed Gates, and Gates then binds to their union
-// (gateunion.go): the server-wide row and the host's own, one gate per
-// subject, every write landing in its own row.
+// History is historyDB(rt), the shared file, while Gates is rt.Gates, the
+// machine-local kv view the ledger lives in: the two history tables and the
+// ledger are in different files, so they are not the same handle. A served
+// runtime sets GatesLocal beside a prefixed Gates, and Gates then binds to
+// their union (gateunion.go): the server-wide row and the host's own, one gate
+// per subject, every write landing in its own row.
 func AvailabilityDeps(rt Runtime) availability.Deps {
 	now := rt.Now
 	if now == nil {
@@ -442,7 +429,6 @@ func AvailabilityDeps(rt Runtime) availability.Deps {
 		Roles:        rt.Roles,
 		RoleRegistry: rt.RoleRegistry,
 		Local:        rt.GatesDB,
-		SyncNow:      rt.SyncNow,
 		InFlight:     inFlightOf(rt),
 	}
 }

@@ -146,6 +146,8 @@
   commit or discard the work and unbind again, or pass `--force` to archive the binding anyway
   (`--force` goes with a named binding or `--done`). The refusal prints the reason and a
   `next:` line with the `--force` form; for a served binding `relevo serve unbind --force` runs on the server.
+  A binding another machine writes is listed as handed over: `done` or `unbind` takes it
+  off this machine's list and leaves its record, history and files as they are.
 
 - `relevo unbind --done [--dry-run] [--delete] [--force] [--mastermind P | --all-masterminds]` —
   clear the DONE bindings of the calling MasterMind (resolved like every
@@ -163,7 +165,7 @@
 - `relevo unbind --sweep [--dry-run]` — delete `relevo/<name>` branches and `refs/relevo/<name>/*` refs of bindings that no longer exist, once each is on a remote-tracking ref.
 - `relevo daemon [--interval D] [--check] [--pprof <path>]` — the long-running reconciler; this is what the
   service unit runs. It reconciles builders, queues reports for the MasterMind
-  and syncs remote bindings. `--check` exits 0 when a daemon is running and 1 when not, printing nothing.
+  and brings in the rounds of remote bindings. `--check` exits 0 when a daemon is running and 1 when not, printing nothing.
   `--pprof` serves `net/http/pprof` on a unix socket (owner-only, off by
   default) for profiling a daemon that is too slow or too large; fetch it with
   `curl --unix-socket <path> http://x/debug/pprof/profile?seconds=30 -o cpu.pprof`.
@@ -345,7 +347,8 @@ relevo show <name> [--round N]                      the round to read; default: 
 ```
 
 A header line goes to stderr -- `<name> round <N> of <Rounds> · <section>`,
-with `· archived <date>` appended for a non-live binding -- so stdout is
+with `· archived <date>` appended for an archived binding and
+`· written by <machine>` for one another machine writes -- so stdout is
 always just the section itself and safe to pipe. A round with no such
 section (an open round with no diff yet, say) prints `no <section> for
 round N` and exits 0 rather than erroring. `--log` prints the round's

@@ -308,14 +308,11 @@ func chainServerDone(ctx context.Context, rt Runtime, c db.ChainRow) (DoneResult
 	var out DoneResult
 	first := true
 	for _, member := range view.MembersOf(row) {
-		res, derr := Done(ctx, rt, member)
-		if errors.Is(derr, store.ErrNotFound) {
-			continue
-		}
+		res, ok, derr := doneMember(ctx, rt, member)
 		if derr != nil {
 			return DoneResult{}, derr
 		}
-		if first {
+		if first && ok {
 			out = res
 			first = false
 		}
@@ -448,13 +445,13 @@ func chainResultFromMirror(ctx context.Context, rt Runtime, name string) (ChainR
 	}, nil
 }
 
-// chainStoredMembersOf loads the members a row names, skipping a record that
-// is gone: a released member is no error for a read verb.
+// chainStoredMembersOf loads the members a row names, skipping one that is
+// gone: a released member is no error for a read verb.
 func chainStoredMembersOf(rt Runtime, c db.ChainRow) ([]store.Binding, error) {
 	out := make([]store.Binding, 0, len(view.MembersOf(c)))
 	for _, name := range view.MembersOf(c) {
 		b, err := rt.Store.Load(name)
-		if errors.Is(err, store.ErrNotFound) {
+		if memberGone(err) {
 			continue
 		}
 		if err != nil {

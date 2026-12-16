@@ -162,10 +162,14 @@ func resolveWaitNames(rt relevo.Runtime, name string, anyFlag bool, positional [
 }
 
 // waitFailure classifies a wait error: a missing binding is the caller's
-// name to correct, anything else is internal.
+// name to correct, one another machine writes is refused, anything else is
+// internal.
 func waitFailure(err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return fail(codeBindingNotFound, "%v", err)
+	}
+	if errors.Is(err, store.ErrHandedOver) {
+		return fail(codeRefused, "%v", err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return fail(codeInternal, "wait was cancelled")

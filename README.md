@@ -376,7 +376,7 @@ gives a MasterMind a name of your own.
 - [Remote builders](docs/remote.md) — the server, tenant isolation and the client.
 - [Candidates](docs/candidates.md) — models, policy, actors and permission tiers.
 - [Reader actors](docs/readers.md) — readers, planners, usage and the MasterMind.
-- [The database](docs/database.md) — the record, cloud sync and the daemon.
+- [The database](docs/database.md) — the record and the daemon.
 - [Lifecycle hooks](docs/hooks.md) — hook events, webhooks and harness setup.
 - [Claude Code plugin](docs/plugin.md) — the MCP server, hooks and slash commands.
 

@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -68,7 +67,7 @@ func chainTerminalRound(tx *store.Tx, b store.Binding) int {
 }
 
 // chainTerminalCarrier names the member a chain's end is recorded against:
-// the first member whose record still exists, in chain_member order. A fork
+// the first member this machine still has, in chain_member order. A fork
 // child names none: it carries no delivery, only the handoff to its parent.
 func chainTerminalCarrier(tx *store.Tx, c db.ChainRow) (store.Binding, bool, error) {
 	if c.Parent != "" {
@@ -80,7 +79,7 @@ func chainTerminalCarrier(tx *store.Tx, c db.ChainRow) (store.Binding, bool, err
 	}
 	for _, m := range rows {
 		b, lerr := tx.Load(m.Binding)
-		if errors.Is(lerr, store.ErrNotFound) {
+		if memberGone(lerr) {
 			continue
 		}
 		if lerr != nil {

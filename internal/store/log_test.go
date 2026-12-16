@@ -326,6 +326,15 @@ func TestReadLogAfter(t *testing.T) {
 	}
 }
 
+func TestReadLogAfterOfAnUnknownNameIsEmpty(t *testing.T) {
+	s, _ := seedBinding(t)
+
+	got, err := s.ReadLogAfter("nobody", 0)
+	if err != nil || len(got) != 0 {
+		t.Errorf("ReadLogAfter of an unknown name = %+v, %v, want no entries and no error", got, err)
+	}
+}
+
 func TestLogEntryUsageRoundTrip(t *testing.T) {
 	s, name := seedBinding(t)
 	with := LogEntry{
