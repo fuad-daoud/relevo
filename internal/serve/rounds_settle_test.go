@@ -228,11 +228,12 @@ func TestSettingsARunnerChangedAreCheckedAgain(t *testing.T) {
 	}
 }
 
-// limitRunning ends the round's process the way a usage limit does.
+// limitRunning ends the round's process the way a usage limit does. The reset is a duration,
+// because a clock time that just passed reads as a limit that is over.
 func limitRunning(t *testing.T, env *testEnv, name string) {
 	t.Helper()
 	b := loadServed(t, env, name)
-	text := `{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit · resets 11pm (UTC)"}` + "\nrelevo-exit:1\n"
+	text := `{"type":"result","subtype":"success","is_error":true,"result":"You've hit your session limit · resets in 2h"}` + "\nrelevo-exit:1\n"
 	if err := os.WriteFile(b.Builder.LogPath, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
