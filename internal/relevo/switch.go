@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -471,11 +470,11 @@ func limitText(ctx context.Context, rt Runtime, b store.Binding) string {
 // a human tops the account up and clears it, while every other limit gates
 // until a reset the provider named -- so a credit tail that also carries a
 // reset, a clock or a date takes the credit gate and never the timed one. On a
-// match it records one rate_limited ledger entry (source relevo), warns, marks
-// a headless builder's log, then checks whether this round already has a report
-// on disk: if so the gate is recorded but the round is left for the caller to
-// close as it would have (handled=false, m.Line set); otherwise it switches the
-// builder (handled=true), uncounted unless the reset has already passed.
+// match it warns and records one rate_limited ledger entry (source relevo),
+// unless this process already recorded it, then checks whether this round already
+// has a report on disk: if so the round is left for the caller to close as it
+// would have (handled=false, m.Line set); otherwise it switches the builder
+// (handled=true), uncounted unless the reset has already passed.
 func gateOnLimit(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, text string, resetMS int64, closeOld bool) (next store.Binding, m availability.LimitMatch, handled bool, err error) {
 	switchable := b.BuilderCandidate != "" && !b.RoundStartedAt.IsZero()
 	if !switchable {
@@ -483,52 +482,27 @@ func gateOnLimit(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	}
 
 	now := rt.Now()
-	credit := false
-	if line, ok := availability.MatchCredit(text); ok {
-		credit, m.Line = true, line
-	} else {
-		patterns := availability.LimitPatterns(AvailabilityDeps(rt), b.BuilderCandidate)
+	deps := AvailabilityDeps(rt)
+	m, credit := availability.MatchCreditLimit(text)
+	if !credit {
+		patterns := availability.LimitPatterns(deps, b.BuilderCandidate)
+		var ok bool
 		m, ok = availability.MatchLimitWithReset(text, patterns, now, rt.Policy.LimitGateDefault(), resetMS)
 		if !ok {
 			return b, availability.LimitMatch{}, false, nil
 		}
 	}
 
-	// A limit is recorded against the login that hit it, so another login of
-	// the same provider stays usable; a binding with no account records the
-	// bare group.
-	subject := availability.ProviderOf(b.BuilderCandidate)
-	if b.BuilderAccount != "" && subject != "" {
-		subject = account.GateKey(subject, b.BuilderAccount)
-	}
-	entry := availability.Entry{
-		Kind:    availability.RateLimited,
-		Subject: subject,
-		At:      now,
-		Until:   m.Until,
-		Note:    m.Line,
-		Source:  "relevo",
-		Binding: b.Name,
-	}
-	reason := "rate-limited: " + m.Line
+	entry := limitEntry(deps, b, now, m)
+	what, reason := "provider rate-limited", "rate-limited: "+m.Line
 	if credit {
 		// The zero Until is the whole point of the class: the gate lifts when a
 		// human tops the account up and clears it. The note names that, because
 		// the line itself names only a limit that ran out.
-		entry.Until = time.Time{}
-		entry.Note = m.Line + " -- out of credits, top up the account and clear the gate"
-		reason = "out of credits: " + m.Line
-		slog.Warn("provider out of credits",
-			"binding", b.Name, "round", b.Round, "provider", entry.Subject,
-			"until", "cleared", "line", m.Line)
-	} else {
-		slog.Warn("provider rate-limited",
-			"binding", b.Name, "round", b.Round, "provider", entry.Subject,
-			"until", m.Until, "parsed", m.Parsed, "line", m.Line)
+		entry.Note += " -- out of credits, top up the account and clear the gate"
+		what, reason = "provider out of credits", "out of credits: "+m.Line
 	}
-	if err := availability.AppendEntryLocked(AvailabilityDeps(rt), entry); err != nil {
-		fmt.Fprintf(os.Stderr, "relevo: could not record rate limit gate: %v\n", err)
-	}
+	recordLimit(tx, deps, b, entry, what, m)
 
 	if _, _, ok, _ := rt.Store.StatFile(rt.Store.ReportPath(b.Name, b.Round)); ok {
 		return b, m, false, nil
@@ -549,8 +523,7 @@ func gateOnLimit(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 // so the caller's own classification of the exit is left exactly as it was,
 // which is why the gate is offered only at that decision. Unlike gateOnLimit
 // there is no report-on-disk branch: every call site is already past the
-// report close, so the same observation cannot be recorded twice. A ledger
-// write that fails is reported and the switch proceeds anyway.
+// report close.
 func gateOnOutage(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, text string) (next store.Binding, handled bool, err error) {
 	switchable := b.BuilderCandidate != "" && !b.RoundStartedAt.IsZero()
 	if !switchable {
@@ -563,28 +536,9 @@ func gateOnOutage(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 		return b, false, nil
 	}
 
-	// The gate lands on the login that hit it, exactly as a limit does, so
-	// another login of the same provider stays usable.
-	subject := availability.ProviderOf(b.BuilderCandidate)
-	if b.BuilderAccount != "" && subject != "" {
-		subject = account.GateKey(subject, b.BuilderAccount)
-	}
-	entry := availability.Entry{
-		Kind:    availability.RateLimited,
-		Subject: subject,
-		At:      now,
-		Until:   m.Until,
-		Note:    m.Line,
-		Source:  "relevo",
-		Binding: b.Name,
-	}
-	if err := availability.AppendEntryLocked(AvailabilityDeps(rt), entry); err != nil {
-		fmt.Fprintf(os.Stderr, "relevo: could not record provider outage gate: %v\n", err)
-	}
-
-	slog.Warn("provider outage",
-		"binding", b.Name, "round", b.Round, "provider", entry.Subject,
-		"until", m.Until, "parsed", m.Parsed, "line", m.Line)
+	deps := AvailabilityDeps(rt)
+	match := availability.LimitMatch(m)
+	recordLimit(tx, deps, b, limitEntry(deps, b, now, match), "provider outage", match)
 
 	next, err = switchBuilder(ctx, rt, tx, b, "provider outage: "+m.Line, false, false)
 	return next, true, err

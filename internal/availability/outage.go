@@ -10,10 +10,11 @@ import (
 
 // OutageMatch is one provider-outage pattern match against a builder's output:
 // the provider said it could not serve the request right now, rather than
-// refusing it on quota grounds. It carries the same two reset fields as
+// refusing it on quota grounds. It carries the same fields as
 // LimitMatch, so a decision point writes one ledger entry either way.
 type OutageMatch struct {
 	Line   string    // the matched line, trimmed, sanitised, capped at 200 runes
+	Whole  string    // the matched line before the cap, for LimitLineNote
 	Until  time.Time // gate end, UTC
 	Parsed bool      // Until came from Line, not from the fallback
 }
@@ -70,7 +71,7 @@ func MatchOutage(text string, now time.Time, fallback time.Duration) (OutageMatc
 		if !parsed {
 			until = now.Add(fallback)
 		}
-		return OutageMatch{Line: capped, Until: until.UTC(), Parsed: parsed}, true
+		return OutageMatch{Line: capped, Whole: line, Until: until.UTC(), Parsed: parsed}, true
 	}
 	return OutageMatch{}, false
 }

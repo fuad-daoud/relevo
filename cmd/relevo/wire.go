@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
@@ -219,8 +220,7 @@ func newRuntimePeek() (relevo.Runtime, error) {
 // runtimeStores carries the database-backed seams buildRuntime wires: the
 // gates and latency records with the history handle beside them.
 type runtimeStores struct {
-	gates   db.KV
-	gatesDB *db.DB
+	gates   availability.GateStore
 	history *db.DB
 	claims  delivery.ClaimStore
 	waits   delivery.WaitClaimStore
@@ -238,10 +238,7 @@ func openRuntimeStores(st *store.Store, openGates bool) (runtimeStores, error) {
 	if err != nil {
 		return s, err
 	}
-	s.gates = d
-	// Stamping a gate needs the handle that can open a transaction, rather than
-	// the bare kv surface the ledger reads and writes through.
-	s.gatesDB = d
+	s.gates = availability.MachineGates(d)
 	s.claims = &delivery.KVClaims{KV: db.TxKV{DB: d}}
 	s.waits = &delivery.KVWaitClaims{KV: db.TxKV{DB: d}}
 	s.history = d
@@ -308,7 +305,6 @@ func buildRuntime(root string, L config.Loaded, st *store.Store, openGates bool)
 		Accounts:       L.Accounts,
 		OpencodeAuth:   relevo.OSOpencodeAuth(opencodeDBPath()),
 		Gates:          stores.gates,
-		GatesDB:        stores.gatesDB,
 		History:        stores.history,
 		Policy:         pol,
 		Registry:       L.Registry,

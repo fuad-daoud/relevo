@@ -9,14 +9,14 @@ import (
 func TestKVRoundTrip(t *testing.T) {
 	d := openTestDB(t)
 
-	if _, ok, err := d.KVGet("ledger"); err != nil || ok {
+	if _, ok, err := d.KVGet("release-check"); err != nil || ok {
 		t.Fatalf("KVGet absent = (_, %v, %v), want (_, false, nil)", ok, err)
 	}
 
-	if err := d.KVPut("ledger", []byte(`{"entries":[]}`)); err != nil {
+	if err := d.KVPut("release-check", []byte(`{"entries":[]}`)); err != nil {
 		t.Fatalf("KVPut: %v", err)
 	}
-	got, ok, err := d.KVGet("ledger")
+	got, ok, err := d.KVGet("release-check")
 	if err != nil || !ok {
 		t.Fatalf("KVGet = (_, %v, %v), want (_, true, nil)", ok, err)
 	}
@@ -24,21 +24,21 @@ func TestKVRoundTrip(t *testing.T) {
 		t.Errorf("KVGet = %q, want {\"entries\":[]}", got)
 	}
 
-	if err := d.KVPut("ledger", []byte(`{"entries":[1]}`)); err != nil {
+	if err := d.KVPut("release-check", []byte(`{"entries":[1]}`)); err != nil {
 		t.Fatalf("KVPut overwrite: %v", err)
 	}
-	if got, _, _ := d.KVGet("ledger"); string(got) != `{"entries":[1]}` {
+	if got, _, _ := d.KVGet("release-check"); string(got) != `{"entries":[1]}` {
 		t.Errorf("KVGet after overwrite = %q, want {\"entries\":[1]}", got)
 	}
 
-	if err := d.KVDelete("ledger"); err != nil {
+	if err := d.KVDelete("release-check"); err != nil {
 		t.Fatalf("KVDelete: %v", err)
 	}
-	if _, ok, err := d.KVGet("ledger"); err != nil || ok {
+	if _, ok, err := d.KVGet("release-check"); err != nil || ok {
 		t.Fatalf("KVGet after delete = (_, %v, %v), want (_, false, nil)", ok, err)
 	}
 	// A delete of an absent key is not an error.
-	if err := d.KVDelete("ledger"); err != nil {
+	if err := d.KVDelete("release-check"); err != nil {
 		t.Fatalf("KVDelete absent: %v", err)
 	}
 }

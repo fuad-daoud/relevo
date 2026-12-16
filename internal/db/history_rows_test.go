@@ -3,17 +3,23 @@ package db
 import (
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The history tables' own seam: the two conversions, the two inserts, and the
-// age prune. Every case here goes through this package's surface rather than
-// through a caller of it, because the values are the part a caller cannot check
-// for itself: a time stored as text orders two events wrongly, and a prune that
-// compared the wrong column would remove a row inside the window.
+// The history tables' own seam: the two conversions and the inserts. Every case
+// here goes through this package's surface rather than through a caller of it,
+// because the values are the part a caller cannot check for itself: a time stored
+// as text orders two events wrongly.
+
+// addLimitEvent writes one line of the shared history.
+func addLimitEvent(t *testing.T, d *DB, e LimitEvent) {
+	t.Helper()
+	if err := d.Tx(func(tx *Tx) error { return tx.UsageLimitEventAdd(e) }); err != nil {
+		t.Fatalf("UsageLimitEventAdd(%s): %v", e.ID, err)
+	}
+}
 
 func openHistoryDB(t *testing.T) *DB {
 	t.Helper()
@@ -47,23 +53,21 @@ func TestUnixMSOrdersWhatTextMisorders(t *testing.T) {
 	}
 }
 
-func TestInsertAvailabilityEventWritesOneRow(t *testing.T) {
+func TestALimitEventIsOneRow(t *testing.T) {
 	t.Parallel()
 	d := openHistoryDB(t)
 	at := time.Date(2026, time.October, 14, 9, 0, 0, 0, time.UTC)
 	since := at.Add(-2 * time.Hour)
-	for _, row := range []AvailabilityEvent{
-		{ID: NewID(), AtMS: UnixMS(at), Kind: "rate_limited", Provider: "test", Source: "relevo"},
+	for _, row := range []LimitEvent{
+		{ID: NewID(), Machine: "m2", AtMS: UnixMS(at), Kind: "rate_limited", Provider: "test", Source: "relevo"},
 		{ID: NewID(), AtMS: UnixMS(at), Kind: "cleared", Provider: "test", Source: "relevo", SinceMS: ptr(UnixMS(since))},
 	} {
-		if err := d.InsertAvailabilityEvent("m2", row); err != nil {
-			t.Fatalf("InsertAvailabilityEvent(%s): %v", row.ID, err)
-		}
+		addLimitEvent(t, d, row)
 	}
-	// The owner is the caller's argument, not a column the row carried: a row
-	// written under a peer id is stamped the way the caller said.
-	if got := queryStrings(t, d, `SELECT id FROM availability_event WHERE machine = 'm2'`); len(got) != 2 {
-		t.Fatalf("the file holds %d availability events of m2, want 2", len(got))
+	// A line says which machine it is of, and one that does not is this one's.
+	if got := queryStrings(t, d, `SELECT machine || ' ' || kind FROM usage_limit_event ORDER BY kind`); len(got) != 2 ||
+		got[0] != "m1 cleared" || got[1] != "m2 rate_limited" {
+		t.Fatalf("the file holds %q, want the peer's line and this machine's", got)
 	}
 }
 
@@ -81,103 +85,19 @@ func TestInsertLatencySampleWritesOneRow(t *testing.T) {
 	}
 }
 
-// The prune is one comparison against the time column, for every origin, and it
-// leaves the rest of the table alone.
-func TestPruneHistoryDeletesAgedRowsOfEveryOrigin(t *testing.T) {
-	t.Parallel()
-	d := openHistoryDB(t)
-	cutoff := UnixMS(time.Date(2026, time.October, 14, 9, 0, 0, 0, time.UTC))
-	aged, live := cutoff-1, cutoff+1
-	for _, origin := range []string{"m1", "m2"} {
-		for _, at := range []int64{aged, live} {
-			event := AvailabilityEvent{
-				ID: NewID(), AtMS: at, Kind: "rate_limited", Provider: "test", Source: "relevo",
-			}
-			if err := d.InsertAvailabilityEvent(origin, event); err != nil {
-				t.Fatalf("InsertAvailabilityEvent: %v", err)
-			}
-			sample := LatencySample{ID: NewID(), AtMS: at, Token: "claude/test/m", TTFTMS: 1, TotalMS: 2}
-			if err := d.InsertLatencySample(origin, sample); err != nil {
-				t.Fatalf("InsertLatencySample: %v", err)
-			}
-		}
-	}
-
-	pruned, err := d.PruneHistory(cutoff)
-	if err != nil {
-		t.Fatalf("PruneHistory: %v", err)
-	}
-	if pruned.Events != 2 || pruned.Samples != 2 {
-		t.Fatalf("pruned = %+v, want one aged row of each table per origin", pruned)
-	}
-	for tbl, file := range map[string]*DB{AvailabilityEventTable: d, LatencySampleTable: d.Private()} {
-		for _, origin := range []string{"m1", "m2"} {
-			got := queryStrings(t, file, `SELECT CAST(at_ms AS TEXT) FROM `+tbl+` WHERE machine = ?`, origin)
-			if len(got) != 1 || got[0] != strconv.FormatInt(live, 10) {
-				t.Fatalf("%s holds %v of %s, want the one row inside the window", tbl, got, origin)
-			}
-		}
-	}
-	// A second pass is a no-op rather than an error: the daemon runs it hourly
-	// whether or not anything aged out.
-	if again, err := d.PruneHistory(cutoff); err != nil || again != (HistoryPruned{}) {
-		t.Fatalf("second PruneHistory = (%+v, %v), want nothing left to remove", again, err)
-	}
-}
-
-// The two tables are pruned in two transactions, so either can fail alone. The
-// failure is reported, beside the count of what was already deleted.
-func TestPruneHistoryReportsTheTableThatFailed(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		table string
-		want  HistoryPruned
-	}{
-		{table: AvailabilityEventTable},
-		{table: LatencySampleTable, want: HistoryPruned{Events: 1}},
-	} {
-		t.Run(tc.table, func(t *testing.T) {
-			t.Parallel()
-			d := openHistoryDB(t)
-			cutoff := UnixMS(time.Date(2026, time.October, 14, 9, 0, 0, 0, time.UTC))
-			event := AvailabilityEvent{
-				ID: NewID(), AtMS: cutoff - 1, Kind: "rate_limited", Provider: "test", Source: "relevo",
-			}
-			if err := d.InsertAvailabilityEvent("m1", event); err != nil {
-				t.Fatalf("InsertAvailabilityEvent: %v", err)
-			}
-			file := map[string]*DB{AvailabilityEventTable: d, LatencySampleTable: d.Private()}[tc.table]
-			if _, err := file.sqlDB.Exec(`DROP TABLE ` + tc.table); err != nil {
-				t.Fatalf("drop %s: %v", tc.table, err)
-			}
-
-			pruned, err := d.PruneHistory(cutoff)
-			if err == nil || !strings.Contains(err.Error(), tc.table) {
-				t.Errorf("PruneHistory = %v, want an error that names %s", err, tc.table)
-			}
-			if pruned != tc.want {
-				t.Errorf("pruned = %+v, want %+v", pruned, tc.want)
-			}
-		})
-	}
-}
-
-// A row this machine already holds is a caller's own failure rather than a
-// refusal the log's answer would cover, so the insert names the row it could
-// not write. Nothing about the age prune reaches this path: these tables are
-// append-only, so a row is written once or not at all.
+// A row this machine already holds is a caller's own failure, so the insert names
+// the row it could not write: these tables are append-only, and a row is written
+// once or not at all.
 func TestInsertHistoryRowRefusesASecondWrite(t *testing.T) {
 	t.Parallel()
 	d := openHistoryDB(t)
 	at := UnixMS(time.Now())
-	event := AvailabilityEvent{
+	event := LimitEvent{
 		ID: NewID(), AtMS: at, Kind: "rate_limited", Provider: "test", Source: "relevo",
 	}
-	if err := d.InsertAvailabilityEvent("m1", event); err != nil {
-		t.Fatalf("InsertAvailabilityEvent: %v", err)
-	}
-	if err := d.InsertAvailabilityEvent("m1", event); err == nil {
-		t.Fatal("InsertAvailabilityEvent wrote the same id twice, want the second refused")
+	addLimitEvent(t, d, event)
+	if err := d.Tx(func(tx *Tx) error { return tx.UsageLimitEventAdd(event) }); err == nil || !strings.Contains(err.Error(), event.ID) {
+		t.Fatalf("a second write of one id = %v, want it refused by its name", err)
 	}
 	sample := LatencySample{ID: event.ID, AtMS: at, Token: "claude/test/m", TTFTMS: 1, TotalMS: 2}
 	if err := d.InsertLatencySample("m1", sample); err != nil {

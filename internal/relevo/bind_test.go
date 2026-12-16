@@ -54,7 +54,7 @@ func newRuntime(t *testing.T) Runtime {
 		Store:      storetest.New(t),
 		Candidates: candidateSet(t, testCandidatesJSON),
 		Gates:      gates,
-		History:    testHistoryDB(t),
+		History:    gates.d,
 		Now:        func() time.Time { return baseTime },
 		// Every local builder is headless, so every Send needs a
 		// Runner. A test that wants "no runner" sets rt.Runner = nil.

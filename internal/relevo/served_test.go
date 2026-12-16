@@ -101,7 +101,7 @@ func TestServedBuilderTier(t *testing.T) {
 	set := candidateSet(t, servedNoTierCandidateJSON)
 
 	// Policy tier set -> that tier (candidate token resolved via PickServedCandidate("") has no tier of its own).
-	rt := Runtime{Candidates: set, Policy: policy.Policy{Tier: map[string]string{"builder": "edit"}}, Now: func() time.Time { return baseTime }, Gates: testGateKV(t)}
+	rt := Runtime{Candidates: set, Policy: policy.Policy{Tier: map[string]string{"builder": "edit"}}, Now: func() time.Time { return baseTime }, Gates: testGates(t)}
 	if got := ServedBuilderTier(rt); got != harness.TierEdit {
 		t.Fatalf("policy tier set: got %v, want edit", got)
 	}
@@ -140,7 +140,7 @@ func TestServedBuilderTierFollowsTheRoleRegistry(t *testing.T) {
 		Candidates: set,
 		Policy:     policy.Policy{MaxTier: "yolo"},
 		Registry:   reg,
-		Gates:      testGateKV(t),
+		Gates:      testGates(t),
 		Now:        func() time.Time { return baseTime },
 	}
 	if got := ServedBuilderTier(rt); got != harness.TierYolo {
@@ -171,7 +171,7 @@ func TestPickServedCandidateRefusesAnUnservedExplicitToken(t *testing.T) {
 	rt := Runtime{
 		Candidates: set,
 		Registry:   reg,
-		Gates:      testGateKV(t),
+		Gates:      testGates(t),
 		Now:        func() time.Time { return baseTime },
 	}
 
@@ -206,14 +206,12 @@ func TestPickServedCandidateSkipsAProviderGatedOnTheServer(t *testing.T) {
 	reg := rolesFileRegistry(t, set, policy.Policy{}, map[string]roles.Row{
 		"builder": {Candidates: []string{"claude/test/a", "agy/other/b"}},
 	})
-	rt := Runtime{Candidates: set, Registry: reg, Gates: testGateKV(t), Now: func() time.Time { return baseTime }}
+	rt := Runtime{Candidates: set, Registry: reg, Gates: testGates(t), Now: func() time.Time { return baseTime }}
 
 	if token, _, err := PickServedCandidate(rt, ""); err != nil || token != "claude/test/a" {
 		t.Fatalf("ungated pick = %q, %v; want claude/test/a", token, err)
 	}
-	err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"},
-	}})
+	err := rt.Gates.Record(availability.Entry{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,9 +230,7 @@ func TestPickServedCandidateRefusesWhenEveryCandidateIsGated(t *testing.T) {
 	rt := newRuntime(t)
 	rt.Policy = orderOf("builder", testAgyRef, testClaudeRef, testOpencodeRef)
 	// Provider "test" is shared by all three configured builders.
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"},
-	}}); err != nil {
+	if err := rt.Gates.Record(availability.Entry{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -255,9 +251,7 @@ func TestPickServedCandidateServesAnExplicitGatedCandidateAsNamed(t *testing.T) 
 
 	rt := newRuntime(t)
 	rt.Policy = orderOf("builder", testAgyRef, testClaudeRef, testOpencodeRef)
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"},
-	}}); err != nil {
+	if err := rt.Gates.Record(availability.Entry{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"}); err != nil {
 		t.Fatal(err)
 	}
 

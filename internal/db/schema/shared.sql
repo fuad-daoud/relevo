@@ -2,8 +2,8 @@
 
 -- store_meta holds the facts about this file that must change in the same
 -- transaction as the rows they describe: the hybrid clock's position, the
--- settings' version and which of their sections are there but empty, what was
--- last captured from the settings files, and the two usage-limit ledgers.
+-- settings' version and which of their sections are there but empty, and what was
+-- last captured from the settings files.
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 -- One row per item of the settings: "candidates/sonnet", "actors/builder", or
@@ -51,11 +51,18 @@ CREATE TABLE setting_conflict (
     PRIMARY KEY (key, lost_stamp, lost_machine)
 );
 
--- When a usage limit or a repository's answer was last edited here. A setting
--- carries its own stamp.
-CREATE TABLE config_write_stamp (
-    key TEXT PRIMARY KEY,
-    stamp TEXT NOT NULL
+-- The usage limits a provider enforces on an account, which every machine that
+-- uses it meets. What only this machine ran into is local_limit in the private
+-- database. A cleared limit keeps its row, so that the clear can win over an older
+-- reading of the limit.
+CREATE TABLE usage_limit (
+    scope TEXT NOT NULL,           -- '' this machine's rounds, 'serve' those it runs for clients
+    subject TEXT NOT NULL,         -- "anthropic" or "anthropic@work"
+    value TEXT,                    -- JSON array of entries; NULL exactly when cleared
+    stamp INTEGER NOT NULL,
+    machine TEXT NOT NULL,         -- which machine that edit was made on
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope, subject)
 );
 
 CREATE TABLE installation (
@@ -65,8 +72,11 @@ CREATE TABLE installation (
     last_seen TEXT NOT NULL
 );
 
-CREATE TABLE availability_event (
+-- Every usage limit that was hit or cleared. Nothing deletes a row; what reads
+-- the table asks for a window of it.
+CREATE TABLE usage_limit_event (
     id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
     at_ms INTEGER NOT NULL,
     kind TEXT NOT NULL,
     provider TEXT NOT NULL,
@@ -75,9 +85,9 @@ CREATE TABLE availability_event (
     source TEXT NOT NULL,
     binding TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
-    since_ms INTEGER,
-    machine TEXT NOT NULL
+    since_ms INTEGER
 );
+CREATE INDEX usage_limit_event_at ON usage_limit_event(at_ms);
 
 -- A repository, under an id that two machines make alike from its remote URL. One
 -- without a remote is known by its directory on one machine.
@@ -86,10 +96,10 @@ CREATE TABLE project (
     origin_url TEXT UNIQUE,
     label TEXT NOT NULL,
     first_seen TEXT NOT NULL,
-    machine TEXT NOT NULL,
+    machine TEXT NOT NULL,         -- which machine made the row, or the answer stamp dates
     consent TEXT,
     consent_at TEXT,
-    stamp INTEGER NOT NULL DEFAULT 0
+    stamp INTEGER NOT NULL DEFAULT 0  -- of the last answer a person gave or took back; 0 is none
 );
 
 -- Local: which project a git common directory of this machine belongs to.

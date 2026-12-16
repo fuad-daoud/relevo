@@ -30,7 +30,7 @@ type AllowanceEntry struct {
 
 // Allowance is the machine-local muse allowance document: the last
 // observation per provider account, keyed by group@account or the bare group
-// when the round drew no login. It is a sibling of the ledger document, not a
+// when the round drew no login. It is a sibling of the ledger, not a
 // ledger entry: a sub-threshold observation must never look like a gate, and
 // ledger clears must never erase observations.
 type Allowance struct {

@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fuad-daoud/relevo/internal/hlc"
 )
@@ -21,22 +22,22 @@ func openConsentDB(t *testing.T, path, origin string) *DB {
 	return d
 }
 
-func stampedKeys(t *testing.T, d *DB) map[string]hlc.Stamp {
+// answerStamps is the stamp of every project that has one, by its label.
+func answerStamps(t *testing.T, d *DB) map[string]hlc.Stamp {
 	t.Helper()
-	rows, err := d.sqlDB.Query(`SELECT key, stamp FROM config_write_stamp`)
+	rows, err := d.sqlDB.Query(`SELECT label, stamp FROM project WHERE stamp <> 0`)
 	if err != nil {
 		t.Fatalf("read the stamps: %v", err)
 	}
 	defer func() { _ = rows.Close() }()
 	out := map[string]hlc.Stamp{}
 	for rows.Next() {
-		var key, text string
-		if err := rows.Scan(&key, &text); err != nil {
+		var label string
+		var stamp int64
+		if err := rows.Scan(&label, &stamp); err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		if out[key], err = hlc.ParseStamp(text); err != nil {
-			t.Fatalf("ParseStamp(%q): %v", text, err)
-		}
+		out[label] = hlc.Stamp(stamp)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("rows: %v", err)
@@ -45,7 +46,7 @@ func stampedKeys(t *testing.T, d *DB) map[string]hlc.Stamp {
 }
 
 // TestARepositoryAnswerIsStamped pins what a person's answer about a repository
-// leaves beside it: a stamp under the remote's URL, later at each change, and a
+// leaves in its project's row: a stamp, later at each change, and a
 // clear is a change. A checkout with no remote has no name another machine could
 // use, so it leaves none.
 func TestARepositoryAnswerIsStamped(t *testing.T) {
@@ -57,7 +58,7 @@ func TestARepositoryAnswerIsStamped(t *testing.T) {
 			t.Fatalf("SetRepoConsent(%+v): %v", ref, err)
 		}
 	}
-	if got := stampedKeys(t, d); len(got) != 0 {
+	if got := answerStamps(t, d); len(got) != 0 {
 		t.Errorf("stamps = %v after answers with no remote, want none", got)
 	}
 
@@ -66,11 +67,11 @@ func TestARepositoryAnswerIsStamped(t *testing.T) {
 		if _, err := d.SetRepoConsent(Repo{OriginURL: ptr(consentURL)}, answer, consentNow()); err != nil {
 			t.Fatalf("SetRepoConsent(%q): %v", answer, err)
 		}
-		got := stampedKeys(t, d)
-		if len(got) != 1 || got["consent/"+consentURL] <= last {
-			t.Fatalf("stamps = %v after %q, want one under the URL later than %d", got, answer, last)
+		got := answerStamps(t, d)
+		if len(got) != 1 || got["o/r"] <= last {
+			t.Fatalf("stamps = %v after %q, want the project's later than %d", got, answer, last)
 		}
-		last = got["consent/"+consentURL]
+		last = got["o/r"]
 	}
 }
 
@@ -82,7 +83,7 @@ func TestARefusedAnswerIsUnstamped(t *testing.T) {
 	if _, err := d.SetRepoConsent(Repo{OriginURL: ptr(consentURL)}, Consent("maybe"), consentNow()); err == nil {
 		t.Fatal("SetRepoConsent stored an answer no reader understands")
 	}
-	if got := stampedKeys(t, d); len(got) != 0 {
+	if got := answerStamps(t, d); len(got) != 0 {
 		t.Errorf("stamps = %v, want none for a refused answer", got)
 	}
 }
@@ -97,7 +98,7 @@ func TestAnAnswerAndItsStampAreOneWrite(t *testing.T) {
 	if _, err := d.SetRepoConsent(answered, ConsentYes, consentNow()); err != nil {
 		t.Fatalf("SetRepoConsent: %v", err)
 	}
-	if _, err := d.sqlDB.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON config_write_stamp BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+	if _, err := d.sqlDB.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON store_meta WHEN NEW.key = 'clock' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
 		t.Fatalf("add the trigger: %v", err)
 	}
 
@@ -128,7 +129,7 @@ func TestASessionsAnswerIsUnstamped(t *testing.T) {
 	if err := d.ClearSessionConsent("claude", "s1"); err != nil {
 		t.Fatalf("ClearSessionConsent: %v", err)
 	}
-	if got := stampedKeys(t, d); len(got) != 0 {
+	if got := answerStamps(t, d); len(got) != 0 {
 		t.Errorf("stamps = %v, want none", got)
 	}
 }
@@ -152,6 +153,93 @@ func TestARepositorysAnswerIsOne(t *testing.T) {
 			if got, err := d.RepoConsent(Repo{OriginURL: ptr(consentURL)}); err != nil || got != step.answer {
 				t.Errorf("machine %s reads %q, %v, want %q", d.Machine(), got, err, step.answer)
 			}
+		}
+	}
+}
+
+// TestAnAnswerNamesItsMachine pins which machine an answer's stamp is compared with: the
+// one it was given on, not the one that first saw the repository.
+func TestAnAnswerNamesItsMachine(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "stores")
+	first := openConsentDB(t, path, "01HQ0000000000000000000000")
+	seeProject(t, first, consentURL, "/repo/.git")
+	second := openConsentDB(t, path, "01HQPEER000000000000000000")
+	// The directory alone names the project too.
+	if _, err := second.SetRepoConsent(Repo{CommonDir: ptr("/repo/.git")}, ConsentYes, consentNow()); err != nil {
+		t.Fatalf("SetRepoConsent: %v", err)
+	}
+	got := queryStrings(t, first, `SELECT machine || ' ' || consent || ' ' || (stamp > 0) FROM project`)
+	if len(got) != 1 || got[0] != "01HQPEER000000000000000000 yes 1" {
+		t.Errorf("project = %q, want the answering machine with a stamp", got)
+	}
+}
+
+// TestAnAnswerTakenBackIsNotBroughtBack pins what a project that moves to another brings:
+// its answer and stamp, unless the person took an answer of the other back since.
+func TestAnAnswerTakenBackIsNotBroughtBack(t *testing.T) {
+	t.Parallel()
+	const oldURL, newURL = "https://github.com/o/old", "https://github.com/o/new"
+	for _, tc := range []struct {
+		name  string
+		order []string
+		want  Consent
+	}{
+		{"the moving answer is older", []string{oldURL, newURL}, ConsentUnset},
+		{"the moving answer is newer", []string{newURL, oldURL}, ConsentYes},
+	} {
+		d := openTestDB(t)
+		for _, url := range tc.order {
+			answer := ConsentYes
+			if url == newURL {
+				answer = ConsentUnset
+			}
+			if _, err := d.SetRepoConsent(Repo{OriginURL: ptr(url)}, answer, consentNow()); err != nil {
+				t.Fatalf("SetRepoConsent: %v", err)
+			}
+		}
+		before := answerStamps(t, d)
+		if _, err := d.ProjectRename(ProjectRenameParams{FromURL: oldURL, ToURL: newURL}); err != nil {
+			t.Fatalf("ProjectRename: %v", err)
+		}
+		if got, err := d.RepoConsent(Repo{OriginURL: ptr(newURL)}); err != nil || got != tc.want {
+			t.Errorf("%s: the answer is %q, %v, want %q", tc.name, got, err, tc.want)
+		}
+		if got := answerStamps(t, d)["o/new"]; got != max(before["o/old"], before["o/new"]) {
+			t.Errorf("%s: the stamp is %d, want the later of %v", tc.name, got, before)
+		}
+	}
+}
+
+// TestAnAnswerWithoutARemoteMovesByItsTime pins the same for an answer that has no stamp:
+// the time it was given is all there is to say whether it came before or after. An answer
+// the other still has stays.
+func TestAnAnswerWithoutARemoteMovesByItsTime(t *testing.T) {
+	t.Parallel()
+	const dir = "/repo/.git"
+	for _, tc := range []struct {
+		name  string
+		other []Consent
+		after time.Duration
+		want  Consent
+	}{
+		{"given after the other was taken back", []Consent{ConsentYes, ConsentUnset}, time.Hour, ConsentNo},
+		{"given before the other was taken back", []Consent{ConsentYes, ConsentUnset}, -time.Hour, ConsentUnset},
+		{"the other never had one", nil, -time.Hour, ConsentNo},
+		{"the other has one", []Consent{ConsentYes}, time.Hour, ConsentYes},
+	} {
+		d := openTestDB(t)
+		for _, answer := range tc.other {
+			if _, err := d.SetRepoConsent(Repo{OriginURL: ptr(consentURL)}, answer, time.Now()); err != nil {
+				t.Fatalf("SetRepoConsent: %v", err)
+			}
+		}
+		if _, err := d.SetRepoConsent(Repo{CommonDir: ptr(dir)}, ConsentNo, time.Now().Add(tc.after)); err != nil {
+			t.Fatalf("SetRepoConsent: %v", err)
+		}
+		seeProject(t, d, consentURL, dir)
+		if got, err := d.RepoConsent(Repo{OriginURL: ptr(consentURL)}); err != nil || got != tc.want {
+			t.Errorf("%s: the answer is %q, %v, want %q", tc.name, got, err, tc.want)
 		}
 	}
 }

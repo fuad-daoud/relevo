@@ -1,108 +1,79 @@
 package db
 
 import (
+	"cmp"
 	"context"
-	"database/sql"
 	"fmt"
+	"slices"
 )
 
-// The read seam of the two history tables, the mirror of the write and prune
-// seam in history_rows.go.
+// The read seam of the histories. The tables keep every row for ever, so each read
+// takes a cutoff, which the index on at_ms answers. It takes it as a number and not
+// a clock: the caller decides the window once.
 //
-// A read takes the cutoff rather than a clock, for the reason the prune takes
-// one: the window is decided once, by the caller, and every reader agrees on
-// where it ends because they are all handed the same number.
-//
-// Neither read scopes to a machine. The file can hold a peer's history beside
-// this machine's, and what it shows is the window across the fleet rather than
-// this machine's slice of it, so both take every row the cutoff admits. What
-// must stay on this machine's own rows is a behaviour decision, and no
-// behaviour-deciding read comes here: those read the ledger, which is why
-// combining machines here cannot gate a pick.
+// No read scopes to a machine. The file can hold another machine's history, and
+// what it shows is the window across all of them. What decides a pick reads the
+// limits and never comes here.
 
-// AvailabilityEvents returns every availability_event row no older than
-// cutoffMS, for every machine, oldest first and the id breaking a tie so two
-// machines reading the same file agree on the order.
-func (d *DB) AvailabilityEvents(cutoffMS int64) ([]AvailabilityEvent, error) {
-	return availabilityEvents(context.Background(), d.sqlDB, cutoffMS)
+// LimitEvents returns every line of both limit histories no older than cutoffMS,
+// oldest first, and the id breaks a tie so that every read has one order.
+func (d *DB) LimitEvents(cutoffMS int64) ([]LimitEvent, error) {
+	shared, err := limitEvents(d.sqlDB, usageLimitEventTable, cutoffMS)
+	if err != nil {
+		return nil, err
+	}
+	local, err := limitEvents(d.Private().sqlDB, localLimitEventTable, cutoffMS)
+	if err != nil {
+		return nil, err
+	}
+	out := append(shared, local...)
+	slices.SortFunc(out, func(a, b LimitEvent) int {
+		return cmp.Or(cmp.Compare(a.AtMS, b.AtMS), cmp.Compare(a.ID, b.ID))
+	})
+	return out, nil
 }
 
-func availabilityEvents(ctx context.Context, q queryer, cutoffMS int64) ([]AvailabilityEvent, error) {
-	const query = `SELECT id, at_ms, kind, provider, account, token, source, binding, note, since_ms
-		FROM availability_event WHERE at_ms >= ? ORDER BY at_ms, id`
-	rows, err := q.QueryContext(ctx, query, cutoffMS)
-	if err != nil {
-		return nil, fmt.Errorf("db: read availability_event: %w", mapBusy(err))
-	}
-	defer func() { _ = rows.Close() }()
+// limitEventsQuery reads one of the two tables from a cutoff on.
+func limitEventsQuery(table string) string {
+	return `SELECT id, machine, at_ms, kind, provider, account, token, source, binding, note, since_ms
+		FROM ` + quoteIdent(table) + ` WHERE at_ms >= ?`
+}
 
-	var out []AvailabilityEvent
-	for rows.Next() {
-		var e AvailabilityEvent
-		var since sql.NullInt64
-		if err := rows.Scan(&e.ID, &e.AtMS, &e.Kind, &e.Provider, &e.Account, &e.Token,
-			&e.Source, &e.Binding, &e.Note, &since); err != nil {
-			return nil, fmt.Errorf("db: read availability_event: %w", err)
-		}
-		if since.Valid {
-			ms := since.Int64
-			e.SinceMS = &ms
-		}
-		out = append(out, e)
+func limitEvents(q queryer, table string, cutoffMS int64) ([]LimitEvent, error) {
+	rows, err := q.QueryContext(context.Background(), limitEventsQuery(table), cutoffMS)
+	if err != nil {
+		return nil, fmt.Errorf("db: read %s: %w", table, mapBusy(err))
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("db: read availability_event: %w", err)
+	out, err := collectRows(rows, func(s rowScanner) (LimitEvent, error) {
+		var e LimitEvent
+		err := s.Scan(&e.ID, &e.Machine, &e.AtMS, &e.Kind, &e.Provider, &e.Account, &e.Token,
+			&e.Source, &e.Binding, &e.Note, &e.SinceMS)
+		return e, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db: read %s: %w", table, mapBusy(err))
 	}
 	return out, nil
 }
+
+// latencySamplesQuery reads the probe results from a cutoff on.
+const latencySamplesQuery = `SELECT id, at_ms, token, host, ttft_ms, total_ms, err
+	FROM latency_sample WHERE at_ms >= ? ORDER BY at_ms, id`
 
 // LatencySamples returns every latency_sample row no older than cutoffMS, for
 // every machine, oldest first.
 func (d *DB) LatencySamples(cutoffMS int64) ([]LatencySample, error) {
-	return latencySamples(context.Background(), d.Private().sqlDB, cutoffMS)
-}
-
-func latencySamples(ctx context.Context, q queryer, cutoffMS int64) ([]LatencySample, error) {
-	const query = `SELECT id, at_ms, token, host, ttft_ms, total_ms, err
-		FROM latency_sample WHERE at_ms >= ? ORDER BY at_ms, id`
-	rows, err := q.QueryContext(ctx, query, cutoffMS)
+	rows, err := d.Private().sqlDB.QueryContext(context.Background(), latencySamplesQuery, cutoffMS)
 	if err != nil {
 		return nil, fmt.Errorf("db: read latency_sample: %w", mapBusy(err))
 	}
-	defer func() { _ = rows.Close() }()
-
-	var out []LatencySample
-	for rows.Next() {
+	out, err := collectRows(rows, func(r rowScanner) (LatencySample, error) {
 		var s LatencySample
-		if err := rows.Scan(&s.ID, &s.AtMS, &s.Token, &s.Host, &s.TTFTMS, &s.TotalMS, &s.Err); err != nil {
-			return nil, fmt.Errorf("db: read latency_sample: %w", err)
-		}
-		out = append(out, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("db: read latency_sample: %w", err)
+		err := r.Scan(&s.ID, &s.AtMS, &s.Token, &s.Host, &s.TTFTMS, &s.TotalMS, &s.Err)
+		return s, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db: read latency_sample: %w", mapBusy(err))
 	}
 	return out, nil
-}
-
-// CountHistoryRows is how many rows each history table holds, for every machine,
-// without reading thirty days of rows to learn it.
-func (d *DB) CountHistoryRows() (HistoryPruned, error) {
-	ctx := context.Background()
-	var out HistoryPruned
-	var err error
-	if out.Events, err = countHistoryRows(ctx, d.sqlDB, AvailabilityEventTable); err != nil {
-		return HistoryPruned{}, err
-	}
-	out.Samples, err = countHistoryRows(ctx, d.Private().sqlDB, LatencySampleTable)
-	return out, err
-}
-
-func countHistoryRows(ctx context.Context, q queryer, tbl string) (int64, error) {
-	var n int64
-	query := "SELECT COUNT(*) FROM " + quoteIdent(tbl)
-	if err := q.QueryRowContext(ctx, query).Scan(&n); err != nil {
-		return 0, fmt.Errorf("db: count %s: %w", tbl, mapBusy(err))
-	}
-	return n, nil
 }

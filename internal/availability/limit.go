@@ -19,6 +19,7 @@ const LimitScanLines = 40
 // LimitMatch is one rate-limit pattern match against a builder's output.
 type LimitMatch struct {
 	Line   string    // the matched line, trimmed, capped at 200 runes
+	Whole  string    // the matched line before the cap, for LimitLineNote
 	Until  time.Time // gate end, UTC
 	Parsed bool      // Until came from the stream's own reset rather than the fallback
 }
@@ -97,13 +98,13 @@ func MatchLimitWithReset(text string, patterns []*regexp.Regexp, now time.Time, 
 		}
 		capped := capLine(line)
 		if until, ok := structuredReset(resetMS, now); ok {
-			return LimitMatch{Line: capped, Until: until, Parsed: true}, true
+			return LimitMatch{Line: capped, Whole: line, Until: until, Parsed: true}, true
 		}
 		until, parsed := parseReset(capped, now)
 		if !parsed {
 			until = now.Add(fallback)
 		}
-		return LimitMatch{Line: capped, Until: until.UTC(), Parsed: parsed}, true
+		return LimitMatch{Line: capped, Whole: line, Until: until.UTC(), Parsed: parsed}, true
 	}
 	return LimitMatch{}, false
 }
@@ -165,12 +166,21 @@ func matchesAny(line string, patterns []*regexp.Regexp) bool {
 	return false
 }
 
-func capLine(line string) string {
-	runes := []rune(sanitize.Text(strings.TrimSpace(line)))
+func capLine(line string) string { return capRunes(sanitize.Text(strings.TrimSpace(line))) }
+
+func capRunes(s string) string {
+	runes := []rune(s)
 	if len(runes) > 200 {
 		runes = runes[:200]
 	}
 	return string(runes)
+}
+
+// LimitLineNote is a whole line a harness printed as the reason of a limit. The line is
+// cleaned before it is cut, because the cut can leave a piece of a directory or of a
+// key that no cleaning recognises.
+func LimitLineNote(d Deps, whole string) string {
+	return capRunes(LimitNote(d, strings.TrimSpace(whole)))
 }
 
 // parseReset tries four forms, in this order, on the matched line only: an

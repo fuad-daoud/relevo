@@ -583,9 +583,7 @@ func TestABindingKeepsItsActor(t *testing.T) {
 
 func TestAnAllGatedRoundIsRefused(t *testing.T) {
 	env := setupTestEnv(t)
-	if err := availability.SaveLedger(env.srv.cfg.DB, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "anthropic", At: time.Now(), Source: "relevo"},
-	}}); err != nil {
+	if err := env.srv.gatesLocal.Record(availability.Entry{Kind: availability.RateLimited, Subject: "anthropic", At: time.Now(), Source: "relevo"}); err != nil {
 		t.Fatal(err)
 	}
 	resp, body := startSent(t, env, "api", testSettings())

@@ -21,18 +21,14 @@ type Deps struct {
 	// Accounts is the configured login pool. Empty on every host with no
 	// accounts, where a gate is a bare group and nothing here changes.
 	Accounts account.Set
-	Gates    db.KV
-	// History is where the availability_event and latency_sample rows are written,
-	// read and pruned. Nil means this machine keeps no stores, so it records no
-	// history rows and reads an empty history.
+	Gates    GateStore
+	// History is where the histories are read and the latency samples written. A
+	// limit writes its own line through Gates. Nil means this machine keeps no
+	// stores, so it records no samples and reads an empty history.
 	History      *db.DB
 	Now          func() time.Time
 	Roles        harness.RoleChecker
 	RoleRegistry func() *roles.Registry
-	// Local is what a gate's write stamp is recorded in, with the ledger and in its
-	// transaction. Nil when Gates is not this machine's own ledger: the serve-wide
-	// one is not, so a write there is stamped nowhere.
-	Local *db.DB
 	// InFlight counts the rounds live on each candidate token, leaving out the
 	// binding named by except. Nil means no count is available, so every
 	// candidate reads as under its cap.

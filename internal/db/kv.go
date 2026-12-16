@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -16,25 +15,7 @@ import (
 // transaction.
 //
 // The rows are in the private database, so a *DB method goes there whichever
-// handle it is called on, and a transaction has to be one of Private. The
-// usage-limit ledgers are the exception, see ledgerKeys.
-
-// ledgerKeys are the documents kept in store_meta instead of kv. A limit is
-// recorded together with the stamp that says this machine wrote it last, and the
-// stamps and the clock are in the shared database: from the private one the pair
-// could not be one transaction. A transaction that writes one is therefore of the
-// shared database, and cannot touch any other key.
-var ledgerKeys = []string{"ledger", "serve.ledger"}
-
-func isLedger(key string) bool { return slices.Contains(ledgerKeys, key) }
-
-// fileOf is the database key's row is in.
-func (d *DB) fileOf(key string) *DB {
-	if isLedger(key) {
-		return d
-	}
-	return d.Private()
-}
+// handle it is called on, and a transaction has to be one of Private.
 
 // KV is the minimal key-value surface the small stores share. Packages that
 // must not import internal/store take a db.KV instead.
@@ -49,19 +30,12 @@ var _ KV = (*DB)(nil)
 // KVGet returns the JSON document stored for key; ok is false when the row is
 // absent.
 func (d *DB) KVGet(key string) ([]byte, bool, error) {
-	return kvGet(context.Background(), d.fileOf(key).sqlDB, key)
+	return kvGet(context.Background(), d.Private().sqlDB, key)
 }
 
 func (t *Tx) KVGet(key string) ([]byte, bool, error) { return kvGet(t.ctx, t.conn, key) }
 
 func kvGet(ctx context.Context, q queryer, key string) ([]byte, bool, error) {
-	if isLedger(key) {
-		value, ok, err := metaGet(ctx, q, key)
-		if err != nil || !ok {
-			return nil, false, err
-		}
-		return []byte(value), true, nil
-	}
 	var value string
 	err := q.QueryRowContext(ctx, `SELECT value_json FROM kv WHERE key = ?`, key).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -76,15 +50,12 @@ func kvGet(ctx context.Context, q queryer, key string) ([]byte, bool, error) {
 // KVPut upserts key's whole document in one short transaction. value must be
 // valid JSON, else ErrInvalid: the row's contract is one exact JSON document.
 func (d *DB) KVPut(key string, value []byte) error {
-	return d.fileOf(key).Tx(func(t *Tx) error { return t.KVPut(key, value) })
+	return d.Private().Tx(func(t *Tx) error { return t.KVPut(key, value) })
 }
 
 func (t *Tx) KVPut(key string, value []byte) error {
 	if !json.Valid(value) {
 		return fmt.Errorf("db: kv put %s: value is not valid JSON: %w", key, ErrInvalid)
-	}
-	if isLedger(key) {
-		return t.MetaPut(key, string(value))
 	}
 	if _, err := t.exec(`INSERT OR REPLACE INTO kv (key, value_json, updated_at) VALUES (?, ?, ?)`,
 		key, string(value), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
@@ -94,21 +65,17 @@ func (t *Tx) KVPut(key string, value []byte) error {
 }
 
 func (d *DB) KVDelete(key string) error {
-	return d.fileOf(key).Tx(func(t *Tx) error { return t.KVDelete(key) })
+	return d.Private().Tx(func(t *Tx) error { return t.KVDelete(key) })
 }
 
 func (t *Tx) KVDelete(key string) error {
-	if isLedger(key) {
-		return t.metaDelete(key)
-	}
 	if _, err := t.exec(`DELETE FROM kv WHERE key = ?`, key); err != nil {
 		return fmt.Errorf("db: kv delete %s: %w", key, mapBusy(err))
 	}
 	return nil
 }
 
-// KVKeys returns every key with the given prefix, sorted. It lists the kv rows
-// alone, so a ledger is not among them.
+// KVKeys returns every key with the given prefix, sorted.
 func (d *DB) KVKeys(prefix string) ([]string, error) {
 	return kvKeys(context.Background(), d.Private().sqlDB, prefix)
 }
@@ -134,8 +101,8 @@ func kvKeys(ctx context.Context, q queryer, prefix string) ([]string, error) {
 }
 
 // PrefixKV wraps a KV so every key is namespaced with Prefix, which is how the
-// serve-wide gate and availability records live under `serve.` in the one
-// machine database without colliding with this machine's own rows.
+// serve-wide documents live under `serve.` in the one machine database without
+// colliding with this machine's own rows.
 type PrefixKV struct {
 	KV     KV
 	Prefix string

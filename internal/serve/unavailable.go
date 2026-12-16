@@ -13,7 +13,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
-	"github.com/fuad-daoud/relevo/internal/sanitize"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -172,7 +171,7 @@ func gateHeard(deps availability.Deps, subject string, keys []string, until time
 	for _, s := range subjects {
 		in[s] = true
 	}
-	note := sanitize.Text(reason)
+	note := availability.LimitNote(deps, reason)
 	for _, e := range l.Entries {
 		if e.Kind != availability.RateLimited || !in[e.Subject] {
 			continue

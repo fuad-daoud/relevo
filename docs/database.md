@@ -5,11 +5,11 @@ relevo keeps two SQLite databases in `$XDG_STATE_HOME/relevo/.stores`
 record:
 
 - `shared.db` holds what other machines may see: the configuration sections,
-  every binding with its round log and rounds, chains, gates, and the name of
-  every file a closed round produced;
+  every binding with its round log and rounds, chains, gates, the providers' rate
+  limits, and the name of every file a closed round produced;
 - `private.db` holds what must not leave this machine: the secrets, a session's
-  consent, MasterMind records, the hook log and what a running round looks like
-  right now.
+  consent, MasterMind records, the hook log, the candidates that failed to start
+  here and what a running round looks like right now.
 
 No key refers from one file to the other, and no transaction spans both: a write
 that must be whole is in one file. An act that writes both, such as saving a

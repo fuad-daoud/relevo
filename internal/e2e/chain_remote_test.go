@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -529,7 +530,7 @@ func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.R
 		Candidates:  candidates,
 		Policy:      pol,
 		Registry:    registry,
-		Gates:       mdb,
+		Gates:       availability.MachineGates(mdb),
 		History:     mdb,
 		Now:         time.Now,
 		Channels:    &delivery.KVClaims{KV: db.TxKV{DB: mdb}},

@@ -178,6 +178,25 @@ func TestUnavailableDoublePostRecordsOneGate(t *testing.T) {
 	}
 }
 
+// TestUnavailableDoublePostOfASecretRecordsOneGate pins that the same gate is known
+// again by its stored reason, which is not the posted one when that held a key.
+func TestUnavailableDoublePostOfASecretRecordsOneGate(t *testing.T) {
+	s, kpA := newAvailableServer(t)
+	req := remote.UnavailableRequest{
+		Token:  "claude/anthropic/haiku",
+		Reason: "429 for token=abc123",
+		Until:  time.Now().Add(2 * time.Hour).UTC(),
+	}
+	for range 2 {
+		if code := postUnavailableReq(t, s, kpA, req); code != http.StatusOK {
+			t.Fatalf("unavailable status = %d, want 200", code)
+		}
+	}
+	if entries := rateLimitedEntries(t, s); len(entries) != 1 || entries[0].Note != "429 for <redacted>" {
+		t.Fatalf("entries = %+v, want one without the key", entries)
+	}
+}
+
 // TestUnavailableRegateNewUntilWritesAgain pins the other half of the
 // idempotency key: the same reason with a new expiry is a re-gate, not a
 // re-heard gate, so it writes a second entry.

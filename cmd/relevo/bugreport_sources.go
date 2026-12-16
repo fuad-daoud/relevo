@@ -83,7 +83,7 @@ func newRuntimeReadOnly() (relevo.Runtime, config.Loaded, error) {
 	}
 	rt.Store = st
 	rt.DB = d
-	rt.Gates = d
+	rt.Gates = availability.MachineGates(d)
 	// The config store reads through the read-only handle, so nothing it loads
 	// can be written back.
 	rt.Config = config.Open(d)

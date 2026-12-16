@@ -428,7 +428,11 @@ the runner line, and `status --json` has `actor`.
 relevo keeps a ledger of when a candidate could not be used: spawn failures it
 observed itself, rate limits you report. It shows the ledger, and an omitted
 `--candidate` skips what the ledger gates (see [Choosing a
-candidate](#choosing-a-candidate)). It is a table in the database, not a file.
+candidate](#choosing-a-candidate)). It is in the database, not a file. A rate
+limit is in the shared half: in the reason it keeps, an account's directory
+becomes the account's name and anything that looks like a key or a token is
+removed. A spawn failure says something of one machine alone and stays in the
+private half.
 
 Report a limit with:
 
@@ -506,8 +510,8 @@ starts a fresh one. relevo selects an agent for every builder it starts, with
 #### History
 
 Every gate relevo records -- a limit you report, a spawn failure it hit
--- is also kept for 30 days in the database's gate history, by
-provider and local hour. `relevo config` shows it twice: a `limited 3x
+-- is also kept in the database's gate history, which nothing shortens.
+`relevo config` shows its last 30 days, by provider and local hour, twice: a `limited 3x
 around 21:00 (30d)` note on a candidate whose provider was limited
 within an hour of now, and a `history` block with a 24-hour row per
 provider. It changes nothing about which candidate is picked; it is the

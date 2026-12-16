@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
@@ -260,7 +261,7 @@ func newClient(t *testing.T, url, fingerprint string) (relevo.Runtime, keys.Keyp
 		Store:       st,
 		Candidates:  cSet,
 		MasterMinds: reg,
-		Gates:       mdb,
+		Gates:       availability.MachineGates(mdb),
 		History:     mdb,
 		Now:         time.Now,
 		Remote:      client.New(servers, kp, time.Now),

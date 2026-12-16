@@ -2,6 +2,7 @@ package availability
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ func loadLedger(t *testing.T, d Deps) Ledger {
 	t.Helper()
 	l, err := LoadLedger(d.Gates)
 	if err != nil {
-		t.Fatalf("LoadKV ledger: %v", err)
+		t.Fatalf("LoadLedger: %v", err)
 	}
 	return l
 }
@@ -32,23 +33,32 @@ func readHistory(t *testing.T, d Deps) History {
 	return h
 }
 
-// kvRowBytes reads one kv row for a byte-identity assertion.
-func kvRowBytes(t *testing.T, d Deps, key string) []byte {
+// storedLimits is every stored row of both files, for an assertion that a refused call
+// changed nothing.
+func storedLimits(t *testing.T, d Deps) string {
 	t.Helper()
-	raw, ok, err := d.Gates.KVGet(key)
-	if err != nil || !ok {
-		t.Fatalf("KVGet(%s) = (_, %v, %v), want the row", key, ok, err)
+	shared, err := d.History.Limits("")
+	if err != nil {
+		t.Fatalf("Limits: %v", err)
 	}
-	return raw
+	local, err := d.History.LocalLimits("")
+	if err != nil {
+		t.Fatalf("LocalLimits: %v", err)
+	}
+	var b strings.Builder
+	for _, r := range append(shared, local...) {
+		fmt.Fprintf(&b, "%s %s %d %s\n", r.Subject, r.Value, r.Stamp, r.Machine)
+	}
+	return b.String()
 }
 
-// historyRowIDs is the identity of every availability_event row the history
-// holds, for an assertion that a refused call recorded nothing.
+// historyRowIDs is the identity of every row of the limits' histories, for an
+// assertion that a refused call recorded nothing.
 func historyRowIDs(t *testing.T, d Deps) []string {
 	t.Helper()
-	rows, err := d.History.AvailabilityEvents(0)
+	rows, err := d.History.LimitEvents(0)
 	if err != nil {
-		t.Fatalf("AvailabilityEvents: %v", err)
+		t.Fatalf("LimitEvents: %v", err)
 	}
 	ids := make([]string, 0, len(rows))
 	for _, r := range rows {
@@ -211,9 +221,7 @@ func TestUnavailableTakesTheSubjectsGateClearTakes(t *testing.T) {
 			t.Parallel()
 
 			d := testDepsWith(t, c.set)
-			if err := SaveLedger(d.Gates, c.ledger); err != nil {
-				t.Fatalf("SaveLedger: %v", err)
-			}
+			seedLimits(t, d, c.ledger.Entries...)
 
 			got, err := Unavailable(d, c.subject, baseTime.Add(time.Hour), "reason")
 			if c.wantErr != nil {
@@ -385,54 +393,15 @@ func TestGatesProjectsOntoCandidates(t *testing.T) {
 }
 
 // TestGatesToleratesABadLedger pins that a ledger relevo cannot parse is still
-// read as empty with its stderr note, never a crash. A hand-edited row (the
-// medium's version of a hand-edited file) is simulated by a KV that returns
-// invalid bytes.
+// read as empty with its stderr note, never a crash.
 func TestGatesToleratesABadLedger(t *testing.T) {
 	t.Parallel()
 
 	d := testDeps(t)
-	d.Gates = badJSONKV{}
+	seedShared(t, d.History, "test", `[{"kind":"rate_limited","subject":"test","source":"relevo"}]`)
 
 	if got := Gates(d); got != nil {
 		t.Errorf("Gates() = %+v, want nil", got)
-	}
-}
-
-// TestMutateLedgerCarriesUnknownEntries: an entry with an
-// unknown kind or source rides through the Load -> Prune -> mutate -> Save
-// path mutateLedgerLocked takes, untouched.
-func TestMutateLedgerCarriesUnknownEntries(t *testing.T) {
-	t.Parallel()
-
-	d := testDeps(t)
-
-	doc := `{"entries":[
-  {"kind":"future_kind","subject":"test","at":"2026-09-11T15:00:00Z","source":"relevo"},
-  {"kind":"spawn_failed","subject":"future/subject","at":"2026-09-11T15:00:00Z","source":"future_source"}
-]}`
-	if err := d.Gates.KVPut(ledgerKey, []byte(doc)); err != nil {
-		t.Fatalf("KVPut: %v", err)
-	}
-
-	err := mutateLedgerLocked(d, nil, func(l Ledger) Ledger {
-		return l.Append(Entry{
-			Kind:    RateLimited,
-			Subject: "test",
-			At:      baseTime,
-			Source:  "planner",
-		})
-	})
-	if err != nil {
-		t.Fatalf("mutateLedgerLocked: %v", err)
-	}
-
-	l := loadLedger(t, d)
-	if len(l.Entries) != 1 || l.Entries[0].Kind != RateLimited {
-		t.Fatalf("Entries = %+v, want the one appended rate_limited", l.Entries)
-	}
-	if len(l.Other) != 2 {
-		t.Fatalf("Other = %v, want the 2 unknown entries preserved", l.Other)
 	}
 }
 
@@ -443,14 +412,10 @@ func TestGatesIgnoresUnknownEntries(t *testing.T) {
 
 	d := testDeps(t)
 
-	doc := `{"entries":[
+	seedShared(t, d.History, "test", `[
   {"kind":"future_kind","subject":"test","at":"2026-09-11T15:00:00Z","source":"relevo"},
-  {"kind":"spawn_failed","subject":"future/subject","at":"2026-09-11T15:00:00Z","source":"future_source"},
-  {"kind":"rate_limited","subject":"test","at":"2026-09-11T15:00:00Z","source":"planner"}
-]}`
-	if err := d.Gates.KVPut(ledgerKey, []byte(doc)); err != nil {
-		t.Fatalf("KVPut: %v", err)
-	}
+  {"kind":"rate_limited","subject":"test","at":"2026-09-11T15:00:00Z","source":"planner"}]`)
+	seedLocal(t, d.History, "future/subject", `[`+unknownSource+`]`)
 
 	gates := Gates(d)
 	if len(gates) != 3 {
@@ -618,32 +583,53 @@ func TestGatedNoteScheduledIsJustTheNote(t *testing.T) {
 	}
 }
 
-func TestMutateLedgerPrunes(t *testing.T) {
+// TestAWriteDropsItsSubjectsExpiredEntries pins that a subject's row holds no more than
+// what can still gate, while a write to one subject leaves the others alone: their rows
+// are the same on every machine, and an edit without a person's reason would part them.
+func TestAWriteDropsItsSubjectsExpiredEntries(t *testing.T) {
 	t.Parallel()
 
 	d := testDeps(t)
-
 	expired := Entry{
-		Kind:    RateLimited,
-		Subject: "stale",
-		At:      baseTime.Add(-time.Hour),
-		Until:   baseTime.Add(-time.Minute),
-		Source:  "planner",
+		Kind: RateLimited, Subject: "test", Source: "planner",
+		At: baseTime.Add(-time.Hour), Until: baseTime.Add(-time.Minute),
 	}
-	if err := SaveLedger(d.Gates, Ledger{Entries: []Entry{expired}}); err != nil {
-		t.Fatalf("SaveKV: %v", err)
-	}
+	elsewhere := expired
+	elsewhere.Subject = "stale"
+	seedLimits(t, d, expired, elsewhere)
 
 	if _, err := Unavailable(d, testClaudeRef, time.Time{}, "reason"); err != nil {
 		t.Fatalf("Unavailable: %v", err)
 	}
 
 	l := loadLedger(t, d)
-	if len(l.Entries) != 1 {
-		t.Fatalf("got %d ledger entries, want 1: %+v", len(l.Entries), l.Entries)
+	if len(l.Entries) != 2 || l.Entries[0].Subject != "stale" || l.Entries[1].Note != "reason" {
+		t.Errorf("entries = %+v, want the new one of test and the untouched one of stale", l.Entries)
 	}
-	if l.Entries[0].Subject != "test" {
-		t.Errorf("remaining entry subject = %q, want test", l.Entries[0].Subject)
+	for _, g := range Gates(d) {
+		if g.Note != "reason" {
+			t.Errorf("gate = %+v, want nothing gated by an expired entry", g)
+		}
+	}
+	if _, _, err := Available(d, "stale", ClearedByMasterMind); !errors.Is(err, ErrUnknownProvider) {
+		t.Errorf("Available(stale) = %v, want a provider only an expired entry names unknown", err)
+	}
+
+	failed := Entry{
+		Kind: SpawnFailed, Subject: testAgyRef, Source: "relevo", Note: "old",
+		At: baseTime.Add(-time.Hour), Until: baseTime.Add(-time.Minute),
+	}
+	seedLimits(t, d, failed)
+	RecordSpawnFailure(d, testAgyRef, "webshop", errors.New("new"))
+
+	var notes []string
+	for _, e := range loadLedger(t, d).Entries {
+		if e.Subject == testAgyRef {
+			notes = append(notes, e.Note)
+		}
+	}
+	if !slices.Equal(notes, []string{"new"}) {
+		t.Errorf("failures to start = %q, want the new one alone", notes)
 	}
 }
 
@@ -782,9 +768,9 @@ func TestAvailableNothingClearedRecordsNothing(t *testing.T) {
 }
 
 // TestAvailableRefusesUnknownWritesNothing: the refusal has to stop the save,
-// so the ledger is not even rewritten to drop its expired entry. The gate is
-// given an Until that has passed by the time the clear runs precisely so the
-// pruned-and-saved ledger would differ from the file the refusal must leave.
+// so the row is not even rewritten to drop its expired entry. The gate is given
+// an Until that has passed by the time the clear runs precisely so that a pruned
+// row would differ from the one the refusal must leave.
 func TestAvailableRefusesUnknownWritesNothing(t *testing.T) {
 	t.Parallel()
 
@@ -795,15 +781,15 @@ func TestAvailableRefusesUnknownWritesNothing(t *testing.T) {
 	}
 	d.Now = func() time.Time { return baseTime.Add(5 * time.Hour) }
 
-	beforeLedger := kvRowBytes(t, d, "ledger")
+	beforeLedger := storedLimits(t, d)
 	beforeHistory := historyRowIDs(t, d)
 
 	if _, _, err := Available(d, "tset", ClearedByMasterMind); !errors.Is(err, ErrUnknownProvider) {
 		t.Fatalf("Available(tset) err = %v, want ErrUnknownProvider", err)
 	}
 
-	if got := kvRowBytes(t, d, "ledger"); string(got) != string(beforeLedger) {
-		t.Errorf("ledger row = %s, want it untouched at %s", got, beforeLedger)
+	if got := storedLimits(t, d); got != beforeLedger {
+		t.Errorf("stored limits = %s, want them untouched at %s", got, beforeLedger)
 	}
 	if got := historyRowIDs(t, d); !slices.Equal(got, beforeHistory) {
 		t.Errorf("history rows = %v, want them untouched at %v", got, beforeHistory)
@@ -821,42 +807,18 @@ func TestAvailableRejectsBadSource(t *testing.T) {
 		t.Fatalf("Unavailable: %v", err)
 	}
 
-	beforeLedger := kvRowBytes(t, d, "ledger")
+	beforeLedger := storedLimits(t, d)
 	beforeHistory := historyRowIDs(t, d)
 
 	if _, _, err := Available(d, "test", "bogus"); err == nil {
 		t.Fatal("Available(source=\"bogus\") err = nil, want an error")
 	}
 
-	if got := kvRowBytes(t, d, "ledger"); string(got) != string(beforeLedger) {
-		t.Errorf("ledger row = %s, want it untouched at %s", got, beforeLedger)
+	if got := storedLimits(t, d); got != beforeLedger {
+		t.Errorf("stored limits = %s, want them untouched at %s", got, beforeLedger)
 	}
 	if got := historyRowIDs(t, d); !slices.Equal(got, beforeHistory) {
 		t.Errorf("history rows = %v, want them untouched at %v", got, beforeHistory)
-	}
-}
-
-func TestHistoryFailureDoesNotFailTheLedger(t *testing.T) {
-	t.Parallel()
-
-	d := testDeps(t)
-
-	// A history whose INSERT fails while the ledger write succeeds:
-	// the ledger write is the one that matters and must still land. The file is
-	// closed, which is the failure a broken handle produces and the one
-	// recordEvent prints and drops.
-	broken := d.History
-	if err := broken.Close(); err != nil {
-		t.Fatalf("close the history: %v", err)
-	}
-
-	if _, err := Unavailable(d, testClaudeRef, time.Time{}, "reason"); err != nil {
-		t.Fatalf("Unavailable: %v", err)
-	}
-
-	l := loadLedger(t, d)
-	if len(l.Entries) != 1 {
-		t.Fatalf("got %d ledger entries, want 1: %+v", len(l.Entries), l.Entries)
 	}
 }
 
@@ -988,15 +950,12 @@ func TestAvailableClearsEveryAccountGateByGroup(t *testing.T) {
 	t.Parallel()
 
 	d := testDeps(t)
-	l := Ledger{Entries: []Entry{
-		{Kind: RateLimited, Subject: "test", At: baseTime, Source: "planner"},
-		{Kind: RateLimited, Subject: "test@cp1", At: baseTime, Source: "planner"},
-		{Kind: RateLimited, Subject: "test@cp2", At: baseTime, Source: "planner"},
-		{Kind: SpawnFailed, Subject: testClaudeRef, At: baseTime, Source: "relevo"},
-	}}
-	if err := SaveLedger(d.Gates, l); err != nil {
-		t.Fatalf("SaveLedger: %v", err)
-	}
+	seedLimits(t, d,
+		Entry{Kind: RateLimited, Subject: "test", At: baseTime, Source: "planner"},
+		Entry{Kind: RateLimited, Subject: "test@cp1", At: baseTime, Source: "planner"},
+		Entry{Kind: RateLimited, Subject: "test@cp2", At: baseTime, Source: "planner"},
+		Entry{Kind: SpawnFailed, Subject: testClaudeRef, At: baseTime, Source: "relevo"},
+	)
 
 	provider, removed, err := Available(d, "test", ClearedByMasterMind)
 	if err != nil {
@@ -1018,13 +977,10 @@ func TestAvailableClearsOneAccountGate(t *testing.T) {
 	t.Parallel()
 
 	d := testDeps(t)
-	l := Ledger{Entries: []Entry{
-		{Kind: RateLimited, Subject: "test@cp1", At: baseTime, Source: "planner"},
-		{Kind: RateLimited, Subject: "test@cp2", At: baseTime, Source: "planner"},
-	}}
-	if err := SaveLedger(d.Gates, l); err != nil {
-		t.Fatalf("SaveLedger: %v", err)
-	}
+	seedLimits(t, d,
+		Entry{Kind: RateLimited, Subject: "test@cp1", At: baseTime, Source: "planner"},
+		Entry{Kind: RateLimited, Subject: "test@cp2", At: baseTime, Source: "planner"},
+	)
 
 	provider, removed, err := Available(d, "test@cp1", ClearedByMasterMind)
 	if err != nil {

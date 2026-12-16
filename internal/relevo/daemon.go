@@ -157,9 +157,6 @@ func (d *Daemon) Tick(ctx context.Context) error {
 	// before the no-bindings early return: a machine whose sessions have all
 	// ended is exactly the one left carrying stale records.
 	d.safely("mastermind prune", func() { d.pruneMasterMinds() })
-	// The availability and latency histories age out by SQL rather than in
-	// memory: a row is deleted only by age.
-	d.safely("history prune", func() { d.pruneHistory() })
 	// A reader round's scratch worktree is throwaway: leftovers from a crash go
 	// away here, before the no-bindings early return, because a machine whose
 	// readers are all gone is exactly the one left carrying them.

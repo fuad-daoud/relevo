@@ -11,33 +11,22 @@ import (
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 )
 
-// testGateKV returns a real t.TempDir() database for a Runtime's Gates field.
-func testGateKV(t *testing.T) db.KV {
-	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	return d
+// testGateStore is a machine's own gates over a t.TempDir() database, with the handle
+// itself for a test that needs the server's beside them.
+type testGateStore struct {
+	availability.GateStore
+	d *db.DB
 }
 
-// testGates returns a Gates handle and the directory the legacy ledger.json,
-// availability.json and history.json are imported from: the kv row and its
-// legacy path can then be exercised together.
-func testGates(t *testing.T) db.KV {
+// testGates returns a Runtime's Gates field. A Runtime that shows a history needs the
+// same database as its History.
+func testGates(t *testing.T) testGateStore {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	return d
+	d := testHistoryDB(t)
+	return testGateStore{GateStore: availability.MachineGates(d), d: d}
 }
 
-// testHistoryDB returns the handle a Runtime's History field binds, for the
-// availability_event and latency_sample rows. It is another database than the
-// gates one on purpose, so that a surface reading the wrong field reads nothing.
+// testHistoryDB returns the handle a Runtime's History field binds.
 func testHistoryDB(t *testing.T) *db.DB {
 	t.Helper()
 	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01ORIGIN"})
@@ -69,28 +58,17 @@ func testMasterMinds(t *testing.T) *mastermind.DBRegistry {
 	}
 }
 
-// failPutKV delegates to an inner KV but fails KVPut for one key, so one
-// record's write can be made to fail while another's succeeds.
-type failPutKV struct {
-	inner db.KV
-	key   string
-}
+// failRecordGates is a GateStore that cannot store a new entry.
+type failRecordGates struct{ availability.GateStore }
 
-func (k failPutKV) KVGet(key string) ([]byte, bool, error) { return k.inner.KVGet(key) }
-func (k failPutKV) KVPut(key string, v []byte) error {
-	if key == k.key {
-		return errors.New("put failed")
-	}
-	return k.inner.KVPut(key, v)
-}
-func (k failPutKV) KVDelete(key string) error { return k.inner.KVDelete(key) }
+func (failRecordGates) Record(...availability.Entry) error { return errors.New("record failed") }
 
 // loadLedger reads a runtime's ledger for assertions.
 func loadLedger(t *testing.T, rt Runtime) availability.Ledger {
 	t.Helper()
 	l, err := availability.LoadLedger(rt.Gates)
 	if err != nil {
-		t.Fatalf("LoadKV ledger: %v", err)
+		t.Fatalf("LoadLedger: %v", err)
 	}
 	return l
 }

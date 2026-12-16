@@ -207,7 +207,7 @@ func TestRunSurvivesFailingTick(t *testing.T) {
 func TestNewDaemonFloorsInterval(t *testing.T) {
 	t.Parallel()
 
-	rt := Runtime{Gates: testGateKV(t)}
+	rt := Runtime{Gates: testGates(t)}
 
 	if d := NewDaemon(rt, 0); d.interval != minInterval {
 		t.Errorf("zero interval -> %s, want floor %s", d.interval, minInterval)

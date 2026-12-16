@@ -29,6 +29,10 @@ type Stamp uint64
 // String is the decimal text a stamp is stored and sent as.
 func (s Stamp) String() string { return strconv.FormatUint(uint64(s), 10) }
 
+// Time is the wall clock a stamp was issued at, to the millisecond. It is ahead of the
+// real one where the stamp counted on from a position that was.
+func (s Stamp) Time() time.Time { return time.UnixMilli(int64(s >> counterBits)) }
+
 // ParseStamp reads the decimal text of a stamp. The bytes can come from another
 // machine, so only the one canonical form is taken: a sign, a leading zero or
 // whitespace would let one stamp be written two ways.

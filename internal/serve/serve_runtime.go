@@ -36,7 +36,7 @@ func (s *Server) runtimeAt(root string) relevo.Runtime {
 		Accounts:    cfg.Accounts,
 		Policy:      cfg.Policy,
 		Gates:       s.gates,      // server-wide, not the owner's own
-		GatesLocal:  s.gatesLocal, // plus this host's own ledger row: served picks and switches honour `relevo gate` here
+		GatesLocal:  s.gatesLocal, // plus this host's own ledger: served picks and switches honour `relevo gate` here
 		InFlight:    s.inFlightFor(root),
 		History:     s.cfg.DB,
 		Usage:       cfg.Usage,

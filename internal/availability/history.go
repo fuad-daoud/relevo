@@ -7,19 +7,16 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// HistoryRetainWindow is how long an event is kept before Prune drops it. It
-// is db.HistoryWindow rather than a number written here, because both histories
-// age out together and the two must not be able to disagree about where the
-// window ends.
-const HistoryRetainWindow = db.HistoryWindow
+// HistoryShownWindow is how far back what shows the history looks. The rows before
+// it are kept.
+const HistoryShownWindow = db.HistoryWindow
 
 // Cleared is the history-only kind a manual clear records. It never
 // enters the ledger (ledger validation would reject it there); it exists
-// so availability.json can say when a block ended, not only when it began.
+// so the history can say when a block ended, not only when it began.
 const Cleared Kind = "cleared"
 
-// Event records one ledger observation, mirrored into the 30-day window the
-// ledger itself does not keep.
+// Event records one ledger observation, kept after the ledger dropped it.
 type Event struct {
 	At       time.Time `json:"at"`
 	Kind     Kind      `json:"kind"`
@@ -42,10 +39,10 @@ type History struct {
 	Events []Event `json:"events"`
 }
 
-// Prune keeps every event no older than HistoryRetainWindow, in order, without
+// Prune keeps every event no older than HistoryShownWindow, in order, without
 // mutating the receiver.
 func (h History) Prune(now time.Time) History {
-	cutoff := now.Add(-HistoryRetainWindow)
+	cutoff := now.Add(-HistoryShownWindow)
 	var kept []Event
 	for _, e := range h.Events {
 		if !e.At.Before(cutoff) {

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -214,11 +215,11 @@ func cmdServe(args []string) error {
 
 // serveTierRuntime is the Runtime cmdServeRun logs the builder tier with at
 // startup. reg is passed so the logged tier is the tier served rounds get, and
-// Gates is the server-wide `serve.`-prefixed view.
+// Gates is the server-wide store.
 func serveTierRuntime(candidates *candidate.Set, pol policy.Policy, reg *roles.Registry, root string, d *db.DB) relevo.Runtime {
-	var gates db.KV
+	var gates availability.GateStore
 	if d != nil {
-		gates = db.PrefixKV{KV: d, Prefix: "serve."}
+		gates = availability.ServeGates(d)
 	}
 	return relevo.Runtime{
 		Candidates:    candidates,

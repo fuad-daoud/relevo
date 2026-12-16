@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/candidate"
+	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/roles"
@@ -34,6 +36,15 @@ func TestServeUsageOnNoArgs(t *testing.T) {
 	}
 	if !strings.Contains(string(stderr), "usage: relevo serve") {
 		t.Errorf("expected usage on stderr, got %q", string(stderr))
+	}
+}
+
+// TestServeGateConfigCarriesTheAccounts pins that the server host's own gate verbs know
+// the accounts, which a reason is cleaned by.
+func TestServeGateConfigCarriesTheAccounts(t *testing.T) {
+	accounts := account.Set{{Name: "work", Harness: account.Claude, Groups: []string{"t"}, ConfigDir: "/srv/logins/work"}}
+	if got := serveGateConfigFrom(t.TempDir(), nil, config.Loaded{Accounts: accounts}).Accounts; !reflect.DeepEqual(got, accounts) {
+		t.Errorf("Accounts = %+v, want %+v", got, accounts)
 	}
 }
 

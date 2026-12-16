@@ -92,26 +92,17 @@ func UsageText(err error) string {
 	return err.Error() + "; accepted: " + AcceptedSubjects
 }
 
-// clearSubjects names every ledger subject a clear of provider must remove: the
-// bare group and, when no account is named, every group@account key the ledger
-// holds. An account clear removes just that key. The bare subject is always
-// included so an old-format ledger, which has no account keys, clears exactly
-// as it always did.
-func clearSubjects(l Ledger, provider, accountName string) []string {
-	if accountName != "" {
-		return []string{account.GateKey(provider, accountName)}
-	}
-	subjects := []string{provider}
-	for _, e := range l.Entries {
-		if e.Kind != RateLimited {
-			continue
+// clearedBy accepts the ledger subjects a clear of provider removes: the bare group
+// and, when no account is named, every group@account key of it. An account clear
+// removes just that key.
+func clearedBy(provider, accountName string) func(subject string) bool {
+	return func(subject string) bool {
+		if accountName != "" {
+			return subject == account.GateKey(provider, accountName)
 		}
-		group, acct, ok := account.ParseGateKey(e.Subject)
-		if ok && group == provider && acct != "" {
-			subjects = append(subjects, e.Subject)
-		}
+		group, _, ok := account.ParseGateKey(subject)
+		return ok && group == provider
 	}
-	return subjects
 }
 
 // gatesProvider reports whether l carries a rate-limit gate on provider, bare

@@ -33,9 +33,6 @@ CREATE INDEX round_open ON round(machine) WHERE closed_at IS NULL
 index round_started round
 CREATE INDEX round_started ON round(started_at)
 
-index sqlite_autoindex_availability_event_1 availability_event
-
-
 index sqlite_autoindex_binding_1 binding
 
 
@@ -49,9 +46,6 @@ index sqlite_autoindex_chain_event_1 chain_event
 
 
 index sqlite_autoindex_chain_member_1 chain_member
-
-
-index sqlite_autoindex_config_write_stamp_1 config_write_stamp
 
 
 index sqlite_autoindex_event_1 event
@@ -96,20 +90,14 @@ index sqlite_autoindex_setting_local_1 setting_local
 index sqlite_autoindex_store_meta_1 store_meta
 
 
-table availability_event availability_event
-CREATE TABLE availability_event (
-    id TEXT PRIMARY KEY,
-    at_ms INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    account TEXT NOT NULL DEFAULT '',
-    token TEXT NOT NULL DEFAULT '',
-    source TEXT NOT NULL,
-    binding TEXT NOT NULL DEFAULT '',
-    note TEXT NOT NULL DEFAULT '',
-    since_ms INTEGER,
-    machine TEXT NOT NULL
-)
+index sqlite_autoindex_usage_limit_1 usage_limit
+
+
+index sqlite_autoindex_usage_limit_event_1 usage_limit_event
+
+
+index usage_limit_event_at usage_limit_event
+CREATE INDEX usage_limit_event_at ON usage_limit_event(at_ms)
 
 table binding binding
 CREATE TABLE binding (
@@ -224,12 +212,6 @@ CREATE TABLE chain_member (
     PRIMARY KEY (chain_id, binding)
 )
 
-table config_write_stamp config_write_stamp
-CREATE TABLE config_write_stamp (
-    key TEXT PRIMARY KEY,
-    stamp TEXT NOT NULL
-)
-
 table event event
 CREATE TABLE event (
     binding_id TEXT NOT NULL REFERENCES binding(id),
@@ -263,10 +245,10 @@ CREATE TABLE project (
     origin_url TEXT UNIQUE,
     label TEXT NOT NULL,
     first_seen TEXT NOT NULL,
-    machine TEXT NOT NULL,
+    machine TEXT NOT NULL,         -- which machine made the row, or the answer stamp dates
     consent TEXT,
     consent_at TEXT,
-    stamp INTEGER NOT NULL DEFAULT 0
+    stamp INTEGER NOT NULL DEFAULT 0  -- of the last answer a person gave or took back; 0 is none
 )
 
 table project_dir project_dir
@@ -413,7 +395,39 @@ CREATE TABLE setting_revision (
 table store_meta store_meta
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
 
+table usage_limit usage_limit
+CREATE TABLE usage_limit (
+    scope TEXT NOT NULL,           -- '' this machine's rounds, 'serve' those it runs for clients
+    subject TEXT NOT NULL,         -- "anthropic" or "anthropic@work"
+    value TEXT,                    -- JSON array of entries; NULL exactly when cleared
+    stamp INTEGER NOT NULL,
+    machine TEXT NOT NULL,         -- which machine that edit was made on
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope, subject)
+)
+
+table usage_limit_event usage_limit_event
+CREATE TABLE usage_limit_event (
+    id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL,
+    binding TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    since_ms INTEGER
+)
+
 == private.db format=1
+
+index latency_sample_at latency_sample
+CREATE INDEX latency_sample_at ON latency_sample(at_ms)
+
+index local_limit_event_at local_limit_event
+CREATE INDEX local_limit_event_at ON local_limit_event(at_ms)
 
 index sqlite_autoindex_kv_1 kv
 
@@ -422,6 +436,12 @@ index sqlite_autoindex_latency_sample_1 latency_sample
 
 
 index sqlite_autoindex_live_1 live
+
+
+index sqlite_autoindex_local_limit_1 local_limit
+
+
+index sqlite_autoindex_local_limit_event_1 local_limit_event
 
 
 index sqlite_autoindex_secret_1 secret
@@ -453,6 +473,29 @@ table live live
 CREATE TABLE live (
     binding_id TEXT PRIMARY KEY,
     doc TEXT NOT NULL
+)
+
+table local_limit local_limit
+CREATE TABLE local_limit (
+    scope TEXT NOT NULL,           -- as usage_limit's
+    subject TEXT NOT NULL,         -- a candidate token
+    value TEXT NOT NULL,           -- JSON array of entries
+    PRIMARY KEY (scope, subject)
+)
+
+table local_limit_event local_limit_event
+CREATE TABLE local_limit_event (
+    id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL,
+    binding TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    since_ms INTEGER
 )
 
 table secret secret

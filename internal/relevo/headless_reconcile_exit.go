@@ -75,9 +75,7 @@ func exitUnmarkedReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 			payload := fmt.Sprintf(
 				"Builder exited (code %s) after writing its %s but never confirmed completion (no %s). %s.",
 				codeText, artifactNoun(rt, b), filepath.Base(rt.Store.DonePath(b.Name, b.Round)), closeClause(rt, b, b.Round))
-			if m.Line != "" {
-				payload += fmt.Sprintf(" Provider rate-limited: %s; gated until %s.", m.Line, availability.GateTimeText(m.Until))
-			}
+			payload += limitSentence(rt, b, m)
 			note := "unmarked"
 			if fellBack {
 				note = joinNotes(note, view.ReaderFallbackNote)

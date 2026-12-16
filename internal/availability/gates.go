@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,8 +23,8 @@ import (
 var ErrNoGates = errors.New("no gates store configured")
 
 // ProviderOf resolves a candidate token to its provider, or "" if the token
-// does not parse. It is the one place Gates and AppendEntryLocked's history
-// mirror agree on what a token's provider is.
+// does not parse. It is the one place the gates and the history agree on what a
+// token's provider is.
 func ProviderOf(tok string) string {
 	r, err := candidate.ParseRef(tok)
 	if err != nil {
@@ -36,20 +38,53 @@ func ProviderOf(tok string) string {
 // and ten minutes outlasts that.
 const SpawnFailedCooldown = 10 * time.Minute
 
-// AppendEntryLocked commits one observation and its history mirror; the caller
-// holds the store lock. A history failure is printed and dropped: the ledger
-// write is the one that matters, and it already happened.
-//
-// A rate-limit entry is stamped as a person's edit of that subject's gate: a
-// provider's quota is the provider's, so every machine gating it should see it.
-// A spawn failure is stamped for nothing, because it says only that this
-// machine could not start that candidate.
-func AppendEntryLocked(d Deps, e Entry) error {
-	if err := mutateLedgerLocked(d, stampedSubjects(e), func(l Ledger) Ledger { return l.Append(e) }); err != nil {
-		return err
+// AppendEntryLocked commits one observation with its line in the history; the
+// caller holds the store lock.
+func AppendEntryLocked(d Deps, e Entry) error { return appendEntries(d, e) }
+
+func appendEntries(d Deps, entries ...Entry) error {
+	if d.Gates == nil {
+		return ErrNoGates
 	}
-	recordEvent(d, FromEntry(e, ProviderOf))
-	return nil
+	for i, e := range entries {
+		if e.Kind == RateLimited {
+			entries[i].Note = LimitNote(d, e.Note)
+		}
+	}
+	return d.Gates.Record(entries...)
+}
+
+// LimitNote is the reason of a rate limit as it is stored. Every machine that uses
+// the provider reads it, and it is often a line a harness printed, so an account's
+// directory becomes the account's name and a secret goes.
+func LimitNote(d Deps, reason string) string {
+	out := sanitize.Text(reason)
+	for _, dir := range accountDirs(d.Accounts) {
+		out = strings.ReplaceAll(out, dir.path, "<account "+dir.account+">")
+	}
+	return sanitize.Secrets(out)
+}
+
+type accountDir struct{ path, account string }
+
+// accountDirs is every spelling of the accounts' directories, the longest first: one
+// can begin with the whole of another.
+func accountDirs(accounts account.Set) []accountDir {
+	user, _ := os.UserHomeDir() // with no home there is no short spelling either
+	var out []accountDir
+	for _, a := range accounts {
+		dir, ok := harness.AccountHome(a)
+		if !ok {
+			continue
+		}
+		dir = filepath.Clean(dir)
+		out = append(out, accountDir{dir, a.Name})
+		if rest, ok := strings.CutPrefix(dir, user+string(filepath.Separator)); ok && user != "" {
+			out = append(out, accountDir{filepath.Join("~", rest), a.Name})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b accountDir) int { return len(b.path) - len(a.path) })
+	return out
 }
 
 // recordSpawnFailureWith notes that relevo failed to start token's process for
@@ -148,10 +183,8 @@ func Unavailable(d Deps, subject string, until time.Time, reason string, keys ..
 	// candidate uses is still known: a gate left by a candidate since removed
 	// must stay clearable and re-gateable.
 	l := Ledger{}
-	if d.Gates != nil {
-		if loaded, lerr := LoadLedger(d.Gates); lerr == nil {
-			l = loaded.Prune(d.Now())
-		}
+	if loaded, lerr := LoadLedger(d.Gates); lerr == nil {
+		l = loaded.Prune(d.Now())
 	}
 
 	provider, subjects, err := GateProvider(d.Candidates, l, subject, keys)
@@ -162,28 +195,24 @@ func Unavailable(d Deps, subject string, until time.Time, reason string, keys ..
 	now := d.Now()
 	// A reset the parser read as lifting now can arrive a hair before this
 	// write's At -- the scan that parsed it ran first. decode refuses
-	// "until precedes at" and takes the whole ledger with it, so such an
-	// until is clamped to At: the gate then expires immediately, which is
-	// what a reset at now means.
+	// "until precedes at" and the whole ledger reads as an error with it, so
+	// such an until is clamped to At: the gate then expires immediately,
+	// which is what a reset at now means.
 	if !until.IsZero() && until.Before(now) {
 		until = now
 	}
-	err = d.Store.WithLock(func(*store.Tx) error {
-		for _, s := range subjects {
-			entry := Entry{
-				Kind:    RateLimited,
-				Subject: s,
-				At:      now,
-				Until:   until,
-				Note:    sanitize.Text(reason),
-				Source:  "planner", // why: ClearedByMasterMind's value is state already written
-			}
-			if err := AppendEntryLocked(d, entry); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	entries := make([]Entry, 0, len(subjects))
+	for _, s := range subjects {
+		entries = append(entries, Entry{
+			Kind:    RateLimited,
+			Subject: s,
+			At:      now,
+			Until:   until,
+			Note:    reason,
+			Source:  "planner", // why: ClearedByMasterMind's value is state already written
+		})
+	}
+	err = d.Store.WithLock(func(*store.Tx) error { return appendEntries(d, entries...) })
 	if err != nil {
 		return "", err
 	}
@@ -208,16 +237,13 @@ func Available(d Deps, subject, source string) (provider string, removed int, er
 		return "", 0, ErrNoGates
 	}
 
-	var oldest time.Time
-
 	err = d.Store.WithLock(func(*store.Tx) error {
 		l, lerr := LoadLedger(d.Gates)
 		if lerr != nil {
 			return lerr
 		}
-		l = l.Prune(d.Now())
 
-		provider, err = ResolveClearSubject(d.Candidates, l, subject)
+		provider, err = ResolveClearSubject(d.Candidates, l.Prune(d.Now()), subject)
 		if err != nil {
 			return err
 		}
@@ -225,32 +251,14 @@ func Available(d Deps, subject, source string) (provider string, removed int, er
 		// a group clear lifts the bare entry and every account entry, an
 		// account clear lifts only that key.
 		_, accountName, _ := account.ParseGateKey(subject)
-
-		cleared := clearSubjects(l, provider, accountName)
-		l, removed, oldest = clearLedger(l, cleared)
-
-		// A clear that removed nothing stamps nothing.
-		var stamped []string
-		if removed > 0 {
-			stamped = cleared
-		}
-		if serr := saveLedger(d, l, stamped); serr != nil {
-			return serr
-		}
-
-		if removed > 0 {
-			recordEvent(d, Event{
-				At:       d.Now(),
-				Kind:     Cleared,
-				Provider: provider,
-				Account:  accountName,
-				Source:   source,
-				Note:     fmt.Sprintf("cleared %d entries", removed),
-				Since:    oldest,
-			})
-		}
-
-		return nil
+		removed, err = d.Gates.Clear(clearedBy(provider, accountName), Event{
+			At:       d.Now(),
+			Kind:     Cleared,
+			Provider: provider,
+			Account:  accountName,
+			Source:   source,
+		})
+		return err
 	})
 	if err != nil {
 		return provider, 0, err
@@ -259,31 +267,10 @@ func Available(d Deps, subject, source string) (provider string, removed int, er
 	return provider, removed, nil
 }
 
-// clearLedger removes every rate-limit entry on the named subjects and returns
-// the ledger without them, how many were removed, and the At of the oldest
-// removal: how long the gate had been live.
-func clearLedger(l Ledger, subjects []string) (Ledger, int, time.Time) {
-	var removed int
-	var oldest time.Time
-	for _, subject := range subjects {
-		for _, e := range l.Entries {
-			if e.Kind != RateLimited || e.Subject != subject {
-				continue
-			}
-			removed++
-			if oldest.IsZero() || e.At.Before(oldest) {
-				oldest = e.At
-			}
-		}
-		l = l.Clear(RateLimited, subject)
-	}
-	return l, removed, oldest
-}
-
 // rolesMissingGates synthesises an in-memory RolesMissing gate for every
 // (candidate, role) pair whose role's resolved definitions are not all on disk,
 // per d.Roles, the same way ExitedNoReport is synthesised from
-// Binding.RoundExcluded rather than read from the ledger file. Each gate
+// Binding.RoundExcluded rather than read from a ledger. Each gate
 // carries the role it belongs to, so resolveRole can ignore the gates of every
 // other role. nil when d.Roles is nil: no checker configured (every test that
 // does not set one, and every caller before cmd/relevo wires

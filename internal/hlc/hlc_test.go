@@ -175,3 +175,14 @@ func TestParseStampTakesOneForm(t *testing.T) {
 		}
 	}
 }
+
+// TestAStampTellsItsTime pins that the counter in a stamp is no part of its time.
+func TestAStampTellsItsTime(t *testing.T) {
+	now := wall.Add(7*time.Millisecond + 400*time.Microsecond)
+	p := &memory{}
+	for range 3 {
+		if got := mustNext(t, p, now).Time(); !got.Equal(now.Truncate(time.Millisecond)) {
+			t.Errorf("Time = %v, want %v", got, now.Truncate(time.Millisecond))
+		}
+	}
+}

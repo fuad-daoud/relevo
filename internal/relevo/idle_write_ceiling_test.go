@@ -3,10 +3,12 @@ package relevo
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
@@ -33,6 +35,39 @@ func TestAnIdleTickWritesNothing(t *testing.T) {
 	w.writes.Reset(t)
 	for i := 0; i < 20; i++ {
 		w.tick(t)
+	}
+	if rows := w.writes.Rows(t); len(rows) != 0 {
+		t.Errorf("20 idle ticks changed %d rows, want 0: %v", len(rows), rows)
+	}
+}
+
+// TestAGateThatOnlyRunsOutWritesNothing covers the limits of an idle machine: a gate
+// that holds, one that ran out and one that runs out while the daemon ticks are read
+// against the clock, so their end is no write.
+func TestAGateThatOnlyRunsOutWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	w := newIdleWorld(t)
+	w.seedLocal(t, "resting")
+	for subject, until := range map[string]time.Time{
+		"held": {}, "gone": w.now.Add(-time.Minute), "ending": w.now.Add(10 * time.Second),
+	} {
+		if err := w.d.rt.Gates.Record(availability.Entry{
+			Kind: availability.RateLimited, Subject: subject, At: w.now.Add(-time.Hour), Until: until, Source: "relevo",
+		}); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+	}
+	availability.RecordSpawnFailure(AvailabilityDeps(w.d.rt), testAgyRef, "resting", errors.New("boom"))
+	w.tick(t)
+	w.tick(t)
+	w.tick(t)
+	w.writes.Reset(t)
+	for i := 0; i < 20; i++ {
+		w.tick(t)
+		if _, err := Status(context.Background(), w.d.rt); err != nil {
+			t.Fatalf("Status: %v", err)
+		}
 	}
 	if rows := w.writes.Rows(t); len(rows) != 0 {
 		t.Errorf("20 idle ticks changed %d rows, want 0: %v", len(rows), rows)
@@ -167,7 +202,7 @@ func newIdleWorld(t *testing.T) *idleWorld {
 		State: string(store.StateActive), Round: 1, RoundState: remote.RoundIdle,
 	}}
 	// Every handle is the runtime's own, so no write goes past the counter.
-	rt.DB, rt.History, rt.Gates, rt.Remote = mdb, mdb, mdb, w.fr
+	rt.DB, rt.History, rt.Gates, rt.Remote = mdb, mdb, availability.MachineGates(mdb), w.fr
 	minds := &mastermind.DBRegistry{KV: db.TxKV{DB: mdb}, Now: func() time.Time { return w.now }}
 	if _, err := minds.Create(mastermind.Record{ID: testMasterMindID, Name: testMasterMindName, HarnessKind: "claude", SessionID: "sess", CWD: "/repo"}); err != nil {
 		t.Fatalf("create the mastermind: %v", err)

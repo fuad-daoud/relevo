@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/hlc"
 )
 
 // Project is one repository. OriginURL is empty for one that has no remote.
@@ -141,12 +143,16 @@ func (t *Tx) findProject(where string, arg string) (Project, error) {
 // projectMove gives a project's directories, its answer, and what this machine wrote of
 // it to another one, and forgets it unless another machine still names it.
 func (t *Tx) projectMove(from, to Project) error {
+	answers, err := t.answerMoves(from, to)
+	if err != nil {
+		return err
+	}
 	for _, w := range []struct {
 		what, stmt string
 		args       []any
 	}{
-		{"answer", `UPDATE project SET (consent, consent_at, stamp) = (SELECT consent, consent_at, stamp FROM project WHERE id = ?2)
-			WHERE id = ?1 AND consent IS NULL`, []any{to.ID, from.ID}},
+		{"answer", `UPDATE project SET (consent, consent_at, stamp, machine) = (was.consent, was.consent_at, was.stamp, was.machine)
+			FROM project AS was WHERE project.id = ?1 AND was.id = ?2 AND ?3`, []any{to.ID, from.ID, answers}},
 		{"directories", `UPDATE project_dir SET project_id = ?1 WHERE project_id = ?2`, []any{to.ID, from.ID}},
 		{"bindings", `UPDATE binding SET project = ?1, project_url = ?3 WHERE project = ?2 AND machine = ?4`,
 			[]any{to.ID, from.ID, nullIfEmpty(to.OriginURL), t.machine}},
@@ -161,4 +167,26 @@ func (t *Tx) projectMove(from, to Project) error {
 		}
 	}
 	return nil
+}
+
+// answerMoves reports whether a project that has no answer takes the moving one's. It does
+// not when its own was taken back later: an older answer must not bring itself back.
+//
+// An answer given without a remote has no stamp, so the time it was given is compared. A
+// clock that was set back can then make it look older than it is, and relevo asks again.
+func (t *Tx) answerMoves(from, to Project) (bool, error) {
+	var own, given string
+	var was, is int64
+	if err := t.queryRow(`SELECT project.consent, was.consent_at, was.stamp, project.stamp
+		FROM project, project AS was WHERE project.id = ? AND was.id = ?`, to.ID, from.ID).
+		Scan(orEmpty{&own}, orEmpty{&given}, &was, &is); err != nil {
+		return false, fmt.Errorf("db: answer of project %s: %w", from.ID, mapBusy(err))
+	}
+	if own != "" {
+		return false, nil
+	}
+	if was != 0 {
+		return is <= was, nil
+	}
+	return given > formatTime(hlc.Stamp(is).Time()), nil
 }

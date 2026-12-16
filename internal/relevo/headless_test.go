@@ -4157,6 +4157,54 @@ func TestReconcileHeadlessStalledLimitReportOnDiskGatesOnce(t *testing.T) {
 	}
 }
 
+// TestReconcileHeadlessAClearedLimitStaysCleared pins that a gate a person lifted is
+// not brought back by the tail it was read from, which a stalled round still shows at
+// every tick. A round that starts after the clear gates afresh.
+func TestReconcileHeadlessAClearedLimitStaysCleared(t *testing.T) {
+	t.Parallel()
+
+	fr := newFakeRunner()
+	rt, b := accountRotateSetup(t, fr)
+	rt = at(rt, 10*time.Minute)
+	b = stallAlive(t, rt, b, jsonlLine(t, "opencode-errors/results.jsonl", 0), true)
+	if err := os.WriteFile(rt.Store.ReportPath("webshop", 1), []byte("done"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reconcile(t, rt, b)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if rl := rateLimitedEntries(loadLedger(t, rt)); len(rl) != 1 {
+		t.Fatalf("rate_limited entries = %+v, want the one to clear", rl)
+	}
+	if _, removed, err := availability.Available(AvailabilityDeps(rt), b.BuilderCandidate, availability.ClearedByMasterMind); err != nil || removed != 1 {
+		t.Fatalf("Available = %d, %v, want the gate lifted", removed, err)
+	}
+
+	later := at(rt, 12*time.Minute)
+	if got, err = reconcile(t, later, got); err != nil {
+		t.Fatalf("Reconcile after the clear: %v", err)
+	}
+	if rl := rateLimitedEntries(loadLedger(t, rt)); len(rl) != 0 {
+		t.Errorf("rate_limited entries = %+v, want none: the tail is older than the clear", rl)
+	}
+	if err := availability.AppendEntryLocked(AvailabilityDeps(later), availability.Entry{
+		Kind: availability.RateLimited, Subject: "test", At: later.Now(), Source: "relevo", Binding: "webshop",
+	}); err != nil {
+		t.Fatalf("AppendEntryLocked: %v", err)
+	}
+	noHistory := later
+	noHistory.History, noHistory.DB = nil, nil
+	if !stallLimitGateRecorded(noHistory, got) {
+		t.Error("with no history to ask, the gate in the ledger is not seen")
+	}
+	later = at(rt, 13*time.Minute)
+	got.RoundStartedAt = later.Now()
+	if stallLimitGateRecorded(later, got) {
+		t.Error("a round that started after the record takes it for its own")
+	}
+}
+
 // TestReconcileHeadlessStalledLimitReportOnDiskFallbackGateDoesNotExtend is the
 // extending half of case (g), on the other side of the parse. The line above
 // names a reset, parsed relative to now, so its Until would slide with the

@@ -31,7 +31,7 @@ func historyPickRuntime(t *testing.T, origin string) (Runtime, *db.DB) {
 	rt := Runtime{
 		Store:      storetest.New(t),
 		Candidates: candidateSet(t, testCandidatesJSON),
-		Gates:      testGates(t),
+		Gates:      availability.MachineGates(shared),
 		History:    shared,
 		Now:        func() time.Time { return baseTime },
 	}
@@ -44,9 +44,11 @@ func historyPickRuntime(t *testing.T, origin string) (Runtime, *db.DB) {
 func seedPeerHistory(t *testing.T, shared *db.DB, peer string, token string) {
 	t.Helper()
 	at := db.UnixMS(baseTime.Add(-time.Hour))
-	if err := shared.InsertAvailabilityEvent(peer, db.AvailabilityEvent{
-		ID: db.NewID(), AtMS: at, Kind: string(availability.RateLimited),
-		Provider: "test", Token: token, Source: "planner", Note: "5h",
+	if err := shared.Tx(func(tx *db.Tx) error {
+		return tx.UsageLimitEventAdd(db.LimitEvent{
+			ID: db.NewID(), Machine: peer, AtMS: at, Kind: string(availability.RateLimited),
+			Provider: "test", Token: token, Source: "planner", Note: "5h",
+		})
 	}); err != nil {
 		t.Fatalf("seed the peer outage event: %v", err)
 	}
@@ -127,10 +129,12 @@ func TestSpawnFailedStaysLocal(t *testing.T) {
 	rt, shared := historyPickRuntime(t, "01OWNORIGIN")
 
 	// The peer's spawn_failed mirror, present in the shared file.
-	if err := shared.InsertAvailabilityEvent(peer, db.AvailabilityEvent{
-		ID: db.NewID(), AtMS: db.UnixMS(baseTime.Add(-time.Minute)),
-		Kind: string(availability.SpawnFailed), Provider: "test",
-		Token: testOpencodeRef, Source: "relevo", Binding: "peers-binding",
+	if err := shared.Tx(func(tx *db.Tx) error {
+		return tx.UsageLimitEventAdd(db.LimitEvent{
+			ID: db.NewID(), Machine: peer, AtMS: db.UnixMS(baseTime.Add(-time.Minute)),
+			Kind: string(availability.SpawnFailed), Provider: "test",
+			Token: testOpencodeRef, Source: "relevo", Binding: "peers-binding",
+		})
 	}); err != nil {
 		t.Fatalf("seed the peer's spawn_failed mirror: %v", err)
 	}

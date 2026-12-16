@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -36,6 +37,35 @@ func TestForwardUnavailablePostsBareProviderPerOpenBinding(t *testing.T) {
 	want := []string{"Unavailable:zen:one:test", "Unavailable:zen:two:test"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Unavailable calls = %v, want %v", got, want)
+	}
+}
+
+// reasonRemote keeps the reasons it is sent.
+type reasonRemote struct {
+	*fakeRemote
+	reasons []string
+}
+
+func (r *reasonRemote) Unavailable(_ context.Context, _, _, _, reason string, _ time.Time) error {
+	r.reasons = append(r.reasons, reason)
+	return nil
+}
+
+// TestAForwardedReasonLeavesWithoutSecrets pins that a server is not told where this
+// machine's accounts are, which it could not remove from the limit it stores.
+func TestAForwardedReasonLeavesWithoutSecrets(t *testing.T) {
+	t.Parallel()
+
+	st := storetest.New(t)
+	saveOpenGate(t, st, "open-remote", "zen")
+	fr := &reasonRemote{fakeRemote: &fakeRemote{}}
+	rt := relevo.Runtime{Store: st, Remote: fr, Gates: testGateKV(t), Candidates: candidateSet(t, testTwoProviderJSON),
+		Accounts: account.Set{{Name: "work", Harness: account.Claude, Groups: []string{"test"}, ConfigDir: "/srv/login"}},
+		Now:      func() time.Time { return baseTime }}
+
+	ForwardUnavailable(context.Background(), rt, "test", "429 in /srv/login with token=abc", time.Time{})
+	if want := []string{"429 in <account work> with <redacted>"}; !slices.Equal(fr.reasons, want) {
+		t.Errorf("reasons = %q, want %q", fr.reasons, want)
 	}
 }
 

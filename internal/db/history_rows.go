@@ -5,32 +5,24 @@ import (
 	"time"
 )
 
-// The write and retention seam of the two history tables. Both are append-only:
-// a row is never updated and is deleted only by age.
-//
-// The insert is a plain INSERT rather than an upsert, because a row here is
-// written once and never rewritten.
+// The write seam of the limit and latency histories. A row is written once and
+// never changed or deleted, so each insert is a plain INSERT.
 
-// HistoryWindow is how long a row of the availability or latency history is
-// kept. It lives here, beside the prune that enforces it, so both histories and
-// every reader take the one number.
+// HistoryWindow is how far back what shows a history looks. It lives here so that
+// every reader takes the one number.
 const HistoryWindow = 30 * 24 * time.Hour
 
-// The columns the history tables' rows are keyed and aged by, named here so a
-// caller passes a column and not a literal, and so renaming one fails to
-// compile rather than comparing the wrong column.
+// The two histories of limits. They have the same columns and are in different
+// databases: what a provider enforces is in the shared one, and what this machine
+// alone ran into, whose reason may name its directories, in the private one.
 const (
-	historyAtColumn = "at_ms"
-	// AvailabilityEventTable and LatencySampleTable are the two append-only
-	// tables. The events are in the shared database; the samples say how far this
-	// machine is from a provider, so they are in the private one.
-	AvailabilityEventTable = "availability_event"
-	LatencySampleTable     = "latency_sample"
+	usageLimitEventTable = "usage_limit_event"
+	localLimitEventTable = "local_limit_event"
 )
 
 // UnixMS is the integer a history row's At is stored as: Unix milliseconds in
-// UTC. The age prune and the arrival window compare it as a number because
-// RFC3339 text with mixed offsets and fractional widths does not sort by time.
+// UTC. A window compares it as a number because RFC3339 text with mixed offsets
+// and fractional widths does not sort by time.
 func UnixMS(t time.Time) int64 { return t.UTC().UnixMilli() }
 
 // TimeFromUnixMS is UnixMS read back into a time.Time: the zero millisecond is
@@ -42,11 +34,12 @@ func TimeFromUnixMS(ms int64) time.Time {
 	return time.UnixMilli(ms).UTC()
 }
 
-// AvailabilityEvent is one row of availability_event. SinceMS is the at of the
-// oldest ledger entry a clear removed, and nil on every other kind, which is how
-// a cleared event that cleared nothing reads.
-type AvailabilityEvent struct {
-	ID       string
+// LimitEvent is one line of the limits' history. SinceMS is the at of the oldest
+// entry a clear removed, and nil on every other kind.
+type LimitEvent struct {
+	ID string
+	// Machine is where it was observed; empty in an insert is this one.
+	Machine  string
 	AtMS     int64
 	Kind     string
 	Provider string
@@ -58,7 +51,9 @@ type AvailabilityEvent struct {
 	SinceMS  *int64
 }
 
-// LatencySample is one row of latency_sample: one probe of one candidate.
+// LatencySample is one row of latency_sample: one probe of one candidate. The
+// samples say how far this machine is from a provider, so they are in the private
+// database.
 type LatencySample struct {
 	ID      string
 	AtMS    int64
@@ -69,18 +64,25 @@ type LatencySample struct {
 	Err     string
 }
 
-// InsertAvailabilityEvent writes one availability observation of machine. A
+// UsageLimitEventAdd writes one line in the transaction of the limit it is about. A
 // second write of the same id is refused.
-func (d *DB) InsertAvailabilityEvent(machine string, e AvailabilityEvent) error {
-	return d.Tx(func(t *Tx) error {
-		if _, err := t.exec(`INSERT INTO availability_event
-			(id, at_ms, kind, provider, account, token, source, binding, note, since_ms, machine)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, e.ID, e.AtMS, e.Kind, e.Provider, e.Account, e.Token,
-			e.Source, e.Binding, e.Note, e.SinceMS, machine); err != nil {
-			return fmt.Errorf("db: insert availability_event %s: %w", e.ID, err)
-		}
-		return nil
-	})
+func (t *Tx) UsageLimitEventAdd(e LimitEvent) error { return t.limitEventAdd(usageLimitEventTable, e) }
+
+// LocalLimitEventAdd is UsageLimitEventAdd for what concerns this machine alone. The
+// transaction has to be one of Private.
+func (t *Tx) LocalLimitEventAdd(e LimitEvent) error { return t.limitEventAdd(localLimitEventTable, e) }
+
+func (t *Tx) limitEventAdd(table string, e LimitEvent) error {
+	if e.Machine == "" {
+		e.Machine = t.machine
+	}
+	if _, err := t.exec(`INSERT INTO `+quoteIdent(table)+`
+		(id, machine, at_ms, kind, provider, account, token, source, binding, note, since_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, e.ID, e.Machine, e.AtMS, e.Kind, e.Provider, e.Account, e.Token,
+		e.Source, e.Binding, e.Note, e.SinceMS); err != nil {
+		return fmt.Errorf("db: insert %s %s: %w", table, e.ID, mapBusy(err))
+	}
+	return nil
 }
 
 // InsertLatencySample writes one probe result of machine. A second write of the
@@ -94,52 +96,4 @@ func (d *DB) InsertLatencySample(machine string, s LatencySample) error {
 		}
 		return nil
 	})
-}
-
-// HistoryPruned is how many rows a retention pass removed from each table.
-type HistoryPruned struct {
-	Events  int64
-	Samples int64
-}
-
-// PruneHistory deletes every row of both history tables older than cutoffMS,
-// for every machine rather than this one alone: the file can hold a peer's
-// history, and a peer's row ages out here on the same clock as this machine's.
-//
-// The tables are in different databases, so this is two transactions. What a
-// failure between them leaves is old rows in one table, which the next pass
-// deletes: the cutoff only moves forward. The counts say what was deleted, also
-// beside an error.
-func (d *DB) PruneHistory(cutoffMS int64) (HistoryPruned, error) {
-	var out HistoryPruned
-	var err error
-	if out.Events, err = d.pruneHistoryTable(AvailabilityEventTable, cutoffMS); err != nil {
-		return out, err
-	}
-	out.Samples, err = d.Private().pruneHistoryTable(LatencySampleTable, cutoffMS)
-	return out, err
-}
-
-func (d *DB) pruneHistoryTable(tbl string, cutoffMS int64) (n int64, err error) {
-	err = d.Tx(func(t *Tx) error {
-		n, err = t.pruneHistoryTable(tbl, cutoffMS)
-		return err
-	})
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
-}
-
-func (t *Tx) pruneHistoryTable(tbl string, cutoffMS int64) (int64, error) {
-	query := "DELETE FROM " + quoteIdent(tbl) + " WHERE " + quoteIdent(historyAtColumn) + " < ?"
-	res, err := t.exec(query, cutoffMS)
-	if err != nil {
-		return 0, fmt.Errorf("db: prune %s: %w", tbl, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("db: prune %s: count: %w", tbl, err)
-	}
-	return n, nil
 }

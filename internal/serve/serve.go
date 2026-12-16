@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/account"
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
@@ -106,14 +107,14 @@ type Server struct {
 	// builder cap is admitMu -- so a slow owner's reconcile cannot block
 	// another owner's poll.
 	mu sync.RWMutex
-	// gates is a `serve.`-prefixed view of the machine database, so a server-wide
-	// gate never collides with this machine's own rows.
-	gates db.KV
-	// gatesLocal is that machine's own ledger surface -- the unprefixed row
-	// `relevo gate <token>` records on this host. Served runtimes read the union
-	// of the two (relevo.GatesLocal, gateunion.go), so a host gate steers served
-	// picks and switches; served writes still land in the prefixed row alone.
-	gatesLocal db.KV
+	// gates is the server-wide store in the machine database, so a gate of it never
+	// collides with this machine's own.
+	gates availability.GateStore
+	// gatesLocal is that machine's own -- what `relevo gate <token>` records on this
+	// host. Served runtimes read the union of the two (relevo.GatesLocal,
+	// gateunion.go), so a host gate steers served picks and switches; served writes
+	// still land in the server's alone.
+	gatesLocal availability.GateStore
 	// stores is one Store per owner root, guarded by s.mu. The map only ever
 	// grows; the *Store values are immutable after creation and are safe to
 	// use once read out from under s.mu.
@@ -175,8 +176,8 @@ func New(cfg Config) (*Server, error) {
 		nonces:     nonces,
 		transport:  transport,
 		audiences:  append([]string(nil), cfg.Audiences...),
-		gates:      db.PrefixKV{KV: cfg.DB, Prefix: "serve."},
-		gatesLocal: cfg.DB,
+		gates:      availability.ServeGates(cfg.DB),
+		gatesLocal: availability.MachineGates(cfg.DB),
 		stores:     map[string]*store.Store{},
 		liveCache:  newLiveCache(),
 	}, nil

@@ -68,21 +68,14 @@ func TestTheRuntimeKeepsThisMachinesRecordsPrivate(t *testing.T) {
 func TestTheRuntimeWritesAvailabilityWhereItIsRead(t *testing.T) {
 	rt, d := storesRuntime(t)
 	entry := availability.Entry{Kind: availability.RateLimited, Subject: "anthropic", At: time.Now(), Source: "relevo"}
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{entry}}); err != nil {
-		t.Fatalf("SaveLedger: %v", err)
+	if err := rt.Gates.Record(entry); err != nil {
+		t.Fatalf("Record: %v", err)
 	}
-	if l, err := availability.LoadLedger(d); err != nil || len(l.Entries) != 1 {
+	if l, err := availability.LoadLedger(availability.MachineGates(d)); err != nil || len(l.Entries) != 1 {
 		t.Errorf("LoadLedger = %+v, %v, want the entry", l, err)
 	}
-
-	row := db.AvailabilityEvent{
-		ID: db.NewID(), AtMS: db.UnixMS(time.Now()), Kind: "rate_limited", Provider: "anthropic", Source: "planner",
-	}
-	if err := rt.History.InsertAvailabilityEvent(d.Machine(), row); err != nil {
-		t.Fatalf("write a history row: %v", err)
-	}
-	if rows, err := d.AvailabilityEvents(0); err != nil || len(rows) != 1 || rows[0].ID != row.ID {
-		t.Errorf("rows = %+v, %v, want the one the runtime wrote", rows, err)
+	if rows, err := rt.History.LimitEvents(0); err != nil || len(rows) != 1 || rows[0].Provider != "anthropic" {
+		t.Errorf("rows = %+v, %v, want the line of that entry", rows, err)
 	}
 }
 

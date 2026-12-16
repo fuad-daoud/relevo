@@ -29,6 +29,30 @@ CREATE TABLE live (
     doc TEXT NOT NULL
 );
 
+-- Why this machine alone could not use a candidate, such as a start that failed.
+CREATE TABLE local_limit (
+    scope TEXT NOT NULL,           -- as usage_limit's
+    subject TEXT NOT NULL,         -- a candidate token
+    value TEXT NOT NULL,           -- JSON array of entries
+    PRIMARY KEY (scope, subject)
+);
+
+-- The history of local_limit, with the columns of usage_limit_event.
+CREATE TABLE local_limit_event (
+    id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL,
+    binding TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    since_ms INTEGER
+);
+CREATE INDEX local_limit_event_at ON local_limit_event(at_ms);
+
 CREATE TABLE latency_sample (
     id TEXT PRIMARY KEY,
     at_ms INTEGER NOT NULL,
@@ -39,3 +63,4 @@ CREATE TABLE latency_sample (
     err TEXT NOT NULL DEFAULT '',
     machine TEXT NOT NULL
 );
+CREATE INDEX latency_sample_at ON latency_sample(at_ms);

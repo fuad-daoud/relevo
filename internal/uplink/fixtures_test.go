@@ -60,14 +60,14 @@ func candidateSet(t *testing.T, body string) *candidate.Set {
 }
 
 // testGateKV returns a real t.TempDir() database for a Runtime's Gates field.
-func testGateKV(t *testing.T) db.KV {
+func testGateKV(t *testing.T) availability.GateStore {
 	t.Helper()
 	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	return d
+	return availability.MachineGates(d)
 }
 
 // saveOpenGate saves one open remote round on server.
@@ -88,9 +88,7 @@ func saveOpenGate(t *testing.T, st *store.Store, name, server string) {
 // the local record a `gate <token>` leaves before it forwards.
 func seedAccountGate(t *testing.T, rt relevo.Runtime, provider, accountName string) {
 	t.Helper()
-	err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: provider + "@" + accountName, At: baseTime, Source: "planner"},
-	}})
+	err := rt.Gates.Record(availability.Entry{Kind: availability.RateLimited, Subject: provider + "@" + accountName, At: baseTime, Source: "planner"})
 	if err != nil {
 		t.Fatal(err)
 	}

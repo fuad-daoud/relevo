@@ -418,11 +418,13 @@ func (s *Server) resolveOwner(owner string) (remote.ClientID, error) {
 //
 // History is the server's own stores, the same choice s.gates makes: the
 // availability rows a server-side gate records are the server's, so they belong
-// beside its ledger rather than in any one owner's.
+// beside its ledger rather than in any one owner's. Accounts is what a reason is
+// cleaned of their directories by, and what tells that every login of a pool is gated.
 func ledgerRuntime(s *Server) relevo.Runtime {
 	cfg := s.live()
 	return relevo.Runtime{
 		Candidates: cfg.Candidates,
+		Accounts:   cfg.Accounts,
 		Policy:     cfg.Policy,
 		Store:      store.New(s.cfg.Root),
 		InFlight:   s.inFlightFor(""),

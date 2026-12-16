@@ -56,14 +56,14 @@ func takesSettings(harnesses ...string) remote.WhoAmI {
 // resolveTestGateKV returns a real temp database for a Deps Gates field, so
 // a case can save a ledger and read it back through the same path the engine
 // does.
-func resolveTestGateKV(t *testing.T) db.KV {
+func resolveTestGateKV(t *testing.T) availability.GateStore {
 	t.Helper()
 	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	return d
+	return availability.MachineGates(d)
 }
 
 // choosePlacementDeps builds the Deps choosePlacement reads: the set, a
@@ -77,8 +77,8 @@ func choosePlacementDeps(t *testing.T, rows map[string]roles.Row, fr *fakeResolv
 	}
 	kv := resolveTestGateKV(t)
 	if len(gates) > 0 {
-		if err := availability.SaveLedger(kv, availability.Ledger{Entries: gates}); err != nil {
-			t.Fatalf("SaveLedger: %v", err)
+		if err := kv.Record(gates...); err != nil {
+			t.Fatalf("Record: %v", err)
 		}
 	}
 	d := resolveTestDeps(set, reg)

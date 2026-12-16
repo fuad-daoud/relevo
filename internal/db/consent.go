@@ -10,10 +10,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/hlc"
 )
 
-// consentStampPrefix starts the write-stamp key of every repository answer, so a
-// consent stamp is never read as a usage limit's: both live in the one table.
-const consentStampPrefix = "consent/"
-
 // Consent is the answer a repository has given to "may relevo register this
 // repo's sessions as MasterMinds?". The zero value is unset: the ask state.
 type Consent string
@@ -79,23 +75,21 @@ func repoKeys(ref Repo) []repoKey {
 // not seen the repo, and returns the row's id. ConsentUnset clears the answer:
 // the next session in the repository asks again.
 //
-// It is a person's edit of the answer, so it records the write stamp that lets a
-// newer answer win over an older one from another machine, in the transaction
-// that writes the answer.
+// It is a person's edit, so the row is stamped with it: a newer answer then wins
+// over an older one from another machine. A repository with no remote URL has
+// nothing to stamp, because no other machine can name a checkout only this one has.
 func (d *DB) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) {
+	if err := c.Valid(); err != nil {
+		return "", err
+	}
 	var id string
 	err := d.Tx(func(t *Tx) error {
-		var err error
-		if id, err = t.SetRepoConsent(ref, c, now); err != nil {
+		p, err := t.ProjectSeen(textOf(ref.OriginURL), textOf(ref.CommonDir), now)
+		if err != nil {
 			return err
 		}
-		// A repository with no remote URL has nothing to stamp: a peer can be asked
-		// about a URL both machines can name, not about a checkout only this machine
-		// has.
-		if ref.OriginURL == nil || *ref.OriginURL == "" {
-			return nil
-		}
-		return t.stampRepoConsent(*ref.OriginURL)
+		id = p.ID
+		return t.answerProject(p, c, now)
 	})
 	if err != nil {
 		return "", err
@@ -103,35 +97,23 @@ func (d *DB) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) 
 	return id, nil
 }
 
-// stampRepoConsent records that this machine last wrote the answer for url.
-func (t *Tx) stampRepoConsent(url string) error {
-	stamp, err := hlc.Next(t.Clock(), time.Now())
-	if err != nil {
-		return fmt.Errorf("db: stamp %s%s: %w", consentStampPrefix, url, err)
-	}
-	return t.ConfigWriteStampPut(consentStampPrefix+url, stamp.String())
-}
-
-// SetRepoConsent is SetRepoConsent inside tx, without a stamp: the caller is a
-// write that already holds the transaction, or an arrival from a peer, which
-// records none.
-func (t *Tx) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) {
-	if err := c.Valid(); err != nil {
-		return "", err
-	}
-	p, err := t.ProjectSeen(textOf(ref.OriginURL), textOf(ref.CommonDir), now)
-	if err != nil {
-		return "", err
+func (t *Tx) answerProject(p Project, c Consent, now time.Time) error {
+	var stamp hlc.Stamp
+	if p.OriginURL != "" {
+		var err error
+		if stamp, err = hlc.Next(t.Clock(), time.Now()); err != nil {
+			return fmt.Errorf("db: stamp the answer of %s: %w", p.ID, err)
+		}
 	}
 	var answer, at any
 	if c != ConsentUnset {
 		answer, at = string(c), formatTime(now)
 	}
-	if _, err := t.exec(`UPDATE project SET consent = ?, consent_at = ? WHERE id = ?`,
-		answer, at, p.ID); err != nil {
-		return "", fmt.Errorf("db: repo consent: %w", mapBusy(err))
+	if _, err := t.exec(`UPDATE project SET consent = ?, consent_at = ?, stamp = ?, machine = ? WHERE id = ?`,
+		answer, at, int64(stamp), t.machine, p.ID); err != nil {
+		return fmt.Errorf("db: repo consent: %w", mapBusy(err))
 	}
-	return p.ID, nil
+	return nil
 }
 
 func textOf(s *string) string {

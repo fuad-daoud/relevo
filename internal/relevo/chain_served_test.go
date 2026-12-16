@@ -245,9 +245,7 @@ func TestServedChainPreflightRefusesAnAllGatedMemberPick(t *testing.T) {
 	rt, _, _ := servedChainRuntime(t)
 	// Every actor in the chain fixture places testClaudeRef, whose provider
 	// is "test": one rate limit gates every member's only candidate.
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"},
-	}}); err != nil {
+	if err := rt.Gates.Record(availability.Entry{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"}); err != nil {
 		t.Fatalf("gate the only candidate's provider: %v", err)
 	}
 

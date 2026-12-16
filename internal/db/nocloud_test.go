@@ -20,12 +20,9 @@ func TestFreshSchemaHasNoCloudSyncObjects(t *testing.T) {
 			t.Errorf("trigger %s on %s", name, table)
 		}
 		for _, n := range []string{name, table} {
-			if strings.HasPrefix(n, "sync_") || strings.HasPrefix(n, "shared_") || strings.HasPrefix(n, "turso_") {
+			if n == "config_write_stamp" || strings.HasPrefix(n, "sync_") || strings.HasPrefix(n, "shared_") || strings.HasPrefix(n, "turso_") {
 				t.Errorf("%s %s belongs to cloud sync", kind, n)
 			}
 		}
-	}
-	if got := queryStrings(t, d, `SELECT name FROM sqlite_master WHERE name = 'config_write_stamp'`); len(got) != 1 {
-		t.Error("config_write_stamp is gone, and the stamps of the settings with it")
 	}
 }

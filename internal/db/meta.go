@@ -33,10 +33,3 @@ func (t *Tx) MetaPut(key, value string) error {
 	}
 	return nil
 }
-
-func (t *Tx) metaDelete(key string) error {
-	if _, err := t.exec(`DELETE FROM store_meta WHERE key = ?`, key); err != nil {
-		return fmt.Errorf("db: store meta delete %s: %w", key, mapBusy(err))
-	}
-	return nil
-}

@@ -51,7 +51,7 @@ func (r Redactor) Text(s string) string {
 	out = replaceToken(out, r.User, userToken)
 	out = replaceToken(out, r.Host, hostToken)
 	out = redactRemotes(out)
-	return redactSecrets(out)
+	return sanitize.Secrets(out)
 }
 
 // redactGitIdentity removes the git email and name by value. The email goes
@@ -198,72 +198,4 @@ func redactRemotes(s string) string {
 		}
 		return remoteToken
 	})
-}
-
-// secretRe are the secret shapes, in the order they must run: a shape that
-// is a special case of a later one comes first.
-var secretRe = []*regexp.Regexp{
-	regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{16,}`),
-	regexp.MustCompile(`AKIA[A-Z0-9]{12,}`),
-	regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`),
-	regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)+`),
-	regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`),
-	regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/=-]{8,}`),
-	regexp.MustCompile(`(?i)\b(?:key|token|secret|password)=[^\s&,;"']+`),
-}
-
-// runRe matches a run long enough to be a base64 or base62 secret. A run never
-// spans a path separator, so a long path segment is not mistaken for a token.
-var runRe = regexp.MustCompile(`[A-Za-z0-9+]{40,}={0,2}`)
-
-// redactSecrets replaces every secret-shaped string. A long run is only a
-// secret when it cannot be a commit id: hex of 40 characters or fewer is kept,
-// so a bundle can still name the commit it was built from.
-func redactSecrets(s string) string {
-	for _, re := range secretRe {
-		s = re.ReplaceAllString(s, sanitize.Redacted)
-	}
-	return runRe.ReplaceAllStringFunc(s, func(m string) string {
-		core := strings.TrimRight(m, "=")
-		if len(core) <= 40 && isHex(core) {
-			return m
-		}
-		if !mixesCaseAndDigits(core) {
-			return m
-		}
-		return sanitize.Redacted
-	})
-}
-
-func isHex(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
-		default:
-			return false
-		}
-	}
-	return len(s) > 0
-}
-
-// mixesCaseAndDigits reports whether s carries an upper-case letter, a
-// lower-case letter and a digit -- the mix a base64 secret has and a word, a
-// path or a hexadecimal id does not.
-func mixesCaseAndDigits(s string) bool {
-	var upper, lower, digit bool
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'A' && c <= 'Z':
-			upper = true
-		case c >= 'a' && c <= 'z':
-			lower = true
-		case c >= '0' && c <= '9':
-			digit = true
-		}
-	}
-	return upper && lower && digit
 }

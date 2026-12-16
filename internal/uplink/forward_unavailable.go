@@ -253,13 +253,14 @@ func ForwardUnavailable(ctx context.Context, rt relevo.Runtime, token, reason st
 	// candidate token's or provider's logins are read from the live ledger, so
 	// a `gate <token>` forwards the same group@account keys it gated locally.
 	// Both are empty on a host with no accounts, where the token travels
-	// unchanged.
+	// unchanged. The reason is cleaned here, because the server does not know
+	// where this machine's accounts are.
 	f := unavailableForward{
 		token:     token,
 		direct:    accountGateKey(token),
 		acctNames: forwardAccountNames(rt, token),
 		open:      open,
-		g:         gateSpec{reason: reason, until: until, now: now},
+		g:         gateSpec{reason: availability.LimitNote(relevo.AvailabilityDeps(rt), reason), until: until, now: now},
 	}
 
 	var stale int

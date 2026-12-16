@@ -162,30 +162,18 @@ type Runtime struct {
 	// opencode seam, so no flip is attempted.
 	OpencodeAuth OpencodeAuth
 
-	// Gates is where the availability ledger and the availability history live
-	// the store root's database. A nil Gates means no gates
-	// store is configured -- gates read as empty, and every write is dropped
-	// with an error.
-	//
-	// The ledger map -- which writer lands in which row and which reader
-	// reads it -- is documented at the union that joins the two rows, in
-	// gateunion.go.
-	Gates db.KV
+	// Gates is where the availability ledger and its history live. A nil Gates
+	// means no gates store is configured -- gates read as empty, and every write
+	// is dropped with an error.
+	Gates availability.GateStore
 
-	// GatesDB is Gates as a handle that can open a transaction, so a gate's write
-	// stamp is recorded in the transaction of the ledger write that caused it. Nil
-	// whenever Gates is not this machine's own ledger, and then a gate write is
-	// stamped nowhere.
-	GatesDB *db.DB
-
-	// GatesLocal is the host's own ledger row "ledger", set only on
-	// the server's runtimes beside a Gates bound to the `serve.`-prefixed row.
-	// When it is set, AvailabilityDeps binds Deps.Gates to the union of the
-	// two rows, so both steer served picks and switches exactly as they steer
-	// local ones. Reading the union never double-counts a subject live in both
-	// rows, and writing through it keeps every entry in its own row: a served
-	// write lands in "serve.ledger", never in the host's own.
-	GatesLocal db.KV
+	// GatesLocal is the host's own ledger, set only on the server's runtimes
+	// beside a Gates that is the server's. When it is set, AvailabilityDeps binds
+	// Deps.Gates to the union of the two (gateunion.go), so both steer served
+	// picks and switches exactly as they steer local ones. Reading the union
+	// never double-counts a subject live in both, and a served write lands in the
+	// server's, never in the host's own.
+	GatesLocal availability.GateStore
 
 	// InFlight counts the live rounds per candidate token across every binding
 	// the resolver knows, leaving out the binding named by its argument. Nil
@@ -196,8 +184,8 @@ type Runtime struct {
 	// must treat nil the same as a machine with no db.
 	DB *db.DB
 
-	// History is where the availability_event and latency_sample rows are read and
-	// written, when a database is open.
+	// History is where the limit and latency histories are read, and the latency
+	// samples written, when a database is open.
 	//
 	// It is separate from DB because the two answer different questions: History
 	// is needed by every surface that renders a gate or a latency figure, so a
@@ -392,9 +380,9 @@ func (rt Runtime) RoleRegistry() *roles.Registry {
 // registry is passed as the lazy builder rt.RoleRegistry, so availability
 // never builds it eagerly.
 //
-// A served runtime sets GatesLocal beside a prefixed Gates, and Gates then binds to
-// their union (gateunion.go): the server-wide row and the host's own, one gate
-// per subject, every write landing in its own row.
+// A served runtime sets GatesLocal beside the server's Gates, and Gates then binds
+// to their union (gateunion.go): one gate per subject, every write landing in the
+// server's.
 func AvailabilityDeps(rt Runtime) availability.Deps {
 	now := rt.Now
 	if now == nil {
@@ -402,7 +390,7 @@ func AvailabilityDeps(rt Runtime) availability.Deps {
 	}
 	gates := rt.Gates
 	if gates != nil && rt.GatesLocal != nil {
-		gates = gateUnionKV{primary: gates, host: rt.GatesLocal, now: now}
+		gates = gateUnion{GateStore: gates, host: rt.GatesLocal, now: now}
 	}
 	return availability.Deps{
 		Store:        rt.Store,
@@ -413,14 +401,13 @@ func AvailabilityDeps(rt Runtime) availability.Deps {
 		Now:          now,
 		Roles:        rt.Roles,
 		RoleRegistry: rt.RoleRegistry,
-		Local:        rt.GatesDB,
 		InFlight:     inFlightOf(rt),
 		CannotRun:    rt.CannotRun,
 		NotesTravel:  rt.NotesTravel,
 	}
 }
 
-// historyDB is the handle the two history tables are reached through:
+// historyDB is the handle the histories are reached through:
 // History where a runtime sets one, else DB; a runtime that sets neither is
 // a machine with no database and reads empty.
 func historyDB(rt Runtime) *db.DB {

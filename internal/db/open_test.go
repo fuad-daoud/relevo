@@ -419,46 +419,19 @@ func TestOpenPathWithHashOrQuestionUsesThatFile(t *testing.T) {
 func TestAWriteOfTheWrongFileFails(t *testing.T) {
 	d := openTestDB(t)
 	for name, err := range map[string]error{
-		"a secret in shared":    d.Tx(func(tx *Tx) error { return tx.SecretPut("k", nil, time.Now()) }),
-		"a kv row in shared":    d.Tx(func(tx *Tx) error { return tx.KVPut("k", []byte(`1`)) }),
-		"the clock in private":  d.Private().Tx(func(tx *Tx) error { return tx.Clock().Put("1") }),
-		"the ledger in private": d.Private().Tx(func(tx *Tx) error { return tx.KVPut("ledger", []byte(`{}`)) }),
+		"a secret in shared":   d.Tx(func(tx *Tx) error { return tx.SecretPut("k", nil, time.Now()) }),
+		"a kv row in shared":   d.Tx(func(tx *Tx) error { return tx.KVPut("k", []byte(`1`)) }),
+		"the clock in private": d.Private().Tx(func(tx *Tx) error { return tx.Clock().Put("1") }),
+		"a limit in private": d.Private().Tx(func(tx *Tx) error {
+			_, err := tx.LimitPut(Limit{Subject: "anthropic", Stamp: 1})
+			return err
+		}),
+		"a local limit in shared":            d.Tx(func(tx *Tx) error { return tx.LocalLimitPut("", "claude/p/m", []byte(`[]`)) }),
+		"a local limit's history in shared":  d.Tx(func(tx *Tx) error { return tx.LocalLimitEventAdd(LimitEvent{ID: "e"}) }),
+		"a usage limit's history in private": d.Private().Tx(func(tx *Tx) error { return tx.UsageLimitEventAdd(LimitEvent{ID: "e"}) }),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "no such table") {
 			t.Errorf("%s = %v, want no such table", name, err)
 		}
-	}
-}
-
-// TestLedgersAreKeptWithTheirStamps pins where the two usage-limit ledgers are:
-// in the shared database under their own names, whichever handle is asked, and
-// not among the kv rows.
-func TestLedgersAreKeptWithTheirStamps(t *testing.T) {
-	d := openTestDB(t)
-	for _, key := range []string{"ledger", "serve.ledger"} {
-		if err := d.KVPut(key, []byte(`{"a":1}`)); err != nil {
-			t.Fatalf("KVPut %s: %v", key, err)
-		}
-		if v, ok, err := d.MetaGet(key); err != nil || !ok || v != `{"a":1}` {
-			t.Errorf("store_meta %s = (%q, %v, %v), want the document", key, v, ok, err)
-		}
-		if v, ok, err := d.KVGet(key); err != nil || !ok || string(v) != `{"a":1}` {
-			t.Errorf("KVGet %s = (%q, %v, %v), want the document", key, v, ok, err)
-		}
-	}
-	if keys, err := d.KVKeys(""); err != nil || len(keys) != 0 {
-		t.Errorf("KVKeys = %v, %v, want none", keys, err)
-	}
-	if err := d.KVPut("ledger", []byte(`{`)); !errors.Is(err, ErrInvalid) {
-		t.Errorf("KVPut of broken JSON = %v, want ErrInvalid", err)
-	}
-	if err := d.KVDelete("ledger"); err != nil {
-		t.Fatalf("KVDelete: %v", err)
-	}
-	if _, ok, err := d.KVGet("ledger"); err != nil || ok {
-		t.Errorf("KVGet after the delete = %v, %v, want absent", ok, err)
-	}
-	if _, ok, err := d.KVGet("serve.ledger"); err != nil || !ok {
-		t.Errorf("the other ledger = %v, %v, want it kept", ok, err)
 	}
 }

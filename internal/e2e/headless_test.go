@@ -38,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
@@ -596,7 +597,7 @@ func newHeadlessRuntime(t *testing.T, root, configDir string) (relevo.Runtime, *
 		Store:       st,
 		Candidates:  candidates,
 		Registry:    regRoles,
-		Gates:       mdb,
+		Gates:       availability.MachineGates(mdb),
 		History:     mdb,
 		Policy:      pol,
 		Now:         time.Now,

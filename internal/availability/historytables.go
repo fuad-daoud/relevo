@@ -1,36 +1,16 @@
 package availability
 
 import (
-	"fmt"
-	"os"
-
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// The row half of the two histories: each observation is one row of
-// availability_event or latency_sample. A row carries this machine's own
-// installation id, a fresh ULID and its time as Unix milliseconds. The rows are
-// append-only: the prune below deletes, and nothing is ever updated.
+// The row half of the two histories: each observation is one row, with the id of the
+// machine that made it, a fresh ULID and its time as Unix milliseconds. The rows are
+// append-only: nothing updates or deletes one.
 
-// recordEvent commits one availability observation as one row of
-// availability_event. A failure is printed and dropped, the same rule
-// AppendEntryLocked applies to the ledger mirror: the ledger write is the one
-// that matters and it has already happened. A Deps with no stores -- a
-// test, or a runtime built with no database open -- records nothing at all,
-// which is the machine-with-no-history reading rather than a second record.
-func recordEvent(d Deps, ev Event) {
-	if err := insertEventRow(d, ev); err != nil {
-		fmt.Fprintf(os.Stderr, "relevo: could not record history: %v\n", err)
-	}
-}
-
-// insertEventRow is one INSERT of one observation into availability_event. A
-// row that failed to insert must not fail the ledger write.
-func insertEventRow(d Deps, ev Event) error {
-	if d.History == nil {
-		return nil
-	}
-	row := db.AvailabilityEvent{
+// eventRow is one observation as the row the limits' history keeps.
+func eventRow(ev Event) db.LimitEvent {
+	row := db.LimitEvent{
 		ID:       db.NewID(),
 		AtMS:     db.UnixMS(ev.At),
 		Kind:     string(ev.Kind),
@@ -45,18 +25,13 @@ func insertEventRow(d Deps, ev Event) error {
 		since := db.UnixMS(ev.Since)
 		row.SinceMS = &since
 	}
-	return d.History.InsertAvailabilityEvent(d.History.Machine(), row)
+	return row
 }
 
-// recordSample commits one probe result as one row of latency_sample, under the
-// same rule recordEvent commits an observation: a failure is returned rather
-// than failed, because a probe that measured a candidate must not be reported
-// as broken because its history could not be written.
+// recordSample commits one probe result as one row of latency_sample. A failure is
+// returned and not fatal to the probe: one that measured a candidate must not be
+// reported as broken because its history could not be written.
 func recordSample(d Deps, s Sample) error {
-	return insertSampleRow(d, s)
-}
-
-func insertSampleRow(d Deps, s Sample) error {
 	if d.History == nil {
 		return nil
 	}
@@ -69,20 +44,4 @@ func insertSampleRow(d Deps, s Sample) error {
 		TotalMS: s.TotalMS,
 		Err:     s.Err,
 	})
-}
-
-// PruneHistory removes every availability event and latency sample older than
-// the retention window, at d's clock, for every machine. It is the daemon's
-// maintenance step rather than a per-write one, so a machine with no daemon
-// behind it still keeps its rows; the read-time Prune on each of the two
-// documents is what covers it.
-//
-// Every machine prunes on its own clock, which is why the window is a window
-// rather than a set.
-func PruneHistory(d Deps) (db.HistoryPruned, error) {
-	if d.History == nil {
-		return db.HistoryPruned{}, nil
-	}
-	cutoff := db.UnixMS(d.Now().Add(-HistoryRetainWindow))
-	return d.History.PruneHistory(cutoff)
 }

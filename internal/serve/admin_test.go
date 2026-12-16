@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -579,8 +580,8 @@ func TestAdminAvailableRecordsServerClear(t *testing.T) {
 		t.Errorf("removed = %d, want 1", removed)
 	}
 
-	// The rows are the history, and they live in a table of their own rather than
-	// in the serve-prefixed row the ledger is.
+	// The history is in a table of its own beside the limits, so it still holds the
+	// gate that the clear removed from them.
 	h, err := availability.LoadHistory(relevo.AvailabilityDeps(ledgerRuntime(s)))
 	if err != nil {
 		t.Fatalf("history.LoadHistory: %v", err)
@@ -597,6 +598,47 @@ func TestAdminAvailableRecordsServerClear(t *testing.T) {
 	}
 	if ev.Provider != "t" {
 		t.Errorf("provider = %q, want t", ev.Provider)
+	}
+}
+
+// TestAdminGateKnowsTheAccounts: a gate set on the server host keeps an account's
+// directory out of the file other machines read, and the gates list shows a candidate
+// whose every login is gated and not one that has a login left.
+func TestAdminGateKnowsTheAccounts(t *testing.T) {
+	root := t.TempDir()
+	s := newAdminServer(t, time.Now(), func(c *Config) {
+		c.Root = root
+		c.Candidates = gateCandidateSet(t, root)
+		c.Accounts = account.Set{
+			{Name: "work", Harness: account.Claude, Groups: []string{"t"}, ConfigDir: "/srv/logins/work"},
+			{Name: "spare", Harness: account.Claude, Groups: []string{"t"}, ConfigDir: "/srv/logins/spare"},
+		}
+	})
+	if _, err := AdminUnavailable(s, "t@work", time.Time{}, "429 in /srv/logins/work/projects"); err != nil {
+		t.Fatalf("AdminUnavailable: %v", err)
+	}
+	if gates := AdminGates(s); len(gates) != 0 {
+		t.Errorf("AdminGates = %+v, want none: the other login is free", gates)
+	}
+	if _, err := AdminUnavailable(s, "t@spare", time.Time{}, "quota"); err != nil {
+		t.Fatalf("AdminUnavailable: %v", err)
+	}
+	if gates := AdminGates(s); len(gates) != 2 || gates[0].Token != "claude/t/m" {
+		t.Errorf("AdminGates = %+v, want the candidate with both logins' gates", gates)
+	}
+
+	raw := dbtest.RawOpen(t, db.SharedPath(s.cfg.DB.Dir()))
+	for _, stored := range []string{
+		`SELECT json_extract(value, '$[0].note') FROM usage_limit WHERE subject = 't@work'`,
+		`SELECT note FROM usage_limit_event WHERE account = 'work'`,
+	} {
+		var note string
+		if err := raw.QueryRow(stored).Scan(&note); err != nil {
+			t.Fatalf("%s: %v", stored, err)
+		}
+		if want := "429 in <account work>/projects"; note != want {
+			t.Errorf("%s = %q, want %q", stored, note, want)
+		}
 	}
 }
 

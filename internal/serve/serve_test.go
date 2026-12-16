@@ -1202,13 +1202,13 @@ func TestUnavailableGatesServerWide(t *testing.T) {
 		t.Fatalf("unavailable status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
 
-	// The server-wide gate lives under the serve. prefix, not this machine's own
-	// ledger key, and there is no per-owner database at all.
-	if _, ok, err := s.cfg.DB.KVGet("serve.ledger"); err != nil || !ok {
-		t.Fatalf("serve.ledger row = (_, %v, %v), want it present", ok, err)
+	// The gate is the server's, not this machine's own, and there is no per-owner
+	// database at all.
+	if l, err := availability.LoadLedger(availability.ServeGates(s.cfg.DB)); err != nil || len(l.Entries) != 1 {
+		t.Fatalf("server ledger = %+v, %v, want the gate", l, err)
 	}
-	if _, ok, err := s.cfg.DB.KVGet("ledger"); err != nil || ok {
-		t.Fatalf("local ledger row = (_, %v, %v), want none", ok, err)
+	if l, err := availability.LoadLedger(availability.MachineGates(s.cfg.DB)); err != nil || len(l.Entries) != 0 {
+		t.Fatalf("local ledger = %+v, %v, want none", l, err)
 	}
 	idADir, ok := idA.Dir()
 	if !ok {
@@ -1255,12 +1255,8 @@ func TestUnavailableAcceptsBareProvider(t *testing.T) {
 	if rec := post("anthropic"); rec.Code != http.StatusOK {
 		t.Fatalf("bare provider status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
-	raw, ok, err := s.cfg.DB.KVGet("serve.ledger")
-	if err != nil || !ok {
-		t.Fatalf("serve.ledger row = (_, %v, %v), want it present", ok, err)
-	}
-	if !strings.Contains(string(raw), `"anthropic"`) {
-		t.Fatalf("serve.ledger = %s, want a provider-wide anthropic gate", raw)
+	if got := rateLimitedEntries(t, s); len(got) != 1 || got[0].Subject != "anthropic" {
+		t.Fatalf("server ledger = %+v, want a provider-wide anthropic gate", got)
 	}
 }
 
@@ -1310,14 +1306,8 @@ func TestAvailableClearsServerWideGate(t *testing.T) {
 		t.Errorf("available = %+v, want provider anthropic removed 1", resp)
 	}
 
-	l, err := availability.LoadLedger(s.cfg.DB)
-	if err != nil {
-		t.Fatalf("ledger.LoadLedger: %v", err)
-	}
-	for _, e := range l.Entries {
-		if e.Kind == availability.RateLimited {
-			t.Errorf("ledger still holds %+v, want the rate-limit gate gone", e)
-		}
+	if got := rateLimitedEntries(t, s); len(got) != 0 {
+		t.Errorf("ledger still holds %+v, want the rate-limit gate gone", got)
 	}
 
 	rec = httptest.NewRecorder()
@@ -1363,7 +1353,7 @@ func TestUnavailableAcceptsAccountGateKey(t *testing.T) {
 		t.Fatalf("unavailable status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
 
-	l, err := availability.LoadLedger(db.PrefixKV{KV: s.cfg.DB, Prefix: "serve."})
+	l, err := availability.LoadLedger(s.gates)
 	if err != nil {
 		t.Fatalf("LoadLedger: %v", err)
 	}
@@ -3284,7 +3274,7 @@ func TestUnavailableRejectsAnOverlongReason(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("overlong reason status = %d, want 400; body: %s", rec.Code, rec.Body.String())
 	}
-	if _, ok, err := s.cfg.DB.KVGet("serve.ledger"); err != nil || ok {
-		t.Errorf("serve.ledger = (_, %v, %v), want no gate stored", ok, err)
+	if got := rateLimitedEntries(t, s); len(got) != 0 {
+		t.Errorf("server ledger = %+v, want no gate stored", got)
 	}
 }

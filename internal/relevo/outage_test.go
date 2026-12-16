@@ -152,9 +152,9 @@ func TestReconcileHeadlessProviderOutageNoReportGatesTimed(t *testing.T) {
 		rt, b := gateOnLimitSetup(t, fr)
 		rt = at(rt, 10*time.Minute)
 		b = outageExit(t, rt, b, jsonlLine(t, "agy-errors/results.jsonl", 6), 1)
-		// A KV whose ledger put fails: the record cannot be written, so the
+		// A store whose write fails: the record cannot be written, so the
 		// switch must proceed anyway -- the same contract gateOnLimit keeps.
-		rt.Gates = failPutKV{inner: rt.Gates, key: "ledger"}
+		rt.Gates = failRecordGates{rt.Gates}
 
 		got, err := reconcile(t, rt, b)
 		if err != nil {

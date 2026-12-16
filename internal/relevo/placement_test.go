@@ -94,10 +94,10 @@ func TestAddPlacementPrefersTheServerWhenLocalIsGated(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "api", Candidate: testClaudeRef}}
 	rt, _ := placementAddRuntime(t, fr, "local", "zen")
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{{
+	if err := rt.Gates.Record([]availability.Entry{{
 		Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "relevo",
-	}}}); err != nil {
-		t.Fatalf("SaveLedger: %v", err)
+	}}...); err != nil {
+		t.Fatalf("Record: %v", err)
 	}
 
 	res, err := Add(ctx, rt, AddOptions{Name: "api", Repo: "/fake/repo", MasterMindID: testMasterMindName})
