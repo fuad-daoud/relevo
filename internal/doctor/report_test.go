@@ -361,7 +361,7 @@ func TestServerChecksScopesWarning(t *testing.T) {
 }
 
 // TestBuildersTextSeatsReservation pins the seat halves of the builders
-// census: a server reporting a budget names the reservation and K, while a
+// census: a server reporting a budget names the reservation, while a
 // pre-seat server keeps today's runners clause byte-identical. Pure over
 // hand-built probes -- no harness, no network.
 //
@@ -373,10 +373,10 @@ func TestBuildersTextSeatsReservation(t *testing.T) {
 	seat := relevo.ServerProbe{
 		QueueAware: true, Builders: &remote.BuildersView{
 			Running: 2, Queued: 1, Cap: 3, Scopes: false,
-			ReservedBytes: 4831838208, BudgetBytes: 12992276029, K: 2,
+			ReservedBytes: 4831838208, BudgetBytes: 12992276029,
 		},
 	}
-	if got, want := buildersText(seat), "runners 2 (ceiling 3), 1 queued, scopes off, 4.5 GiB/12.1 GiB reserved, K=2"; got != want {
+	if got, want := buildersText(seat), "runners 2 (ceiling 3), 1 queued, scopes off, 4.5 GiB/12.1 GiB reserved"; got != want {
 		t.Errorf("buildersText(seat) = %q, want %q", got, want)
 	}
 

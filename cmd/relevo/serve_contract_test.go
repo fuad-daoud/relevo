@@ -131,12 +131,10 @@ func TestServeContractStatusJSON(t *testing.T) {
 		t.Fatalf("run serve status --json: %v (stderr: %s)", err, string(stderr))
 	}
 
-	// The runners view carries the pass's own seat budget and K: the budget
-	// is the policy's, and K is the cold start with no history.
+	// The runners view carries the pass's own seat budget, the policy's.
 	var doc struct {
 		Runners struct {
 			BudgetBytes int64 `json:"budget_bytes"`
-			K           int   `json:"k"`
 		} `json:"runners"`
 	}
 	if err := json.Unmarshal(stdout, &doc); err != nil {
@@ -144,9 +142,6 @@ func TestServeContractStatusJSON(t *testing.T) {
 	}
 	if doc.Runners.BudgetBytes != 64<<30 {
 		t.Errorf("runners budget_bytes = %d, want the policy's 64GiB", doc.Runners.BudgetBytes)
-	}
-	if doc.Runners.K != 2 {
-		t.Errorf("runners k = %d, want the cold-start 2", doc.Runners.K)
 	}
 
 	// Normalize dynamic values (temp cwd paths and generated owner ClientIDs)

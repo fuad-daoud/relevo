@@ -149,9 +149,9 @@ func RenderServers(probes []ServerProbe) string {
 					scopes = "on"
 				}
 				if p.Builders.BudgetBytes > 0 {
-					row += fmt.Sprintf("  runners %d (ceiling %d), %d queued, scopes %s, %s/%s reserved, K=%d",
+					row += fmt.Sprintf("  runners %d (ceiling %d), %d queued, scopes %s, %s/%s reserved",
 						p.Builders.Running, p.Builders.Cap, p.Builders.Queued, scopes,
-						view.HumanBytes(p.Builders.ReservedBytes), view.HumanBytes(p.Builders.BudgetBytes), p.Builders.K)
+						view.HumanBytes(p.Builders.ReservedBytes), view.HumanBytes(p.Builders.BudgetBytes))
 				} else {
 					row += fmt.Sprintf("  runners %d/%d, %d queued, scopes %s",
 						p.Builders.Running, p.Builders.Cap, p.Builders.Queued, scopes)

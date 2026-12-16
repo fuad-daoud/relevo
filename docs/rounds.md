@@ -117,10 +117,10 @@ usable systemd user manager relevo logs one warning and runs builders unscoped,
 in `relevo.service`'s cgroup, exactly as before.
 
 A server starts a queued round only when its memory fits. Each running round
-reserves its resting memory, and the server keeps room for K of the rounds'
-peaks at once. Each repo and role learns its resting and peak memory from the
-rounds that close there; until a class has five samples, it reserves a
-default. The budget is `serve.memory_budget`, or the slice's `memory.max`
+reserves its resting memory, and the server keeps room for two of the
+rounds' peaks at once. Each repo and role learns its resting and peak memory
+from the rounds that close there; until a class has five samples, it reserves
+a default. The budget is `serve.memory_budget`, or the slice's `memory.max`
 minus what runs in the slice outside rounds. A brake also holds the queue
 while the slice's memory stalls for a tenth of the time. A stall that comes
 mostly from one round over its own `MemoryHigh` holds nobody else, because

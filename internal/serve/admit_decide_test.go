@@ -223,8 +223,9 @@ func TestReservedBytesSumsBasesAndLargestBurst(t *testing.T) {
 }
 
 // TestBuildersViewForStampsItsSeatArguments pins that the builders view
-// carries the caller's own budget and K alongside the census counts, so the
-// view and the decision read one pair of numbers.
+// carries the caller's own budget, and a reservation for the caller's own K,
+// alongside the census counts, so the view and the decision read one pair of
+// numbers.
 func TestBuildersViewForStampsItsSeatArguments(t *testing.T) {
 	t.Parallel()
 	const gb = int64(1 << 30)
@@ -240,9 +241,6 @@ func TestBuildersViewForStampsItsSeatArguments(t *testing.T) {
 	}
 	if got.BudgetBytes != budget {
 		t.Errorf("BudgetBytes = %d, want %d", got.BudgetBytes, budget)
-	}
-	if got.K != 2 {
-		t.Errorf("K = %d, want 2", got.K)
 	}
 	if got.Running != 2 || got.PlannersRunning != 1 {
 		t.Errorf("counts = running %d planners %d, want 2 and 1", got.Running, got.PlannersRunning)

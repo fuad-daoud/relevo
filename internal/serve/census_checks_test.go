@@ -2,7 +2,6 @@ package serve
 
 import (
 	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -73,8 +72,8 @@ func plantOpenCheck(t *testing.T, rt relevo.Runtime, chain, member string, pid i
 // and its member's chain check: a binding with no builder process but a live
 // gate run counts with the gate's pid, a member with an open chain check on
 // a real owner store counts with the check's pid at its history seat, and an
-// open served check counts the same way. The K sample is asked for all three
-// pids, and the reservation holds all three seats.
+// open served check counts the same way. The reservation holds all three
+// seats.
 func TestCensusCountsAGateAndAChainCheck(t *testing.T) {
 	env := setupTestEnv(t)
 	rt := env.runtime(t)
@@ -133,20 +132,6 @@ func TestCensusCountsAGateAndAChainCheck(t *testing.T) {
 		}
 		if got.Base != want.Base || got.Burst != want.Burst {
 			t.Errorf("pid %d seat = {%d %d}, want {%d %d}", pid, got.Base, got.Burst, want.Base, want.Burst)
-		}
-	}
-
-	var seen []int
-	fakeLiveInputs(t, nil, func(pid int) (string, error) {
-		seen = append(seen, pid)
-		return "", errors.New("no cgroup in test")
-	}, nil)
-	if n := env.srv.sampleBursting(c); n != 0 {
-		t.Errorf("sampleBursting = %d, want 0 with unreadable cgroups", n)
-	}
-	for _, pid := range []int{gatePID, checkPID, servedPID} {
-		if !slices.Contains(seen, pid) {
-			t.Errorf("sampleBursting never asked for pid %d, asked %v", pid, seen)
 		}
 	}
 

@@ -41,8 +41,7 @@ const (
 )
 
 // nearestRank returns the pct-th percentile of values by the nearest-rank
-// rule: rank ceil(pct/100*n), at least 1, counting from the sorted copy. One
-// helper serves both the p90 seat lookup and the p95 K estimate.
+// rule: rank ceil(pct/100*n), at least 1, counting from the sorted copy.
 func nearestRank(values []int64, pct int) int64 {
 	if len(values) == 0 {
 		return 0
@@ -116,21 +115,4 @@ func seatBudget(sliceMax, nonRoundBytes, memTotal, override int64) int64 {
 		return 0
 	}
 	return budget
-}
-
-// estimateK answers the parallelism from past round counts: the p95 of the
-// counts clamped to [1, ceiling], starting at two seats with no history. A
-// ceiling below 1 reads as 1.
-func estimateK(counts []int, ceiling int) int {
-	if ceiling < 1 {
-		ceiling = 1
-	}
-	if len(counts) == 0 {
-		return min(2, ceiling)
-	}
-	values := make([]int64, len(counts))
-	for i, c := range counts {
-		values[i] = int64(c)
-	}
-	return min(max(int(nearestRank(values, 95)), 1), ceiling)
 }

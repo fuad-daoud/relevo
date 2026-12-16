@@ -83,7 +83,6 @@ func (s *Server) buildersViewFor(c census, budget int64, k int) remote.BuildersV
 	v.PlannersCap = s.plannerCap()
 	v.ReservedBytes = reservedBytes(c.RunningRounds, k)
 	v.BudgetBytes = budget
-	v.K = k
 	return v
 }
 
@@ -233,12 +232,18 @@ func anonMinusRounds(dir string, running []runningRound) int64 {
 	return max(anon, 0)
 }
 
-// admissionInputs reads one pass's memory budget, parallelism and pressure
-// brake. The override wins; otherwise the budget slice minus the non-round
-// anon inside it, else machine memory minus the reserve. The brake is
-// hostPressure over the budget dir; no budget dir is brake-off. Container rounds have
-// no scope and their pid's cgroup may be unreadable; that path subtracts
-// nothing and never fails the pass.
+// burstsAtOnce is how many rounds' peaks the reserve keeps room for. Rounds
+// seldom peak together, so room for every peak would leave seats empty, and
+// room for one would run out as soon as a second round peaked beside it.
+const burstsAtOnce = 2
+
+// admissionInputs reads one pass's memory budget, the bursts to reserve for
+// and the pressure brake. The bursts never exceed the two caps together, since
+// no more rounds than that run at once. The override wins; otherwise the
+// budget slice minus the non-round anon inside it, else machine memory minus
+// the reserve. The brake is hostPressure over the budget dir; no budget dir is
+// brake-off. Container rounds have no scope and their pid's cgroup may be
+// unreadable; that path subtracts nothing and never fails the pass.
 func (s *Server) admissionInputs(running []runningRound) (budget int64, k int, pressureOK bool) {
 	override := s.live().Policy.ServeMemoryBudgetBytes()
 	var sliceMax, nonRound int64
@@ -255,23 +260,7 @@ func (s *Server) admissionInputs(running []runningRound) (budget int64, k int, p
 	}
 	budget = seatBudget(sliceMax, nonRound, memTotal, override)
 	pressureOK = derr != nil || !hostPressure(dir, running)
-	// K rides the bursting-count history, so the burst term tracks live
-	// parallelism instead of the cold-start 2. An unreadable file reads as no
-	// history: the pass keeps its old K rather than failing.
-	var counts []int
-	if samples, err := loadKHistory(s.cfg.Root); err != nil {
-		slog.Warn("k-history unreadable, using no counts", "err", err)
-	} else {
-		counts = kCounts(samples)
-	}
-	// A thin history reads as no history: a few quiet minutes are not
-	// evidence of low parallelism, the same way lookupSeat sits on its
-	// defaults below seatMinSamples. Without this the first quiet minutes
-	// would collapse the cold-start K before rounds ever burst together.
-	if len(counts) < kMinSamples {
-		counts = nil
-	}
-	k = estimateK(counts, s.cap()+s.plannerCap())
+	k = min(burstsAtOnce, s.cap()+s.plannerCap())
 	return budget, k, pressureOK
 }
 

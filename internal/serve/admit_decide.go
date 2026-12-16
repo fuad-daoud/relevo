@@ -85,7 +85,7 @@ func runningCostsOf(rounds []runningRound) []seatCost {
 // reservedBytes is the seat reservation one builders view reports: the bases
 // every running round holds plus K times the largest single running burst.
 // No rounds reserve nothing; K below one reads as one, the way decide clamps
-// it, so the view and the decision never disagree on a thin history.
+// it, so the view and the decision never disagree.
 func reservedBytes(rounds []runningRound, k int) int64 {
 	if len(rounds) == 0 {
 		return 0

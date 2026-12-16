@@ -371,7 +371,7 @@ func TestWhoAmI(t *testing.T) {
 }
 
 // TestWhoAmICarriesSeatBudget pins the whoami path's seat facts: the server
-// list renders reserved/budget/K from this view, so a whoami that dropped the
+// list renders reserved/budget from this view, so a whoami that dropped the
 // admission inputs would show a seat server as a pre-seat one.
 func TestWhoAmICarriesSeatBudget(t *testing.T) {
 	s, _ := newTestServer(t, 0)
@@ -400,8 +400,8 @@ func TestWhoAmICarriesSeatBudget(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&who); err != nil {
 		t.Fatalf("decode body: %v", err)
 	}
-	if who.Builders == nil || who.Builders.BudgetBytes != 64<<30 || who.Builders.K != 2 {
-		t.Fatalf("Builders = %+v, want budget 64GiB and the cold-start K 2", who.Builders)
+	if who.Builders == nil || who.Builders.BudgetBytes != 64<<30 {
+		t.Fatalf("Builders = %+v, want budget 64GiB", who.Builders)
 	}
 }
 

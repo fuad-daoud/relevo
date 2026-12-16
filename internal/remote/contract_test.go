@@ -215,7 +215,6 @@ func filledBuildersView() BuildersView {
 		PlannersCap:     4,
 		ReservedBytes:   3 << 30,
 		BudgetBytes:     12 << 30,
-		K:               2,
 		Scopes:          true,
 		Slice:           "relevo.slice",
 		Quota:           "200%",
@@ -627,14 +626,14 @@ func TestQueueWaitFieldsAreAdditive(t *testing.T) {
 // without the seat keys, so an old client sees no new key on an old server's
 // view.
 //
-// Mutation: drop an omitempty on one of the three and the zero view carries
+// Mutation: drop an omitempty on one of the two and the zero view carries
 // its key.
 func TestBuildersSeatFieldsAreAdditive(t *testing.T) {
 	zero, err := json.Marshal(BuildersView{})
 	if err != nil {
 		t.Fatalf("marshal zero BuildersView: %v", err)
 	}
-	for _, key := range []string{`"reserved_bytes"`, `"budget_bytes"`, `"k"`} {
+	for _, key := range []string{`"reserved_bytes"`, `"budget_bytes"`} {
 		if bytes.Contains(zero, []byte(key)) {
 			t.Fatalf("zero BuildersView carries a %s key: %s", key, zero)
 		}

@@ -660,7 +660,7 @@ func TestRenderServersBuilders(t *testing.T) {
 			Name: "seat", URL: "https://seat:7777", State: "enrolled", Label: "vps",
 			QueueAware: true, Builders: &remote.BuildersView{
 				Running: 2, Queued: 1, Cap: 3, Scopes: false,
-				ReservedBytes: 4831838208, BudgetBytes: 12992276029, K: 2,
+				ReservedBytes: 4831838208, BudgetBytes: 12992276029,
 			},
 		},
 		{
@@ -670,7 +670,7 @@ func TestRenderServersBuilders(t *testing.T) {
 	out := RenderServers(probes)
 	for _, want := range []string{
 		"runners 2/3, 1 queued, scopes off",
-		"runners 2 (ceiling 3), 1 queued, scopes off, 4.5 GiB/12.1 GiB reserved, K=2",
+		"runners 2 (ceiling 3), 1 queued, scopes off, 4.5 GiB/12.1 GiB reserved",
 		"runners 2/3, 1 queued, scopes on (relevo.slice, 200%)",
 		"runners 1/3, 0 queued, scopes on (150%)",
 		"runners 1/3, 0 queued, scopes on (relevo.slice)",
