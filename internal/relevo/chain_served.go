@@ -3,7 +3,6 @@ package relevo
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
@@ -60,8 +59,8 @@ type ServedChainRequest struct {
 	// keyed by part, written onto each member as its Link.
 	ClientInstallation string
 	ClientBindingIDs   map[string]string
-	// Workflow is the custom workflow definition, or nil when the create is
-	// settings-only.
+	// Workflow is the definition the client resolved, its params filled in, or
+	// nil when the create is settings-only.
 	Workflow []byte
 	// ClientActorIDs are the client's link facts, keyed by actor name, written
 	// onto each member as its Link.
@@ -171,19 +170,19 @@ func ServedChainPreflight(rt Runtime, req ServedChainRequest) (ServedChainPlan, 
 	return ServedChainPlan{req: req, def: def, settings: settings, members: members, picks: picks}, nil
 }
 
-// servedChainPreflightWorkflow validates a custom workflow request before
-// anything exists: parses the definition, enforces no file seeds, validates
-// against the server's actors and shipped seeds, and resolves a pick per
-// member.
+// servedChainPreflightWorkflow validates a posted workflow before anything
+// exists: the definition has to be a shipped one, and it is validated against
+// the server's actors and shipped seeds, with a pick resolved per member.
 func servedChainPreflightWorkflow(rt Runtime, req ServedChainRequest) (ServedChainPlan, error) {
 	def, err := workflow.Parse(req.Workflow)
 	if err != nil {
 		return ServedChainPlan{}, refusal.New("%s", err)
 	}
-	for _, step := range def.Steps {
-		if strings.HasPrefix(step.Seed, "file:") {
-			return ServedChainPlan{}, refusal.New("file seeds must be inlined by the client")
-		}
+	if !workflow.IsShipped(def) {
+		return ServedChainPlan{}, chainUnknownWorkflow(def.Name)
+	}
+	if why := workflow.CannotRun(req.Workflow); why != "" {
+		return ServedChainPlan{}, refusal.New("%s", why)
 	}
 	given := workflow.Given{Plans: len(req.Plans) > 0}
 	if err := chainValidateWorkflow(rt, def, given); err != nil {

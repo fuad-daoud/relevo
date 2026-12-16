@@ -67,6 +67,16 @@ func chainRuntime(t *testing.T) (Runtime, *fakeGit) {
 // produced, so a test names only the options it varies.
 func startedChain(t *testing.T, rt Runtime, opts ChainOptions) ChainResult {
 	t.Helper()
+	res, err := ChainStart(context.Background(), rt, startedChainOptions(t, opts))
+	if err != nil {
+		t.Fatalf("ChainStart: %v", err)
+	}
+	return res
+}
+
+// startedChainOptions fills what a start needs and the test did not name.
+func startedChainOptions(t *testing.T, opts ChainOptions) ChainOptions {
+	t.Helper()
 	if opts.Name == "" {
 		opts.Name = "shop"
 	}
@@ -79,11 +89,7 @@ func startedChain(t *testing.T, rt Runtime, opts ChainOptions) ChainResult {
 	if opts.MasterMindID == "" {
 		opts.MasterMindID = testMasterMindName
 	}
-	res, err := ChainStart(context.Background(), rt, opts)
-	if err != nil {
-		t.Fatalf("ChainStart: %v", err)
-	}
-	return res
+	return opts
 }
 
 // assertNothingCreated asserts a refused start created nothing: no chain row,

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -48,6 +49,39 @@ func chainWireRequest(name, repoID, base string) remote.CreateChainRequest {
 		},
 		Author: &remote.GitIdentity{Name: "Test User", Email: "test@example.com"},
 	}
+}
+
+// postedWorkflow is the workflow a client posts for name: the shipped
+// definition with the test server's actors on its params, and params over them.
+func postedWorkflow(t *testing.T, name string, params map[string]string) json.RawMessage {
+	t.Helper()
+	def, ok := workflow.Shipped(name)
+	if !ok {
+		t.Fatalf("no shipped workflow %q", name)
+	}
+	values := map[string]string{"reviewer": "reviewer", "planner": "lite-planner", "scan": "false"}
+	maps.Copy(values, params)
+	def, err := workflow.WithParams(def, values)
+	if err != nil {
+		t.Fatalf("WithParams: %v", err)
+	}
+	raw, err := json.Marshal(workflow.PruneEmptyCleanup(def))
+	if err != nil {
+		t.Fatalf("marshal %s: %v", name, err)
+	}
+	return raw
+}
+
+// workflowTestEnv is setupTestEnv with the actors a posted workflow names: the
+// shipped steps need a planner that declares a plan and a scan that counts its
+// findings.
+func workflowTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	set, err := builderCandidateSet(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return setupTestEnv(t, func(cfg *Config) { cfg.Registry = plannerAdmitRegistry(t, set) })
 }
 
 // makeChainForm writes the multipart create: the "chain" JSON field and, when
@@ -1424,14 +1458,13 @@ func TestServedCreateSettingsOnlyMapsToDefault(t *testing.T) {
 	}
 }
 
-// TestServedCreateWorkflowValidatesAgainstServerActors pins that a custom
+// TestServedCreateWorkflowValidatesAgainstServerActors pins that a posted
 // workflow is validated against the server's own actors: an unknown actor
 // returns 400 unknown_actor.
 func TestServedCreateWorkflowValidatesAgainstServerActors(t *testing.T) {
-	env := setupTestEnv(t)
+	env := workflowTestEnv(t)
 	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	const customJSON = `{"name":"bad-actor","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"ghost","on":{"done":"done"}}}}`
-	req.Workflow = json.RawMessage(customJSON)
+	req.Workflow = postedWorkflow(t, "default", map[string]string{"reviewer": "ghost"})
 	req.ClientActorIDs = map[string]string{"ghost": "ghost-link"}
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
@@ -1446,13 +1479,13 @@ func TestServedCreateWorkflowValidatesAgainstServerActors(t *testing.T) {
 	requireChainAbsent(t, env, "shop")
 }
 
-// TestServedCreateRefusesBadEdgeAndReaderAsWriter pins that structural workflow
-// defects and shape mismatches return 400 invalid with the first problem text.
-func TestServedCreateRefusesBadEdgeAndReaderAsWriter(t *testing.T) {
-	t.Run("bad edge", func(t *testing.T) {
+// TestServedCreateRefusesCustomWorkflowAndReaderAsWriter pins that a workflow
+// that is not shipped and a shape mismatch return 400 invalid with the reason.
+func TestServedCreateRefusesCustomWorkflowAndReaderAsWriter(t *testing.T) {
+	t.Run("custom workflow", func(t *testing.T) {
 		env := setupTestEnv(t)
 		req := chainWireRequest("shop", env.repoID, env.headSHA)
-		const customJSON = `{"name":"bad-edge","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","on":{"nope":"done"}}}}`
+		const customJSON = `{"name":"custom","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","on":{"done":"done"}}}}`
 		req.Workflow = json.RawMessage(customJSON)
 		bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 		form, ct := makeChainForm(t, req, bundle)
@@ -1464,8 +1497,8 @@ func TestServedCreateRefusesBadEdgeAndReaderAsWriter(t *testing.T) {
 		if errBody.Code != remote.CodeInvalid {
 			t.Errorf("error code = %q, want %q", errBody.Code, remote.CodeInvalid)
 		}
-		if !strings.Contains(errBody.Message, "undeclared") && !strings.Contains(errBody.Message, "rule 3") {
-			t.Errorf("message = %q, want first problem text mentioning undeclared outcome", errBody.Message)
+		if !strings.Contains(errBody.Message, "the workflows are default and direct-fix") {
+			t.Errorf("message = %q, want it to name the two workflows", errBody.Message)
 		}
 		requireChainAbsent(t, env, "shop")
 	})
@@ -1497,7 +1530,7 @@ func TestServedCreateResolvesShippedSeedFromServerBinary(t *testing.T) {
 	t.Run("bad shipped seed", func(t *testing.T) {
 		env := setupTestEnv(t)
 		req := chainWireRequest("shop", env.repoID, env.headSHA)
-		const customJSON = `{"name":"bad-seed","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","seed":"shipped:nonexistent","on":{"done":"done"}}}}`
+		const customJSON = `{"name":"default","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","seed":"shipped:nonexistent","on":{"done":"done"}}}}`
 		req.Workflow = json.RawMessage(customJSON)
 		bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 		form, ct := makeChainForm(t, req, bundle)
@@ -1516,10 +1549,9 @@ func TestServedCreateResolvesShippedSeedFromServerBinary(t *testing.T) {
 	})
 
 	t.Run("good shipped seed", func(t *testing.T) {
-		env := setupTestEnv(t)
+		env := workflowTestEnv(t)
 		req := chainWireRequest("shop", env.repoID, env.headSHA)
-		const customJSON = `{"name":"good-seed","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","seed":"shipped:review","on":{"done":"done"}}}}`
-		req.Workflow = json.RawMessage(customJSON)
+		req.Workflow = postedWorkflow(t, "direct-fix", nil)
 		bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 		form, ct := makeChainForm(t, req, bundle)
 		resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -1527,37 +1559,13 @@ func TestServedCreateResolvesShippedSeedFromServerBinary(t *testing.T) {
 	})
 }
 
-// TestServedCreateRefusesFileSeed pins that file: seeds are refused on served
-// creates, requiring the client to inline them instead.
-func TestServedCreateRefusesFileSeed(t *testing.T) {
-	env := setupTestEnv(t)
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	const customJSON = `{"name":"file-seed","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","seed":"file:seeds/review.md","on":{"done":"done"}}}}`
-	req.Workflow = json.RawMessage(customJSON)
-	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
-	form, ct := makeChainForm(t, req, bundle)
-	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body: %s", resp.StatusCode, string(body))
-	}
-	errBody := decodeErrorBody(t, body)
-	if errBody.Code != remote.CodeInvalid {
-		t.Errorf("error code = %q, want %q", errBody.Code, remote.CodeInvalid)
-	}
-	if !strings.Contains(errBody.Message, "file seeds must be inlined by the client") {
-		t.Errorf("message = %q, want file seeds must be inlined by the client", errBody.Message)
-	}
-	requireChainAbsent(t, env, "shop")
-}
-
 // TestServedCreateRetryComparesDefinition pins the retry behavior for workflow
 // creates: identical requests with different JSON key order succeed with 200,
 // while changed definitions return 409 conflict.
 func TestServedCreateRetryComparesDefinition(t *testing.T) {
-	env := setupTestEnv(t)
+	env := workflowTestEnv(t)
 	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	const wf1 = `{"name":"custom","inputs":{"plans":"required","task":"none"},"start":"a","steps":{"a":{"run":"builder","on":{"done":"done"}}}}`
-	req.Workflow = json.RawMessage(wf1)
+	req.Workflow = postedWorkflow(t, "direct-fix", nil)
 	req.ClientActorIDs = map[string]string{"builder": "b-id"}
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
@@ -1565,19 +1573,25 @@ func TestServedCreateRetryComparesDefinition(t *testing.T) {
 	requireStatus(t, resp, body, http.StatusCreated)
 
 	// Same definition with different key order returns 200.
-	const wfKeyOrder = `{"inputs":{"task":"none","plans":"required"},"steps":{"a":{"on":{"done":"done"},"run":"builder"}},"start":"a","name":"custom"}`
+	var keys map[string]any
+	if err := json.Unmarshal(req.Workflow, &keys); err != nil {
+		t.Fatalf("decode the posted workflow: %v", err)
+	}
+	wfKeyOrder, err := json.Marshal(keys)
+	if err != nil || bytes.Equal(wfKeyOrder, req.Workflow) {
+		t.Fatalf("the retry's body must hold the same keys in another order (err %v)", err)
+	}
 	reqRetry := chainWireRequest("shop", env.repoID, env.headSHA)
 	reqRetry.Settings = remote.ChainSettings{}
-	reqRetry.Workflow = json.RawMessage(wfKeyOrder)
+	reqRetry.Workflow = wfKeyOrder
 	reqRetry.ClientActorIDs = map[string]string{"builder": "b-id"}
 	formRetry, ctRetry := makeChainForm(t, reqRetry, nil)
 	respRetry, bodyRetry := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", formRetry, ctRetry)
 	requireStatus(t, respRetry, bodyRetry, http.StatusOK)
 
 	// Changed definition returns 409 conflict.
-	const wfChanged = `{"name":"custom","inputs":{"plans":"required","task":"none"},"start":"a","params":{"timeout":{"kind":"int","int":30}},"steps":{"a":{"run":"builder","on":{"done":"done"}}}}`
 	reqDiff := chainWireRequest("shop", env.repoID, env.headSHA)
-	reqDiff.Workflow = json.RawMessage(wfChanged)
+	reqDiff.Workflow = postedWorkflow(t, "direct-fix", map[string]string{"max_corrections": "5"})
 	reqDiff.ClientActorIDs = map[string]string{"builder": "b-id"}
 	formDiff, ctDiff := makeChainForm(t, reqDiff, nil)
 	respDiff, bodyDiff := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", formDiff, ctDiff)
@@ -1589,10 +1603,9 @@ func TestServedCreateRetryComparesDefinition(t *testing.T) {
 // TestServedChainViewCarriesWorkflowAndState pins that a chain view for a
 // workflow chain returns the stored workflow definition and engine state.
 func TestServedChainViewCarriesWorkflowAndState(t *testing.T) {
-	env := setupTestEnv(t)
+	env := workflowTestEnv(t)
 	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	const customJSON = `{"name":"custom-view","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","on":{"done":"done"}}}}`
-	req.Workflow = json.RawMessage(customJSON)
+	req.Workflow = postedWorkflow(t, "direct-fix", nil)
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -1611,13 +1624,13 @@ func TestServedChainViewCarriesWorkflowAndState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse view.Workflow: %v", err)
 	}
-	if def.Name != "custom-view" {
-		t.Errorf("workflow name = %q, want custom-view", def.Name)
+	if def.Name != "direct-fix" {
+		t.Errorf("workflow name = %q, want direct-fix", def.Name)
 	}
 }
 
 // TestWhoAmIAdvertisesWorkflow pins that the server advertises the workflow
-// feature token so clients know custom workflow creates are supported.
+// feature token so clients know a create may carry its workflow.
 func TestWhoAmIAdvertisesWorkflow(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	kp, err := keys.Generate()

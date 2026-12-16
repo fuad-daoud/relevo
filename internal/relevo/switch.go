@@ -188,7 +188,7 @@ func switchEntry(now time.Time, round int, reason, replaced string, res resolve.
 // resolveBuilder's own resolve.Resolution is always resolve.HowExplicit and is
 // discarded; the switch log entry records the one switchBuilder makes itself
 // with an omitted token, so the audit trail explains the real policy decision
-// rather than the trivial "explicit" one, the same rule Add and Fork follow. A
+// rather than the trivial "explicit" one, the same rule Add follows. A
 // switch tick returns without deliverAndSettle, like the halt paths in
 // Reconcile: replacing a builder is the only thing that tick does here.
 //

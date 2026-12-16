@@ -192,17 +192,18 @@ func TestResumeGateChangeStillReroutesWithAndWithoutCommit(t *testing.T) {
 func TestResumeSeveralChecksStillRefuses(t *testing.T) {
 	t.Parallel()
 
-	const body = `name: twogates
-inputs: { plans: optional }
-params: { gate: make check, budget: 0 }
-start: build
-steps:
-  build: { run: builder, seed: "build it", on: { done: gate-a } }
-  gate-a: { check: "{{params.gate}}", on: { green: gate-b, red: arm } }
-  gate-b: { check: "{{params.gate}}", on: { green: done, red: arm } }
-  arm: { run: builder, seed: "fix it",
-         budget: { max: "{{params.budget}}", per: build, then: gate-a },
-         on: { done: gate-a } }
+	const body = `{
+  "name": "twogates",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check", "budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "build it", "on": {"done": "gate-a"}},
+    "gate-a": {"check": "{{params.gate}}", "on": {"green": "gate-b", "red": "arm"}},
+    "gate-b": {"check": "{{params.gate}}", "on": {"green": "done", "red": "arm"}},
+    "arm": {"run": "builder", "seed": "fix it", "budget": {"max": "{{params.budget}}", "per": "build", "then": "gate-a"}, "on": {"done": "gate-a"}}
+  }
+}
 `
 	rt, _ := chainRuntime(t)
 	startFlowChain(t, rt, body)
@@ -450,13 +451,8 @@ func reviewerBinding(t *testing.T, rt Runtime) string {
 // walk, but the reviewer asks for changes and the correction budget is spent.
 func haltAtChangesRequestedWithRedCheck(t *testing.T, rt Runtime) {
 	t.Helper()
-	body, err := json.Marshal(workflow.Default())
-	if err != nil {
-		t.Fatalf("encode the shipped workflow: %v", err)
-	}
 	startedChain(t, rt, ChainOptions{
-		Workflow: writeWorkflowFile(t, string(body)),
-		Params:   map[string]string{"regate": "1", "gate": "make check", "scan": "false", "max_corrections": "0"},
+		Params: map[string]string{"regate": "1", "gate": "make check", "scan": "false", "max_corrections": "0"},
 	})
 	chainBuilderClose(t, rt, "shop", chainDoneBody())
 	chainRedCheck(t, rt, "shop", "FAIL the gate\n")
@@ -869,17 +865,18 @@ func TestHaltPayloadOffRepairArmKeepsTodayText(t *testing.T) {
 func TestHaltPayloadWithTwoChecksKeepsTodayText(t *testing.T) {
 	t.Parallel()
 
-	const body = `name: twogates
-inputs: { plans: optional }
-params: { gate: make check, budget: 0 }
-start: build
-steps:
-  build: { run: builder, seed: "build it", on: { done: gate-a } }
-  gate-a: { check: "{{params.gate}}", on: { green: gate-b, red: arm } }
-  gate-b: { check: "{{params.gate}}", on: { green: done, red: arm } }
-  arm: { run: builder, seed: "fix it",
-         budget: { max: "{{params.budget}}", per: build, then: gate-a },
-         on: { done: gate-a } }
+	const body = `{
+  "name": "twogates",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check", "budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "build it", "on": {"done": "gate-a"}},
+    "gate-a": {"check": "{{params.gate}}", "on": {"green": "gate-b", "red": "arm"}},
+    "gate-b": {"check": "{{params.gate}}", "on": {"green": "done", "red": "arm"}},
+    "arm": {"run": "builder", "seed": "fix it", "budget": {"max": "{{params.budget}}", "per": "build", "then": "gate-a"}, "on": {"done": "gate-a"}}
+  }
+}
 `
 	rt, _ := chainRuntime(t)
 	startFlowChain(t, rt, body)
@@ -902,16 +899,17 @@ steps:
 func TestHaltPayloadNamesACustomCheckStep(t *testing.T) {
 	t.Parallel()
 
-	const body = `name: onegate
-inputs: { plans: optional }
-params: { gate: make check, budget: 0 }
-start: build
-steps:
-  build: { run: builder, seed: "build it", on: { done: verify } }
-  verify: { check: "{{params.gate}}", on: { green: done, red: fix } }
-  fix: { run: builder, seed: "fix it",
-         budget: { max: "{{params.budget}}", per: build, then: verify },
-         on: { done: verify } }
+	const body = `{
+  "name": "onegate",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check", "budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "build it", "on": {"done": "verify"}},
+    "verify": {"check": "{{params.gate}}", "on": {"green": "done", "red": "fix"}},
+    "fix": {"run": "builder", "seed": "fix it", "budget": {"max": "{{params.budget}}", "per": "build", "then": "verify"}, "on": {"done": "verify"}}
+  }
+}
 `
 	rt, _ := chainRuntime(t)
 	startFlowChain(t, rt, body)
@@ -955,14 +953,17 @@ func TestNoCommitCheckKeepsArmOnUnreadableCases(t *testing.T) {
 		}
 		return def
 	}
-	baseBody := `name: t
-inputs: { plans: optional }
-params: { gate: make check }
-start: build
-steps:
-  build: { run: builder, seed: "b", on: { done: check } }
-  check: { check: "{{params.gate}}", on: { green: done, red: repair } }
-  repair: { run: builder, seed: "f", budget: { max: "0", per: build, then: check }, on: { done: check } }
+	baseBody := `{
+  "name": "t",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check"},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "b", "on": {"done": "check"}},
+    "check": {"check": "{{params.gate}}", "on": {"green": "done", "red": "repair"}},
+    "repair": {"run": "builder", "seed": "f", "budget": {"max": "0", "per": "build", "then": "check"}, "on": {"done": "check"}}
+  }
+}
 `
 
 	t.Run("no run template", func(t *testing.T) {
@@ -970,14 +971,17 @@ steps:
 		rt, _ := chainRuntime(t)
 		haltAtZeroBudgetRepair(t, rt)
 		c := flowChainRow(t, rt)
-		def := newDef(`name: t
-inputs: { plans: optional }
-params: { gate: make check }
-start: build
-steps:
-  build: { run: builder, seed: "b", on: { done: check } }
-  check: { check: "{{params.gate}}", on: { green: done, red: repair } }
-  repair: { check: "{{params.gate}}", on: { green: done, red: done } }
+		def := newDef(`{
+  "name": "t",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check"},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "b", "on": {"done": "check"}},
+    "check": {"check": "{{params.gate}}", "on": {"green": "done", "red": "repair"}},
+    "repair": {"check": "{{params.gate}}", "on": {"green": "done", "red": "done"}}
+  }
+}
 `)
 		st, err := chain.WorkflowState(c)
 		if err != nil {
@@ -993,14 +997,17 @@ steps:
 		rt, _ := chainRuntime(t)
 		haltAtZeroBudgetRepair(t, rt)
 		c := flowChainRow(t, rt)
-		def := newDef(`name: t
-inputs: { plans: optional }
-params: { gate: make check }
-start: build
-steps:
-  build: { run: builder, seed: "b", on: { done: check } }
-  check: { check: "{{params.gate}}", on: { green: done, red: repair } }
-  repair: { run: scout, seed: "f", budget: { max: "0", per: build, then: check }, on: { done: check } }
+		def := newDef(`{
+  "name": "t",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check"},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "b", "on": {"done": "check"}},
+    "check": {"check": "{{params.gate}}", "on": {"green": "done", "red": "repair"}},
+    "repair": {"run": "scout", "seed": "f", "budget": {"max": "0", "per": "build", "then": "check"}, "on": {"done": "check"}}
+  }
+}
 `)
 		st, err := chain.WorkflowState(c)
 		if err != nil {

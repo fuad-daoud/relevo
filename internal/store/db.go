@@ -115,19 +115,6 @@ func recordEventOf(e LogEntry, entryJSON string) db.RecordEvent {
 	}
 }
 
-// recordEventsOf projects decoded entries and their exact JSON onto the event
-// rows EventReplaceAll takes, in order.
-func recordEventsOf(entries []LogEntry, entryJSON [][]byte) ([]db.RecordEvent, error) {
-	if len(entries) != len(entryJSON) {
-		return nil, fmt.Errorf("%d entries but %d lines", len(entries), len(entryJSON))
-	}
-	evs := make([]db.RecordEvent, 0, len(entries))
-	for i, e := range entries {
-		evs = append(evs, recordEventOf(e, string(entryJSON[i])))
-	}
-	return evs, nil
-}
-
 // logEntriesOf decodes stored events back into LogEntry values. entry_json is
 // authoritative for the content; Seq, Confirmed, DeliveredAt and Route come
 // from the promoted columns.

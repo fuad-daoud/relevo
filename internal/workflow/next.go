@@ -20,10 +20,6 @@ func Next(def Definition, s State, e Event) (State, []Action) {
 		return s.stepClosed(def, e)
 	case EventCheckClosed:
 		return s.checkClosed(def, e)
-	case EventChildEnded:
-		return s.childEnded(def, e)
-	case EventMergeClosed:
-		return s.mergeClosed(def, e)
 	case EventNeedsYou:
 		return halt(s, e.Step, e.Reason)
 	case EventStopped:
@@ -39,16 +35,9 @@ func (s State) awaits(e Event) bool {
 		return s.Awaiting.matchesRun(e)
 	case EventCheckClosed:
 		return s.Awaiting.matchesCheck(e)
-	case EventChildEnded:
-		return s.Awaiting.matchesChild(e)
-	case EventMergeClosed:
-		return s.Awaiting.matchesMerge(e)
 	case EventNeedsYou, EventStopped:
 		if s.Awaiting.Member != "" {
 			return s.Awaiting.matchesRun(e)
-		}
-		if len(s.Awaiting.Children) > 0 {
-			return e.Step == s.Awaiting.Step
 		}
 		return s.Awaiting.matchesCheck(e)
 	default:
@@ -56,31 +45,12 @@ func (s State) awaits(e Event) bool {
 	}
 }
 
-func (a Awaiting) matchesChild(e Event) bool {
-	if a.Step != e.Step || a.Merging {
-		return false
-	}
-	if !slices.Contains(a.Children, e.Child) {
-		return false
-	}
-	if a.Ended != nil {
-		if _, ended := a.Ended[e.Child]; ended {
-			return false
-		}
-	}
-	return true
-}
-
-func (a Awaiting) matchesMerge(e Event) bool {
-	return a.Merging && a.Step == e.Step
-}
-
 func (a Awaiting) matchesRun(e Event) bool {
 	return a.Member != "" && e.Step == a.Step && e.Member == a.Member && e.Round == a.Round
 }
 
 func (a Awaiting) matchesCheck(e Event) bool {
-	return a.Member == "" && len(a.Children) == 0 && e.Step == a.Step && e.Run == a.Run
+	return a.Member == "" && e.Step == a.Step && e.Run == a.Run
 }
 
 // stepClosed records a run step's close and routes it on. A close that advances
@@ -284,11 +254,26 @@ func (s State) checkClosed(def Definition, e Event) (State, []Action) {
 		return s.cleanupClosed(def, e)
 	}
 	s.recordCheck(e)
-	t, ok := matchFork(def.Steps[e.Step].On, e.Result)
+	t, ok := matchResult(def.Steps[e.Step].On, e.Result)
 	if !ok {
 		return halt(s, e.Step, e.Step+" "+e.Result+": no edge matches")
 	}
 	return route(def, s, e.Step, t, 0)
+}
+
+// matchResult returns the edge a check's outcome takes: result=<v>, then the
+// bare <v>, then else.
+func matchResult(on map[string]Target, result string) (Target, bool) {
+	if t, ok := on["result="+result]; ok {
+		return t, true
+	}
+	if t, ok := on[result]; ok {
+		return t, true
+	}
+	if t, ok := on["else"]; ok {
+		return t, true
+	}
+	return Target{}, false
 }
 
 // cleanupClosed records a cleanup close as done and routes its done edge on

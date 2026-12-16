@@ -33,6 +33,6 @@ type Deps struct {
 	// GitDirAt reports whether ref names a directory at path; nil means judge
 	// the disk alone, matching the current nil-Git branch.
 	GitDirAt func(ctx context.Context, dir, ref, path string) (bool, error)
-	// Config is the database-backed config store; nil means no saved workflows.
+	// Config is the database-backed config store; nil means none was opened.
 	Config *config.Store
 }

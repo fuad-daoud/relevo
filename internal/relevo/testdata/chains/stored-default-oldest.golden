@@ -1,0 +1,104 @@
+shop-plan round 2 for correct is handed:
+    Write a correction plan for the builder.
+    
+    Reviewer's output: not available: chain planner shop-rev has no plan for round 0.
+    Plan 1 of 1: not available: no such file or directory.
+    This round's prompt: not available: no such file or directory.
+    Builder's report: not available: file does not exist.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured for this plan.
+    Plan set:
+    - not available: no such file or directory
+    Check result: green; its output: not available: no such file or directory.
+    
+    This is correction 0 on this plan. Read the reviewer's output,
+    the round's prompt when it is named and the diffs. You review plan 1 of 1 as a whole
+    against the plan text: the plan's cumulative diff is the primary input and this
+    round's diff is its latest increment. Write a plan that answers every change it
+    asks for and nothing else. Do not edit the tree.
+    Make the full plan your final message; do not write it to a file.
+    The plan ends in its own commit: the chain does not advance over uncommitted work.
+    Publishing is the MasterMind's: the plan never pushes, creates or deletes a remote branch, or
+    creates or edits a PR or issue, even when the round's prompt or report did, and it never
+    assumes the base is pushed.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  correct r2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · correct r2 · plans 1/1                                                                   [38;5;245mACTIVE[0m  --
+
+the MasterMind is told:
+    chain stopped
+
+
+== correct ends: plan
+shop round 2 for build-fix is handed:
+    1. Make the change the review asked for.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build-fix r2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · build-fix r2 · plans 1/1                                                                 [38;5;245mACTIVE[0m  --
+
+
+== build-fix ends: done
+runs check, run 1: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 1 · plans 1/1                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: green
+shop-rev round 2 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 1: not available: no such file or directory.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-002/002-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured for this plan.
+    Plan set:
+    - not available: no such file or directory
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-002/002-check-001.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 1 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · review r2 · plans 1/1                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+done at scan-gate
+status:
+    shop     <tmp>/.worktrees/shop chain  done  plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · plans 1/1                                                                                  DONE  --
+
+the MasterMind is told:
+    relevo: round 2 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop finished: status done, at scan-gate, plans 1/1, findings 0. Branch relevo/shop. relevo show shop --trace
+
+
+trace:
+    build r1 → check
+    check run 1  result=green → review
+    review r1  verdict=changes → correct
+    correct stopped → stopped
+    correct needs you → correct
+    correct r2 → build-fix
+    build-fix r2 → check
+    check run 1  result=green → review
+    review r2  verdict=pass → done
+

@@ -16,41 +16,61 @@ import (
 
 // flowReviewWorkflow is the two-step workflow the engine tests run: a plan is
 // built, then an assistant reviews it and a changes verdict halts.
-const flowReviewWorkflow = `name: twostep
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: review } }
-  review: { run: assistant, seed: "review the build", on: { verdict=pass: done, verdict=changes: { halt: "changes" } } }
+const flowReviewWorkflow = `{
+  "name": "twostep",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "review"}},
+    "review": {"run": "assistant", "seed": "review the build", "on": {"verdict=pass": "done", "verdict=changes": {"halt": "changes"}}}
+  }
+}
 `
 
 // flowCheckWorkflow is the check workflow: a plan is built and a green check
 // finishes the chain.
-const flowCheckWorkflow = `name: checkflow
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: check } }
-  check: { check: "true", on: { green: done, red: { halt: "red" } } }
+const flowCheckWorkflow = `{
+  "name": "checkflow",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "true", "on": {"green": "done", "red": {"halt": "red"}}}
+  }
+}
 `
 
-// writeWorkflowFile writes a workflow definition to a temp file, the form a
-// --workflow path takes.
-func writeWorkflowFile(t *testing.T, body string) string {
+// flowDefinition reads a fixture's definition.
+func flowDefinition(t *testing.T, body string) workflow.Definition {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "workflow.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatalf("write workflow: %v", err)
+	def, err := workflow.Parse([]byte(body))
+	if err != nil {
+		t.Fatalf("parse the fixture: %v", err)
 	}
-	return path
+	return def
 }
 
-// startFlowChain starts shop on a workflow and returns what the start produced.
+// startFlowChain starts shop on a fixture definition and returns what the start
+// produced. It enters below the name lookup, so a small graph can stand in for
+// the shipped ones where a test is about one rule of the engine. The graph goes
+// by a shipped name, since a chain of any other one does not run.
 func startFlowChain(t *testing.T, rt Runtime, body string) ChainResult {
 	t.Helper()
-	return startedChain(t, rt, ChainOptions{Workflow: writeWorkflowFile(t, body)})
+	def := flowDefinition(t, body)
+	def.Name = "default"
+	opts := startedChainOptions(t, ChainOptions{Params: map[string]string{}})
+	// The fixture's own params are given as --param, which the policy and the
+	// repository entry never override.
+	for name := range def.Params {
+		opts.Params[name] = workflow.RenderParams(def, "{{params."+name+"}}")
+	}
+	res, err := chainStartDefinition(context.Background(), rt, opts, def)
+	if err != nil {
+		t.Fatalf("chainStartDefinition: %v", err)
+	}
+	return res
 }
 
 // flowChainRow loads shop's chain row.
@@ -246,7 +266,7 @@ func TestShowWorkflowPrintsStoredDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Show --workflow: %v", err)
 	}
-	if !strings.Contains(res.Text, `"name": "twostep"`) {
+	if !strings.Contains(res.Text, `"seed": "review the build"`) {
 		t.Errorf("workflow text = %q, want the stored definition", res.Text)
 	}
 	if _, err := Show(context.Background(), rt, ShowOptions{Name: "shop-assistant", Section: ShowWorkflow}); err == nil {

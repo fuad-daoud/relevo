@@ -154,17 +154,18 @@ func TestResumeWithANewGateOnTheFixArmRerunsFixCheck(t *testing.T) {
 func TestResumeRerouteOnACustomWorkflowNamesItsOwnCheck(t *testing.T) {
 	t.Parallel()
 
-	const body = `name: customflow
-inputs: { plans: optional }
-params: { gate: make check, budget: 0 }
-start: build
-steps:
-  build: { run: builder, seed: "build it", on: { done: guard } }
-  guard: { check: "{{params.gate}}", on: { green: review, red: arm } }
-  review: { run: reviewer, seed: "review it", on: { verdict=pass: done, verdict=changes: done } }
-  arm: { run: builder, seed: "fix it",
-         budget: { max: "{{params.budget}}", per: build, then: guard },
-         on: { done: guard } }
+	const body = `{
+  "name": "customflow",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check", "budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "build it", "on": {"done": "guard"}},
+    "guard": {"check": "{{params.gate}}", "on": {"green": "review", "red": "arm"}},
+    "review": {"run": "reviewer", "seed": "review it", "on": {"verdict=pass": "done", "verdict=changes": "done"}},
+    "arm": {"run": "builder", "seed": "fix it", "budget": {"max": "{{params.budget}}", "per": "build", "then": "guard"}, "on": {"done": "guard"}}
+  }
+}
 `
 	rt, _ := chainRuntime(t)
 	startFlowChain(t, rt, body)
@@ -291,17 +292,18 @@ func TestResumeWithoutAGateChangeStaysHaltedAndRefused(t *testing.T) {
 func TestResumeRerouteRefusesAnAmbiguousPredecessor(t *testing.T) {
 	t.Parallel()
 
-	const body = `name: twogates
-inputs: { plans: optional }
-params: { gate: make check, budget: 0 }
-start: build
-steps:
-  build: { run: builder, seed: "build it", on: { done: gate-a } }
-  gate-a: { check: "{{params.gate}}", on: { green: gate-b, red: arm } }
-  gate-b: { check: "{{params.gate}}", on: { green: done, red: arm } }
-  arm: { run: builder, seed: "fix it",
-         budget: { max: "{{params.budget}}", per: build, then: gate-a },
-         on: { done: gate-a } }
+	const body = `{
+  "name": "twogates",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check", "budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "build it", "on": {"done": "gate-a"}},
+    "gate-a": {"check": "{{params.gate}}", "on": {"green": "gate-b", "red": "arm"}},
+    "gate-b": {"check": "{{params.gate}}", "on": {"green": "done", "red": "arm"}},
+    "arm": {"run": "builder", "seed": "fix it", "budget": {"max": "{{params.budget}}", "per": "build", "then": "gate-a"}, "on": {"done": "gate-a"}}
+  }
+}
 `
 	rt, _ := chainRuntime(t)
 	startFlowChain(t, rt, body)
@@ -422,13 +424,8 @@ func writeStagedPrompt(rt Runtime, name string, round int, body string) error {
 // and the repair round opens on the builder.
 func startRegateFlowChain(t *testing.T, rt Runtime) {
 	t.Helper()
-	body, err := json.Marshal(workflow.Default())
-	if err != nil {
-		t.Fatalf("encode the shipped workflow: %v", err)
-	}
 	startedChain(t, rt, ChainOptions{
-		Workflow: writeWorkflowFile(t, string(body)),
-		Params:   map[string]string{"regate": "1", "gate": "make check", "scan": "false"},
+		Params: map[string]string{"regate": "1", "gate": "make check", "scan": "false"},
 	})
 	chainBuilderClose(t, rt, "shop", chainDoneBody())
 	chainRedCheck(t, rt, "shop", "FAIL the gate\n")

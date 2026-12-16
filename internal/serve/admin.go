@@ -48,10 +48,14 @@ func (s *Server) isolationView(v remote.BuildersView) remote.BuildersView {
 //
 // A chain row (Role "chain", Chain non-nil) is a row in the chains table whose
 // members are all gone; it is cleared by the chain verb, which re-creates the
-// members a resume needs. An ordinary row was deleted between the list and the
+// members a resume needs, or by the chain's close when its resume is always
+// refused. An ordinary row was deleted between the list and the
 // read, so it names the owner it belonged to instead: there is no verb that
 // brings a deleted binding back, and saying so is the honest next step.
 func goneStep(row *view.BindingStatus, label string) string {
+	if row.Chain != nil && row.Chain.CannotResume {
+		return fmt.Sprintf("relevo done %s", row.Name)
+	}
 	if row.Chain != nil {
 		return fmt.Sprintf("relevo chain --resume --name %s", row.Name)
 	}

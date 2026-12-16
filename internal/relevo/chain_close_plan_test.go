@@ -12,14 +12,17 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-const flowPlanWorkflow = `name: planflow
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: correct } }
-  correct: { run: lite-planner, seed: shipped:correct, on: { done: rebuild } }
-  rebuild: { run: builder, seed: "{{correct.plan}}", on: { done: done } }
+const flowPlanWorkflow = `{
+  "name": "planflow",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "correct"}},
+    "correct": {"run": "lite-planner", "seed": "shipped:correct", "on": {"done": "rebuild"}},
+    "rebuild": {"run": "builder", "seed": "{{correct.plan}}", "on": {"done": "done"}}
+  }
+}
 `
 
 func planStepCloseEvent(t *testing.T, body string) (workflow.Event, string) {

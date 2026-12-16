@@ -15,8 +15,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-// A chain that runs a user workflow stores its definition and engine state
-// on the row: a non-empty workflow column selects the engine path.
+// A chain stores the definition it runs and its engine state on the row: a
+// non-empty workflow column selects the engine path.
 
 // chainResumeWorkflowRow is the resume path's read of a chain row's engine
 // definition and state. A row the migration sweep has not reached yet converts here, through
@@ -133,6 +133,12 @@ func cloneFlowState(s workflow.State) workflow.State {
 // chainRunAction performs one transition action in the caller's critical
 // section.
 func chainRunAction(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, before workflow.State, next *workflow.State, ev workflow.Event, act workflow.Action) error {
+	if act.Kind == workflow.ActionSend || act.Kind == workflow.ActionRunCheck {
+		if why := chain.CannotRun(c); why != "" {
+			next.Status, next.Reason = workflow.StatusHalted, why
+			act = workflow.Action{Kind: workflow.ActionHalt, Reason: why}
+		}
+	}
 	switch act.Kind {
 	case workflow.ActionSend:
 		return chainFlowSend(ctx, rt, tx, c, def, before, next, ev, act)
@@ -140,10 +146,6 @@ func chainRunAction(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow
 		return chainFlowCheck(ctx, rt, tx, c, def, before, next, ev, act)
 	case workflow.ActionFinish, workflow.ActionHalt, workflow.ActionStop:
 		return chainTerminalWF(ctx, rt, tx, c, def, before, *next, ev, act)
-	case workflow.ActionFork:
-		return chainFlowFork(ctx, rt, tx, c, def, before, next, ev, act)
-	case workflow.ActionMerge:
-		return chainFlowMerge(ctx, rt, tx, c, def, before, next, ev, act)
 	default:
 		return fmt.Errorf("chain %s: unhandled action %q", c.Name, string(act.Kind))
 	}
@@ -524,8 +526,7 @@ func chainSaveFlow(rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definit
 	row.StateJSON = stateJSON
 	applyChainLegacy(&row, def, next)
 	// A start's send has no event of its own: the row's state is the record.
-	// A fork writes its trace row so the trace records the fork.
-	if ev.Kind == "" && act.Kind != workflow.ActionFork {
+	if ev.Kind == "" {
 		return tx.ChainPut(row)
 	}
 	trace := db.ChainEventRow{

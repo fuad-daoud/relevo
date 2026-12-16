@@ -864,9 +864,9 @@ func TestServerCountsInFlightAcrossOwners(t *testing.T) {
 }
 
 // plannerAdmitRegistry builds the file-mode registry the planner admit tests
-// read: builder and a findings-only reviewer beside lite-planner over the
-// architect agent, whose plan output the shipped default supplies, so the
-// registry classifies it as a planner with no declared outputs.
+// and the posted workflows read: builder and the reviewers beside lite-planner
+// over the architect agent, whose plan output the shipped default supplies, so
+// the registry classifies it as a planner with no declared outputs.
 func plannerAdmitRegistry(t *testing.T, set *candidate.Set) *roles.Registry {
 	t.Helper()
 	entry := []roles.Entry{{Candidate: testBuilderToken}}
@@ -874,6 +874,7 @@ func plannerAdmitRegistry(t *testing.T, set *candidate.Set) *roles.Registry {
 		"builder":      {Agent: "plan-executor", Candidates: entry},
 		"lite-planner": {Agent: "architect", Candidates: entry},
 		"reviewer":     {Agent: "reviewer", Candidates: entry},
+		"security":     {Agent: "security-reviewer", Candidates: entry},
 	}
 	f, _, err := roles.FromActors(nil, actors)
 	if err != nil {

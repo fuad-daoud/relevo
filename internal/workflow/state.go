@@ -20,36 +20,19 @@ func (st Status) terminal() bool {
 	return st == StatusHalted || st == StatusStopped || st == StatusDone
 }
 
-// StartInputs are the lists and task a chain is started with: the value a caller
-// supplies for the workflow's declared Inputs.
+// StartInputs is what a chain is started with: the plans a caller supplies for
+// the workflow's declared Inputs.
 type StartInputs struct {
 	Plans []string
-	Task  string
 }
 
-// Awaiting names the close a run waits for: a run step's member and round, a
-// check step's run id, or a fork's children.
+// Awaiting names the close a run waits for: a run step's member and round, or a
+// check step's run id.
 type Awaiting struct {
-	Step     string
-	Member   string
-	Round    int
-	Run      int
-	Children []string
-	Ended    map[string]ChildEnd
-	Merging  bool
-}
-
-// ChildEnd is the terminal state of one ended child of a fork.
-type ChildEnd struct {
-	Status string
-	Reason string
-}
-
-type ChildSpec struct {
-	Key      string
-	Workflow string
-	Task     string
-	Plans    []string
+	Step   string
+	Member string
+	Round  int
+	Run    int
 }
 
 // Iter is a for-each step's walk: the item index and the items it walks, with -1
@@ -97,8 +80,6 @@ type EventKind string
 const (
 	EventStepClosed  EventKind = "step_closed"
 	EventCheckClosed EventKind = "check_closed"
-	EventChildEnded  EventKind = "child_ended"
-	EventMergeClosed EventKind = "merge_closed"
 	EventNeedsYou    EventKind = "needs_you"
 	EventStopped     EventKind = "stopped"
 )
@@ -117,7 +98,6 @@ type Event struct {
 	Artifacts map[string][]string
 	Result    string
 	Log       string
-	Child     string
 	Reason    string
 	// ExitCode and DurationMS are a cleanup close's own outcome: the
 	// command's exit and how long it ran. A check close leaves both zero,
@@ -144,8 +124,6 @@ type ActionKind string
 const (
 	ActionSend     ActionKind = "send"
 	ActionRunCheck ActionKind = "run_check"
-	ActionFork     ActionKind = "fork"
-	ActionMerge    ActionKind = "merge"
 	ActionFinish   ActionKind = "finish"
 	ActionHalt     ActionKind = "halt"
 	ActionStop     ActionKind = "stop"
@@ -163,7 +141,6 @@ type Action struct {
 	Command  string
 	Reason   string
 	Override string
-	Children []ChildSpec
 }
 
 // EncodeEvent writes an event as the one document DecodeEvent reads back. A
@@ -211,7 +188,7 @@ func DecodeAction(s string) (Action, error) {
 
 func (k EventKind) known() bool {
 	switch k {
-	case EventStepClosed, EventCheckClosed, EventChildEnded, EventMergeClosed, EventNeedsYou, EventStopped:
+	case EventStepClosed, EventCheckClosed, EventNeedsYou, EventStopped:
 		return true
 	}
 	return false
@@ -219,7 +196,7 @@ func (k EventKind) known() bool {
 
 func (k ActionKind) known() bool {
 	switch k {
-	case ActionSend, ActionRunCheck, ActionFork, ActionMerge, ActionFinish, ActionHalt, ActionStop:
+	case ActionSend, ActionRunCheck, ActionFinish, ActionHalt, ActionStop:
 		return true
 	}
 	return false

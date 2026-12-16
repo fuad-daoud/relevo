@@ -27,7 +27,7 @@ import (
 // a repair round still read them (D2/A1). Once the round after it closes,
 // the following tick moves them into the store's database and deletes them
 // -- and every reader still returns the same content: Show, ReadDiff,
-// Pull's PushText, ingest's StoreSource, and a fork cut through the round.
+// Pull's PushText and ingest's StoreSource.
 func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 	t.Parallel()
 
@@ -164,17 +164,6 @@ func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 	names, err := src.List()
 	if err != nil || !slices.Contains(names, "001-report.md") {
 		t.Errorf("StoreSource.List = %v (err %v), want the sealed 001-report.md", names, err)
-	}
-
-	// A fork cut through round 1 gets the sealed files as its own round_file
-	// rows. The fork needs a working directory of its own: ForkState's Save
-	// refuses a second active binding on webshop's CWD (/repo).
-	if err := rt.Store.ForkState("webshop", store.Binding{Name: "forked", CWD: t.TempDir()}, 1); err != nil {
-		t.Fatalf("ForkState: %v", err)
-	}
-	forked, err := rt.Store.ReadFile(rt.Store.ReportPath("forked", 1))
-	if err != nil || !bytes.Equal(forked, report) {
-		t.Errorf("forked report = %q (err %v), want %q", forked, err, report)
 	}
 
 	// The archive keeps the sealed files as rows of the archived record.

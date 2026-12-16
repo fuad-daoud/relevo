@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -60,33 +59,18 @@ func TestReadChainsSortsHaltedAndRunningFirst(t *testing.T) {
 	}
 }
 
-func TestReadChainsNestsChildrenUnderParent(t *testing.T) {
+// TestReadChainsListsAChildOfAnEarlierReleaseOnItsOwn pins the listing of a row
+// an earlier release stored under a parent chain: it is listed by its own status
+// and name like any other, and no entry claims a place under another.
+func TestReadChainsListsAChildOfAnEarlierReleaseOnItsOwn(t *testing.T) {
 	t.Parallel()
 
 	rt, _ := chainRuntime(t)
 	now := rt.Now().UTC()
-
-	chains := []db.ChainRow{
-		{ID: db.NewID(), Name: "root", Status: string(chain.StatusDone), Phase: "build", Step: "building", Plan: 1, Plans: 1, CreatedAt: now, UpdatedAt: now},
-		{ID: db.NewID(), Name: "child1", Parent: "root", Status: string(chain.StatusRunning), Phase: "build", Step: "building", Plan: 1, Plans: 1, CreatedAt: now, UpdatedAt: now},
-		{ID: db.NewID(), Name: "child2", Parent: "child1", Status: string(chain.StatusRunning), Phase: "build", Step: "building", Plan: 1, Plans: 1, CreatedAt: now, UpdatedAt: now},
-		{ID: db.NewID(), Name: "orphan", Parent: "missing", Status: string(chain.StatusRunning), Phase: "build", Step: "building", Plan: 1, Plans: 1, CreatedAt: now, UpdatedAt: now},
-	}
-
-	// Deep chain exceeding the depth cap of 8: root-deep -> d1 -> ... -> d9
-	chains = append(chains, db.ChainRow{
-		ID: db.NewID(), Name: "root-deep", Status: string(chain.StatusDone), Phase: "build", Step: "building", Plan: 1, Plans: 1, CreatedAt: now, UpdatedAt: now,
-	})
-	prev := "root-deep"
-	for i := 1; i <= 9; i++ {
-		name := fmt.Sprintf("d%d", i)
-		chains = append(chains, db.ChainRow{
-			ID: db.NewID(), Name: name, Parent: prev, Status: string(chain.StatusRunning), Phase: "build", Step: "building", Plan: 1, Plans: 1, CreatedAt: now, UpdatedAt: now,
-		})
-		prev = name
-	}
-
-	for _, c := range chains {
+	for _, c := range []db.ChainRow{
+		{ID: db.NewID(), Name: "shop", Status: string(chain.StatusDone), Phase: "build", Step: "building", Plan: 1, Plans: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: db.NewID(), Name: "shop.1", Parent: "shop", Status: string(chain.StatusRunning), Phase: "build", Step: "building", Plan: 1, Plans: 1, CreatedAt: now, UpdatedAt: now},
+	} {
 		if err := rt.Store.WithLock(func(tx *store.Tx) error { return tx.ChainPut(c) }); err != nil {
 			t.Fatalf("ChainPut(%s): %v", c.Name, err)
 		}
@@ -96,49 +80,13 @@ func TestReadChainsNestsChildrenUnderParent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadChainsScope: %v", err)
 	}
-
-	byName := map[string]ChainEntry{}
+	if len(doc.Chains) != 2 || doc.Chains[0].Name != "shop.1" || doc.Chains[1].Name != "shop" {
+		t.Fatalf("chains = %+v, want the running shop.1 before the done shop", doc.Chains)
+	}
 	for _, c := range doc.Chains {
-		byName[c.Name] = c
-	}
-
-	// orphan has missing parent, so it must be treated as a root (Depth 0)
-	if orphan, ok := byName["orphan"]; !ok || orphan.Depth != 0 {
-		t.Errorf("orphan depth = %d, want 0", orphan.Depth)
-	}
-
-	// child1 follows root directly with Depth 1, child2 follows child1 with Depth 2
-	child1 := byName["child1"]
-	child2 := byName["child2"]
-	if child1.Depth != 1 || child1.Parent != "root" {
-		t.Errorf("child1 = depth %d parent %q, want 1, root", child1.Depth, child1.Parent)
-	}
-	if child2.Depth != 2 || child2.Parent != "child1" {
-		t.Errorf("child2 = depth %d parent %q, want 2, child1", child2.Depth, child2.Parent)
-	}
-
-	// In the flattened doc, child1 and child2 must follow root
-	rootIdx := -1
-	child1Idx := -1
-	child2Idx := -1
-	for i, c := range doc.Chains {
-		switch c.Name {
-		case "root":
-			rootIdx = i
-		case "child1":
-			child1Idx = i
-		case "child2":
-			child2Idx = i
+		if c.Depth != 0 {
+			t.Errorf("%s depth = %d, want 0", c.Name, c.Depth)
 		}
-	}
-	if child1Idx != rootIdx+1 || child2Idx != rootIdx+2 {
-		t.Errorf("indices: root=%d, child1=%d, child2=%d; want adjacent", rootIdx, child1Idx, child2Idx)
-	}
-
-	// Depth cap: d9 must have depth capped at 8
-	d9 := byName["d9"]
-	if d9.Depth != 8 {
-		t.Errorf("d9 depth = %d, want capped at 8", d9.Depth)
 	}
 }
 
@@ -151,7 +99,7 @@ func TestReadChainsStepOutcomeText(t *testing.T) {
 	def := workflow.Definition{
 		Name:   "test-wf",
 		Start:  "review",
-		Inputs: workflow.Inputs{Plans: workflow.InputNone, Task: workflow.InputNone},
+		Inputs: workflow.Inputs{Plans: workflow.InputNone},
 		Steps: map[string]workflow.Step{
 			"review": {
 				Run: "reviewer",
@@ -237,7 +185,7 @@ func TestReadChainsInFlightStep(t *testing.T) {
 	def := workflow.Definition{
 		Name:   "inflight-wf",
 		Start:  "build",
-		Inputs: workflow.Inputs{Plans: workflow.InputNone, Task: workflow.InputNone},
+		Inputs: workflow.Inputs{Plans: workflow.InputNone},
 		Steps: map[string]workflow.Step{
 			"build":  {Run: "builder", On: map[string]workflow.Target{"done": workflow.StepTarget("review")}},
 			"review": {Run: "reviewer", On: map[string]workflow.Target{"done": workflow.DoneTarget()}},
@@ -649,15 +597,18 @@ func plantServerChainEvent(t *testing.T, rt Runtime, name string) {
 func TestOrderWorkflowStepsListsUnreachableStepsLast(t *testing.T) {
 	t.Parallel()
 
-	def, err := workflow.Parse([]byte(`name: ordered
-start: b
-steps:
-  b: { when: "true", on: { true: a } }
-  a: { when: "true", on: { true: done } }
-  stray: { when: "true", on: { true: done } }
-  orphan: { when: "true", on: { true: done } }
-  lone: { when: "true", on: { true: done } }
-  detached: { when: "true", on: { true: done } }
+	def, err := workflow.Parse([]byte(`{
+  "name": "ordered",
+  "start": "b",
+  "steps": {
+    "b": {"when": "true", "on": {"true": "a"}},
+    "a": {"when": "true", "on": {"true": "done"}},
+    "stray": {"when": "true", "on": {"true": "done"}},
+    "orphan": {"when": "true", "on": {"true": "done"}},
+    "lone": {"when": "true", "on": {"true": "done"}},
+    "detached": {"when": "true", "on": {"true": "done"}}
+  }
+}
 `))
 	if err != nil {
 		t.Fatalf("workflow.Parse: %v", err)

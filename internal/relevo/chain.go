@@ -175,7 +175,8 @@ func chainDeliveryMember(tx *store.Tx, c db.ChainRow) (name string, b store.Bind
 // it ended, where it got to, and the resume command on a halt. The phase, plan
 // and correction counts are the row's projected legacy columns, kept in step
 // with the state. A halt on a repair arm one check feeds names both resumes
-// with their --from steps; any other halt keeps the plain resume.
+// with their --from steps; any other halt keeps the plain resume. A chain that
+// cannot run again names only the close, since its resume is always refused.
 func chainTerminalPayload(c db.ChainRow, findings int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "chain %s %s: status %s, phase %s, plan %d/%d, corrections %d, findings %d.",
@@ -184,7 +185,9 @@ func chainTerminalPayload(c db.ChainRow, findings int) string {
 		fmt.Fprintf(&b, " Reason: %s", reasonSentence(c.Reason))
 	}
 	if c.Status == string(chain.StatusHalted) {
-		if check, arm := legacyRepairFrom(c); check != "" {
+		if chain.CannotResume(c) {
+			fmt.Fprintf(&b, " `relevo done %s` closes it.", c.Name)
+		} else if check, arm := legacyRepairFrom(c); check != "" {
 			fmt.Fprintf(&b, " relevo chain --resume --name %s --from %s re-runs the check, or --from %s sends the repair round again; `relevo done %s` closes it instead.", c.Name, check, arm, c.Name)
 		} else {
 			fmt.Fprintf(&b, " relevo chain --resume --name %s resumes it once the cause is fixed; `relevo done %s` closes it instead.", c.Name, c.Name)

@@ -213,9 +213,10 @@ type BindingStatus struct {
 	// row, and omitted from JSON with it, so a live row's document keeps
 	// exactly the keys it always had.
 	//
-	// A chain row's step is `relevo chain --resume`, not `serve gc` or
-	// `serve unbind`: those two walk Store.List() and Store.Load(name), which
-	// a chain row is in neither of, so neither verb could remove it.
+	// A chain row's step is `relevo chain --resume`, or `relevo done` for a
+	// chain that cannot be resumed, not `serve gc` or `serve unbind`: those two
+	// walk Store.List() and Store.Load(name), which a chain row is in neither
+	// of, so neither verb could remove it.
 	GoneStep string `json:"gone_step,omitempty"`
 }
 

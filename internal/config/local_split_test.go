@@ -73,12 +73,8 @@ func localSectionBodies(t *testing.T) map[Section]string {
 		Actors:     `{"builder-1":{"shape":"writer","agent":"my-exec"}}`,
 		Accounts:   `[{"name":"work","harness":"claude","groups":["anthropic"],"config_dir":"/tmp/claude-work"}]`,
 		Repos:      `{"aaaaaaaa":{"name":"shared"}}`,
+		Workflows:  storedWorkflows,
 	}
-	// The workflows section stores a source and the parse of that source, so it
-	// is seeded through the pair its own validator requires rather than a body
-	// written by hand.
-	const wfSource = "name: ship\nstart: build\nsteps:\n  build: { run: builder }\n"
-	bodies[Workflows] = string(wfBody(t, "ship", wfSource, wfRaw(t, wfParse(t, wfSource))))
 
 	for _, sec := range Sections {
 		if _, ok := bodies[sec]; !ok {

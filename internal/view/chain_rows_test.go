@@ -180,39 +180,34 @@ func TestFactsOfReadsAWorkflowChainsState(t *testing.T) {
 	}
 }
 
-func TestApplyChainsFoldsMembersAndNestsForkChildren(t *testing.T) {
+func TestApplyChainsFoldsMembersUnderTheirChain(t *testing.T) {
 	t.Parallel()
 
 	s := storetest.New(t)
 	running := string(chain.StatusRunning)
 	parent := putChain(t, s, db.ChainRow{Name: "p", Status: running, Builder: "p", Reviewer: "p-rev"},
 		store.Binding{Name: "p"}, store.Binding{Name: "p-rev"})
-	kid10 := putChain(t, s, db.ChainRow{Name: "p.10", Parent: "p", Status: string(chain.StatusDone), Builder: "p.10"}, store.Binding{Name: "p.10"})
-	kid2 := putChain(t, s, db.ChainRow{Name: "p.2", Parent: "p", Status: string(chain.StatusHalted), Reason: "red", Builder: "p.2"}, store.Binding{Name: "p.2"})
+	// A row an earlier release stored under a parent chain is a chain like any
+	// other here: it keeps a row of its own.
+	kid := putChain(t, s, db.ChainRow{Name: "p.2", Parent: "p", Status: string(chain.StatusHalted), Reason: "red", Builder: "p.2"}, store.Binding{Name: "p.2"})
 	orphan := putChain(t, s, db.ChainRow{Name: "q", Status: string(chain.StatusHalted), Builder: "q"})
 	done := putChain(t, s, db.ChainRow{Name: "r", Status: string(chain.StatusDone), Builder: "r"})
 
-	rep := Report{Bindings: []BindingStatus{{Name: "p"}, {Name: "p-rev"}, {Name: "p.2"}, {Name: "p.10"}, {Name: "solo"}}}
-	got := ApplyChains(s, rep, []db.ChainRow{parent, kid10, kid2, orphan, done})
+	rep := Report{Bindings: []BindingStatus{{Name: "p"}, {Name: "p-rev"}, {Name: "p.2"}, {Name: "solo"}}}
+	got := ApplyChains(s, rep, []db.ChainRow{parent, kid, orphan, done})
 	var names []string
 	for _, b := range got.Bindings {
 		names = append(names, b.Name)
 	}
-	if want := []string{"q", "p", "p.2", "p.10", "solo"}; !slices.Equal(names, want) {
+	if want := []string{"p.2", "q", "p", "solo"}; !slices.Equal(names, want) {
 		t.Fatalf("rows = %q, want %q", names, want)
 	}
-	if f := got.Bindings[1].Chain; !slices.Equal(f.Children, []string{"p.2", "p.10"}) || f.ChildrenDone != 1 {
-		t.Errorf("parent facts = %q done %d, want p.2 p.10 done 1", f.Children, f.ChildrenDone)
-	}
-	if got.Bindings[2].Detail != "red" {
-		t.Errorf("halted child detail = %q", got.Bindings[2].Detail)
+	if got.Bindings[0].Detail != "red" {
+		t.Errorf("halted chain detail = %q", got.Bindings[0].Detail)
 	}
 
 	plain := Report{Bindings: []BindingStatus{{Name: "solo"}}}
 	if out := ApplyChains(s, plain, nil); len(out.Bindings) != 1 {
 		t.Errorf("no chains: rows = %+v", out.Bindings)
-	}
-	if kids, n := ChildRows(nil, parent); kids != nil || n != 0 {
-		t.Errorf("ChildRows(nil store) = %v %d", kids, n)
 	}
 }

@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,51 +15,64 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-// flowSeedWorkflow renders a seed that names the plan copy beside the chain's
-// branch, so both a path reference and an inline reference are exercised.
-const flowSeedWorkflow = `name: seedpaths
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "work on {{plans.current}} on {{chain.branch}}", on: { done: done } }
+// flowSeedWorkflow renders a seed that names the plan copy beside a param, so
+// both a path reference and an inline reference are exercised.
+const flowSeedWorkflow = `{
+  "name": "seedpaths",
+  "inputs": {"plans": "required"},
+  "params": {"gate": "make check"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "work on {{plans.current}} then {{params.gate}}", "on": {"done": "done"}}
+  }
+}
 `
 
 // flowEmptyCheckWorkflow carries a check whose command renders empty, which is
 // green with no run.
-const flowEmptyCheckWorkflow = `name: emptycheck
-inputs: { plans: required }
-params: { nop: "" }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: check } }
-  check: { check: "{{params.nop}}", on: { green: done, red: { halt: "red" } } }
+const flowEmptyCheckWorkflow = `{
+  "name": "emptycheck",
+  "inputs": {"plans": "required"},
+  "params": {"nop": ""},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "{{params.nop}}", "on": {"green": "done", "red": {"halt": "red"}}}
+  }
+}
 `
 
 // flowCheckLogWorkflow runs a check and then a reader whose seed names the
 // check's own sealed log.
-const flowCheckLogWorkflow = `name: checklog
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: check } }
-  check: { check: "true", on: { green: report, red: { halt: "red" } } }
-  report: { run: assistant, seed: "the log is at {{check.log}}", on: { verdict=pass: done, verdict=changes: { halt: "changes" } } }
+const flowCheckLogWorkflow = `{
+  "name": "checklog",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "true", "on": {"green": "report", "red": {"halt": "red"}}},
+    "report": {"run": "assistant", "seed": "the log is at {{check.log}}", "on": {"verdict=pass": "done", "verdict=changes": {"halt": "changes"}}}
+  }
+}
 `
 
 // flowLocalRepairWorkflow runs a local check that routes a red straight to a
 // repair round seeded by the shipped repair template, so the repair prompt's
 // naming of the failed check's log is exercised.
-const flowLocalRepairWorkflow = `name: repairflow
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: check } }
-  check: { check: "true", on: { green: done, red: repair } }
-  repair: { run: builder, seed: shipped:repair, on: { done: done } }
+const flowLocalRepairWorkflow = `{
+  "name": "repairflow",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "true", "on": {"green": "done", "red": "repair"}},
+    "repair": {"run": "builder", "seed": "shipped:repair", "on": {"done": "done"}}
+  }
+}
 `
 
 // TestWorkflowLocalRepairSeedNamesTheCheckLog pins the repair seed's log input:
@@ -211,13 +223,8 @@ func TestWorkflowDirtyGateNeverReadsAGitErrorAsClean(t *testing.T) {
 // so a check really runs, and the scan is off so the walk stops inside the plan.
 func startNoRegateFlowChain(t *testing.T, rt Runtime) ChainResult {
 	t.Helper()
-	body, err := json.Marshal(workflow.Default())
-	if err != nil {
-		t.Fatalf("encode the shipped workflow: %v", err)
-	}
 	return startedChain(t, rt, ChainOptions{
-		Workflow: writeWorkflowFile(t, string(body)),
-		Params:   map[string]string{"regate": "0", "gate": "make check", "scan": "false"},
+		Params: map[string]string{"regate": "0", "gate": "make check", "scan": "false"},
 	})
 }
 
@@ -332,7 +339,7 @@ func TestWorkflowSendRendersSeedPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the builder prompt: %v", err)
 	}
-	const prefix, suffix = "work on ", " on relevo/shop"
+	const prefix, suffix = "work on ", " then make check"
 	text := string(prompt)
 	if !strings.HasPrefix(text, prefix) || !strings.HasSuffix(text, suffix) {
 		t.Fatalf("prompt = %q, want %q<plan> %q", text, prefix, suffix)
@@ -505,16 +512,19 @@ func TestWorkflowDirectFixCustomActorsReachTheirSeeds(t *testing.T) {
 // customReviewerWorkflow is a file workflow whose actors are not named after
 // their parts: a team-reviewer reader reviews, the builder fixes directly,
 // and a team-planner corrects, all through the shipped seeds.
-const customReviewerWorkflow = `name: custom-review
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: review } }
-  review: { run: team-reviewer, seed: shipped:review, on: { verdict=pass: plans, verdict=changes: fix-direct } }
-  fix-direct: { run: builder, seed: shipped:fix-direct, budget: { max: 1, per: plans, then: correct }, on: { done: review } }
-  correct: { run: team-planner, seed: shipped:correct, on: { done: rebuild } }
-  rebuild: { run: builder, seed: "{{correct.plan}}", on: { done: review } }
+const customReviewerWorkflow = `{
+  "name": "custom-review",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "review"}},
+    "review": {"run": "team-reviewer", "seed": "shipped:review", "on": {"verdict=pass": "plans", "verdict=changes": "fix-direct"}},
+    "fix-direct": {"run": "builder", "seed": "shipped:fix-direct", "budget": {"max": 1, "per": "plans", "then": "correct"}, "on": {"done": "review"}},
+    "correct": {"run": "team-planner", "seed": "shipped:correct", "on": {"done": "rebuild"}},
+    "rebuild": {"run": "builder", "seed": "{{correct.plan}}", "on": {"done": "review"}}
+  }
+}
 `
 
 // TestSavedWorkflowCustomReviewerReachesItsSeeds pins the saved-workflow
@@ -537,7 +547,7 @@ func TestSavedWorkflowCustomReviewerReachesItsSeeds(t *testing.T) {
 
 	row := flowChainRow(t, rt)
 	if row.Reviewer != "" || row.Planner != "" {
-		t.Fatalf("chain columns reviewer=%q planner=%q, want both empty on a saved workflow", row.Reviewer, row.Planner)
+		t.Fatalf("chain columns reviewer=%q planner=%q, want both empty with no such param", row.Reviewer, row.Planner)
 	}
 
 	chainBuilderClose(t, rt, "shop", chainDoneBody())
@@ -586,16 +596,19 @@ func TestSavedWorkflowCustomReviewerReachesItsSeeds(t *testing.T) {
 // their parts: a team-security reader scans, a team-planner fixes the
 // findings, and a team-reviewer judges the fix round, all through the shipped
 // seeds. Its step ids keep the shipped fix phase's names.
-const customSecurityWorkflow = `name: custom-scan
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: scan } }
-  scan: { run: team-security, seed: shipped:scan, on: { findings=0: done, findings>0: fix } }
-  fix: { run: team-planner, seed: shipped:fix, on: { done: fix-build } }
-  fix-build: { run: builder, seed: "{{fix.plan}}", on: { done: fix-review } }
-  fix-review: { run: team-reviewer, seed: shipped:review, on: { verdict=pass: done, verdict=changes: { halt: "changes" } } }
+const customSecurityWorkflow = `{
+  "name": "custom-scan",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "scan"}},
+    "scan": {"run": "team-security", "seed": "shipped:scan", "on": {"findings=0": "done", "findings>0": "fix"}},
+    "fix": {"run": "team-planner", "seed": "shipped:fix", "on": {"done": "fix-build"}},
+    "fix-build": {"run": "builder", "seed": "{{fix.plan}}", "on": {"done": "fix-review"}},
+    "fix-review": {"run": "team-reviewer", "seed": "shipped:review", "on": {"verdict=pass": "done", "verdict=changes": {"halt": "changes"}}}
+  }
+}
 `
 
 // customSecurityRows is the roles file behind customSecurityWorkflow: the
@@ -626,7 +639,7 @@ func TestSavedWorkflowCustomSecurityReachesTheFixSeed(t *testing.T) {
 
 	row := flowChainRow(t, rt)
 	if row.Security != "" || row.Planner != "" {
-		t.Fatalf("chain columns security=%q planner=%q, want both empty on a saved workflow", row.Security, row.Planner)
+		t.Fatalf("chain columns security=%q planner=%q, want both empty with no such param", row.Security, row.Planner)
 	}
 
 	chainBuilderClose(t, rt, "shop", chainDoneBody())
@@ -648,7 +661,7 @@ func TestSavedWorkflowCustomSecurityReachesTheFixSeed(t *testing.T) {
 }
 
 // TestSavedWorkflowCustomPlannerRoundIsNotHumanSent pins the planner check on
-// the saved workflow's fix step: the builder round that ran the custom
+// a fix step no legacy column names: the builder round that ran the custom
 // planner's plan is named a fix-plan round, not a round a human sent, because
 // the check reads the planner through the workflow and member rows instead of
 // the empty legacy column.
@@ -687,16 +700,19 @@ func TestSavedWorkflowCustomPlannerRoundIsNotHumanSent(t *testing.T) {
 
 // twoReviewerWorkflow reviews with two differently named actors in turn, and
 // the sorted step ids put the reviewer that passes first.
-const twoReviewerWorkflow = `name: two-review
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: review-a } }
-  review-a: { run: team-reviewer, seed: shipped:review, on: { verdict=pass: review-b, verdict=changes: correct } }
-  review-b: { run: other-reviewer, seed: shipped:review, on: { verdict=pass: plans, verdict=changes: correct } }
-  correct: { run: team-planner, seed: shipped:correct, budget: { max: 2, per: plans, then: { halt: "reviewers still want changes" } }, on: { done: rebuild } }
-  rebuild: { run: builder, seed: "{{correct.plan}}", on: { done: review-a } }
+const twoReviewerWorkflow = `{
+  "name": "two-review",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "review-a"}},
+    "review-a": {"run": "team-reviewer", "seed": "shipped:review", "on": {"verdict=pass": "review-b", "verdict=changes": "correct"}},
+    "review-b": {"run": "other-reviewer", "seed": "shipped:review", "on": {"verdict=pass": "plans", "verdict=changes": "correct"}},
+    "correct": {"run": "team-planner", "seed": "shipped:correct", "budget": {"max": 2, "per": "plans", "then": {"halt": "reviewers still want changes"}}, "on": {"done": "rebuild"}},
+    "rebuild": {"run": "builder", "seed": "{{correct.plan}}", "on": {"done": "review-a"}}
+  }
+}
 `
 
 // TestSavedWorkflowCorrectionAnswersTheReviewThatAskedForIt pins the choice

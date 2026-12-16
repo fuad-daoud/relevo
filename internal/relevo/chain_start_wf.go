@@ -46,12 +46,12 @@ type chainWFStart struct {
 	subdir string
 }
 
-// chainStartWorkflow starts a chain that runs the named user workflow: it
-// resolves and validates the definition, cuts the worktree, creates one
+// chainStartWorkflow starts a chain on this machine that runs def: it resolves
+// the params and validates the definition, cuts the worktree, creates one
 // member per actor the workflow uses, and stores the definition with the
 // engine's start state.
-func chainStartWorkflow(ctx context.Context, rt Runtime, opts ChainOptions) (ChainResult, error) {
-	plan, err := chainResolveWorkflowStart(ctx, rt, opts)
+func chainStartWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (ChainResult, error) {
+	plan, err := chainResolveWorkflowStart(ctx, rt, opts, def)
 	if err != nil {
 		return ChainResult{}, err
 	}
@@ -60,8 +60,8 @@ func chainStartWorkflow(ctx context.Context, rt Runtime, opts ChainOptions) (Cha
 
 // chainResolveWorkflowStart runs every precondition of a workflow start
 // read-only.
-func chainResolveWorkflowStart(ctx context.Context, rt Runtime, opts ChainOptions) (chainWFStart, error) {
-	plan, err := chainResolveWorkflowBase(ctx, rt, opts)
+func chainResolveWorkflowStart(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (chainWFStart, error) {
+	plan, err := chainResolveWorkflowBase(ctx, rt, opts, def)
 	if err != nil {
 		return chainWFStart{}, err
 	}
@@ -74,13 +74,9 @@ func chainResolveWorkflowStart(ctx context.Context, rt Runtime, opts ChainOption
 	return chainResolveWorkflowRemote(ctx, rt, opts, plan)
 }
 
-// chainResolveWorkflowBase resolves the definition, the repository, and the
-// workflow params read-only, seeding the start plan.
-func chainResolveWorkflowBase(ctx context.Context, rt Runtime, opts ChainOptions) (chainWFStart, error) {
-	def, _, err := resolve.ResolveWorkflow(rt.Config, opts.Workflow)
-	if err != nil {
-		return chainWFStart{}, err
-	}
+// chainResolveWorkflowBase resolves the repository and the definition's params
+// read-only, seeding the start plan.
+func chainResolveWorkflowBase(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (chainWFStart, error) {
 	// The chain's repository is resolved before the params are computed: the
 	// gate param and the chain settings both read the repository's own
 	// settings.
@@ -137,7 +133,7 @@ func chainResolveWorkflowMembers(ctx context.Context, rt Runtime, opts ChainOpti
 	if plan.bodies, err = chainPlanBodiesFor(opts); err != nil {
 		return chainWFStart{}, err
 	}
-	given := workflow.Given{Plans: len(plan.bodies) > 0, Task: opts.Task != ""}
+	given := workflow.Given{Plans: len(plan.bodies) > 0}
 	if err := chainValidateWorkflow(rt, plan.def, given); err != nil {
 		return chainWFStart{}, err
 	}
@@ -175,9 +171,6 @@ func chainResolveWorkflowPlacements(ctx context.Context, rt Runtime, opts ChainO
 		res.Placement = p
 		plan.resolutions[part] = res
 	}
-	if err := chainRefuseForkPlacedWriter(opts, plan.def, plan); err != nil {
-		return chainWFStart{}, err
-	}
 
 	rec, haveRec, err := resolveVerbMasterMind(rt, opts.MasterMindID)
 	if err != nil {
@@ -193,7 +186,7 @@ func chainResolveWorkflowPlacements(ctx context.Context, rt Runtime, opts ChainO
 	for i := range plan.bodies {
 		items[i] = rt.Store.ChainPlanPath(opts.Name, i+1)
 	}
-	plan.in = workflow.StartInputs{Plans: items, Task: opts.Task}
+	plan.in = workflow.StartInputs{Plans: items}
 	return plan, nil
 }
 
@@ -231,34 +224,6 @@ func chainRefuseReaderBuilder(def workflow.Definition, actors map[string]workflo
 	return nil
 }
 
-// chainRefuseForkPlacedWriter refuses a workflow with a fork step on a server
-// or on a placed writer, naming W4 as not supported yet.
-func chainRefuseForkPlacedWriter(opts ChainOptions, def workflow.Definition, plan chainWFStart) error {
-	if !workflowHasFork(def) {
-		return nil
-	}
-	if opts.Server != "" {
-		return refusal.New("workflow %s has a fork step: forks on a server are not supported yet (W4)", def.Name)
-	}
-	for _, m := range plan.members {
-		if m.writer {
-			if p := plan.placements[m.part]; !p.Local() {
-				return refusal.New("workflow %s has a fork step: forks on placed writer %s are not supported yet (W4)", def.Name, m.name)
-			}
-		}
-	}
-	return nil
-}
-
-func workflowHasFork(def workflow.Definition) bool {
-	for _, step := range def.Steps {
-		if step.Fork != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // chainValidateWorkflowOpts refuses a bad name or feature choice before
 // anything exists. The chain-name cap is the workflow's own, so it is
 // checked after the members are resolved.
@@ -293,10 +258,6 @@ func chainValidateWorkflow(rt Runtime, def workflow.Definition, given workflow.G
 		Actors: rt.RoleRegistry().WorkflowActors(),
 		Given:  &given,
 		Seeds:  workflow.ShippedSeeds(),
-		Workflow: func(name string) (workflow.Definition, bool) {
-			d, _, err := resolve.ResolveWorkflow(rt.Config, name)
-			return d, err == nil
-		},
 	}
 	problems := workflow.Validate(def, env)
 	for _, p := range problems {
@@ -517,11 +478,6 @@ func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx,
 	if err := chainCopyPlans(rt, prep.opts.Name, prep.plan.bodies); err != nil {
 		return ChainResult{}, fmt.Errorf("chain %q started, but copying its plans failed: %w", prep.opts.Name, err)
 	}
-	if prep.opts.Task != "" {
-		if err := writeChainTask(rt, prep.opts.Name, prep.opts.Task); err != nil {
-			return ChainResult{}, fmt.Errorf("chain %q started, but writing its task failed: %w", prep.opts.Name, err)
-		}
-	}
 
 	st := prep.start
 	for _, act := range prep.acts {
@@ -591,9 +547,4 @@ func chainMemberWriter(members []chainMember, name string) bool {
 		}
 	}
 	return false
-}
-
-// writeChainTask writes a chain's task-input copy so {{task}} can render it.
-func writeChainTask(rt Runtime, name, task string) error {
-	return os.WriteFile(rt.Store.ChainTaskPath(name), []byte(task), 0o644)
 }

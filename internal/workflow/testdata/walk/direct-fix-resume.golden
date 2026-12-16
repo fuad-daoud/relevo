@@ -1,0 +1,233 @@
+
+halted at=build reason="a question" visits=[] walk=[plans:0/2 done=false]
+  resume -> send build actor="builder" seed="{{plans.current}}" | running at=build awaits=build/builder visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[] walk=[plans:0/2 done=false]
+
+halted at=build reason="build halted: the runner gave up" visits=[] walk=[plans:0/2 done=false]
+  resume -> send build actor="builder" seed="{{plans.current}}" | running at=build awaits=build/builder visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[] walk=[plans:0/2 done=false]
+
+halted at=build-fix reason="a question" visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  resume -> send build-fix actor="builder" seed="{{correct.plan}}" | running at=build-fix awaits=build-fix/builder visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+
+halted at=build-fix reason="build-fix halted: the runner gave up" visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  resume -> send build-fix actor="builder" seed="{{correct.plan}}" | running at=build-fix awaits=build-fix/builder visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+
+halted at=check reason="a question" visits=[] walk=[plans:0/2 done=false]
+  resume -> run_check check command="make check" | running at=check awaits=check/ visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> refused: workflow: check is not a run step
+
+halted at=cleanup-chain reason="a question" visits=[] walk=[plans:-1/2 done=true]
+  resume -> run_check cleanup-chain command="sweep" | running at=cleanup-chain awaits=cleanup-chain/ visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> refused: workflow: cleanup-chain is not a run step
+
+halted at=cleanup-round reason="a question" visits=[] walk=[plans:0/2 done=false]
+  resume -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> refused: workflow: cleanup-round is not a run step
+
+halted at=correct reason="a question" visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  resume -> send correct actor="lite-planner" seed="shipped:correct" | running at=correct awaits=correct/lite-planner visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  a newer round closed done -> send build-fix actor="builder" seed="{{correct.plan}}" | running at=build-fix awaits=build-fix/builder visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+
+halted at=correct reason="correct halted: the runner gave up" visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  resume -> send correct actor="lite-planner" seed="shipped:correct" | running at=correct awaits=correct/lite-planner visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  a newer round closed done -> send build-fix actor="builder" seed="{{correct.plan}}" | running at=build-fix awaits=build-fix/builder visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+
+halted at=correct reason="reviewer still wants changes after 1 corrections" visits=[correct:2 fix-direct:3] walk=[plans:0/2 done=false]
+  resume -> send correct actor="lite-planner" seed="shipped:correct" | running at=correct awaits=correct/lite-planner visits=[correct:1 fix-direct:3] walk=[plans:0/2 done=false]
+  a newer round closed done -> refused: workflow: close is from "reviewer", not "lite-planner"
+
+halted at=fix-build reason="a question" visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-build actor="builder" seed="{{fix-plan.plan}}" | running at=fix-build awaits=fix-build/builder visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[] walk=[plans:-1/2 done=true]
+
+halted at=fix-build reason="fix-build halted: the runner gave up" visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-build actor="builder" seed="{{fix-plan.plan}}" | running at=fix-build awaits=fix-build/builder visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[] walk=[plans:-1/2 done=true]
+
+halted at=fix-check reason="a question" visits=[] walk=[plans:-1/2 done=true]
+  resume -> run_check fix-check command="make check" | running at=fix-check awaits=fix-check/ visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> refused: workflow: fix-check is not a run step
+
+halted at=fix-cleanup-round reason="a question" visits=[] walk=[plans:-1/2 done=true]
+  resume -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> refused: workflow: fix-cleanup-round is not a run step
+
+halted at=fix-correct reason="a question" visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-correct actor="lite-planner" seed="shipped:correct" | running at=fix-correct awaits=fix-correct/lite-planner visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> send fix-rebuild actor="builder" seed="{{fix-correct.plan}}" | running at=fix-rebuild awaits=fix-rebuild/builder visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+
+halted at=fix-correct reason="fix-correct halted: the runner gave up" visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-correct actor="lite-planner" seed="shipped:correct" | running at=fix-correct awaits=fix-correct/lite-planner visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> send fix-rebuild actor="builder" seed="{{fix-correct.plan}}" | running at=fix-rebuild awaits=fix-rebuild/builder visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+
+halted at=fix-correct reason="reviewer still wants changes after 1 corrections" visits=[correct:1 fix-correct:2 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-correct actor="lite-planner" seed="shipped:correct" | running at=fix-correct awaits=fix-correct/lite-planner visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> refused: workflow: close is from "reviewer", not "lite-planner"
+
+halted at=fix-direct reason="a question" visits=[fix-direct:1] walk=[plans:0/2 done=false]
+  resume -> send fix-direct actor="builder" seed="shipped:fix-direct" | running at=fix-direct awaits=fix-direct/builder visits=[fix-direct:1] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[fix-direct:1] walk=[plans:0/2 done=false]
+
+halted at=fix-direct reason="fix-direct halted: the runner gave up" visits=[fix-direct:1] walk=[plans:0/2 done=false]
+  resume -> send fix-direct actor="builder" seed="shipped:fix-direct" | running at=fix-direct awaits=fix-direct/builder visits=[fix-direct:1] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[fix-direct:1] walk=[plans:0/2 done=false]
+
+halted at=fix-plan reason="a question" visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-plan actor="lite-planner" seed="shipped:fix" | running at=fix-plan awaits=fix-plan/lite-planner visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> send fix-build actor="builder" seed="{{fix-plan.plan}}" | running at=fix-build awaits=fix-build/builder visits=[] walk=[plans:-1/2 done=true]
+
+halted at=fix-plan reason="fix-plan halted: the runner gave up" visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-plan actor="lite-planner" seed="shipped:fix" | running at=fix-plan awaits=fix-plan/lite-planner visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> send fix-build actor="builder" seed="{{fix-plan.plan}}" | running at=fix-build awaits=fix-build/builder visits=[] walk=[plans:-1/2 done=true]
+
+halted at=fix-rebuild reason="a question" visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-rebuild actor="builder" seed="{{fix-correct.plan}}" | running at=fix-rebuild awaits=fix-rebuild/builder visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+
+halted at=fix-rebuild reason="fix-rebuild halted: the runner gave up" visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-rebuild actor="builder" seed="{{fix-correct.plan}}" | running at=fix-rebuild awaits=fix-rebuild/builder visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+
+halted at=fix-repair reason="a question" visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-repair actor="builder" seed="shipped:repair" | running at=fix-repair awaits=fix-repair/builder visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+
+halted at=fix-repair reason="fix-repair halted: the runner gave up" visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-repair actor="builder" seed="shipped:repair" | running at=fix-repair awaits=fix-repair/builder visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+
+halted at=fix-review reason="a question" visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-review actor="reviewer" seed="shipped:review" | running at=fix-review awaits=fix-review/reviewer visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> halt fix-review reason="fix-review done: no edge matches" | halted at=fix-review reason="fix-review done: no edge matches" visits=[] walk=[plans:-1/2 done=true]
+
+halted at=fix-review reason="fix-review halted: the runner gave up" visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-review actor="reviewer" seed="shipped:review" | running at=fix-review awaits=fix-review/reviewer visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> halt fix-review reason="fix-review done: no edge matches" | halted at=fix-review reason="fix-review done: no edge matches" visits=[] walk=[plans:-1/2 done=true]
+
+halted at=fix-review reason="fix-review passed while check fix-check is red: the run does not pass a red check without an explicit override naming why; rerun the check, or record the override on the close" visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-review actor="reviewer" seed="shipped:review" | running at=fix-review awaits=fix-review/reviewer visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> halt fix-review reason="fix-review done: no edge matches" | halted at=fix-review reason="fix-review done: no edge matches" visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+
+halted at=repair reason="a question" visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+  resume -> send repair actor="builder" seed="shipped:repair" | running at=repair awaits=repair/builder visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+
+halted at=repair reason="repair halted: the runner gave up" visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+  resume -> send repair actor="builder" seed="shipped:repair" | running at=repair awaits=repair/builder visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+
+halted at=review reason="a question" visits=[] walk=[plans:0/2 done=false]
+  resume -> send review actor="reviewer" seed="shipped:review" | running at=review awaits=review/reviewer visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> halt review reason="review done: no edge matches" | halted at=review reason="review done: no edge matches" visits=[] walk=[plans:0/2 done=false]
+
+halted at=review reason="review halted: the runner gave up" visits=[] walk=[plans:0/2 done=false]
+  resume -> send review actor="reviewer" seed="shipped:review" | running at=review awaits=review/reviewer visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> halt review reason="review done: no edge matches" | halted at=review reason="review done: no edge matches" visits=[] walk=[plans:0/2 done=false]
+
+halted at=review reason="review passed while check check is red: the run does not pass a red check without an explicit override naming why; rerun the check, or record the override on the close" visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+  resume -> send review actor="reviewer" seed="shipped:review" | running at=review awaits=review/reviewer visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+  a newer round closed done -> halt review reason="review done: no edge matches" | halted at=review reason="review done: no edge matches" visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+
+halted at=scan reason="a question" visits=[] walk=[plans:-1/2 done=true]
+  resume -> send scan actor="security" seed="shipped:scan" | running at=scan awaits=scan/security visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> halt scan reason="scan done: no edge matches" | halted at=scan reason="scan done: no edge matches" visits=[] walk=[plans:-1/2 done=true]
+
+halted at=scan reason="scan halted: the runner gave up" visits=[] walk=[plans:-1/2 done=true]
+  resume -> send scan actor="security" seed="shipped:scan" | running at=scan awaits=scan/security visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> halt scan reason="scan done: no edge matches" | halted at=scan reason="scan done: no edge matches" visits=[] walk=[plans:-1/2 done=true]
+
+stopped at=build visits=[] walk=[plans:0/2 done=false]
+  resume -> send build actor="builder" seed="{{plans.current}}" | running at=build awaits=build/builder visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[] walk=[plans:0/2 done=false]
+
+stopped at=build-fix visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  resume -> send build-fix actor="builder" seed="{{correct.plan}}" | running at=build-fix awaits=build-fix/builder visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+
+stopped at=check visits=[] walk=[plans:0/2 done=false]
+  resume -> run_check check command="make check" | running at=check awaits=check/ visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> refused: workflow: check is not a run step
+
+stopped at=cleanup-chain visits=[] walk=[plans:-1/2 done=true]
+  resume -> run_check cleanup-chain command="sweep" | running at=cleanup-chain awaits=cleanup-chain/ visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> refused: workflow: cleanup-chain is not a run step
+
+stopped at=cleanup-round visits=[] walk=[plans:0/2 done=false]
+  resume -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> refused: workflow: cleanup-round is not a run step
+
+stopped at=correct visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  resume -> send correct actor="lite-planner" seed="shipped:correct" | running at=correct awaits=correct/lite-planner visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+  a newer round closed done -> send build-fix actor="builder" seed="{{correct.plan}}" | running at=build-fix awaits=build-fix/builder visits=[correct:1 fix-direct:2] walk=[plans:0/2 done=false]
+
+stopped at=fix-build visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-build actor="builder" seed="{{fix-plan.plan}}" | running at=fix-build awaits=fix-build/builder visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[] walk=[plans:-1/2 done=true]
+
+stopped at=fix-check visits=[] walk=[plans:-1/2 done=true]
+  resume -> run_check fix-check command="make check" | running at=fix-check awaits=fix-check/ visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> refused: workflow: fix-check is not a run step
+
+stopped at=fix-cleanup-round visits=[] walk=[plans:-1/2 done=true]
+  resume -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> refused: workflow: fix-cleanup-round is not a run step
+
+stopped at=fix-correct visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-correct actor="lite-planner" seed="shipped:correct" | running at=fix-correct awaits=fix-correct/lite-planner visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> send fix-rebuild actor="builder" seed="{{fix-correct.plan}}" | running at=fix-rebuild awaits=fix-rebuild/builder visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+
+stopped at=fix-direct visits=[fix-direct:1] walk=[plans:0/2 done=false]
+  resume -> send fix-direct actor="builder" seed="shipped:fix-direct" | running at=fix-direct awaits=fix-direct/builder visits=[fix-direct:1] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[fix-direct:1] walk=[plans:0/2 done=false]
+
+stopped at=fix-plan visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-plan actor="lite-planner" seed="shipped:fix" | running at=fix-plan awaits=fix-plan/lite-planner visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> send fix-build actor="builder" seed="{{fix-plan.plan}}" | running at=fix-build awaits=fix-build/builder visits=[] walk=[plans:-1/2 done=true]
+
+stopped at=fix-rebuild visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-rebuild actor="builder" seed="{{fix-correct.plan}}" | running at=fix-rebuild awaits=fix-rebuild/builder visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[correct:1 fix-correct:1 fix-direct:2 repair:1] walk=[plans:-1/2 done=true]
+
+stopped at=fix-repair visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  resume -> send fix-repair actor="builder" seed="shipped:repair" | running at=fix-repair awaits=fix-repair/builder visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+  a newer round closed done -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[correct:1 fix-correct:1 fix-direct:2 fix-repair:1 repair:1] walk=[plans:-1/2 done=true]
+
+stopped at=fix-review visits=[] walk=[plans:-1/2 done=true]
+  resume -> send fix-review actor="reviewer" seed="shipped:review" | running at=fix-review awaits=fix-review/reviewer visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> halt fix-review reason="fix-review done: no edge matches" | halted at=fix-review reason="fix-review done: no edge matches" visits=[] walk=[plans:-1/2 done=true]
+
+stopped at=repair visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+  resume -> send repair actor="builder" seed="shipped:repair" | running at=repair awaits=repair/builder visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+  a newer round closed done -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[correct:1 fix-direct:2 repair:1] walk=[plans:0/2 done=false]
+
+stopped at=review visits=[] walk=[plans:0/2 done=false]
+  resume -> send review actor="reviewer" seed="shipped:review" | running at=review awaits=review/reviewer visits=[] walk=[plans:0/2 done=false]
+  a newer round closed done -> halt review reason="review done: no edge matches" | halted at=review reason="review done: no edge matches" visits=[] walk=[plans:0/2 done=false]
+  --from build -> send build actor="builder" seed="{{plans.current}}" | running at=build awaits=build/builder visits=[] walk=[plans:0/2 done=false]
+  --from build-fix -> send build-fix actor="builder" seed="{{correct.plan}}" | running at=build-fix awaits=build-fix/builder visits=[] walk=[plans:0/2 done=false]
+  --from check -> run_check check command="make check" | running at=check awaits=check/ visits=[] walk=[plans:0/2 done=false]
+  --from cleanup-chain -> run_check cleanup-chain command="sweep" | running at=cleanup-chain awaits=cleanup-chain/ visits=[] walk=[plans:0/2 done=false]
+  --from cleanup-round -> run_check cleanup-round command="tidy" | running at=cleanup-round awaits=cleanup-round/ visits=[] walk=[plans:0/2 done=false]
+  --from correct -> send correct actor="lite-planner" seed="shipped:correct" | running at=correct awaits=correct/lite-planner visits=[correct:1] walk=[plans:0/2 done=false]
+  --from fix-build -> send fix-build actor="builder" seed="{{fix-plan.plan}}" | running at=fix-build awaits=fix-build/builder visits=[] walk=[plans:0/2 done=false]
+  --from fix-check -> run_check fix-check command="make check" | running at=fix-check awaits=fix-check/ visits=[] walk=[plans:0/2 done=false]
+  --from fix-cleanup-round -> run_check fix-cleanup-round command="tidy" | running at=fix-cleanup-round awaits=fix-cleanup-round/ visits=[] walk=[plans:0/2 done=false]
+  --from fix-correct -> send fix-correct actor="lite-planner" seed="shipped:correct" | running at=fix-correct awaits=fix-correct/lite-planner visits=[fix-correct:1] walk=[plans:0/2 done=false]
+  --from fix-direct -> send fix-direct actor="builder" seed="shipped:fix-direct" | running at=fix-direct awaits=fix-direct/builder visits=[fix-direct:1] walk=[plans:0/2 done=false]
+  --from fix-plan -> send fix-plan actor="lite-planner" seed="shipped:fix" | running at=fix-plan awaits=fix-plan/lite-planner visits=[] walk=[plans:0/2 done=false]
+  --from fix-rebuild -> send fix-rebuild actor="builder" seed="{{fix-correct.plan}}" | running at=fix-rebuild awaits=fix-rebuild/builder visits=[] walk=[plans:0/2 done=false]
+  --from fix-repair -> send fix-repair actor="builder" seed="shipped:repair" | running at=fix-repair awaits=fix-repair/builder visits=[fix-repair:1] walk=[plans:0/2 done=false]
+  --from fix-review -> send fix-review actor="reviewer" seed="shipped:review" | running at=fix-review awaits=fix-review/reviewer visits=[] walk=[plans:0/2 done=false]
+  --from plans -> send build actor="builder" seed="{{plans.current}}" | running at=build awaits=build/builder visits=[] walk=[plans:1/2 done=false]
+  --from repair -> send repair actor="builder" seed="shipped:repair" | running at=repair awaits=repair/builder visits=[repair:1] walk=[plans:0/2 done=false]
+  --from review -> send review actor="reviewer" seed="shipped:review" | running at=review awaits=review/reviewer visits=[] walk=[plans:0/2 done=false]
+  --from scan -> send scan actor="security" seed="shipped:scan" | running at=scan awaits=scan/security visits=[] walk=[plans:0/2 done=false]
+  --from scan-gate -> send scan actor="security" seed="shipped:scan" | running at=scan awaits=scan/security visits=[] walk=[plans:0/2 done=false]
+  --from nowhere -> refused: workflow: unknown step "nowhere"; the workflow has: build, build-fix, check, cleanup-chain, cleanup-round, correct, fix-build, fix-check, fix-cleanup-round, fix-correct, fix-direct, fix-plan, fix-rebuild, fix-repair, fix-review, plans, repair, review, scan, scan-gate
+
+stopped at=scan visits=[] walk=[plans:-1/2 done=true]
+  resume -> send scan actor="security" seed="shipped:scan" | running at=scan awaits=scan/security visits=[] walk=[plans:-1/2 done=true]
+  a newer round closed done -> halt scan reason="scan done: no edge matches" | halted at=scan reason="scan done: no edge matches" visits=[] walk=[plans:-1/2 done=true]

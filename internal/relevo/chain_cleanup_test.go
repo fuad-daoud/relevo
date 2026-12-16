@@ -15,38 +15,47 @@ import (
 
 // cleanupFlow is a build, a cleanup and a check: the cleanup must run between
 // them and a failing cleanup must still reach the check.
-const cleanupFlow = `name: cleanupflow
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: cleanup-round } }
-  cleanup-round: { cleanup: "make clean", on: { done: check } }
-  check: { check: "true", on: { green: done, red: { halt: "red" } } }
+const cleanupFlow = `{
+  "name": "cleanupflow",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "cleanup-round"}},
+    "cleanup-round": {"cleanup": "make clean", "on": {"done": "check"}},
+    "check": {"check": "true", "on": {"green": "done", "red": {"halt": "red"}}}
+  }
+}
 `
 
 // cleanupRepairFlow is a cleanup before a check whose red buys a repair: a
 // failing cleanup must never spend that budget.
-const cleanupRepairFlow = `name: cleanuprepair
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: cleanup-round } }
-  cleanup-round: { cleanup: "make clean", on: { done: check } }
-  check: { check: "true", on: { green: done, red: repair } }
-  repair: { run: builder, seed: shipped:repair, on: { done: done } }
+const cleanupRepairFlow = `{
+  "name": "cleanuprepair",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "cleanup-round"}},
+    "cleanup-round": {"cleanup": "make clean", "on": {"done": "check"}},
+    "check": {"check": "true", "on": {"green": "done", "red": "repair"}},
+    "repair": {"run": "builder", "seed": "shipped:repair", "on": {"done": "done"}}
+  }
+}
 `
 
 // cleanupLastFlow is a build whose chain-end cleanup is the last work: with
 // no runner to start it, the chain must still close the step and finish.
-const cleanupLastFlow = `name: cleanuperm
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: cleanup-round } }
-  cleanup-round: { cleanup: "make clean", on: { done: done } }
+const cleanupLastFlow = `{
+  "name": "cleanuperm",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "cleanup-round"}},
+    "cleanup-round": {"cleanup": "make clean", "on": {"done": "done"}}
+  }
+}
 `
 
 func cleanupAwaitedStep(t *testing.T, rt Runtime) string {
@@ -494,7 +503,7 @@ func TestClientPruneNoCleanupMatchesTodayShape(t *testing.T) {
 	rt, _ := chainRuntime(t)
 	opts := ChainOptions{Name: "shop", Plans: []string{writePlan(t, "build it")}, Feature: "auth"}
 	def := workflow.Default()
-	plan, err := chainServerResolveBodies(context.Background(), rt, opts, def, "shipped", t.TempDir(), RepoSettings{})
+	plan, err := chainServerResolveBodies(context.Background(), rt, opts, def, t.TempDir(), RepoSettings{})
 	if err != nil {
 		t.Fatalf("ResolveBodies: %v", err)
 	}
@@ -528,14 +537,14 @@ func TestClientCleanupWarnsAndPrunesOnOldServer(t *testing.T) {
 	opts.Cleanup = "make clean"
 	opts.CleanupAfter = "chain"
 	def := workflow.Default()
-	plan, err := chainServerResolveBodies(context.Background(), rt, opts, def, "shipped", t.TempDir(), RepoSettings{})
+	plan, err := chainServerResolveBodies(context.Background(), rt, opts, def, t.TempDir(), RepoSettings{})
 	if err != nil {
 		t.Fatalf("ResolveBodies: %v", err)
 	}
 	if !hasCleanupCommand(plan.def) {
 		t.Fatal("resolved def carries no cleanup, want the set command before the old-server prune")
 	}
-	gated, who, err := chainServerResolveGates(context.Background(), rt, opts, plan, "shipped")
+	gated, who, err := chainServerResolveGates(context.Background(), rt, opts, plan)
 	if err != nil {
 		t.Fatalf("ResolveGates: %v", err)
 	}
@@ -553,29 +562,32 @@ func TestClientCleanupWarnsAndPrunesOnOldServer(t *testing.T) {
 		t.Errorf("posted workflow = %s, want no cleanup key for the old server", raw)
 	}
 
-	// A custom workflow's literal cleanup has no --cleanup flag and no
+	// A literal cleanup has no --cleanup flag and no
 	// cleanup params: the step alone must trigger the drop, the warning
 	// must still name the server, and no cleanup key may reach the wire.
 	// The workflow's name avoids the asserted string, so the unquoted
 	// substring match reads as the key alone.
-	const customServerCleanup = `name: cleanserve
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: cleanup-round } }
-  cleanup-round: { cleanup: "make clean", on: { done: done } }
+	const customServerCleanup = `{
+  "name": "cleanserve",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "cleanup-round"}},
+    "cleanup-round": {"cleanup": "make clean", "on": {"done": "done"}}
+  }
+}
 `
 	custom, cerr := workflow.Parse([]byte(customServerCleanup))
 	if cerr != nil {
 		t.Fatalf("parse custom cleanup: %v", cerr)
 	}
 	customOpts := chainServerOpts(t)
-	customPlan, perr := chainServerResolveBodies(context.Background(), rt, customOpts, custom, "custom", t.TempDir(), RepoSettings{})
+	customPlan, perr := chainServerResolveBodies(context.Background(), rt, customOpts, custom, t.TempDir(), RepoSettings{})
 	if perr != nil {
 		t.Fatalf("ResolveBodies custom: %v", perr)
 	}
-	customGated, _, gerr := chainServerResolveGates(context.Background(), rt, customOpts, customPlan, "custom")
+	customGated, _, gerr := chainServerResolveGates(context.Background(), rt, customOpts, customPlan)
 	if gerr != nil {
 		t.Fatalf("ResolveGates custom: %v", gerr)
 	}
@@ -597,15 +609,8 @@ steps:
 func TestServerStoresAndRunsPostedCleanup(t *testing.T) {
 	t.Parallel()
 
-	const customCleanup = `name: cleanupserve
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: cleanup-round } }
-  cleanup-round: { cleanup: "make clean", on: { done: done } }
-`
-	parsed, err := workflow.Parse([]byte(customCleanup))
+	posted := postedWorkflow(t, "default", map[string]string{"cleanup_round": "make clean"})
+	parsed, err := workflow.Parse(posted)
 	if err != nil {
 		t.Fatalf("parse posted cleanup: %v", err)
 	}
@@ -615,7 +620,7 @@ steps:
 
 	rt, _, _ := servedChainRuntime(t)
 	req := servedChainRequest("shop")
-	req.Workflow = []byte(customCleanup)
+	req.Workflow = posted
 	req.ClientActorIDs = map[string]string{"builder": "b-link"}
 	plan, err := ServedChainPreflight(rt, req)
 	if err != nil {

@@ -17,7 +17,7 @@ import (
 func TestChainHaltNextNamesOnlyTheCheck(t *testing.T) {
 	t.Parallel()
 
-	got := chainHaltNext("shop", "repair has no budget left", "check")
+	got := chainHaltNext("shop", "repair has no budget left", ChainFacts{ResumeCheck: "check"})
 	if got == nil {
 		t.Fatal("Next is nil, want the halt's next move")
 	}
@@ -33,7 +33,7 @@ func TestChainHaltNextNamesOnlyTheCheck(t *testing.T) {
 		t.Errorf("Next text %q names the arm: the statusline stays short with only the check", got.Text)
 	}
 
-	plain := chainHaltNext("shop", "reviewer wants changes", "")
+	plain := chainHaltNext("shop", "reviewer wants changes", ChainFacts{})
 	if plain == nil || !strings.Contains(plain.Text, "relevo chain --resume --name shop`") {
 		t.Errorf("Next = %+v, want today's resume without --from", plain)
 	}
@@ -151,16 +151,17 @@ func TestFactsOfLeavesGreenGateWithoutCheck(t *testing.T) {
 func TestFactsOfNamesACustomCheckStep(t *testing.T) {
 	t.Parallel()
 
-	const body = `name: onegate
-inputs: { plans: optional }
-params: { gate: make check, budget: 0 }
-start: build
-steps:
-  build: { run: builder, seed: "build it", on: { done: verify } }
-  verify: { check: "{{params.gate}}", on: { green: done, red: fix } }
-  fix: { run: builder, seed: "fix it",
-         budget: { max: "{{params.budget}}", per: build, then: verify },
-         on: { done: verify } }
+	const body = `{
+  "name": "default",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check", "budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "build it", "on": {"done": "verify"}},
+    "verify": {"check": "{{params.gate}}", "on": {"green": "done", "red": "fix"}},
+    "fix": {"run": "builder", "seed": "fix it", "budget": {"max": "{{params.budget}}", "per": "build", "then": "verify"}, "on": {"done": "verify"}}
+  }
+}
 `
 	def, err := workflow.Parse([]byte(body))
 	if err != nil {
@@ -192,17 +193,18 @@ steps:
 func TestFactsOfLeavesAmbiguousArmWithoutCheck(t *testing.T) {
 	t.Parallel()
 
-	const body = `name: twogates
-inputs: { plans: optional }
-params: { gate: make check, budget: 0 }
-start: build
-steps:
-  build: { run: builder, seed: "build it", on: { done: gate-a } }
-  gate-a: { check: "{{params.gate}}", on: { green: gate-b, red: arm } }
-  gate-b: { check: "{{params.gate}}", on: { green: done, red: arm } }
-  arm: { run: builder, seed: "fix it",
-         budget: { max: "{{params.budget}}", per: build, then: gate-a },
-         on: { done: gate-a } }
+	const body = `{
+  "name": "default",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check", "budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "build it", "on": {"done": "gate-a"}},
+    "gate-a": {"check": "{{params.gate}}", "on": {"green": "gate-b", "red": "arm"}},
+    "gate-b": {"check": "{{params.gate}}", "on": {"green": "done", "red": "arm"}},
+    "arm": {"run": "builder", "seed": "fix it", "budget": {"max": "{{params.budget}}", "per": "build", "then": "gate-a"}, "on": {"done": "gate-a"}}
+  }
+}
 `
 	def, err := workflow.Parse([]byte(body))
 	if err != nil {
@@ -226,5 +228,52 @@ steps:
 	row := putChain(t, s, db.ChainRow{Name: "m", Status: string(chain.StatusHalted), Builder: "m", WorkflowJSON: rawDef, StateJSON: raw}, store.Binding{Name: "m"})
 	if got := FactsOf(s, row); got.ResumeCheck != "" {
 		t.Errorf("ResumeCheck = %q with two feeding checks, want empty", got.ResumeCheck)
+	}
+}
+
+// TestFactsOfMarksAChainThatCannotResume pins the fact behind a next move with
+// no resume: a halted or stopped chain on a workflow relevo does not run
+// carries it, with no check to re-run, and a running one does not.
+func TestFactsOfMarksAChainThatCannotResume(t *testing.T) {
+	t.Parallel()
+
+	def := workflow.Default()
+	def.Name = "my-own"
+	custom, err := json.Marshal(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shipped, err := json.Marshal(workflow.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := json.Marshal(workflow.State{Status: workflow.StatusHalted, At: "repair"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := storetest.New(t)
+	for _, tc := range []struct {
+		name, check string
+		status      chain.Status
+		def         []byte
+		want        bool
+	}{
+		{"custom-halted", "", chain.StatusHalted, custom, true},
+		{"custom-stopped", "", chain.StatusStopped, custom, true},
+		{"custom-running", "", chain.StatusRunning, custom, false},
+		{"shipped-halted", "check", chain.StatusHalted, shipped, false},
+	} {
+		row := putChain(t, s, db.ChainRow{
+			Name: tc.name, Status: string(tc.status), Builder: tc.name, WorkflowJSON: tc.def, StateJSON: st,
+		}, store.Binding{Name: tc.name})
+		got := FactsOf(s, row)
+		if got.CannotResume != tc.want || got.ResumeCheck != tc.check {
+			t.Errorf("%s: CannotResume = %v, ResumeCheck = %q; want %v, %q", tc.name, got.CannotResume, got.ResumeCheck, tc.want, tc.check)
+		}
+	}
+
+	next := chainHaltNext("shop", "start a new chain", ChainFacts{CannotResume: true})
+	if want := "Resolve shop: start a new chain -- `relevo done shop` closes it"; next.Text != want {
+		t.Errorf("next move = %q, want %q", next.Text, want)
 	}
 }

@@ -26,7 +26,6 @@ const (
 func seedDocConfig(t *testing.T, s *Store) {
 	t.Helper()
 
-	const wfSource = "name: ship\nstart: build\nsteps:\n  build: { run: builder }\n"
 	seedSections(t, s, map[Section]string{
 		Candidates: docCandidates,
 		Agents:     docAgents,
@@ -37,7 +36,7 @@ func seedDocConfig(t *testing.T, s *Store) {
 		Prices:     docPrices,
 		Servers:    docServers,
 		Hooks:      docHooks,
-		Workflows:  string(wfBody(t, "ship", wfSource, wfRaw(t, wfParse(t, wfSource)))),
+		Workflows:  storedWorkflows,
 	})
 }
 

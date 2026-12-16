@@ -15,24 +15,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-// TestChainServerTakesWorkflow pins which --workflow values may be combined
-// with --server: empty and shipped names ride the workflow wire path, so the
-// client can post them; anything else still needs a proven workflow server.
-func TestChainServerTakesWorkflow(t *testing.T) {
-	t.Parallel()
-
-	for _, name := range []string{"", "default", "direct-fix"} {
-		if !ChainServerTakesWorkflow(name) {
-			t.Errorf("ChainServerTakesWorkflow(%q) = false, want true", name)
-		}
-	}
-	for _, name := range []string{"custom", "custom.yaml", "/tmp/custom.yaml"} {
-		if ChainServerTakesWorkflow(name) {
-			t.Errorf("ChainServerTakesWorkflow(%q) = true, want false", name)
-		}
-	}
-}
-
 // TestServerChainShippedDirectFixNeedsWorkflowFeature pins the silent-default
 // close: a direct-fix chain against a server without the workflow feature is
 // refused naming the server, the workflow and the missing feature before

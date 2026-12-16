@@ -28,8 +28,11 @@ const (
 	Prices     Section = "prices"
 	Servers    Section = "servers"
 	Hooks      Section = "hooks"
-	Workflows  Section = "workflows"
-	Repos      Section = "repos"
+	// Workflows holds workflow definitions earlier releases saved. Nothing reads
+	// them, so any body is valid; the section stays listed because an export, an
+	// import or an unrelated write must carry what the user stored.
+	Workflows Section = "workflows"
+	Repos     Section = "repos"
 )
 
 // Sections is the order an import checks and stores the sections, and the order
@@ -80,7 +83,6 @@ type Loaded struct {
 	Prices     usage.Prices
 	Servers    remote.Servers
 	Hooks      HooksMap
-	Workflows  map[string]StoredWorkflow
 	// Repos is the per-repository settings section, keyed by the repository's
 	// identity (the sha256 of its root commit). An absent section is an empty
 	// map: a machine that never used the feature reads no entry.
@@ -390,8 +392,7 @@ func Validate(sec Section, body []byte) ([]string, error) {
 		}
 		return nil, nil
 	case Workflows:
-		_, err := parseWorkflows(body)
-		return nil, err
+		return nil, nil
 	case Repos:
 		_, err := ParseRepos(body)
 		return nil, err

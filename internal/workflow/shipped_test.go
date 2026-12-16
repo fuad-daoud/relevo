@@ -12,7 +12,7 @@ func TestDefaultIsTheSpecDefault(t *testing.T) {
 	if def.Name != "default" || def.Start != "plans" {
 		t.Fatalf("name, start = %q, %q", def.Name, def.Start)
 	}
-	if want := (Inputs{Plans: InputRequired, Task: InputNone}); def.Inputs != want {
+	if want := (Inputs{Plans: InputRequired}); def.Inputs != want {
 		t.Fatalf("inputs = %+v, want %+v", def.Inputs, want)
 	}
 	wantParams := map[string]Param{

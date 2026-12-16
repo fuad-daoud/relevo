@@ -15,52 +15,49 @@ func TestOutputParsesEachKind(t *testing.T) {
 		"findings": {Kind: OutputCount},
 		"report":   {Kind: OutputArtifact},
 	}
-	cases := []struct {
-		name string
-		in   string
-	}{
-		{"yaml", "answer: { one-of: [yes, no] }\nfindings: count\nreport: artifact\n"},
-		{"json", `{"answer": {"one-of": ["yes", "no"]}, "findings": "count", "report": "artifact"}`},
+	var got Outputs
+	if err := json.Unmarshal([]byte(`{"answer": {"one-of": ["yes", "no"]}, "findings": "count", "report": "artifact"}`), &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := ParseOutputs([]byte(tc.in))
-			if err != nil {
-				t.Fatalf("ParseOutputs(%q) error: %v", tc.in, err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("ParseOutputs(%q) = %+v, want %+v", tc.in, got, want)
-			}
-			if outcomes := got.Outcomes(); !reflect.DeepEqual(outcomes, []string{"answer", "findings"}) {
-				t.Errorf("Outcomes() = %v, want [answer findings]", outcomes)
-			}
-			if artifacts := got.Artifacts(); !reflect.DeepEqual(artifacts, []string{"report"}) {
-				t.Errorf("Artifacts() = %v, want [report]", artifacts)
-			}
-		})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("outputs = %+v, want %+v", got, want)
+	}
+	if outcomes := got.Outcomes(); !reflect.DeepEqual(outcomes, []string{"answer", "findings"}) {
+		t.Errorf("Outcomes() = %v, want [answer findings]", outcomes)
+	}
+	if artifacts := got.Artifacts(); !reflect.DeepEqual(artifacts, []string{"report"}) {
+		t.Errorf("Artifacts() = %v, want [report]", artifacts)
 	}
 }
 
-func TestOutputRejectsAnEmptyOneOf(t *testing.T) {
+// TestOutputsRefuseABadDeclaration pins that an actor's declared outputs, which
+// a person writes, stay strict and name what is wrong.
+func TestOutputsRefuseABadDeclaration(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name string
-		in   string
-	}{
-		{"empty", "x: { one-of: [] }"},
-		{"duplicate values", "x: { one-of: [yes, yes] }"},
-		{"a value of the wrong type", "x: { one-of: [yes, 2] }"},
-		{"an unknown scalar", "x: nope"},
-		{"an object with no one-of", "x: {}"},
+	for _, tc := range []struct{ name, in, want string }{
+		{"empty", `{"x": {"one-of": []}}`, "one-of needs at least one value"},
+		{"duplicate values", `{"x": {"one-of": ["yes", "yes"]}}`, `duplicate value "yes"`},
+		{"a value of the wrong type", `{"x": {"one-of": ["yes", 2]}}`, "want a string, got number"},
+		{"a one-of that is no list", `{"x": {"one-of": "yes"}}`, "want a list, got string"},
+		{"an unknown scalar", `{"x": "nope"}`, `got "nope"`},
+		{"an object with no one-of", `{"x": {}}`, "want one-of, count or artifact"},
+		{"an unknown field", `{"x": {"one-of": ["a"], "extra": 1}}`, `unknown field "extra"`},
+		{"a number", `{"x": 5}`, "got number"},
+		{"a list", `[1]`, "want an object, got list"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got, err := ParseOutputs([]byte(tc.in)); err == nil {
-				t.Fatalf("ParseOutputs(%q) = %+v, want an error", tc.in, got)
+			var got Outputs
+			if err := json.Unmarshal([]byte(tc.in), &got); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Unmarshal(%s) = %+v, %v, want an error with %q", tc.in, got, err, tc.want)
 			}
 		})
+	}
+	for _, in := range []string{`{"a":`, `{"a":"count"} {"b":"count"}`} {
+		if got, err := parseOutputJSON([]byte(in)); err == nil {
+			t.Errorf("parseOutputJSON(%s) = %+v, want an error", in, got)
+		}
 	}
 }
 

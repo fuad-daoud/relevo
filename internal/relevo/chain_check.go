@@ -357,6 +357,9 @@ func chainAdvanceOneCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.Ch
 	if err != nil {
 		return err
 	}
+	if halted, herr := chainHaltStranded(ctx, rt, tx, c, def, st); halted || herr != nil {
+		return herr
+	}
 	for run := 1; ; run++ {
 		row, err := tx.ChainCheck(c.Name, run)
 		if errors.Is(err, store.ErrNotFound) {

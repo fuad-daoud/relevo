@@ -23,7 +23,7 @@ func TestCleanupStepParsesAndRoundTrips(t *testing.T) {
 	if !strings.Contains(string(data), `"cleanup":"make clean"`) {
 		t.Fatalf("marshalled step = %s, want the cleanup key", data)
 	}
-	def2 := mustParse(t, `{"name": "x", "start": "c", "steps": {"c": {"cleanup": "make clean", "on": {"done": "done"}}}}`)
+	def2 := mustParse(t, `{"name": "x", "inputs": {"plans": "none"}, "start": "c", "steps": {"c": {"cleanup": "make clean", "on": {"done": "done"}}}}`)
 	data2, err := json.Marshal(def2)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -138,100 +138,6 @@ func TestCleanupRedCloseGatesNoPass(t *testing.T) {
 	}
 }
 
-func TestValidateCleanupRejectsNonDoneMatches(t *testing.T) {
-	env := shippedEnv()
-	cases := []struct {
-		name string
-		yaml string
-		rule string
-	}{
-		{"a green match is not valid", "name: sample\nstart: c\nsteps:\n  c: { cleanup: make clean, on: { green: done, done: done } }", RuleMatch},
-		{"else alone covers the step", "name: sample\nstart: c\nsteps:\n  c: { cleanup: make clean, on: { else: done } }", ""},
-	}
-	for _, tc := range cases {
-		problems := Validate(mustParse(t, tc.yaml), env)
-		if tc.rule == "" {
-			if hasProblem(problems, RuleMatch, "c") {
-				t.Fatalf("%s: Validate = %v, want an else to cover the step", tc.name, problems)
-			}
-			continue
-		}
-		if !hasProblem(problems, tc.rule, "c") {
-			t.Fatalf("%s: Validate = %v, want %s at c", tc.name, problems, tc.rule)
-		}
-	}
-	missing := Validate(mustParse(t, "name: sample\nstart: c\nsteps:\n  c: { cleanup: make clean, on: { green: done } }"), env)
-	if !hasProblem(missing, RuleMatch, "c") {
-		t.Fatalf("a cleanup with neither done nor else reports %v, want a rule 3 problem", missing)
-	}
-	empty := Validate(mustParse(t, "name: sample\nstart: c\nsteps:\n  c: { cleanup: make clean }"), env)
-	if !hasProblem(empty, RuleMatch, "c") {
-		t.Fatalf("a cleanup with no on reports %v, want a rule 3 problem", empty)
-	}
-}
-
-func TestValidateCleanupReadsParamsOnly(t *testing.T) {
-	env := shippedEnv()
-	def := mustParse(t, "name: sample\nstart: c\nsteps:\n  c: { cleanup: \"{{task}}\", on: { done: done } }")
-	if problems := Validate(def, env); !hasProblem(problems, RuleKind, "c") {
-		t.Fatalf("a cleanup reading the task input reports %v, want a rule 2 problem", problems)
-	}
-	ok := mustParse(t, "name: sample\nparams: { gate: \"x\" }\nstart: c\nsteps:\n  c: { cleanup: \"{{params.gate}}\", on: { done: d } }\n  d: { run: builder, seed: \"{{c.log}}\", on: { done: done } }")
-	if problems := Validate(ok, shippedEnv()); len(problems) != 0 {
-		t.Fatalf("a params-only cleanup with a log reader reports %v, want clean", problems)
-	}
-}
-
-func TestBoundedCyclesCountsCleanupLikeCheck(t *testing.T) {
-	rejected := mustParse(t, `
-name: sample
-params: { flag: true }
-start: w
-steps:
-  w: { when: "{{params.flag}}", on: { true: c, false: done } }
-  c: { cleanup: make clean, on: { done: w } }
-`)
-	cycles := boundedCycles(rejected)
-	if len(cycles) == 0 {
-		t.Fatal("a when/cleanup cycle reports no cycle, want it rejected like a check")
-	}
-	accepted := mustParse(t, `
-name: sample
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: c, empty: done } }
-  c: { cleanup: make clean, on: { done: plans } }
-`)
-	if cycles := boundedCycles(accepted); len(cycles) != 0 {
-		t.Fatalf("a for-each/cleanup loop reports %v, want it accepted like a check", cycles)
-	}
-	for _, tc := range []struct {
-		name string
-		yaml string
-	}{
-		{"cleanup", `
-name: sample
-start: a
-steps:
-  a: { cleanup: make clean, on: { done: b } }
-  b: { cleanup: make clean, on: { done: a } }
-`},
-		{"check", `
-name: sample
-start: a
-steps:
-  a: { check: make check, on: { green: b, red: b } }
-  b: { check: make check, on: { green: a, red: a } }
-`},
-	} {
-		cycles := boundedCycles(mustParse(t, tc.yaml))
-		if len(cycles) != 1 || cycles[0].Detail != "an unbounded cycle: no for-each and no budget" {
-			t.Fatalf("%s-only cycle reports %v, want one unbounded cycle like a check", tc.name, cycles)
-		}
-	}
-}
-
 func TestLegacyMapsCleanupStepsToBuilding(t *testing.T) {
 	def := Default()
 	for _, at := range []string{"cleanup-a", "cleanup-gate-log"} {
@@ -248,14 +154,16 @@ func TestLegacyMapsCleanupStepsToBuilding(t *testing.T) {
 }
 
 func TestPruneEmptyCleanupDropsEmptySteps(t *testing.T) {
-	def := mustParse(t, `
-name: sample
-params: { gate: "", dir: "tmp", cleanup_tag: "v1" }
-start: a
-steps:
-  a: { run: builder, on: { done: c1 } }
-  c1: { cleanup: "{{params.gate}}", on: { done: c2 } }
-  c2: { cleanup: "rm {{params.dir}}", on: { done: done } }
+	def := mustParse(t, `{
+  "name": "sample",
+  "params": {"gate": "", "dir": "tmp", "cleanup_tag": "v1"},
+  "start": "a",
+  "steps": {
+    "a": {"run": "builder", "on": {"done": "c1"}},
+    "c1": {"cleanup": "{{params.gate}}", "on": {"done": "c2"}},
+    "c2": {"cleanup": "rm {{params.dir}}", "on": {"done": "done"}}
+  }
+}
 `)
 	got := PruneEmptyCleanup(def)
 	if _, ok := got.Steps["c1"]; ok {
@@ -273,13 +181,15 @@ steps:
 }
 
 func TestPruneEmptyCleanupDropsParamsWhenAllEmpty(t *testing.T) {
-	def := mustParse(t, `
-name: sample
-params: { gate: "", cleanup_tag: "v1" }
-start: a
-steps:
-  a: { run: builder, on: { done: c1 } }
-  c1: { cleanup: "{{params.gate}}", on: { done: done } }
+	def := mustParse(t, `{
+  "name": "sample",
+  "params": {"gate": "", "cleanup_tag": "v1"},
+  "start": "a",
+  "steps": {
+    "a": {"run": "builder", "on": {"done": "c1"}},
+    "c1": {"cleanup": "{{params.gate}}", "on": {"done": "done"}}
+  }
+}
 `)
 	got := PruneEmptyCleanup(def)
 	if _, ok := got.Steps["c1"]; ok {
@@ -294,13 +204,15 @@ steps:
 }
 
 func TestPruneEmptyCleanupStartRetargetsPastDropped(t *testing.T) {
-	def := mustParse(t, `
-name: sample
-params: { gate: "" }
-start: c1
-steps:
-  c1: { cleanup: "{{params.gate}}", on: { done: g } }
-  g: { run: builder, on: { done: done } }
+	def := mustParse(t, `{
+  "name": "sample",
+  "params": {"gate": ""},
+  "start": "c1",
+  "steps": {
+    "c1": {"cleanup": "{{params.gate}}", "on": {"done": "g"}},
+    "g": {"run": "builder", "on": {"done": "done"}}
+  }
+}
 `)
 	got := PruneEmptyCleanup(def)
 	if got.Start != "g" {
@@ -317,17 +229,18 @@ func TestPruneEmptyCleanupStartToDoneKeepsTheStartStep(t *testing.T) {
 		on   string
 		key  string
 	}{
-		{"done", "{ done: c2 }", "done"},
-		{"else", "{ else: c2 }", "else"},
+		{"done", `{"done": "c2"}`, "done"},
+		{"else", `{"else": "c2"}`, "else"},
 	} {
-		def := mustParse(t, `
-name: sample
-params: { gate: "", cleanup_tag: "v1" }
-start: c1
-steps:
-  c1: { cleanup: "{{params.gate}}", on: `+tc.on+` }
-  c2: { cleanup: "{{params.gate}}", on: { done: done } }
-`)
+		def := mustParse(t, `{
+  "name": "sample",
+  "params": {"gate": "", "cleanup_tag": "v1"},
+  "start": "c1",
+  "steps": {
+    "c1": {"cleanup": "{{params.gate}}", "on": `+tc.on+`},
+    "c2": {"cleanup": "{{params.gate}}", "on": {"done": "done"}}
+  }
+}`)
 		got := PruneEmptyCleanup(def)
 		if got.Start != "c1" {
 			t.Fatalf("%s: start = %q, want the kept start step", tc.name, got.Start)
@@ -354,7 +267,7 @@ steps:
 
 func TestPruneEmptyCleanupMatchesTheShippedShape(t *testing.T) {
 	pruned := PruneEmptyCleanup(Default())
-	frozen := mustParse(t, frozenDefaultYAML)
+	frozen := mustParse(t, frozenDefault)
 	prunedData, err := json.Marshal(pruned)
 	if err != nil {
 		t.Fatalf("marshal pruned default: %v", err)
@@ -384,54 +297,66 @@ func TestDropCleanupDropsEveryCleanupStep(t *testing.T) {
 		yaml      string
 		wantStart string
 	}{
-		{"literal command", `
-name: sample
-params: { cleanup_tag: "v1" }
-start: a
-steps:
-  a: { run: builder, on: { done: c1 } }
-  c1: { cleanup: "make clean", on: { done: done } }
+		{"literal command", `{
+  "name": "sample",
+  "params": {"cleanup_tag": "v1"},
+  "start": "a",
+  "steps": {
+    "a": {"run": "builder", "on": {"done": "c1"}},
+    "c1": {"cleanup": "make clean", "on": {"done": "done"}}
+  }
+}
 `, "a"},
-		{"param command", `
-name: sample
-params: { gate: "make check", cleanup_tag: "v1" }
-start: a
-steps:
-  a: { run: builder, on: { done: c1 } }
-  c1: { cleanup: "{{params.gate}}", on: { done: done } }
+		{"param command", `{
+  "name": "sample",
+  "params": {"gate": "make check", "cleanup_tag": "v1"},
+  "start": "a",
+  "steps": {
+    "a": {"run": "builder", "on": {"done": "c1"}},
+    "c1": {"cleanup": "{{params.gate}}", "on": {"done": "done"}}
+  }
+}
 `, "a"},
-		{"foreign param", `
-name: sample
-params: { msg: "hello", cleanup_tag: "v1" }
-start: a
-steps:
-  a: { run: builder, on: { done: c1 } }
-  c1: { cleanup: "{{params.msg}}", on: { done: done } }
+		{"foreign param", `{
+  "name": "sample",
+  "params": {"msg": "hello", "cleanup_tag": "v1"},
+  "start": "a",
+  "steps": {
+    "a": {"run": "builder", "on": {"done": "c1"}},
+    "c1": {"cleanup": "{{params.msg}}", "on": {"done": "done"}}
+  }
+}
 `, "a"},
-		{"empty command", `
-name: sample
-params: { gate: "", cleanup_tag: "v1" }
-start: a
-steps:
-  a: { run: builder, on: { done: c1 } }
-  c1: { cleanup: "{{params.gate}}", on: { done: done } }
+		{"empty command", `{
+  "name": "sample",
+  "params": {"gate": "", "cleanup_tag": "v1"},
+  "start": "a",
+  "steps": {
+    "a": {"run": "builder", "on": {"done": "c1"}},
+    "c1": {"cleanup": "{{params.gate}}", "on": {"done": "done"}}
+  }
+}
 `, "a"},
-		{"two cleanups in a row", `
-name: sample
-params: { cleanup_tag: "v1" }
-start: a
-steps:
-  a: { run: builder, on: { done: c1 } }
-  c1: { cleanup: "make clean", on: { done: c2 } }
-  c2: { cleanup: "{{params.cleanup_tag}}", on: { done: done } }
+		{"two cleanups in a row", `{
+  "name": "sample",
+  "params": {"cleanup_tag": "v1"},
+  "start": "a",
+  "steps": {
+    "a": {"run": "builder", "on": {"done": "c1"}},
+    "c1": {"cleanup": "make clean", "on": {"done": "c2"}},
+    "c2": {"cleanup": "{{params.cleanup_tag}}", "on": {"done": "done"}}
+  }
+}
 `, "a"},
-		{"cleanup start with a later step", `
-name: sample
-params: { cleanup_tag: "v1" }
-start: c1
-steps:
-  c1: { cleanup: "make clean", on: { done: g } }
-  g: { run: builder, on: { done: done } }
+		{"cleanup start with a later step", `{
+  "name": "sample",
+  "params": {"cleanup_tag": "v1"},
+  "start": "c1",
+  "steps": {
+    "c1": {"cleanup": "make clean", "on": {"done": "g"}},
+    "g": {"run": "builder", "on": {"done": "done"}}
+  }
+}
 `, "g"},
 	}
 	env := shippedEnv()
@@ -476,13 +401,15 @@ steps:
 // chain without a cleanup. A workflow of only cleanup steps does no work,
 // and the refusal is no loss.
 func TestDropCleanupStartToDoneKeepsTheStartStep(t *testing.T) {
-	def := mustParse(t, `
-name: sample
-params: { cleanup_tag: "v1" }
-start: c1
-steps:
-  c1: { cleanup: "make clean", on: { done: c2 } }
-  c2: { cleanup: "rm build", on: { done: done } }
+	def := mustParse(t, `{
+  "name": "sample",
+  "params": {"cleanup_tag": "v1"},
+  "start": "c1",
+  "steps": {
+    "c1": {"cleanup": "make clean", "on": {"done": "c2"}},
+    "c2": {"cleanup": "rm build", "on": {"done": "done"}}
+  }
+}
 `)
 	got := DropCleanup(def)
 	if got.Start != "c1" {
@@ -513,53 +440,42 @@ steps:
 	}
 }
 
-// frozenDefaultYAML is today's shipped default, frozen so the prune test pins
+// frozenDefault is today's shipped default, frozen so the prune test pins
 // the stored shape a chain with no cleanup keeps.
-const frozenDefaultYAML = `name: default
-description: plans built, checked and reviewed, then one security scan
-inputs:
-  plans: required          # none | optional | required
-  task: none
-params:                    # the only values a CLI flag changes
-  builder: builder
-  reviewer: reviewer
-  planner: lite-planner
-  security: security
-  scan: true
-  gate: ""                 # no check; a repo without one still runs
-  regate: 1
-  max_corrections: 3
-start: plans
-steps:
-  plans:      { for-each: plans, on: { next: build, empty: scan-gate } }
-  build:      { run: "{{params.builder}}", seed: "{{plans.current}}", on: { done: check } }
-  check:      { check: "{{params.gate}}", on: { green: review, red: repair } }
-  repair:     { run: "{{params.builder}}", seed: shipped:repair,
-                budget: { max: "{{params.regate}}", per: [build, build-fix], then: review },
-                on: { done: check } }
-  review:     { run: "{{params.reviewer}}", seed: shipped:review,
-                on: { verdict=pass: plans, verdict=changes: correct } }
-  correct:    { run: "{{params.planner}}", seed: shipped:correct,
-                budget: { max: "{{params.max_corrections}}", per: plans,
-                          then: { halt: "reviewer still wants changes after {{params.max_corrections}} corrections" } },
-                on: { done: build-fix } }
-  build-fix:  { run: "{{params.builder}}", seed: "{{correct.plan}}", on: { done: check } }
-  scan-gate:  { when: "{{params.scan}}", on: { true: scan, false: done } }
-  scan:       { run: "{{params.security}}", seed: shipped:scan,
-                on: { findings=0: done, findings>0: fix-plan } }
-  fix-plan:   { run: "{{params.planner}}", seed: shipped:fix, on: { done: fix-build } }
-  fix-build:  { run: "{{params.builder}}", seed: "{{fix-plan.plan}}", on: { done: fix-check } }
-  fix-check:  { check: "{{params.gate}}", on: { green: fix-review, red: fix-repair } }
-  fix-repair: { run: "{{params.builder}}", seed: shipped:repair,
-                budget: { max: "{{params.regate}}", per: [fix-build, fix-rebuild], then: fix-review },
-                on: { done: fix-check } }
-  fix-review: { run: "{{params.reviewer}}", seed: shipped:review,
-                on: { verdict=pass: done, verdict=changes: fix-correct } }
-  fix-correct: { run: "{{params.planner}}", seed: shipped:correct,
-                 budget: { max: "{{params.max_corrections}}", per: fix-plan,
-                           then: { halt: "reviewer still wants changes after {{params.max_corrections}} corrections" } },
-                 on: { done: fix-rebuild } }
-  fix-rebuild: { run: "{{params.builder}}", seed: "{{fix-correct.plan}}", on: { done: fix-check } }
+const frozenDefault = `{
+  "name": "default",
+  "description": "plans built, checked and reviewed, then one security scan",
+  "inputs": {"plans": "required", "task": "none"},
+  "params": {
+    "builder": "builder",
+    "reviewer": "reviewer",
+    "planner": "lite-planner",
+    "security": "security",
+    "scan": true,
+    "gate": "",
+    "regate": 1,
+    "max_corrections": 3
+  },
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "scan-gate"}},
+    "build": {"run": "{{params.builder}}", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "{{params.gate}}", "on": {"green": "review", "red": "repair"}},
+    "repair": {"run": "{{params.builder}}", "seed": "shipped:repair", "budget": {"max": "{{params.regate}}", "per": ["build", "build-fix"], "then": "review"}, "on": {"done": "check"}},
+    "review": {"run": "{{params.reviewer}}", "seed": "shipped:review", "on": {"verdict=pass": "plans", "verdict=changes": "correct"}},
+    "correct": {"run": "{{params.planner}}", "seed": "shipped:correct", "budget": {"max": "{{params.max_corrections}}", "per": "plans", "then": {"halt": "reviewer still wants changes after {{params.max_corrections}} corrections"}}, "on": {"done": "build-fix"}},
+    "build-fix": {"run": "{{params.builder}}", "seed": "{{correct.plan}}", "on": {"done": "check"}},
+    "scan-gate": {"when": "{{params.scan}}", "on": {"true": "scan", "false": "done"}},
+    "scan": {"run": "{{params.security}}", "seed": "shipped:scan", "on": {"findings=0": "done", "findings>0": "fix-plan"}},
+    "fix-plan": {"run": "{{params.planner}}", "seed": "shipped:fix", "on": {"done": "fix-build"}},
+    "fix-build": {"run": "{{params.builder}}", "seed": "{{fix-plan.plan}}", "on": {"done": "fix-check"}},
+    "fix-check": {"check": "{{params.gate}}", "on": {"green": "fix-review", "red": "fix-repair"}},
+    "fix-repair": {"run": "{{params.builder}}", "seed": "shipped:repair", "budget": {"max": "{{params.regate}}", "per": ["fix-build", "fix-rebuild"], "then": "fix-review"}, "on": {"done": "fix-check"}},
+    "fix-review": {"run": "{{params.reviewer}}", "seed": "shipped:review", "on": {"verdict=pass": "done", "verdict=changes": "fix-correct"}},
+    "fix-correct": {"run": "{{params.planner}}", "seed": "shipped:correct", "budget": {"max": "{{params.max_corrections}}", "per": "fix-plan", "then": {"halt": "reviewer still wants changes after {{params.max_corrections}} corrections"}}, "on": {"done": "fix-rebuild"}},
+    "fix-rebuild": {"run": "{{params.builder}}", "seed": "{{fix-correct.plan}}", "on": {"done": "fix-check"}}
+  }
+}
 `
 
 // A legacy row migrates to a definition an older binary can still parse, since
@@ -589,7 +505,7 @@ func TestPruneEmptyCleanupMatchesTheDirectFixShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal pruned direct-fix: %v", err)
 	}
-	frozen, err := json.Marshal(mustParse(t, frozenDirectFixYAML))
+	frozen, err := json.Marshal(mustParse(t, frozenDirectFix))
 	if err != nil {
 		t.Fatalf("marshal frozen direct-fix: %v", err)
 	}
@@ -598,52 +514,39 @@ func TestPruneEmptyCleanupMatchesTheDirectFixShape(t *testing.T) {
 	}
 }
 
-const frozenDirectFixYAML = `name: direct-fix
-description: plans built, checked and reviewed with direct fix, then one security scan
-inputs:
-  plans: required          # none | optional | required
-  task: none
-params:                    # the only values a CLI flag changes
-  builder: builder
-  reviewer: reviewer
-  planner: lite-planner
-  security: security
-  scan: true
-  gate: ""                 # no check; a repo without one still runs
-  regate: 1
-  max_corrections: 3
-start: plans
-steps:
-  plans:      { for-each: plans, on: { next: build, empty: scan-gate } }
-  build:      { run: "{{params.builder}}", seed: "{{plans.current}}", on: { done: check } }
-  check:      { check: "{{params.gate}}", on: { green: review, red: repair } }
-  repair:     { run: "{{params.builder}}", seed: shipped:repair,
-                budget: { max: "{{params.regate}}", per: [build, build-fix, fix-direct], then: review },
-                on: { done: check } }
-  review:     { run: "{{params.reviewer}}", seed: shipped:review,
-                on: { verdict=pass: plans, verdict=changes: fix-direct } }
-  fix-direct: { run: "{{params.builder}}", seed: shipped:fix-direct,
-                budget: { max: 1, per: plans, then: correct },
-                on: { done: check } }
-  correct:    { run: "{{params.planner}}", seed: shipped:correct,
-                budget: { max: "{{params.max_corrections}}", per: plans,
-                          then: { halt: "reviewer still wants changes after {{params.max_corrections}} corrections" } },
-                on: { done: build-fix } }
-  build-fix:  { run: "{{params.builder}}", seed: "{{correct.plan}}", on: { done: check } }
-  scan-gate:  { when: "{{params.scan}}", on: { true: scan, false: done } }
-  scan:       { run: "{{params.security}}", seed: shipped:scan,
-                on: { findings=0: done, findings>0: fix-plan } }
-  fix-plan:   { run: "{{params.planner}}", seed: shipped:fix, on: { done: fix-build } }
-  fix-build:  { run: "{{params.builder}}", seed: "{{fix-plan.plan}}", on: { done: fix-check } }
-  fix-check:  { check: "{{params.gate}}", on: { green: fix-review, red: fix-repair } }
-  fix-repair: { run: "{{params.builder}}", seed: shipped:repair,
-                budget: { max: "{{params.regate}}", per: [fix-build, fix-rebuild], then: fix-review },
-                on: { done: fix-check } }
-  fix-review: { run: "{{params.reviewer}}", seed: shipped:review,
-                on: { verdict=pass: done, verdict=changes: fix-correct } }
-  fix-correct: { run: "{{params.planner}}", seed: shipped:correct,
-                 budget: { max: "{{params.max_corrections}}", per: fix-plan,
-                           then: { halt: "reviewer still wants changes after {{params.max_corrections}} corrections" } },
-                 on: { done: fix-rebuild } }
-  fix-rebuild: { run: "{{params.builder}}", seed: "{{fix-correct.plan}}", on: { done: fix-check } }
+const frozenDirectFix = `{
+  "name": "direct-fix",
+  "description": "plans built, checked and reviewed with direct fix, then one security scan",
+  "inputs": {"plans": "required", "task": "none"},
+  "params": {
+    "builder": "builder",
+    "reviewer": "reviewer",
+    "planner": "lite-planner",
+    "security": "security",
+    "scan": true,
+    "gate": "",
+    "regate": 1,
+    "max_corrections": 3
+  },
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "scan-gate"}},
+    "build": {"run": "{{params.builder}}", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "{{params.gate}}", "on": {"green": "review", "red": "repair"}},
+    "repair": {"run": "{{params.builder}}", "seed": "shipped:repair", "budget": {"max": "{{params.regate}}", "per": ["build", "build-fix", "fix-direct"], "then": "review"}, "on": {"done": "check"}},
+    "review": {"run": "{{params.reviewer}}", "seed": "shipped:review", "on": {"verdict=pass": "plans", "verdict=changes": "fix-direct"}},
+    "fix-direct": {"run": "{{params.builder}}", "seed": "shipped:fix-direct", "budget": {"max": 1, "per": "plans", "then": "correct"}, "on": {"done": "check"}},
+    "correct": {"run": "{{params.planner}}", "seed": "shipped:correct", "budget": {"max": "{{params.max_corrections}}", "per": "plans", "then": {"halt": "reviewer still wants changes after {{params.max_corrections}} corrections"}}, "on": {"done": "build-fix"}},
+    "build-fix": {"run": "{{params.builder}}", "seed": "{{correct.plan}}", "on": {"done": "check"}},
+    "scan-gate": {"when": "{{params.scan}}", "on": {"true": "scan", "false": "done"}},
+    "scan": {"run": "{{params.security}}", "seed": "shipped:scan", "on": {"findings=0": "done", "findings>0": "fix-plan"}},
+    "fix-plan": {"run": "{{params.planner}}", "seed": "shipped:fix", "on": {"done": "fix-build"}},
+    "fix-build": {"run": "{{params.builder}}", "seed": "{{fix-plan.plan}}", "on": {"done": "fix-check"}},
+    "fix-check": {"check": "{{params.gate}}", "on": {"green": "fix-review", "red": "fix-repair"}},
+    "fix-repair": {"run": "{{params.builder}}", "seed": "shipped:repair", "budget": {"max": "{{params.regate}}", "per": ["fix-build", "fix-rebuild"], "then": "fix-review"}, "on": {"done": "fix-check"}},
+    "fix-review": {"run": "{{params.reviewer}}", "seed": "shipped:review", "on": {"verdict=pass": "done", "verdict=changes": "fix-correct"}},
+    "fix-correct": {"run": "{{params.planner}}", "seed": "shipped:correct", "budget": {"max": "{{params.max_corrections}}", "per": "fix-plan", "then": {"halt": "reviewer still wants changes after {{params.max_corrections}} corrections"}}, "on": {"done": "fix-rebuild"}},
+    "fix-rebuild": {"run": "{{params.builder}}", "seed": "{{fix-correct.plan}}", "on": {"done": "fix-check"}}
+  }
+}
 `

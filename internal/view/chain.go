@@ -35,6 +35,9 @@ type ChainFacts struct {
 	// the gate a pass stood on, or the single feeding check of the repair
 	// arm it stands on. Empty otherwise.
 	ResumeCheck string `json:"resume_check,omitempty"`
+	// CannotResume marks a halted or stopped chain whose resume is always
+	// refused, so only a close is left.
+	CannotResume bool `json:"cannot_resume,omitempty"`
 	// PendingMembers names, in member order, the members holding a payload the
 	// MasterMind has not collected. Empty when every member's payloads are
 	// collected.
@@ -43,15 +46,6 @@ type ChainFacts struct {
 	// roll-up replaces every member's row with one chain row, so a payload
 	// waiting on one of them had no row left to surface it.
 	PendingMembers []string `json:"pending_members,omitempty"`
-	// Parent is the chain a fork's child belongs to, empty on every other
-	// chain. A row that carries it is not a top-level row: it prints indented
-	// under the parent it names.
-	Parent string `json:"parent,omitempty"`
-	// Children are the parent chain's child chain names in key order, and
-	// ChildrenDone how many of them have ended. Both are empty on a chain with
-	// no fork, so a row without a fork keeps the text it had.
-	Children     []string `json:"children,omitempty"`
-	ChildrenDone int      `json:"children_done,omitempty"`
 }
 
 // ChainPendingSegment is the segment a chain row shows after its plan
@@ -69,16 +63,6 @@ func ChainPendingSegment(f ChainFacts) string {
 	default:
 		return "pending on " + strings.Join(f.PendingMembers, ", ")
 	}
-}
-
-// ChainForkSegment is the fork progress a parent chain's row shows after its
-// own step: "fork split · 1/2 done". A chain with no children returns "", so a
-// row without a fork keeps the text it had.
-func ChainForkSegment(f ChainFacts) string {
-	if len(f.Children) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("fork split · %d/%d done", f.ChildrenDone, len(f.Children))
 }
 
 // ChainSegment is the text a chain row shows after its name: the plan in
@@ -126,12 +110,6 @@ func flowChainSegment(f ChainFacts) string {
 			s += " · "
 		}
 		s += fmt.Sprintf("plans %d/%d", f.PlanPos, f.PlanTotal)
-	}
-	if fork := ChainForkSegment(f); fork != "" {
-		if s != "" {
-			s += " · "
-		}
-		s += fork
 	}
 	return s
 }

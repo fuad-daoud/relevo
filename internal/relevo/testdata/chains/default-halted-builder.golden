@@ -1,0 +1,100 @@
+shop round 1 for build is handed:
+    build part 1
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build r1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · build r1 · plans 1/1                                                                     [38;5;245mACTIVE[0m  --
+
+
+== build ends: halted
+halted at build
+status:
+    shop     <tmp>/.worktrees/shop chain  halted  build r1 · plans 1/1  pending on shop
+      reason   builder halted on plan 1: halted_at: step 2 needs a key
+status line:
+    [1;38;5;214m●[0m shop  chain shop · build r1 · plans 1/1 · pending on shop                                                [1;38;5;214mNEEDS YOU[0m  --
+
+the MasterMind is told:
+    relevo: round 1 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop halted: status halted, at build, plans 1/1, findings 0. Reason: builder halted on plan 1: halted_at: step 2 needs a key. relevo chain --resume --name shop resumes it once the cause is fixed; `relevo done shop` closes it instead. Branch relevo/shop. relevo show shop --trace
+
+
+== resumed, from=""
+shop round 2 for build is handed:
+    build part 1
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build r2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · build r2 · plans 1/1                                                                     [38;5;245mACTIVE[0m  --
+
+
+== build ends: done
+shop-rev round 1 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 1: <tmp>/.chains/shop/plan-1.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-002/002-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    No check ran for this round.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 1 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · review r1 · plans 1/1                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+shop-sec round 1 for scan is handed:
+    Scan the branch for security problems.
+    
+    No branch diff was captured; diff the branch yourself from commit-head-123.
+    Plan copies:
+    Plan copy: <tmp>/.chains/shop/plan-1.md.
+    Read the whole diff and report what you find. Do not edit the tree. End your
+    output with this block:
+    
+    ```relevo
+    findings: 0
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  scan r1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · scan r1 · plans 1/1                                                                      [38;5;245mACTIVE[0m  --
+
+
+== scan ends: 0
+done at scan
+status:
+    shop     <tmp>/.worktrees/shop chain  done  plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · plans 1/1                                                                                  DONE  --
+
+the MasterMind is told:
+    relevo: round 2 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop finished: status done, at scan, plans 1/1, findings 0. Branch relevo/shop. relevo show shop --trace
+
+
+trace:
+    build r1 → halt
+    build needs you → build
+    build r2 → review
+    review r1  verdict=pass → scan
+    scan r1  findings=0 → done
+

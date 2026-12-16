@@ -1,0 +1,47 @@
+{
+ "Chains": [
+  {
+   "Name": "shop",
+   "Status": "running",
+   "Reason": "",
+   "Phase": "build",
+   "Step": "building",
+   "Plan": 1,
+   "Plans": 1,
+   "Corrections": 0,
+   "AwaitingRound": 1,
+   "AwaitingMember": "",
+   "Builder": "shop",
+   "Reviewer": "",
+   "Planner": "",
+   "Security": "",
+   "Parent": "",
+   "PlanPaths": [],
+   "Settings": {"MaxCorrections":3,"ReviewerActor":"reviewer","PlannerActor":"lite-planner","SecurityActor":"security","Security":false,"Gate":"","Regate":0},
+   "Workflow": {"name":"triage-first","inputs":{"plans":"none","task":"required"},"start":"triage","steps":{"build":{"on":{"done":"check"},"run":"builder","seed":"{{task}}"},"check":{"check":"true","on":{"green":"done","red":{"halt":"check red"}}},"triage":{"on":{"verdict=changes":{"halt":"triage said no"},"verdict=pass":"build"},"run":"assistant","seed":"Should we build this? {{task}}"}}},
+   "State": {"Status":"running","Reason":"","At":"build","Awaiting":{"Step":"build","Member":"builder","Round":1,"Run":0,"Children":null,"Ended":null,"Merging":false},"Visits":{},"Iter":{},"Results":{"triage":{"Round":1,"Status":"done","Outcomes":{"verdict":"pass"},"Artifacts":{"findings":["/scratch/shop-assistant/out/001-assistant/findings.md"],"output":["/scratch/shop-assistant/out/001-assistant/findings.md"]},"Override":""}}},
+   "Members": [
+    {"Binding":"shop","Actor":"builder","Seq":0},
+    {"Binding":"shop-assistant","Actor":"assistant","Seq":1}
+   ],
+   "Events": [
+    {"Seq":1,"Step":"triage","Member":"shop","Round":1,"Plan":1,"Event":{"Kind":"step_closed","Step":"triage","Member":"assistant","Round":1,"Run":0,"Status":"done","Outcomes":{"verdict":"pass"},"Artifacts":{"findings":["/scratch/shop-assistant/out/001-assistant/findings.md"],"output":["/scratch/shop-assistant/out/001-assistant/findings.md"]},"Result":"","Log":"","Child":"","Reason":"","RepeatRed":false,"HaltReason":"","Override":""},"Action":{"Kind":"send","Step":"build","Actor":"builder","Seed":"{{task}}","Command":"","Reason":"","Override":"","Children":null},"Reason":""}
+   ],
+   "Trace": [
+    "triage r1  verdict=pass → build"
+   ]
+  }
+ ],
+ "Bindings": [
+  {"format":21,"name":"shop","cwd":"/scratch/.worktrees/shop","planner":{"pane_id":"","session_id":"sess-architect","kind":"claude"},"planner_id":"pl_aaaaaaaaaaaa","runner":{"agent_name":"shop-builder","pane_id":"","kind":"claude","mode":"headless","log_path":"/scratch/shop/001-runner.jsonl","stream_round":1,"stream_segments":[{"start":0,"kind":"claude"}]},"candidate":"claude/test/m","actor":"builder","shape":"writer","tier":"harness","round_cpus":[1],"round":1,"state":"active","round_cap":20,"round_timeout_ms":86400000,"round_started_at":"2025-09-04T15:33:20Z","queued_at":"0001-01-01T00:00:00Z","finish_pending":true,"halt_at":"0001-01-01T00:00:00Z","runner_missing_since":"0001-01-01T00:00:00Z","stalled_since":"0001-01-01T00:00:00Z","stop_requested_at":"0001-01-01T00:00:00Z","exploring_since":"0001-01-01T00:00:00Z","stale_since":"0001-01-01T00:00:00Z","round_baseline_head":"commit-head-123","runner_screen_at":"0001-01-01T00:00:00Z","planner_screen_at":"0001-01-01T00:00:00Z","worktree":"/scratch/.worktrees/shop","branch":"relevo/shop","base":"commit-head-123","landed_at":"0001-01-01T00:00:00Z","repo":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo","repo_ref":{"common_dir":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo/.git"},"feature":"auth","remote_unreachable_since":"0001-01-01T00:00:00Z","created_at":"2026-12-16T08:13:49.717712516Z","updated_at":"2026-12-16T08:13:49.840402899Z"},
+  {"format":21,"name":"shop-assistant","cwd":"/scratch/.worktrees/shop","planner":{"pane_id":"","session_id":"sess-architect","kind":"claude"},"planner_id":"pl_aaaaaaaaaaaa","runner":{"agent_name":"shop-assistant-builder","pane_id":"","kind":"claude","mode":"headless","stream_round":1,"stream_segments":[{"start":0,"kind":"claude"}]},"candidate":"claude/test/m","actor":"assistant","shape":"reader","tier":"edit","round_cpus":[0],"round":2,"state":"active","round_cap":20,"round_timeout_ms":86400000,"round_started_at":"0001-01-01T00:00:00Z","queued_at":"0001-01-01T00:00:00Z","finish_pending":true,"halt_at":"0001-01-01T00:00:00Z","runner_missing_since":"0001-01-01T00:00:00Z","stalled_since":"0001-01-01T00:00:00Z","stop_requested_at":"0001-01-01T00:00:00Z","exploring_since":"0001-01-01T00:00:00Z","stale_since":"0001-01-01T00:00:00Z","round_closed_baseline_head":"commit-head-123","runner_screen_at":"0001-01-01T00:00:00Z","planner_screen_at":"0001-01-01T00:00:00Z","landed_at":"0001-01-01T00:00:00Z","repo":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo","repo_ref":{"common_dir":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo/.git"},"feature":"auth","remote_unreachable_since":"0001-01-01T00:00:00Z","created_at":"2026-12-16T08:13:49.717819016Z","updated_at":"2026-12-16T08:13:49.858044515Z"}
+ ],
+ "Status": [
+  "shop     /scratch/.worktrees/shop chain  running  build r1",
+  ""
+ ],
+ "StatusLine": [
+  "\u001b[38;5;245m○\u001b[0m shop  chain shop · build r1                                                                                 \u001b[38;5;245mACTIVE\u001b[0m  --",
+  ""
+ ]
+}

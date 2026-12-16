@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -272,9 +273,9 @@ func (s *Store) CheckLogTarget(path string) (member string, round int, ok bool) 
 
 // RoundFileTarget resolves any round-file key under the state root back to the
 // binding and round it was keyed with. It is the resolver behind every
-// row-only artifact a seal writes -- a check log, a fork's conflict report --
-// so a seal reuses the round the key carries instead of recomputing one; ok is
-// false for a path outside the state root or a name that carries no round.
+// row-only artifact a seal writes, a check log among them, so a seal reuses the
+// round the key carries instead of recomputing one; ok is false for a path
+// outside the state root or a name that carries no round.
 func (s *Store) RoundFileTarget(path string) (member string, round int, ok bool) {
 	member, name, ok := s.bindingRelOf(path)
 	if !ok {
@@ -287,15 +288,24 @@ func (s *Store) RoundFileTarget(path string) (member string, round int, ok bool)
 	return member, round, true
 }
 
-// ForkConflictPath is a round_file key for the conflict report one fork merge
-// leaves behind: the paths git marked unmerged and the branches the merge never
-// reached. It is keyed to the chain's writer and its newest closed round, the
-// same pair a check log uses, and is stored with Tx.PutRoundFile rather than
-// written to disk; read it with Store.ReadFile. The fork's builder round is
-// handed it through {{<fork>.conflict}}, so the key travels as that step's
-// "conflict" artifact.
-func (s *Store) ForkConflictPath(name string, round int) string {
-	return s.roundFile(name, round, "fork-conflict", ".txt")
+// roundOfFile parses the leading NNN- of a binding directory entry and returns
+// the round number. It accepts every suffix the store writes without
+// enumerating them, so a future round artifact is walked and sealed unchanged.
+func roundOfFile(base string) (int, bool) {
+	idx := strings.IndexByte(base, '-')
+	if idx <= 0 || idx == len(base)-1 {
+		return 0, false
+	}
+	for i := 0; i < idx; i++ {
+		if base[i] < '0' || base[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(base[:idx])
+	if err != nil || n < 1 {
+		return 0, false
+	}
+	return n, true
 }
 
 func (s *Store) QuestionPath(name string, round int) string {
@@ -424,12 +434,6 @@ func (s *Store) ChainDir(name string) string {
 // stores, so a later edit of a source plan changes nothing.
 func (s *Store) ChainPlanPath(name string, i int) string {
 	return filepath.Join(s.ChainDir(name), fmt.Sprintf("plan-%d.md", i))
-}
-
-// ChainTaskPath is a chain's copy of its task input: <chainDir>/task.md,
-// beside the plan copies.
-func (s *Store) ChainTaskPath(name string) string {
-	return filepath.Join(s.ChainDir(name), "task.md")
 }
 
 // ChainInputDir is where a chain keeps the copies of the round files its seeds

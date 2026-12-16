@@ -58,11 +58,6 @@ type RepoRef struct {
 	CommonDir string `json:"common_dir,omitempty"`
 }
 
-type ForkRef struct {
-	Name  string `json:"name"`
-	Round int    `json:"round"`
-}
-
 // Rusage is the cgroup's usage_usec and memory.peak for a round's systemd
 // scope, read after the builder exits. The pointer fields are nil when the
 // supervisor could not read them; a measured zero is non-nil, so it reads
@@ -401,7 +396,7 @@ type Binding struct {
 	// Repo empty disables worktree-escape detection.
 	Repo string `json:"repo,omitempty"`
 
-	// RepoRef is distinct from Repo, the add/fork source checkout.
+	// RepoRef is distinct from Repo, the checkout a worktree is cut from.
 	RepoRef *RepoRef `json:"repo_ref,omitempty"`
 
 	// Link names the other copy of a remote binding; nil on a local binding,

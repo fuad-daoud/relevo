@@ -1,6 +1,6 @@
-// Package workflow owns a user-defined chain workflow: its definition types,
-// the YAML/JSON parser that reads them, references and params, and the shipped
-// default. It is pure and does no I/O.
+// Package workflow owns the workflows a chain runs: the two shipped
+// definitions, the types a chain stores one in, references and params, and the
+// engine that walks the steps. It is pure and does no I/O.
 package workflow
 
 import (
@@ -9,19 +9,30 @@ import (
 	"strconv"
 )
 
-// InputMode says whether a chain input is required, optional or absent.
+// InputMode says whether a chain input is required or absent.
 type InputMode string
 
 const (
 	InputNone     InputMode = "none"
-	InputOptional InputMode = "optional"
 	InputRequired InputMode = "required"
 )
 
-// Inputs declares the two inputs a chain can be given.
+// Inputs declares what a chain is given.
 type Inputs struct {
 	Plans InputMode `json:"plans"`
-	Task  InputMode `json:"task"`
+}
+
+// MarshalJSON writes a task input too, always none: an older relevo reads the
+// key, and a server compares a retried create's definition with the one it
+// stored.
+func (in Inputs) MarshalJSON() ([]byte, error) {
+	if in.Plans == "" {
+		in.Plans = InputNone
+	}
+	return json.Marshal(struct {
+		Plans InputMode `json:"plans"`
+		Task  InputMode `json:"task"`
+	}{in.Plans, InputNone})
 }
 
 type ParamKind string
@@ -54,6 +65,27 @@ func (p Param) MarshalJSON() ([]byte, error) {
 	}
 }
 
+// UnmarshalJSON reads a param's kind off its bare value.
+func (p *Param) UnmarshalJSON(data []byte) error {
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	switch t := v.(type) {
+	case bool:
+		*p = Param{Kind: ParamBool, Bool: t}
+	case string:
+		*p = Param{Kind: ParamString, Str: t}
+	default:
+		n, err := strconv.Atoi(string(data))
+		if err != nil {
+			return fmt.Errorf("a param is a bool, an int or a string, got %s", data)
+		}
+		*p = Param{Kind: ParamInt, Int: n}
+	}
+	return nil
+}
+
 // Definition is one workflow: what it is called, what it takes, and its steps.
 type Definition struct {
 	Name        string           `json:"name"`
@@ -64,18 +96,17 @@ type Definition struct {
 	Steps       map[string]Step  `json:"steps"`
 }
 
-// Step is one node of a workflow graph. It keeps every field that was present,
-// so a step with more than one kind parses and Validate reports it by name.
+// Step is one node of a workflow graph. Its fields are in the order of their
+// stored names, the order every release has written them in.
 type Step struct {
-	Run     string
-	Check   string
-	Cleanup string
-	ForEach string
-	When    string
-	Fork    *Fork
-	Seed    string
-	Budget  *Budget
-	On      map[string]Target
+	Budget  *Budget           `json:"budget,omitempty"`
+	Check   string            `json:"check,omitempty"`
+	Cleanup string            `json:"cleanup,omitempty"`
+	ForEach string            `json:"for-each,omitempty"`
+	On      map[string]Target `json:"on,omitempty"`
+	Run     string            `json:"run,omitempty"`
+	Seed    string            `json:"seed,omitempty"`
+	When    string            `json:"when,omitempty"`
 }
 
 // Kinds lists the kind keys this step carries, in a fixed order.
@@ -93,47 +124,10 @@ func (s Step) Kinds() []string {
 	if s.ForEach != "" {
 		kinds = append(kinds, "for-each")
 	}
-	if s.Fork != nil {
-		kinds = append(kinds, "fork")
-	}
 	if s.When != "" {
 		kinds = append(kinds, "when")
 	}
 	return kinds
-}
-
-// MarshalJSON writes only the fields a step carries, so a stored workflow
-// parses back to the same step.
-func (s Step) MarshalJSON() ([]byte, error) {
-	obj := map[string]any{}
-	if s.Run != "" {
-		obj["run"] = s.Run
-	}
-	if s.Check != "" {
-		obj["check"] = s.Check
-	}
-	if s.Cleanup != "" {
-		obj["cleanup"] = s.Cleanup
-	}
-	if s.ForEach != "" {
-		obj["for-each"] = s.ForEach
-	}
-	if s.When != "" {
-		obj["when"] = s.When
-	}
-	if s.Fork != nil {
-		obj["fork"] = s.Fork
-	}
-	if s.Seed != "" {
-		obj["seed"] = s.Seed
-	}
-	if s.Budget != nil {
-		obj["budget"] = s.Budget
-	}
-	if s.On != nil {
-		obj["on"] = s.On
-	}
-	return json.Marshal(obj)
 }
 
 // TargetKind tells a step target from done and from a halt.
@@ -174,6 +168,24 @@ func (t Target) MarshalJSON() ([]byte, error) {
 	}
 }
 
+// UnmarshalJSON reads a target as MarshalJSON writes it.
+func (t *Target) UnmarshalJSON(data []byte) error {
+	var step string
+	if json.Unmarshal(data, &step) == nil {
+		*t = StepTarget(step)
+		if step == "done" {
+			*t = DoneTarget()
+		}
+		return nil
+	}
+	var halt struct{ Halt *string }
+	if err := json.Unmarshal(data, &halt); err != nil || halt.Halt == nil {
+		return fmt.Errorf("a target is a step id, done or {halt: reason}, got %s", data)
+	}
+	*t = HaltTarget(*halt.Halt)
+	return nil
+}
+
 // Limit is a budget's max: a count, or a reference to a param holding one.
 type Limit struct {
 	Count int
@@ -187,6 +199,26 @@ func (l Limit) Text() string {
 		return strconv.Itoa(l.Count)
 	}
 	return l.Ref
+}
+
+// MarshalJSON writes a limit as its count or its reference.
+func (l Limit) MarshalJSON() ([]byte, error) {
+	if l.Ref != "" {
+		return json.Marshal(l.Ref)
+	}
+	return json.Marshal(l.Count)
+}
+
+// UnmarshalJSON reads a limit as MarshalJSON writes it.
+func (l *Limit) UnmarshalJSON(data []byte) error {
+	*l = Limit{}
+	if json.Unmarshal(data, &l.Ref) == nil {
+		return nil
+	}
+	if err := json.Unmarshal(data, &l.Count); err != nil {
+		return fmt.Errorf("a budget's max is an int or a param reference, got %s", data)
+	}
+	return nil
 }
 
 // Per says which step entries reset a budget's count.
@@ -209,47 +241,27 @@ func (p Per) MarshalJSON() ([]byte, error) {
 	}
 }
 
+// UnmarshalJSON reads per as MarshalJSON writes it.
+func (p *Per) UnmarshalJSON(data []byte) error {
+	var step string
+	if json.Unmarshal(data, &step) == nil {
+		*p = Per{Steps: []string{step}}
+		if step == "chain" {
+			*p = Per{Chain: true}
+		}
+		return nil
+	}
+	*p = Per{}
+	if err := json.Unmarshal(data, &p.Steps); err != nil {
+		return fmt.Errorf("a budget's per is chain, a step id or a list of them, got %s", data)
+	}
+	return nil
+}
+
 // Budget bounds a step's visits: past Max it goes to Then, and Per resets the
 // count whenever one of its steps is entered.
 type Budget struct {
-	Max  Limit
-	Per  Per
-	Then Target
-}
-
-// MarshalJSON writes a budget as the max/per/then object a workflow stores.
-func (b Budget) MarshalJSON() ([]byte, error) {
-	max := any(b.Max.Count)
-	if b.Max.Ref != "" {
-		max = b.Max.Ref
-	}
-	return json.Marshal(map[string]any{"max": max, "per": b.Per, "then": b.Then})
-}
-
-// Fork is a step that runs sub-chains: one per item of a list, or a fixed list
-// of children.
-type Fork struct {
-	Each     string
-	Workflow string
-	Children []ForkChild
-}
-
-// ForkChild is one fixed child of a fork: a workflow plus its inputs.
-type ForkChild struct {
-	Workflow string   `json:"workflow"`
-	Plans    []string `json:"plans,omitempty"`
-	Task     string   `json:"task,omitempty"`
-}
-
-// MarshalJSON writes a fork in whichever of its two forms it carries.
-func (f Fork) MarshalJSON() ([]byte, error) {
-	if f.Children != nil {
-		return json.Marshal(struct {
-			Children []ForkChild `json:"children"`
-		}{f.Children})
-	}
-	return json.Marshal(struct {
-		Each     string `json:"each"`
-		Workflow string `json:"workflow"`
-	}{f.Each, f.Workflow})
+	Max  Limit  `json:"max"`
+	Per  Per    `json:"per"`
+	Then Target `json:"then"`
 }

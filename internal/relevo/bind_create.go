@@ -197,7 +197,7 @@ func builderAgentName(name string) (string, error) {
 // opened and nothing is started: Send fills in the process fields per round.
 //
 // The candidate's launch is rendered once before returning, so the
-// permission-tier refusals fire at bind/add/fork, before a worktree is kept.
+// permission-tier refusals fire at bind/add, before a worktree is kept.
 //
 // The second return is the resolution, for the pick line.
 func resolveBuilder(ctx context.Context, rt Runtime, tx *store.Tx, opts BindOptions, name string) (store.Endpoint, resolve.Resolution, error) {

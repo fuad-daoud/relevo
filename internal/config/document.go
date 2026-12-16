@@ -46,9 +46,6 @@ func decodeDoc(doc Doc) (Loaded, error) {
 	if err := loadAccounts(doc, &L); err != nil {
 		return Loaded{}, err
 	}
-	if err := loadWorkflows(doc, &L); err != nil {
-		return Loaded{}, err
-	}
 	if err := loadRepos(doc, &L); err != nil {
 		return Loaded{}, err
 	}

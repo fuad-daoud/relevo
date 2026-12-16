@@ -1,0 +1,169 @@
+shop round 1 for build is handed:
+    build part 1
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build r1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · build r1 · plans 1/1                                                                     [38;5;245mACTIVE[0m  --
+
+
+== build ends: done
+runs check, run 1: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 1 · plans 1/1                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: red FAIL one
+shop round 2 for repair is handed:
+    # Repair round 2 for shop: round 1's gate failed
+    Round 1's acceptance check (`make check`) did NOT pass. Fix ONLY what the check reports; do not
+    restyle or refactor unrelated code. If the failure is not something a code change can fix, halt and report.
+    Do not push, and do not create or edit a PR or issue: publishing is the MasterMind's.
+    Original plan: <tmp>/shop/001-prompt.md   (read it first; the same rules apply)
+    Acceptance check output: <tmp>/.chains/shop/inputs/shop-001/001-check-001.log -- last 1 lines:
+    ```
+    FAIL one
+    ```
+    When done: relevo re-runs the check after your round, so run only the tests your fix touches, then write your report and create the done marker as before.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  repair r2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · repair r2 · plans 1/1                                                                    [38;5;245mACTIVE[0m  --
+
+
+== repair ends: done
+runs check, run 2: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 2 · plans 1/1                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: red FAIL one
+shop-rev round 1 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 1: <tmp>/.chains/shop/plan-1.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-002/002-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a repair round after a red check, on top of round 1.
+    Builder rounds of this plan:
+    - round 1 prompt: <tmp>/.chains/shop/inputs/shop-001/001-prompt.md
+    - round 1 report: <tmp>/.chains/shop/inputs/shop-001/001-report.md
+    - round 2 prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md
+    - round 2 report: <tmp>/.chains/shop/inputs/shop-002/002-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    Check result: red; its output: <tmp>/.chains/shop/inputs/shop-002/002-check-002.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 1 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · review r1 · plans 1/1                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+halted at review
+status:
+    shop     <tmp>/.worktrees/shop chain  halted  review r1 · plans 1/1  pending on shop
+      reason   review passed while check check is red: the run does not pass a red check without an explicit override naming why; rerun the check, or record the override on the close
+               Last 1 lines of the check's log:
+               FAIL one
+               The last check failed (exit code 1); `relevo show shop --round 2 --gate` reads its log.
+status line:
+    [1;38;5;214m●[0m shop  chain shop · review r1 · plans 1/1 · pending on shop                                               [1;38;5;214mNEEDS YOU[0m  --
+
+the MasterMind is told:
+    relevo: round 2 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop halted: status halted, at review, plans 1/1, findings 0. Reason: review passed while check check is red: the run does not pass a red check without an explicit override naming why; rerun the check, or record the override on the close
+    Last 1 lines of the check's log:
+    FAIL one
+    The last check failed (exit code 1); `relevo show shop --round 2 --gate` reads its log. relevo chain --resume --name shop --from check re-runs the check, or record the override on the close; `relevo done shop` closes it instead. Branch relevo/shop. relevo show shop --trace
+
+
+== resumed, from="build"
+shop round 3 for build is handed:
+    build part 1
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build r3 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · build r3 · plans 1/1                                                                     [38;5;245mACTIVE[0m  --
+
+
+== build ends: done
+runs check, run 3: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 3 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 3 · plans 1/1                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: green
+shop-rev round 2 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 1: <tmp>/.chains/shop/plan-1.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-003/003-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-003/003-check-003.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 1 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · review r2 · plans 1/1                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+done at scan-gate
+status:
+    shop     <tmp>/.worktrees/shop chain  done  plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · plans 1/1                                                                                  DONE  --
+
+the MasterMind is told:
+    relevo: round 3 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop finished: status done, at scan-gate, plans 1/1, findings 0. Branch relevo/shop. relevo show shop --trace
+
+
+trace:
+    build r1 → check
+    check run 1  result=red → repair
+    repair r2 → check
+    check run 2  result=red → review
+    review r1  verdict=pass → halt
+    build needs you → build
+    build r3 → check
+    check run 3  result=green → review
+    review r2  verdict=pass → done
+

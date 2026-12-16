@@ -14,7 +14,7 @@ import (
 const FeatureChain = "chain"
 
 // FeatureWorkflow is the WhoAmI.Features token a server advertises when it
-// accepts custom workflow definitions on chain create.
+// takes the workflow definition on chain create.
 const FeatureWorkflow = "workflow"
 
 // CodeChainRunning is a 409: the chain is already running, so a request that

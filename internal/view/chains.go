@@ -3,7 +3,6 @@ package view
 import (
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -186,15 +185,9 @@ func FactsOf(s *store.Store, c db.ChainRow) ChainFacts {
 		Corrections: lf.Corrections,
 		Awaiting:    lf.Awaiting,
 		Reason:      c.Reason,
-		Parent:      c.Parent,
 	}
 	if len(c.StateJSON) > 0 {
 		chainFlowFacts(&f, c)
-	}
-	// Only a parent carries fork progress; a child's row carries the parent
-	// instead.
-	if c.Parent == "" {
-		ChildFacts(s, &f, c)
 	}
 	// A DONE chain names no pending member: Done() deliberately leaves the log
 	// history in place, so the stranded entries on every member would read as
@@ -203,11 +196,16 @@ func FactsOf(s *store.Store, c db.ChainRow) ChainFacts {
 	if c.Status != string(chain.StatusDone) {
 		f.PendingMembers = PendingMembers(s, c)
 	}
-	if (c.Status == string(chain.StatusHalted) || c.Status == string(chain.StatusStopped)) &&
-		BuilderRoundOpen(s, c) {
+	if c.Status != string(chain.StatusHalted) && c.Status != string(chain.StatusStopped) {
+		return f
+	}
+	if BuilderRoundOpen(s, c) {
 		if b, err := s.Load(c.Builder); err == nil {
 			f.ManualRound = b.Round
 		}
+	}
+	if chain.CannotResume(c) {
+		f.CannotResume, f.ResumeCheck = true, ""
 	}
 	return f
 }
@@ -309,9 +307,7 @@ func ChainRow(s *store.Store, c db.ChainRow) BindingStatus {
 }
 
 // ApplyChains replaces the member rows of every chain with the chain's own
-// row, so the mastermind reads one row per chain instead of its members'. A
-// fork's child is the exception: it takes no top-level row of its own, and is
-// threaded in under the parent that forked it.
+// row, so the mastermind reads one row per chain instead of its members'.
 //
 // The rows are re-sorted, so a chain that waits on a human rises to the top of
 // the listing like any other NEEDS YOU row.
@@ -334,142 +330,24 @@ func ApplyChains(s *store.Store, rep Report, chains []db.ChainRow) Report {
 			rows = append(rows, b)
 			continue
 		}
-		// A fork's child is never a top-level row (appendChainChildRows threads it
-		// under the parent that forked it).
-		if c.Parent != "" {
-			continue
-		}
 		if !placed[c.Name] {
 			placed[c.Name] = true
-			rows = append(rows, chainTopRow(s, c))
+			rows = append(rows, ChainRow(s, c))
 		}
 	}
 	// A chain whose member rows are all gone from the report still exists, so
 	// it still gets its row. Chains() orders by name, so the tail is stable.
 	for _, c := range chains {
-		if c.Status == string(chain.StatusDone) || c.Parent != "" {
+		if c.Status == string(chain.StatusDone) {
 			continue
 		}
 		if !placed[c.Name] {
 			placed[c.Name] = true
-			rows = append(rows, chainTopRow(s, c))
+			rows = append(rows, ChainRow(s, c))
 		}
 	}
-	// The top-level rows sort first, so a chain that waits on a human rises to
-	// the top like any other NEEDS YOU row. A fork's children are threaded in
-	// last, in key order: inserting them last is what keeps the sort from
-	// pulling a halted child ahead of the still-running parent it belongs
-	// under.
-	rows = SortRows(rows)
-	rows = appendChainChildRows(s, rows, chains)
-	rep.Bindings = rows
+	rep.Bindings = SortRows(rows)
 	return rep
-}
-
-func chainTopRow(s *store.Store, c db.ChainRow) BindingStatus {
-	return ChainRow(s, c)
-}
-
-// appendChainChildRows inserts every fork child under the parent row it
-// belongs to, in key order. A child whose parent is not in the row set is
-// skipped rather than printed at the top level, because the child has no top
-// level of its own.
-func appendChainChildRows(s *store.Store, rows []BindingStatus, chains []db.ChainRow) []BindingStatus {
-	children := map[string][]db.ChainRow{}
-	for _, c := range chains {
-		if c.Parent != "" {
-			children[c.Parent] = append(children[c.Parent], c)
-		}
-	}
-	for parent, kids := range children {
-		sortChainRowsByKey(kids)
-		at := -1
-		for i, r := range rows {
-			if r.Name == parent {
-				at = i
-				break
-			}
-		}
-		if at < 0 {
-			continue
-		}
-		nested := make([]BindingStatus, 0, len(kids))
-		for _, k := range kids {
-			nested = append(nested, childRowOf(s, k))
-		}
-		rows = append(rows[:at+1], append(nested, rows[at+1:]...)...)
-	}
-	return rows
-}
-
-// ChildRows is a chain's child chains in key order, with how many of them
-// have ended. The key order is the order the engine named them in, so the
-// listing reads in fork order rather than in whatever order the query
-// returned.
-func ChildRows(s *store.Store, c db.ChainRow) (children []db.ChainRow, done int) {
-	if s == nil {
-		return nil, 0
-	}
-	rows, err := s.Chains()
-	if err != nil {
-		return nil, 0
-	}
-	for _, r := range rows {
-		if r.Parent == c.Name && r.Parent != "" {
-			children = append(children, r)
-		}
-	}
-	sortChainRowsByKey(children)
-	for _, r := range children {
-		if chain.Status(r.Status) == chain.StatusDone {
-			done++
-		}
-	}
-	return children, done
-}
-
-// sortChainRowsByKey orders child rows by their fork key, the suffix after the
-// parent name. Keys are the short digit runs the engine assigned in order, so
-// the order is the declaration order -- and that order is numeric, not textual:
-// with ten or more children a plain string comparison reads "10" before "2".
-// A key that does not parse as a number -- which the engine never writes --
-// falls back to the name comparison, so the sort still orders the rows.
-func sortChainRowsByKey(rows []db.ChainRow) {
-	sort.SliceStable(rows, func(i, j int) bool {
-		a, aok := chainRowForkKey(rows[i])
-		b, bok := chainRowForkKey(rows[j])
-		if aok && bok && a != b {
-			return a < b
-		}
-		return rows[i].Name < rows[j].Name
-	})
-}
-
-// chainRowForkKey is a row's fork key as the integer the engine declared it
-// with; ok is false when the key is not a number.
-func chainRowForkKey(c db.ChainRow) (int, bool) {
-	n, err := strconv.Atoi(strings.TrimPrefix(c.Name, c.Parent+"."))
-	if err != nil {
-		return 0, false
-	}
-	return n, true
-}
-
-// ChildFacts fills a chain's fork facts.
-func ChildFacts(s *store.Store, f *ChainFacts, c db.ChainRow) {
-	children, done := ChildRows(s, c)
-	for _, ch := range children {
-		f.Children = append(f.Children, ch.Name)
-	}
-	f.ChildrenDone = done
-}
-
-// childRowOf is the row a child chain prints under its parent: the child's
-// own chain row. The nesting itself is read from the facts the parent the
-// row names, so the status and the statusline cannot disagree about which
-// rows are nested.
-func childRowOf(s *store.Store, c db.ChainRow) BindingStatus {
-	return ChainRow(s, c)
 }
 
 // BuilderRoundOpen reports whether a chain's builder member has a round

@@ -126,7 +126,7 @@ func doneHiddenBy(s *store.Store, bindings []store.Binding, chains []db.ChainRow
 		}
 	}
 	for _, c := range chains {
-		if c.Parent != "" || !inMastermindScope(c.MasterMindID, sc) {
+		if !inMastermindScope(c.MasterMindID, sc) {
 			continue
 		}
 		if view.ChainStoreState(c.Status) == store.StateDone && anyPresent(view.ReadMembers(s, c), present) {
@@ -152,33 +152,14 @@ func anyPresent(names []string, present map[string]bool) bool {
 	return false
 }
 
-// scopedChains keeps the scope's chains and the children hanging under
-// them, so narrowing to one mastermind never orphans a fork child into
-// a root.
+// scopedChains keeps the scope's chains.
 func scopedChains(chains []db.ChainRow, sc Scope) []db.ChainRow {
 	if sc.Named || sc.MasterMindID == "" {
 		return chains
 	}
-	keep := make(map[string]bool, len(chains))
-	for _, c := range chains {
-		if c.MasterMindID == sc.MasterMindID {
-			keep[c.Name] = true
-		}
-	}
-	// A parent may sit above the child in the store's order, so the walk
-	// repeats until no kept parent gains a child.
-	for grew := true; grew; {
-		grew = false
-		for _, c := range chains {
-			if !keep[c.Name] && c.Parent != "" && keep[c.Parent] {
-				keep[c.Name] = true
-				grew = true
-			}
-		}
-	}
 	mine := make([]db.ChainRow, 0, len(chains))
 	for _, c := range chains {
-		if keep[c.Name] {
+		if c.MasterMindID == sc.MasterMindID {
 			mine = append(mine, c)
 		}
 	}

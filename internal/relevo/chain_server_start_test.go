@@ -738,48 +738,6 @@ func TestChainSweepAndPendingSendSkipServerChains(t *testing.T) {
 	}
 }
 
-// TestServerChainRefusesCustomWorkflowWithoutFeature pins that a custom
-// workflow on a server lacking the workflow feature is refused with the server
-// and feature named, before CreateChain is called.
-func TestServerChainRefusesCustomWorkflowWithoutFeature(t *testing.T) {
-	t.Parallel()
-
-	fr := chainServerFake()
-	rt, fg, _ := chainServerRuntime(t, fr)
-	const customYAML = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: done
-`
-	wfPath := filepath.Join(t.TempDir(), "custom.yaml")
-	if err := os.WriteFile(wfPath, []byte(customYAML), 0o644); err != nil {
-		t.Fatalf("write workflow: %v", err)
-	}
-
-	opts := chainServerOpts(t)
-	opts.Workflow = wfPath
-
-	_, err := ChainStart(context.Background(), rt, opts)
-	if err == nil {
-		t.Fatal("ChainStart = nil, want refusal for server missing workflow feature")
-	}
-	wantMsg := fmt.Sprintf("server zen cannot run workflow %s (missing the \"workflow\" feature)", wfPath)
-	if !strings.Contains(err.Error(), wantMsg) {
-		t.Errorf("err = %q, want it to contain %q", err.Error(), wantMsg)
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "CreateChain") {
-			t.Errorf("CreateChain called: %v, want it refused beforehand", fr.calls)
-		}
-	}
-	assertNothingCreated(t, rt, fg, "shop")
-}
-
 // TestServerChainOldServerRefusesTakenMemberName pins that the name-collision
 // guard is not lost on the old-server path: without the workflow feature the
 // client derives the member names itself, so a member name already bound

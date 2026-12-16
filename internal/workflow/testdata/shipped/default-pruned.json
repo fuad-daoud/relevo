@@ -1,0 +1,166 @@
+{
+  "name": "default",
+  "description": "plans built, checked and reviewed, then one security scan",
+  "inputs": {
+    "plans": "required",
+    "task": "none"
+  },
+  "params": {
+    "builder": "builder",
+    "gate": "",
+    "max_corrections": 3,
+    "planner": "lite-planner",
+    "regate": 1,
+    "reviewer": "reviewer",
+    "scan": true,
+    "security": "security"
+  },
+  "start": "plans",
+  "steps": {
+    "build": {
+      "on": {
+        "done": "check"
+      },
+      "run": "{{params.builder}}",
+      "seed": "{{plans.current}}"
+    },
+    "build-fix": {
+      "on": {
+        "done": "check"
+      },
+      "run": "{{params.builder}}",
+      "seed": "{{correct.plan}}"
+    },
+    "check": {
+      "check": "{{params.gate}}",
+      "on": {
+        "green": "review",
+        "red": "repair"
+      }
+    },
+    "correct": {
+      "budget": {
+        "max": "{{params.max_corrections}}",
+        "per": "plans",
+        "then": {
+          "halt": "reviewer still wants changes after {{params.max_corrections}} corrections"
+        }
+      },
+      "on": {
+        "done": "build-fix"
+      },
+      "run": "{{params.planner}}",
+      "seed": "shipped:correct"
+    },
+    "fix-build": {
+      "on": {
+        "done": "fix-check"
+      },
+      "run": "{{params.builder}}",
+      "seed": "{{fix-plan.plan}}"
+    },
+    "fix-check": {
+      "check": "{{params.gate}}",
+      "on": {
+        "green": "fix-review",
+        "red": "fix-repair"
+      }
+    },
+    "fix-correct": {
+      "budget": {
+        "max": "{{params.max_corrections}}",
+        "per": "fix-plan",
+        "then": {
+          "halt": "reviewer still wants changes after {{params.max_corrections}} corrections"
+        }
+      },
+      "on": {
+        "done": "fix-rebuild"
+      },
+      "run": "{{params.planner}}",
+      "seed": "shipped:correct"
+    },
+    "fix-plan": {
+      "on": {
+        "done": "fix-build"
+      },
+      "run": "{{params.planner}}",
+      "seed": "shipped:fix"
+    },
+    "fix-rebuild": {
+      "on": {
+        "done": "fix-check"
+      },
+      "run": "{{params.builder}}",
+      "seed": "{{fix-correct.plan}}"
+    },
+    "fix-repair": {
+      "budget": {
+        "max": "{{params.regate}}",
+        "per": [
+          "fix-build",
+          "fix-rebuild"
+        ],
+        "then": "fix-review"
+      },
+      "on": {
+        "done": "fix-check"
+      },
+      "run": "{{params.builder}}",
+      "seed": "shipped:repair"
+    },
+    "fix-review": {
+      "on": {
+        "verdict=changes": "fix-correct",
+        "verdict=pass": "done"
+      },
+      "run": "{{params.reviewer}}",
+      "seed": "shipped:review"
+    },
+    "plans": {
+      "for-each": "plans",
+      "on": {
+        "empty": "scan-gate",
+        "next": "build"
+      }
+    },
+    "repair": {
+      "budget": {
+        "max": "{{params.regate}}",
+        "per": [
+          "build",
+          "build-fix"
+        ],
+        "then": "review"
+      },
+      "on": {
+        "done": "check"
+      },
+      "run": "{{params.builder}}",
+      "seed": "shipped:repair"
+    },
+    "review": {
+      "on": {
+        "verdict=changes": "correct",
+        "verdict=pass": "plans"
+      },
+      "run": "{{params.reviewer}}",
+      "seed": "shipped:review"
+    },
+    "scan": {
+      "on": {
+        "findings=0": "done",
+        "findings\u003e0": "fix-plan"
+      },
+      "run": "{{params.security}}",
+      "seed": "shipped:scan"
+    },
+    "scan-gate": {
+      "on": {
+        "false": "done",
+        "true": "scan"
+      },
+      "when": "{{params.scan}}"
+    }
+  }
+}

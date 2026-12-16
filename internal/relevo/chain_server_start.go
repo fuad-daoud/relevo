@@ -80,8 +80,8 @@ type chainServerIDs struct {
 // chainStartServer starts a chain on a server: the local refusals run first,
 // then one create hands the whole chain and its base bundle over, and this
 // machine records a mirror of the row and its members.
-func chainStartServer(ctx context.Context, rt Runtime, opts ChainOptions) (ChainResult, error) {
-	plan, err := chainServerResolve(ctx, rt, opts)
+func chainStartServer(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (ChainResult, error) {
+	plan, err := chainServerResolve(ctx, rt, opts, def)
 	if err != nil {
 		return ChainResult{}, err
 	}
@@ -91,17 +91,17 @@ func chainStartServer(ctx context.Context, rt Runtime, opts ChainOptions) (Chain
 // chainServerResolve runs every refusal a server-chain start can make without
 // touching the server's state. It reads git and the server; it creates
 // nothing.
-func chainServerResolve(ctx context.Context, rt Runtime, opts ChainOptions) (chainServerPlan, error) {
-	def, origin, repo, repoSet, err := chainServerResolveLocal(ctx, rt, opts)
+func chainServerResolve(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (chainServerPlan, error) {
+	repo, repoSet, err := chainServerResolveLocal(ctx, rt)
 	if err != nil {
 		return chainServerPlan{}, err
 	}
-	plan, err := chainServerResolveBodies(ctx, rt, opts, def, origin, repo, repoSet)
+	plan, err := chainServerResolveBodies(ctx, rt, opts, def, repo, repoSet)
 	if err != nil {
 		return chainServerPlan{}, err
 	}
 	var who remote.WhoAmI
-	if plan, who, err = chainServerResolveGates(ctx, rt, opts, plan, origin); err != nil {
+	if plan, who, err = chainServerResolveGates(ctx, rt, opts, plan); err != nil {
 		return chainServerPlan{}, err
 	}
 	return chainServerResolveFacts(ctx, rt, opts, plan, who)

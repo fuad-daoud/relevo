@@ -1,0 +1,147 @@
+shop-rev round 2 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 2: not available: no such file or directory.
+    This round's prompt: not available: no such file or directory.
+    Builder's report: not available: file does not exist.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured for this plan.
+    Plan set:
+    - not available: no such file or directory
+    - not available: no such file or directory
+    Check result: green; its output: not available: no such file or directory.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 2 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r2 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · review r2 · plans 1/2                                                                    [38;5;245mACTIVE[0m  --
+
+the MasterMind is told:
+    chain stopped
+
+
+== review ends: pass
+shop round 3 for build is handed:
+    not available: no such file or directory
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build r3 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · build r3 · plans 2/2                                                                     [38;5;245mACTIVE[0m  --
+
+
+== build ends: done
+runs cleanup-round, run 1: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  cleanup-round check run 1 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · cleanup-round check run 1 · plans 2/2                                                    [38;5;245mACTIVE[0m  --
+
+
+== cleanup-round ends: green
+runs check, run 2: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 2 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 2 · plans 2/2                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: green
+shop-rev round 3 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 2 of 2: not available: no such file or directory.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-003/003-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-003/003-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    Plan set:
+    - not available: no such file or directory
+    - not available: no such file or directory
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-003/003-check-002.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 2 of 2 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r3 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · review r3 · plans 2/2                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+shop-sec round 1 for scan is handed:
+    Scan the branch for security problems.
+    
+    No branch diff was captured.
+    Plan copies:
+    Plan copy: not available: no such file or directory.
+    Plan copy: not available: no such file or directory.
+    Read the whole diff and report what you find. Do not edit the tree. End your
+    output with this block:
+    
+    ```relevo
+    findings: 0
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  scan r1 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · scan r1 · plans 2/2                                                                      [38;5;245mACTIVE[0m  --
+
+
+== scan ends: 0
+runs cleanup-chain, run 3: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  cleanup-chain check run 3 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · cleanup-chain check run 3 · plans 2/2                                                    [38;5;245mACTIVE[0m  --
+
+
+== cleanup-chain ends: green
+done at cleanup-chain
+status:
+    shop     <tmp>/.worktrees/shop chain  done  plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · plans 2/2                                                                                  DONE  --
+
+the MasterMind is told:
+    relevo: round 3 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop finished: status done, at cleanup-chain, plans 2/2, findings 0. Branch relevo/shop. relevo show shop --trace
+
+
+trace:
+    build r1 → cleanup-round
+    cleanup-round run 1 exit=0 <took> → check
+    check run 2  result=red → repair
+    repair r2 → cleanup-round
+    cleanup-round run 3 exit=0 <took> → check
+    check run 4  result=green → review
+    review stopped → stopped
+    review needs you → review
+    review r2  verdict=pass → build
+    build r3 → cleanup-round
+    cleanup-round run 1 exit=0 <took> → check
+    check run 2  result=green → review
+    review r3  verdict=pass → scan
+    scan r1  findings=0 → cleanup-chain
+    cleanup-chain run 3 exit=0 <took> → done
+

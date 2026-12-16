@@ -1,0 +1,53 @@
+{
+ "Chains": [
+  {
+   "Name": "shop",
+   "Status": "stopped",
+   "Reason": "",
+   "Phase": "build",
+   "Step": "building",
+   "Plan": 1,
+   "Plans": 1,
+   "Corrections": 0,
+   "AwaitingRound": 2,
+   "AwaitingMember": "builder",
+   "Builder": "shop",
+   "Reviewer": "shop-rev",
+   "Planner": "shop-plan",
+   "Security": "",
+   "Parent": "",
+   "PlanPaths": ["/scratch/.chains/shop/plan-1.md"],
+   "Settings": {"MaxCorrections":3,"ReviewerActor":"reviewer","PlannerActor":"lite-planner","SecurityActor":"security","Security":false,"Gate":"","Regate":0},
+   "Workflow": {"name":"direct-fix","description":"plans built, checked and reviewed with direct fix, then one security scan","inputs":{"plans":"required","task":"none"},"params":{"builder":"builder","gate":"","max_corrections":3,"planner":"lite-planner","regate":0,"reviewer":"reviewer","scan":false,"security":"security"},"start":"plans","steps":{"build":{"on":{"done":"check"},"run":"{{params.builder}}","seed":"{{plans.current}}"},"build-fix":{"on":{"done":"check"},"run":"{{params.builder}}","seed":"{{correct.plan}}"},"check":{"check":"{{params.gate}}","on":{"green":"review","red":"repair"}},"correct":{"budget":{"max":"{{params.max_corrections}}","per":"plans","then":{"halt":"reviewer still wants changes after {{params.max_corrections}} corrections"}},"on":{"done":"build-fix"},"run":"{{params.planner}}","seed":"shipped:correct"},"fix-build":{"on":{"done":"fix-check"},"run":"{{params.builder}}","seed":"{{fix-plan.plan}}"},"fix-check":{"check":"{{params.gate}}","on":{"green":"fix-review","red":"fix-repair"}},"fix-correct":{"budget":{"max":"{{params.max_corrections}}","per":"fix-plan","then":{"halt":"reviewer still wants changes after {{params.max_corrections}} corrections"}},"on":{"done":"fix-rebuild"},"run":"{{params.planner}}","seed":"shipped:correct"},"fix-direct":{"budget":{"max":1,"per":"plans","then":"correct"},"on":{"done":"check"},"run":"{{params.builder}}","seed":"shipped:fix-direct"},"fix-plan":{"on":{"done":"fix-build"},"run":"{{params.planner}}","seed":"shipped:fix"},"fix-rebuild":{"on":{"done":"fix-check"},"run":"{{params.builder}}","seed":"{{fix-correct.plan}}"},"fix-repair":{"budget":{"max":"{{params.regate}}","per":["fix-build","fix-rebuild"],"then":"fix-review"},"on":{"done":"fix-check"},"run":"{{params.builder}}","seed":"shipped:repair"},"fix-review":{"on":{"verdict=changes":"fix-correct","verdict=pass":"done"},"run":"{{params.reviewer}}","seed":"shipped:review"},"plans":{"for-each":"plans","on":{"empty":"scan-gate","next":"build"}},"repair":{"budget":{"max":"{{params.regate}}","per":["build","build-fix","fix-direct"],"then":"review"},"on":{"done":"check"},"run":"{{params.builder}}","seed":"shipped:repair"},"review":{"on":{"verdict=changes":"fix-direct","verdict=pass":"plans"},"run":"{{params.reviewer}}","seed":"shipped:review"},"scan":{"on":{"findings=0":"done","findings\u003e0":"fix-plan"},"run":"{{params.security}}","seed":"shipped:scan"},"scan-gate":{"on":{"false":"done","true":"scan"},"when":"{{params.scan}}"}}},
+   "State": {"Status":"stopped","Reason":"","At":"fix-direct","Awaiting":{"Step":"fix-direct","Member":"builder","Round":2,"Run":0,"Children":null,"Ended":null,"Merging":false},"Visits":{"fix-direct":1},"Iter":{"plans":{"Index":0,"Items":["/scratch/.chains/shop/plan-1.md"],"Done":false}},"Results":{"build":{"Round":1,"Status":"done","Outcomes":{},"Artifacts":{"diff":["/scratch/shop/001-diff.patch"],"report":["/scratch/shop/out/001-report.md"]},"Override":""},"review":{"Round":1,"Status":"done","Outcomes":{"verdict":"changes"},"Artifacts":{"findings":["/scratch/shop-rev/out/001-reviewer/findings.md"],"output":["/scratch/shop-rev/out/001-reviewer/findings.md"]},"Override":""}}},
+   "Members": [
+    {"Binding":"shop","Actor":"builder","Seq":0},
+    {"Binding":"shop-rev","Actor":"reviewer","Seq":1},
+    {"Binding":"shop-plan","Actor":"lite-planner","Seq":2}
+   ],
+   "Events": [
+    {"Seq":1,"Step":"build","Member":"shop-rev","Round":1,"Plan":1,"Event":{"Kind":"step_closed","Step":"build","Member":"builder","Round":1,"Run":0,"Status":"done","Outcomes":{},"Artifacts":{"diff":["/scratch/shop/001-diff.patch"],"report":["/scratch/shop/out/001-report.md"]},"Result":"","Log":"","Child":"","Reason":"","RepeatRed":false,"HaltReason":"","Override":""},"Action":{"Kind":"send","Step":"review","Actor":"reviewer","Seed":"shipped:review","Command":"","Reason":"","Override":"","Children":null},"Reason":""},
+    {"Seq":2,"Step":"review","Member":"shop","Round":1,"Plan":1,"Event":{"Kind":"step_closed","Step":"review","Member":"reviewer","Round":1,"Run":0,"Status":"done","Outcomes":{"verdict":"changes"},"Artifacts":{"findings":["/scratch/shop-rev/out/001-reviewer/findings.md"],"output":["/scratch/shop-rev/out/001-reviewer/findings.md"]},"Result":"","Log":"","Child":"","Reason":"","RepeatRed":false,"HaltReason":"","Override":""},"Action":{"Kind":"send","Step":"fix-direct","Actor":"builder","Seed":"shipped:fix-direct","Command":"","Reason":"","Override":"","Children":null},"Reason":""},
+    {"Seq":3,"Step":"fix-direct","Member":"shop","Round":2,"Plan":1,"Event":{"Kind":"stopped","Step":"fix-direct","Member":"builder","Round":2,"Run":0,"Status":"","Outcomes":null,"Artifacts":null,"Result":"","Log":"","Child":"","Reason":"","RepeatRed":false,"HaltReason":"","Override":""},"Action":{"Kind":"stop","Step":"fix-direct","Actor":"","Seed":"","Command":"","Reason":"","Override":"","Children":null},"Reason":""}
+   ],
+   "Trace": [
+    "build r1 → review",
+    "review r1  verdict=changes → fix-direct",
+    "fix-direct stopped → stopped"
+   ]
+  }
+ ],
+ "Bindings": [
+  {"format":21,"name":"shop","cwd":"/scratch/.worktrees/shop","planner":{"pane_id":"","session_id":"sess-architect","kind":"claude"},"planner_id":"pl_aaaaaaaaaaaa","runner":{"agent_name":"shop-builder","pane_id":"","kind":"claude","mode":"headless","stream_round":2,"stream_segments":[{"start":0,"kind":"claude"}]},"candidate":"claude/test/m","actor":"builder","shape":"writer","tier":"harness","round_cpus":[0],"round":3,"state":"active","round_cap":20,"round_timeout_ms":86400000,"round_started_at":"0001-01-01T00:00:00Z","queued_at":"0001-01-01T00:00:00Z","finish_pending":true,"halt_at":"0001-01-01T00:00:00Z","runner_missing_since":"0001-01-01T00:00:00Z","stalled_since":"0001-01-01T00:00:00Z","stop_requested_at":"0001-01-01T00:00:00Z","exploring_since":"0001-01-01T00:00:00Z","stale_since":"0001-01-01T00:00:00Z","round_closed_baseline_head":"commit-head-123","runner_screen_at":"0001-01-01T00:00:00Z","planner_screen_at":"0001-01-01T00:00:00Z","worktree":"/scratch/.worktrees/shop","branch":"relevo/shop","base":"commit-head-123","landed_at":"0001-01-01T00:00:00Z","repo":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo","repo_ref":{"common_dir":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo/.git"},"feature":"auth","remote_unreachable_since":"0001-01-01T00:00:00Z","created_at":"2026-12-16T08:13:48.237736324Z","updated_at":"2026-12-16T08:13:48.548122386Z"},
+  {"format":21,"name":"shop-rev","cwd":"/scratch/.worktrees/shop","planner":{"pane_id":"","session_id":"sess-architect","kind":"claude"},"planner_id":"pl_aaaaaaaaaaaa","runner":{"agent_name":"shop-rev-builder","pane_id":"","kind":"claude","mode":"headless","stream_round":1,"stream_segments":[{"start":0,"kind":"claude"}]},"candidate":"claude/test/m","actor":"reviewer","shape":"reader","tier":"edit","round_cpus":[1],"round":2,"state":"active","round_cap":20,"round_timeout_ms":86400000,"round_started_at":"0001-01-01T00:00:00Z","queued_at":"0001-01-01T00:00:00Z","finish_pending":true,"halt_at":"0001-01-01T00:00:00Z","runner_missing_since":"0001-01-01T00:00:00Z","stalled_since":"0001-01-01T00:00:00Z","stop_requested_at":"0001-01-01T00:00:00Z","exploring_since":"0001-01-01T00:00:00Z","stale_since":"0001-01-01T00:00:00Z","round_closed_baseline_head":"commit-head-123","runner_screen_at":"0001-01-01T00:00:00Z","planner_screen_at":"0001-01-01T00:00:00Z","landed_at":"0001-01-01T00:00:00Z","repo":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo","repo_ref":{"common_dir":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo/.git"},"feature":"auth","remote_unreachable_since":"0001-01-01T00:00:00Z","created_at":"2026-12-16T08:13:48.237822264Z","updated_at":"2026-12-16T08:13:48.483323298Z"},
+  {"format":21,"name":"shop-plan","cwd":"/scratch/.worktrees/shop","planner":{"pane_id":"","session_id":"sess-architect","kind":"claude"},"planner_id":"pl_aaaaaaaaaaaa","runner":{"agent_name":"shop-plan-builder","pane_id":"","kind":"claude","mode":"headless"},"candidate":"claude/test/m","actor":"lite-planner","shape":"reader","tier":"edit","round":1,"state":"active","round_cap":20,"round_timeout_ms":86400000,"round_started_at":"0001-01-01T00:00:00Z","queued_at":"0001-01-01T00:00:00Z","halt_at":"0001-01-01T00:00:00Z","runner_missing_since":"0001-01-01T00:00:00Z","stalled_since":"0001-01-01T00:00:00Z","stop_requested_at":"0001-01-01T00:00:00Z","exploring_since":"0001-01-01T00:00:00Z","stale_since":"0001-01-01T00:00:00Z","runner_screen_at":"0001-01-01T00:00:00Z","planner_screen_at":"0001-01-01T00:00:00Z","landed_at":"0001-01-01T00:00:00Z","repo":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo","repo_ref":{"common_dir":"/home/fuad/.cache/relevo-chains/tmp/v0273/internal/relevo/.git"},"feature":"auth","remote_unreachable_since":"0001-01-01T00:00:00Z","created_at":"2026-12-16T08:13:48.237904254Z","updated_at":"2026-12-16T08:13:48.237904254Z"}
+ ],
+ "Status": [
+  "shop     /scratch/.worktrees/shop chain  stopped  plans 1/1  pending on shop",
+  ""
+ ],
+ "StatusLine": [
+  "\u001b[1;38;5;214m●\u001b[0m shop  chain shop · plans 1/1 · pending on shop                                                           \u001b[1;38;5;214mNEEDS YOU\u001b[0m  --",
+  ""
+ ]
+}

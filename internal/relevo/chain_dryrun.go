@@ -18,7 +18,6 @@ import (
 // and writes nothing.
 type DryRunDoc struct {
 	Workflow string
-	Origin   string
 	Params   []DryRunParam
 	Steps    []DryRunStep
 	Members  []DryRunMember
@@ -37,7 +36,7 @@ type DryRunParam struct {
 	// Source is the tier the gate's value fell back from, so the printed
 	// line tells a flag's own command from the repository's or the
 	// policy's. Only the gate param carries one, and only when a tier
-	// supplied its value: a custom workflow's own default names no tier.
+	// supplied its value.
 	Source string
 }
 
@@ -46,7 +45,6 @@ type DryRunStep struct {
 	Kind      string
 	Actor     string
 	Placement string
-	Children  []string
 	Refs      []string
 	Edges     []string
 }
@@ -72,7 +70,7 @@ type DryRunCleanup struct {
 // workflow that does not validate comes back in the document, so a caller
 // prints every problem at once rather than only the first.
 func ChainDryRun(ctx context.Context, rt Runtime, opts ChainOptions) (DryRunDoc, error) {
-	def, origin, err := chainDryRunWorkflow(rt, opts.Workflow)
+	def, err := ChainWorkflow(opts.Workflow)
 	if err != nil {
 		return DryRunDoc{}, err
 	}
@@ -103,11 +101,10 @@ func ChainDryRun(ctx context.Context, rt Runtime, opts ChainOptions) (DryRunDoc,
 	actors := rt.RoleRegistry().WorkflowActors()
 	// The gate line carries the tier its value fell back from, on the start
 	// line's terms: an explicit --param gate wins and is named as such, and
-	// a value no tier supplied -- a custom workflow's own default, or no
-	// gate at all -- names none. Resolution itself is untouched.
+	// no gate at all names none. Resolution itself is untouched.
 	checks := resolve.RoleChecks(rt.RoleRegistry(), "builder")
 	gateRes := resolveGateFor(opts.Gate, opts.NoGate, rt.Policy, checks, repoSet)
-	doc := DryRunDoc{Workflow: pruned.Name, Origin: origin, Params: dryRunParams(pruned, dryRunGateSource(pruned, opts, gateRes))}
+	doc := DryRunDoc{Workflow: pruned.Name, Params: dryRunParams(pruned, dryRunGateSource(pruned, opts, gateRes))}
 	doc.Steps = dryRunSteps(pruned, actors, rt, opts)
 	doc.Cleanup = dryRunCleanup(pruned, cleanupRes, opts.Params)
 	for _, p := range workflow.Validate(applied, dryRunEnv(rt, opts)) {
@@ -126,25 +123,12 @@ func ChainDryRun(ctx context.Context, rt Runtime, opts ChainOptions) (DryRunDoc,
 	return doc, nil
 }
 
-// chainDryRunWorkflow resolves the workflow a dry run names; no name is the
-// shipped default.
-func chainDryRunWorkflow(rt Runtime, name string) (workflow.Definition, string, error) {
-	if name == "" {
-		return workflow.Default(), "shipped", nil
-	}
-	return resolve.ResolveWorkflow(rt.Config, name)
-}
-
 // dryRunEnv is the workflow environment a dry run validates against.
 func dryRunEnv(rt Runtime, opts ChainOptions) workflow.Env {
 	return workflow.Env{
 		Actors: rt.RoleRegistry().WorkflowActors(),
-		Given:  &workflow.Given{Plans: len(opts.Plans) > 0, Task: opts.Task != ""},
+		Given:  &workflow.Given{Plans: len(opts.Plans) > 0},
 		Seeds:  workflow.ShippedSeeds(),
-		Workflow: func(name string) (workflow.Definition, bool) {
-			def, _, err := resolve.ResolveWorkflow(rt.Config, name)
-			return def, err == nil
-		},
 	}
 }
 
@@ -209,27 +193,7 @@ func dryRunSteps(def workflow.Definition, actors map[string]workflow.ActorInfo, 
 			ds.Actor = workflow.RenderParams(def, step.Run)
 			ds.Placement = dryRunPlacement(rt, ds.Actor)
 		}
-		if step.Fork != nil {
-			ds.Children = dryRunForkChildren(opts.Name, step.Fork, opts)
-		}
 		out = append(out, ds)
-	}
-	return out
-}
-
-func dryRunForkChildren(name string, f *workflow.Fork, opts ChainOptions) []string {
-	if name == "" {
-		name = "<chain>"
-	}
-	var out []string
-	if len(f.Children) > 0 {
-		for i := range f.Children {
-			out = append(out, fmt.Sprintf("%s.%d", name, i+1))
-		}
-	} else if f.Each == "plans" {
-		for i := range opts.Plans {
-			out = append(out, fmt.Sprintf("%s.%d", name, i+1))
-		}
 	}
 	return out
 }
@@ -403,7 +367,7 @@ func dryRunCleanupBefore(step workflow.Step) string {
 // "Chain" because the send verb's RenderDryRun owns the plain name.
 func RenderChainDryRun(doc DryRunDoc) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "workflow: %s (%s)\n", doc.Workflow, doc.Origin)
+	fmt.Fprintf(&b, "workflow: %s (shipped)\n", doc.Workflow)
 	if len(doc.Params) > 0 {
 		b.WriteString("params:\n")
 		for _, p := range doc.Params {
@@ -419,9 +383,6 @@ func RenderChainDryRun(doc DryRunDoc) string {
 		line := "  " + s.ID + " [" + s.Kind + "]"
 		if s.Actor != "" {
 			line += " actor=" + s.Actor + " placement=" + s.Placement
-		}
-		if len(s.Children) > 0 {
-			line += " children=" + strings.Join(s.Children, ",")
 		}
 		if len(s.Refs) > 0 {
 			line += " refs=" + strings.Join(s.Refs, " ")

@@ -59,39 +59,16 @@ func TestOutputsMarshalRendersNilAsNull(t *testing.T) {
 // naming a step the definition does not declare contributes no actor: the walk
 // stops there rather than reporting a step nobody can run.
 func TestUsedActorsSkipsAStepThatIsNotThere(t *testing.T) {
-	def := mustParse(t, `name: sample
-start: ghost
-steps:
-  a: { run: builder, on: { done: done } }
+	def := mustParse(t, `{
+  "name": "sample",
+  "start": "ghost",
+  "steps": {
+    "a": {"run": "builder", "on": {"done": "done"}}
+  }
+}
 `)
 	if got := UsedActors(def); len(got) != 0 {
 		t.Fatalf("UsedActors = %v, want none for a start that is not a step", got)
-	}
-}
-
-// TestValidateRefusesAWhenThatReadsSomethingOtherThanAParam pins rule 8's second
-// half: a when that is exactly one reference is still refused when it reads a
-// value other than a param, because a chain has nothing else to substitute.
-func TestValidateRefusesAWhenThatReadsSomethingOtherThanAParam(t *testing.T) {
-	def := mustParse(t, `name: sample
-inputs:
-  plans: required
-start: gate
-steps:
-  gate: { when: "{{plans.current}}", on: { true: done } }
-`)
-	problems := Validate(def, shippedEnv())
-	if len(problems) == 0 {
-		t.Fatal("a when reading a plan reference: want a refusal, got none")
-	}
-	var found bool
-	for _, p := range problems {
-		if p.Rule == RuleWhen && strings.Contains(p.Detail, "only a param is allowed") {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("problems = %v, want rule 8 refusing a non-param reference", problems)
 	}
 }
 

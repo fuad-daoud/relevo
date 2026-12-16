@@ -42,38 +42,37 @@ func TestStatusChainsJSONRoundTrips(t *testing.T) {
 	s := store.New(root)
 
 	fixedTS := time.Date(2026, 9, 30, 9, 0, 0, 0, time.UTC)
-	rootChain := db.ChainRow{
+	first := db.ChainRow{
 		ID:        db.NewID(),
-		Name:      "parent-chain",
+		Name:      "first-chain",
 		Status:    "halted",
 		Reason:    "reviewer requested changes",
 		Phase:     "build",
 		Step:      "reviewing",
 		Plan:      1,
 		Plans:     3,
-		Builder:   "parent-b",
+		Builder:   "first-b",
 		CreatedAt: fixedTS,
 		UpdatedAt: fixedTS,
 	}
-	childChain := db.ChainRow{
+	second := db.ChainRow{
 		ID:        db.NewID(),
-		Name:      "child-chain",
-		Parent:    "parent-chain",
+		Name:      "second-chain",
 		Status:    "running",
 		Phase:     "build",
 		Step:      "building",
 		Plan:      1,
 		Plans:     2,
-		Builder:   "child-b",
+		Builder:   "second-b",
 		CreatedAt: fixedTS,
 		UpdatedAt: fixedTS,
 	}
 
 	if err := s.WithLock(func(tx *store.Tx) error {
-		if err := tx.ChainPut(rootChain); err != nil {
+		if err := tx.ChainPut(first); err != nil {
 			return err
 		}
-		return tx.ChainPut(childChain)
+		return tx.ChainPut(second)
 	}); err != nil {
 		t.Fatalf("seed chains: %v", err)
 	}
@@ -93,11 +92,11 @@ func TestStatusChainsJSONRoundTrips(t *testing.T) {
 	if len(doc.Chains) != 2 {
 		t.Fatalf("got %d chains, want 2", len(doc.Chains))
 	}
-	if doc.Chains[0].Name != "parent-chain" || doc.Chains[0].Depth != 0 {
-		t.Errorf("chain[0] = %+v, want parent-chain at depth 0", doc.Chains[0])
+	if doc.Chains[0].Name != "first-chain" || doc.Chains[0].Depth != 0 {
+		t.Errorf("chain[0] = %+v, want first-chain at depth 0", doc.Chains[0])
 	}
-	if doc.Chains[1].Name != "child-chain" || doc.Chains[1].Depth != 1 || doc.Chains[1].Parent != "parent-chain" {
-		t.Errorf("chain[1] = %+v, want child-chain at depth 1 under parent-chain", doc.Chains[1])
+	if doc.Chains[1].Name != "second-chain" || doc.Chains[1].Depth != 0 {
+		t.Errorf("chain[1] = %+v, want second-chain at depth 0", doc.Chains[1])
 	}
 
 	// Text rendering check
@@ -109,14 +108,14 @@ func TestStatusChainsJSONRoundTrips(t *testing.T) {
 	}
 
 	outStr := string(textOut)
-	if !strings.Contains(outStr, "parent-chain  halted  reviewing · plans 1/3") {
-		t.Errorf("textOut missing parent row:\n%s", outStr)
+	if !strings.Contains(outStr, "first-chain  halted  reviewing · plans 1/3") {
+		t.Errorf("textOut missing the halted row:\n%s", outStr)
 	}
 	if !strings.Contains(outStr, "  reviewer requested changes") {
 		t.Errorf("textOut missing halt reason on following line:\n%s", outStr)
 	}
-	if !strings.Contains(outStr, "  child-chain  running  building · plans 1/2") {
-		t.Errorf("textOut missing indented child row:\n%s", outStr)
+	if !strings.Contains(outStr, "\nsecond-chain  running  building · plans 1/2") {
+		t.Errorf("textOut missing the running row:\n%s", outStr)
 	}
 }
 
@@ -202,12 +201,15 @@ func TestStatusChainsExhaustedPlansReadsLastPlan(t *testing.T) {
 	s := store.New(root)
 
 	fixedTS := time.Date(2026, 9, 30, 9, 0, 0, 0, time.UTC)
-	const workflowYAML = `name: exhausted
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: scan, empty: done } }
-  scan: { run: lite-planner, seed: "scan it", on: { done: done } }
+	const workflowJSON = `{
+  "name": "exhausted",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "scan", "empty": "done"}},
+    "scan": {"run": "lite-planner", "seed": "scan it", "on": {"done": "done"}}
+  }
+}
 `
 	// The plans walk ran out: the same -1 index a walk that never started
 	// carries, and only Done tells them apart.
@@ -228,7 +230,7 @@ steps:
 	row := db.ChainRow{
 		ID: db.NewID(), Name: "spent-chain", Status: "done",
 		Phase: "build", Step: "reviewing", Plan: 6, Plans: 6,
-		WorkflowJSON: []byte(workflowYAML), StateJSON: state,
+		WorkflowJSON: []byte(workflowJSON), StateJSON: state,
 		Builder: "spent-b", CreatedAt: fixedTS, UpdatedAt: fixedTS,
 	}
 	if err := s.WithLock(func(tx *store.Tx) error { return tx.ChainPut(row) }); err != nil {

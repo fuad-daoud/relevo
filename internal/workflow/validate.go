@@ -3,46 +3,20 @@ package workflow
 import (
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 )
 
-// The validation rules, one stable exported constant each. The value carries
-// the spec rule number the check implements.
+// The validation rules, one stable exported constant each. The value is the
+// word a refusal carries.
 const (
 	RuleFormat = "format"
-	RuleStart  = "rule 1"
 	RuleKind   = "rule 2"
 	RuleMatch  = "rule 3"
 	RuleRef    = "rule 4"
-	RuleBudget = "rule 5"
 	RuleInputs = "rule 6"
-	RuleFork   = "rule 7"
-	RuleWhen   = "rule 8"
 )
-
-// paramNamePattern is the shape a workflow param name shares.
-var paramNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
-
-// reservedSteps are step ids a workflow may not use, because a reference or a
-// target reads them as something else.
-var reservedSteps = map[string]bool{
-	"done":   true,
-	"chain":  true,
-	"params": true,
-	"task":   true,
-	"else":   true,
-}
-
-// statuses are the run statuses a status edge may match.
-var statuses = map[string]bool{
-	"done":     true,
-	"halted":   true,
-	"blocked":  true,
-	"deferred": true,
-}
 
 // Shape says whether an actor writes the chain's one tree or reads a copy.
 type Shape string
@@ -59,20 +33,17 @@ type ActorInfo struct {
 	Outputs Outputs
 }
 
-// Given says which chain inputs the caller has. A nil Given skips rule 6, as
-// saving a workflow does.
+// Given says which chain inputs the caller has.
 type Given struct {
 	Plans bool
-	Task  bool
 }
 
 // Env is what validation needs from outside the workflow: the actors present,
-// the inputs given, the shipped seed names, and a resolver for fork children.
+// the inputs given and the shipped seed names. A nil Given skips rule 6.
 type Env struct {
-	Actors   map[string]ActorInfo
-	Given    *Given
-	Seeds    []string
-	Workflow func(name string) (Definition, bool)
+	Actors map[string]ActorInfo
+	Given  *Given
+	Seeds  []string
 }
 
 // Problem is one validation failure: the step it names (empty for a
@@ -92,26 +63,22 @@ func (p Problem) String() string {
 	return "step " + p.Step + ": " + p.Rule + ": " + p.Detail
 }
 
-// Validate reports every way def fails the format rules and rules 1 to 8,
-// against env. It never stops at the first failure: it returns one Problem per
-// failure, sorted by step then rule.
+// Validate reports every way a shipped workflow cannot run in env: what the
+// params a person chose, the actors they configured and the plans they gave can
+// get wrong, and a shipped seed only a newer release has. The graph itself is
+// fixed, so no rule here reads it. It never stops at the first failure: it
+// returns one Problem per failure, sorted by step then rule.
 func Validate(def Definition, env Env) []Problem {
-	return validate(def, env, map[string]bool{def.Name: true})
-}
-
-// validate is Validate with the set of workflow names already being validated,
-// so a fork that reaches itself is refused instead of recursing.
-func validate(def Definition, env Env, visited map[string]bool) []Problem {
-	v := &validator{def: def, env: env, visited: visited}
-	v.checkFormat()
-	v.checkStart()
-	v.checkKinds()
-	v.checkMatches()
-	v.checkReferences()
-	v.checkBudgets()
-	v.checkInputs()
-	v.checkForks()
-	v.checkWhens()
+	v := &validator{def: def, env: env}
+	for _, id := range slices.Sorted(maps.Keys(def.Steps)) {
+		step := def.Steps[id]
+		v.checkSeed(id, step.Seed)
+		v.checkRun(id, step)
+		v.checkReferences(id, step.Seed)
+	}
+	if env.Given != nil && def.Inputs.Plans == InputRequired && !env.Given.Plans {
+		v.add("", RuleInputs, "plans is required but was not given")
+	}
 	sort.SliceStable(v.problems, func(i, j int) bool {
 		a, b := v.problems[i], v.problems[j]
 		if a.Step != b.Step {
@@ -126,303 +93,80 @@ func validate(def Definition, env Env, visited map[string]bool) []Problem {
 }
 
 // validator carries the definition, the environment, and the problems found so
-// far. The dominator set and the edges are computed once, on demand.
+// far.
 type validator struct {
 	def      Definition
 	env      Env
-	visited  map[string]bool
 	problems []Problem
-	dom      map[string]map[string]bool
-	domDone  bool
 }
 
 func (v *validator) add(step, rule, format string, args ...any) {
 	v.problems = append(v.problems, Problem{Step: step, Rule: rule, Detail: fmt.Sprintf(format, args...)})
 }
 
-func (v *validator) dominators() map[string]map[string]bool {
-	if !v.domDone {
-		v.dom = dominators(v.def, v.def.Start)
-		v.domDone = true
+// checkSeed refuses a shipped seed this release does not carry, as a server
+// older than the client that posted the workflow has to.
+func (v *validator) checkSeed(id, seed string) {
+	if name, ok := strings.CutPrefix(seed, "shipped:"); ok && !slices.Contains(v.env.Seeds, name) {
+		v.add(id, RuleFormat, "seed shipped:%s is not a shipped seed", name)
 	}
-	return v.dom
 }
 
-func (v *validator) actor(step Step) (ActorInfo, bool) {
+// checkRun is rules 2 and 3 for a run step: it names a known actor, every match
+// is an outcome that actor declares, and every outcome it declares is covered.
+func (v *validator) checkRun(id string, step Step) {
 	if step.Run == "" {
-		return ActorInfo{}, false
-	}
-	actor, ok := v.env.Actors[RenderParams(v.def, step.Run)]
-	return actor, ok
-}
-
-// checkFormat applies the format rules: names, reserved ids, param names,
-// reference syntax, and the three seed forms.
-func (v *validator) checkFormat() {
-	if err := ValidName(v.def.Name); err != nil {
-		v.add("", RuleFormat, "name %q is not a valid name", v.def.Name)
-	}
-	for _, id := range slices.Sorted(maps.Keys(v.def.Steps)) {
-		if err := ValidName(id); err != nil {
-			v.add(id, RuleFormat, "step id %q is not a valid name", id)
-		}
-		if reservedSteps[id] {
-			v.add(id, RuleFormat, "step id %q is reserved", id)
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(v.def.Params)) {
-		if !paramNamePattern.MatchString(key) {
-			v.add("", RuleFormat, "param name %q is not a valid name", key)
-		}
-	}
-	for _, actor := range slices.Sorted(maps.Keys(v.env.Actors)) {
-		for _, key := range slices.Sorted(maps.Keys(v.env.Actors[actor].Outputs)) {
-			if err := ValidName(key); err != nil {
-				v.add("", RuleFormat, "actor %s: output key %q is not a valid name", actor, key)
-			}
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(v.def.Steps)) {
-		v.checkSeed(id)
-		for _, f := range v.templates(id) {
-			if _, err := Refs(f.text); err != nil {
-				v.add(id, RuleFormat, "%s: %s", f.name, err)
-			}
-		}
-	}
-}
-
-// checkSeed applies the seed format rules: inline, file:<relative path>, or
-// shipped:<name> with the name in the environment's seeds.
-func (v *validator) checkSeed(id string) {
-	seed := v.def.Steps[id].Seed
-	switch {
-	case seed == "":
-		return
-	case strings.HasPrefix(seed, "file:"):
-		path := strings.TrimPrefix(seed, "file:")
-		if path == "" {
-			v.add(id, RuleFormat, "seed file: names no path")
-			return
-		}
-		if strings.HasPrefix(path, "/") {
-			v.add(id, RuleFormat, "seed file %q is absolute", path)
-		}
-		for _, part := range strings.Split(path, "/") {
-			if part == ".." {
-				v.add(id, RuleFormat, "seed file %q escapes the workflow's directory", path)
-				break
-			}
-		}
-	case strings.HasPrefix(seed, "shipped:"):
-		name := strings.TrimPrefix(seed, "shipped:")
-		if !slices.Contains(v.env.Seeds, name) {
-			v.add(id, RuleFormat, "seed shipped:%s is not a shipped seed", name)
-		}
-	}
-}
-
-// checkStart is rule 1: start and every target exist, and every step is
-// reachable from start.
-func (v *validator) checkStart() {
-	if _, ok := v.def.Steps[v.def.Start]; !ok {
-		v.add("", RuleStart, "start %q is not a step", v.def.Start)
-	}
-	for _, id := range slices.Sorted(maps.Keys(v.def.Steps)) {
-		step := v.def.Steps[id]
-		for _, key := range slices.Sorted(maps.Keys(step.On)) {
-			if t := step.On[key]; t.Kind == TargetStep {
-				if _, ok := v.def.Steps[t.Step]; !ok {
-					v.add(id, RuleStart, "on %s targets unknown step %q", key, t.Step)
-				}
-			}
-		}
-		if step.Budget != nil && step.Budget.Then.Kind == TargetStep {
-			if _, ok := v.def.Steps[step.Budget.Then.Step]; !ok {
-				v.add(id, RuleStart, "budget then targets unknown step %q", step.Budget.Then.Step)
-			}
-		}
-	}
-	if _, ok := v.def.Steps[v.def.Start]; !ok {
 		return
 	}
-	reach := reachable(v.def, v.def.Start)
-	for _, id := range slices.Sorted(maps.Keys(v.def.Steps)) {
-		if !reach[id] {
-			v.add(id, RuleStart, "unreachable from start")
-		}
-	}
-}
-
-// checkKinds is rule 2: exactly one kind, a run names a known actor, a for-each
-// names a list, and run, check, when and budget.max read params only.
-func (v *validator) checkKinds() {
-	for _, id := range slices.Sorted(maps.Keys(v.def.Steps)) {
-		step := v.def.Steps[id]
-		switch kinds := step.Kinds(); len(kinds) {
-		case 1:
-		case 0:
-			v.add(id, RuleKind, "a step needs exactly one kind")
-			continue
-		default:
-			v.add(id, RuleKind, "a step has more than one kind: %s", strings.Join(kinds, ", "))
-			continue
-		}
-		switch kindOf(step) {
-		case "run":
-			name := RenderParams(v.def, step.Run)
-			if _, ok := v.env.Actors[name]; !ok {
-				v.add(id, RuleKind, "run names unknown actor %q", name)
-			}
-		case "for-each":
-			v.checkForEachSource(id, step.ForEach)
-		}
-		v.checkParamsOnly(id, step)
-	}
-}
-
-// checkForEachSource is rule 2's for-each clause: the source is the plans input
-// when it is not none, or a declared list artifact.
-func (v *validator) checkForEachSource(id, source string) {
-	if source == "plans" {
-		if v.def.Inputs.Plans == InputNone {
-			v.add(id, RuleKind, "for-each walks plans, but the plans input is none")
-		}
+	name := RenderParams(v.def, step.Run)
+	actor, ok := v.env.Actors[name]
+	if !ok {
+		v.add(id, RuleKind, "run names unknown actor %q", name)
 		return
 	}
-	refs, err := Refs(source)
-	if err != nil || len(refs) != 1 || !IsSingleRef(source) {
-		v.add(id, RuleKind, "for-each source %q is neither plans nor a reference", source)
+	seen := make(map[string]bool)
+	for _, key := range slices.Sorted(maps.Keys(step.On)) {
+		v.checkRunMatch(id, key, name, actor.Outputs, seen)
+	}
+	v.checkRunCoverage(id, step.On, actor.Outputs)
+}
+
+// checkReferences is rule 4: a step a seed names exposes the artifact the seed
+// reads off it.
+func (v *validator) checkReferences(id, seed string) {
+	refs, err := Refs(seed)
+	if err != nil {
+		v.add(id, RuleFormat, "seed: %s", err)
 		return
 	}
-	if !v.isArtifact(refs[0].Root, refs[0].Attr) {
-		v.add(id, RuleKind, "for-each source %s is not a declared artifact", refText(refs[0]))
-	}
-}
-
-// checkParamsOnly is rule 2's params clause for a step's run, check, cleanup,
-// when and budget.max fields.
-func (v *validator) checkParamsOnly(id string, step Step) {
-	fields := make([]stepTemplate, 0, 4)
-	add := func(name, text string) {
-		if text != "" {
-			fields = append(fields, stepTemplate{name, text})
-		}
-	}
-	add("run", step.Run)
-	add("check", step.Check)
-	add("cleanup", step.Cleanup)
-	add("when", step.When)
-	if step.Budget != nil {
-		add("budget.max", step.Budget.Max.Ref)
-	}
-	for _, f := range fields {
-		refs, err := Refs(f.text)
-		if err != nil {
-			continue
-		}
-		for _, ref := range refs {
-			if ref.Root != "params" {
-				v.add(id, RuleKind, "%s reads %s; only params are allowed", f.name, refText(ref))
-			}
+	for _, ref := range refs {
+		if ref.Root != "params" && !v.attrFits(ref.Root, ref.Attr) {
+			v.add(id, RuleRef, "seed names %s.%s, which %s does not expose", ref.Root, ref.Attr, ref.Root)
 		}
 	}
 }
 
-// checkBudgets is rule 5: the budget fields are sound, and no cycle is
-// unbounded.
-func (v *validator) checkBudgets() {
-	for _, id := range slices.Sorted(maps.Keys(v.def.Steps)) {
-		budget := v.def.Steps[id].Budget
-		if budget == nil {
-			continue
-		}
-		if budget.Max.Ref == "" {
-			if budget.Max.Count < 0 {
-				v.add(id, RuleBudget, "budget max %d is negative", budget.Max.Count)
-			}
-		} else {
-			v.checkBudgetMax(id, budget.Max.Ref)
-		}
-		for _, per := range budget.Per.Steps {
-			if _, ok := v.def.Steps[per]; !ok {
-				v.add(id, RuleBudget, "budget per names unknown step %q", per)
-			}
-		}
-	}
-	for _, c := range boundedCycles(v.def) {
-		v.add(c.Step, RuleBudget, "%s", c.Detail)
-	}
-}
-
-// checkBudgetMax is rule 5's max clause: a param reference to an int.
-func (v *validator) checkBudgetMax(id, ref string) {
-	refs, err := Refs(ref)
-	if err != nil || len(refs) != 1 || !IsSingleRef(ref) || refs[0].Root != "params" {
-		v.add(id, RuleBudget, "budget max %q is not an int param", ref)
-		return
-	}
-	p, ok := v.def.Params[refs[0].Attr]
-	if !ok || p.Kind != ParamInt {
-		v.add(id, RuleBudget, "budget max %s is not an int param", refText(refs[0]))
-	}
-}
-
-// checkInputs is rule 6: each input agrees with what was given.
-func (v *validator) checkInputs() {
-	given := v.env.Given
-	if given == nil {
-		return
-	}
-	v.checkInput("plans", v.def.Inputs.Plans, given.Plans)
-	v.checkInput("task", v.def.Inputs.Task, given.Task)
-}
-
-func (v *validator) checkInput(name string, mode InputMode, given bool) {
-	switch {
-	case mode == InputRequired && !given:
-		v.add("", RuleInputs, "%s is required but was not given", name)
-	case mode == InputNone && given:
-		v.add("", RuleInputs, "%s is none but was given", name)
-	}
-}
-
-// checkWhens is rule 8: a when is exactly one reference to a bool param.
-func (v *validator) checkWhens() {
-	for _, id := range slices.Sorted(maps.Keys(v.def.Steps)) {
-		step := v.def.Steps[id]
-		if kindOf(step) != "when" {
-			continue
-		}
-		if !IsSingleRef(step.When) {
-			v.add(id, RuleWhen, "when is not exactly one reference")
-			continue
-		}
-		refs, err := Refs(step.When)
-		if err != nil || len(refs) != 1 {
-			v.add(id, RuleWhen, "when is not exactly one reference")
-			continue
-		}
-		ref := refs[0]
-		if ref.Root != "params" {
-			v.add(id, RuleWhen, "when reads %s; only a param is allowed", refText(ref))
-			continue
-		}
-		p, ok := v.def.Params[ref.Attr]
+// attrFits reports whether a step exposes an attribute: a declared artifact, or
+// the built-in artifact of its kind and shape.
+func (v *validator) attrFits(id, attr string) bool {
+	step := v.def.Steps[id]
+	switch kindOf(step) {
+	case "run":
+		actor, ok := v.env.Actors[RenderParams(v.def, step.Run)]
 		if !ok {
-			v.add(id, RuleWhen, "when names unknown param %q", ref.Attr)
-			continue
+			return false
 		}
-		if p.Kind != ParamBool {
-			v.add(id, RuleWhen, "when names %q, which is not a bool", ref.Attr)
+		if actor.Outputs[attr].Kind == OutputArtifact {
+			return true
 		}
+		if actor.Shape == ShapeWriter {
+			return attr == "report" || attr == "diff"
+		}
+		return attr == "output"
+	case "check", "cleanup":
+		return attr == "log"
+	case "for-each":
+		return attr == "current"
 	}
-}
-
-func cut(s, sep string) (string, string) {
-	i := strings.Index(s, sep)
-	if i < 0 {
-		return s, ""
-	}
-	return s[:i], s[i+len(sep):]
+	return false
 }

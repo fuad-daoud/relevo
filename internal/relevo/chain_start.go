@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
@@ -75,8 +76,8 @@ type ChainOptions struct {
 	// Server runs the whole chain on this server's daemon, so it continues
 	// when this machine is off. "" starts the chain locally.
 	Server string
-	// Workflow names the workflow the chain runs: a saved or shipped name, or
-	// a YAML/JSON file. "" is the shipped default.
+	// Workflow names the workflow the chain runs, default or direct-fix; "" is
+	// the default.
 	Workflow string
 	// Params overrides the workflow's params, keyed by param name; they win
 	// over every old flag and the policy.
@@ -85,10 +86,6 @@ type ChainOptions struct {
 	// without a pin resolves by the policy pick. A pin that does not serve
 	// the member's actor refuses the start before anything is created.
 	Candidates map[string]string
-	// Parent names the chain's parent when this is a child of a fork.
-	Parent string
-	// Task is the chain's task input text, already read from --task-file.
-	Task string
 	// DryRun resolves and validates the workflow and prints its graph without
 	// starting anything.
 	DryRun bool
@@ -173,15 +170,38 @@ type chainStartPlan struct {
 // Errors: a validation refusal, ErrGitRequired, git.ErrBranchExists,
 // ErrNoMasterMindSession, or a wrapped git, store or send failure.
 func ChainStart(ctx context.Context, rt Runtime, opts ChainOptions) (ChainResult, error) {
-	// The shipped default is the workflow every chain runs when no --workflow
-	// names another, so a start always runs on the engine.
-	if opts.Workflow == "" {
-		opts.Workflow = "default"
+	def, err := ChainWorkflow(opts.Workflow)
+	if err != nil {
+		return ChainResult{}, err
 	}
+	return chainStartDefinition(ctx, rt, opts, def)
+}
+
+// chainStartDefinition starts a chain that runs def, here or on the server the
+// options name.
+func chainStartDefinition(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (ChainResult, error) {
 	if opts.Server != "" {
-		return chainStartServer(ctx, rt, opts)
+		return chainStartServer(ctx, rt, opts, def)
 	}
-	return chainStartWorkflow(ctx, rt, opts)
+	return chainStartWorkflow(ctx, rt, opts, def)
+}
+
+// ChainWorkflow is the workflow --workflow names; no name is the default. A name
+// that is not shipped is refused naming the ones that are.
+func ChainWorkflow(name string) (workflow.Definition, error) {
+	if name == "" {
+		return workflow.Default(), nil
+	}
+	def, ok := workflow.Shipped(name)
+	if !ok {
+		return workflow.Definition{}, chainUnknownWorkflow(name)
+	}
+	return def, nil
+}
+
+// chainUnknownWorkflow is the refusal of a workflow that is not shipped.
+func chainUnknownWorkflow(name string) error {
+	return refusal.New("there is no workflow %q; the workflows are %s", name, strings.Join(workflow.ShippedNames(), " and "))
 }
 
 // chainRollback removes what a failed start created: the worktree and the
@@ -353,7 +373,7 @@ func chainFreeNames(rt Runtime, members []chainMember) error {
 // old error standing. pins holds at most one map, the start's per-part
 // candidate pins; a pinned part resolves with its token exactly as a bind
 // with --candidate does, and a part without one takes the policy pick.
-// Callers without pins pass none, so the fork and resume-swap shapes stay.
+// Callers without pins pass none, so the resume-swap shape stays.
 func chainResolveActors(rt Runtime, members []chainMember, repoActors map[string]string, pins ...map[string]string) (map[string]resolve.Resolution, error) {
 	var pin map[string]string
 	if len(pins) > 0 {
@@ -502,7 +522,6 @@ func chainRow(opts ChainOptions, set chain.Settings, members []chainMember, base
 	return db.ChainRow{
 		ID:             db.NewID(),
 		Name:           opts.Name,
-		Parent:         opts.Parent,
 		Status:         string(chain.StatusRunning),
 		Phase:          string(chain.PhaseBuild),
 		Step:           string(chain.StepBuilding),

@@ -7,7 +7,8 @@ import (
 // NameCap is the longest chain name a set of members allows: the binding
 // name cap, less the longest member suffix. The members' own names decide it,
 // because a member name is the chain's name plus a fixed suffix: "-plan" for a
-// default chain's planner, an actor's own name for a custom workflow's reader.
+// default chain's planner, an actor's own name for a reader that fills no such
+// part.
 func NameCap(name string, members []PlannedMember) int {
 	return store.MaxAgentNameLen - len(LongestMemberSuffix(name, members))
 }

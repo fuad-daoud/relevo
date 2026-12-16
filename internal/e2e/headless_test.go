@@ -429,10 +429,8 @@ if [ -n "$artifact" ]; then
 
 	# A chain member's round reads a seed, not a plan: each seed template opens
 	# with its own sentence, and that first line is what says which part of the
-	# chain this round is. The triage template's first line asks whether to
-	# build, and the task text it carries in the same line answers yes or no. A
-	# first line that matches none of them is an ordinary reader round, and
-	# keeps the fixed final message.
+	# chain this round is. A first line that matches none of them is an ordinary
+	# reader round, and keeps the fixed final message.
 	#
 	# The reviewer's verdict needs to tell its first round from its second. No
 	# per-round marker exists in the seed (and inventing one would be a design
@@ -474,14 +472,6 @@ if [ -n "$artifact" ]; then
 	"Scan the branch for security problems.")
 		check_seed_inputs
 		msg='# Security scan\n\nThe branch has one finding: a shell variable expanded unquoted in the fake harness.\n\n'"$fence"'relevo\nfindings: 1\n'"$fence"'\n\n'"$fence"'relevo\nstatus: done\nhalted_at: \"\"\nchanged_paths: []\ncommands_run: []\nnot_done: []\n'"$fence"'\n'
-		;;
-	"Should we build this?"*)
-		check_seed_inputs
-		answer=yes
-		case "$seed" in
-		*"answer no") answer=no ;;
-		esac
-		msg='# Triage\n\nThe task text decided this one.\n\n'"$fence"'relevo\nanswer: '"$answer"'\n'"$fence"'\n\n'"$fence"'relevo\nstatus: done\nhalted_at: \"\"\nchanged_paths: []\ncommands_run: []\nnot_done: []\n'"$fence"'\n'
 		;;
 	esac
 

@@ -56,14 +56,17 @@ func TestRedArmChecksFindsTheChecksBehindAnArm(t *testing.T) {
 func TestRedArmChecksOnACustomWorkflowNamesItsOwnCheck(t *testing.T) {
 	t.Parallel()
 
-	def := mustParse(t, `name: custom
-inputs: { plans: required }
-params: { budget: 0 }
-start: build
-steps:
-  build: { run: builder, on: { done: C } }
-  C: { check: "true", on: { green: done, red: R } }
-  R: { run: builder, budget: { max: "{{params.budget}}", per: build, then: C }, on: { done: C } }
+	def := mustParse(t, `{
+  "name": "custom",
+  "inputs": {"plans": "required"},
+  "params": {"budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "on": {"done": "C"}},
+    "C": {"check": "true", "on": {"green": "done", "red": "R"}},
+    "R": {"run": "builder", "budget": {"max": "{{params.budget}}", "per": "build", "then": "C"}, "on": {"done": "C"}}
+  }
+}
 `)
 	got := RedArmChecks(def, "R")
 	if len(got) != 1 || got[0] != "C" {
@@ -179,15 +182,18 @@ func TestIsZeroBudgetArmSpellsOutTheRule(t *testing.T) {
 	if IsZeroBudgetArm(Default(), "repair") {
 		t.Error("IsZeroBudgetArm(repair) on the shipped default = true, want false: its budget renders to 1")
 	}
-	def := mustParse(t, `name: custom
-inputs: { plans: required }
-params: { budget: 0 }
-start: build
-steps:
-  build: { run: builder, on: { done: C } }
-  C: { check: "true", on: { green: done, red: R } }
-  R: { run: builder, budget: { max: "{{params.budget}}", per: build, then: { halt: "done for" } }, on: { done: C } }
-  plain: { run: builder, on: { done: C } }
+	def := mustParse(t, `{
+  "name": "custom",
+  "inputs": {"plans": "required"},
+  "params": {"budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "on": {"done": "C"}},
+    "C": {"check": "true", "on": {"green": "done", "red": "R"}},
+    "R": {"run": "builder", "budget": {"max": "{{params.budget}}", "per": "build", "then": {"halt": "done for"}}, "on": {"done": "C"}},
+    "plain": {"run": "builder", "on": {"done": "C"}}
+  }
+}
 `)
 	if IsZeroBudgetArm(def, "R") {
 		t.Error("IsZeroBudgetArm(R) with a halt then-target = true, want false")

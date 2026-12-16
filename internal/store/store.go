@@ -191,9 +191,9 @@ func invalidOf(class error, format string, args ...any) error {
 func (s *Store) Root() string { return s.root }
 
 // ValidName enforces relevo's binding-name rule: a lowercase letter first,
-// then up to 31 more of [a-z0-9_-.]. A dot is accepted mid-name, because the
-// fork-child names ("shop.1") are built from it, but never where it would mint
-// a name git refuses as a ref: a trailing dot, "..", or a ".lock" suffix.
+// then up to 31 more of [a-z0-9_-.]. A dot is accepted mid-name, because
+// bindings on record carry one ("shop.1"), but never where it would mint a name
+// git refuses as a ref: a trailing dot, "..", or a ".lock" suffix.
 func ValidName(name string) error {
 	if name == "" {
 		return invalidOf(ErrInvalidName, "binding name is empty")
@@ -214,10 +214,10 @@ func ValidName(name string) error {
 		}
 	}
 
-	// The dot is in the character class above because a fork child's name is
-	// "<parent>.<key>", but these three shapes are exactly the ones git's
-	// check-ref-format rejects. Every caller mints a branch from the name, so
-	// refusing them here is the one choke point that keeps a binding bindable.
+	// The dot is in the character class above, but these three shapes are exactly
+	// the ones git's check-ref-format rejects. Every caller mints a branch from
+	// the name, so refusing them here is the one choke point that keeps a binding
+	// bindable.
 	if strings.HasSuffix(name, ".") {
 		return invalidOf(ErrInvalidName, "binding name %q must not end with a dot", name)
 	}

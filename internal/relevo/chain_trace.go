@@ -1,14 +1,14 @@
 package relevo
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
-
-	"encoding/json"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -28,10 +28,7 @@ type ChainTraceDoc struct {
 	Plan        int
 	Plans       int
 	Corrections int
-	// Parent names the chain that forked this one, empty when this chain is
-	// not a fork child.
-	Parent string            `json:"parent,omitempty"`
-	Events []ChainTraceEvent `json:"events"`
+	Events      []ChainTraceEvent `json:"events"`
 }
 
 // ChainTraceEvent is one trace row: the transition's order and time, the phase
@@ -81,7 +78,6 @@ func chainStoredTrace(rt Runtime, c db.ChainRow) (ChainTraceDoc, error) {
 	doc := ChainTraceDoc{
 		Name: c.Name, Status: c.Status, Phase: c.Phase, Step: c.Step,
 		Plan: c.Plan, Plans: c.Plans, Corrections: c.Corrections,
-		Parent: c.Parent,
 	}
 	// A converted chain carries both old and new rows, whose stopped and
 	// needs_you kinds share a name: decode per row, preferring the workflow
@@ -109,13 +105,19 @@ func chainTraceEvent(seq int, ts time.Time, phase, step, member string, round, p
 			}, nil
 		}
 	}
-	ev, err := chain.DecodeEvent(eventJSON)
-	if err != nil {
-		return ChainTraceEvent{}, err
-	}
-	act, err := chain.DecodeAction(actionJSON)
-	if err != nil {
-		return ChainTraceEvent{}, err
+	ev, everr := chain.DecodeEvent(eventJSON)
+	act, aerr := chain.DecodeAction(actionJSON)
+	if err := errors.Join(everr, aerr); err != nil {
+		// A custom workflow's row can hold a move neither vocabulary has. It
+		// shows under the word it was stored with, so the trace still reads.
+		var fact workflow.Action
+		if json.Unmarshal([]byte(eventJSON), &fev) != nil || json.Unmarshal([]byte(actionJSON), &fact) != nil {
+			return ChainTraceEvent{}, err
+		}
+		return ChainTraceEvent{
+			Seq: seq, TS: ts, Step: step, Member: member, Round: round, Plan: plan,
+			Reason: reason, Flow: &fev, FlowAction: &fact,
+		}, nil
 	}
 	return ChainTraceEvent{
 		Seq: seq, TS: ts, Phase: phase, Step: step, Member: member, Round: round, Plan: plan,
@@ -128,11 +130,6 @@ func chainTraceEvent(seq int, ts time.Time, phase, step, member string, round, p
 // chain's current plan.
 func RenderTrace(doc ChainTraceDoc) string {
 	var b strings.Builder
-	// A fork child's trace is its own, so its header names the parent it was
-	// forked from. A chain with no parent prints no header line at all.
-	if doc.Parent != "" {
-		fmt.Fprintf(&b, "child of %s\n", doc.Parent)
-	}
 	for _, e := range doc.Events {
 		if e.Flow != nil && e.FlowAction != nil {
 			b.WriteString(flowTraceLine(e))
@@ -192,12 +189,11 @@ func flowTraceLine(e ChainTraceEvent) string {
 		fmt.Fprintf(&b, "%s stopped", e.Step)
 	case workflow.EventNeedsYou:
 		fmt.Fprintf(&b, "%s needs you", e.Step)
-	case workflow.EventChildEnded:
-		fmt.Fprintf(&b, "child %s %s", e.Flow.Child, e.Flow.Status)
-	case workflow.EventMergeClosed:
-		b.WriteString(mergeTraceText(e))
 	default:
 		b.WriteString(e.Step)
+		if e.Flow.Kind != "" {
+			b.WriteString(" " + string(e.Flow.Kind))
+		}
 	}
 	b.WriteString(" → " + flowTargetText(*e.FlowAction))
 	if e.Flow.Kind == workflow.EventNeedsYou {
@@ -216,24 +212,6 @@ func manualTraceReason(e ChainTraceEvent) string {
 		return e.Reason
 	}
 	return ""
-}
-
-// mergeTraceText is a fork's merge row: the children the merge integrated
-// and the result. A conflict carries the paths it left in the tree, and the
-// row's action already carries the merged keys as its reason, so that text is
-// reused rather than recomputed from a state the merge has already cleared.
-func mergeTraceText(e ChainTraceEvent) string {
-	joined := e.FlowAction != nil && e.FlowAction.Reason != ""
-	if n := len(e.Flow.Artifacts["conflict"]); e.Flow.Result == "conflict" && n > 0 {
-		return fmt.Sprintf("merged → conflict (%d paths)", n)
-	}
-	if joined {
-		return e.FlowAction.Reason
-	}
-	if e.Flow.Result != "" {
-		return "merged → " + e.Flow.Result
-	}
-	return "merged"
 }
 
 func flowOutcomesText(outcomes map[string]string) string {
@@ -267,15 +245,6 @@ func flowTargetText(act workflow.Action) string {
 		return "halt"
 	case workflow.ActionStop:
 		return "stopped"
-	case workflow.ActionFork:
-		if len(act.Children) > 0 {
-			keys := make([]string, len(act.Children))
-			for i, ch := range act.Children {
-				keys[i] = ch.Key
-			}
-			return "forked " + strings.Join(keys, ", ")
-		}
-		return "fork"
 	default:
 		return string(act.Kind)
 	}
@@ -316,18 +285,19 @@ func showWorkflow(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult
 		}
 		return ShowResult{}, err
 	}
-	def, err := chain.WorkflowDef(c)
-	if err != nil {
+	if _, err := chain.WorkflowDef(c); err != nil {
 		return ShowResult{}, err
 	}
-	pretty, err := json.MarshalIndent(def, "", "  ")
-	if err != nil {
+	// The stored text is printed and not what was read from it, so a part this
+	// release does not know is still on the page.
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, c.WorkflowJSON, "", "  "); err != nil {
 		return ShowResult{}, err
 	}
 	return ShowResult{
 		Name:    opts.Name,
 		Live:    true,
 		Section: ShowWorkflow,
-		Text:    string(pretty) + "\n",
+		Text:    pretty.String() + "\n",
 	}, nil
 }

@@ -72,9 +72,6 @@ func stillHaltedf(format string, args ...any) error {
 // already gives and the CLI reports as exit 0. When a running chain's awaited
 // member has no open round, nothing would ever raise the event, so the chain
 // is stopped directly under the state lock instead.
-//
-// A chain waiting on fork children takes its children down with it, so no
-// child is left running under a stopped parent.
 func ChainStop(ctx context.Context, rt Runtime, name string) (StopResult, error) {
 	c, err := rt.Store.Chain(name)
 	if errors.Is(err, store.ErrNotFound) {
@@ -89,14 +86,7 @@ func ChainStop(ctx context.Context, rt Runtime, name string) (StopResult, error)
 	if c.Status != string(chain.StatusRunning) {
 		return chainStopHaltedMember(ctx, rt, c)
 	}
-	res, err := chainStopWorkflow(ctx, rt, c)
-	if err != nil {
-		return StopResult{}, err
-	}
-	if err := chainStopForkChildren(ctx, rt, c); err != nil {
-		return StopResult{}, err
-	}
-	return res, nil
+	return chainStopWorkflow(ctx, rt, c)
 }
 
 // chainStopHaltedMember stops the awaited member's round on a chain that has

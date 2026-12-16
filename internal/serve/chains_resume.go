@@ -43,9 +43,9 @@ func writeChainResumeError(w http.ResponseWriter, err error) {
 		// to fix, not a crash.
 		writeErr(w, http.StatusBadRequest, remote.CodeUnknownActor, msg)
 	case errors.Is(err, refusal.ErrRefused):
-		// A refusal the resume itself raised -- a dirty halt, a fork
-		// conflict -- is the caller's next command, not a crash: it rides
-		// the still-halted code the client already rebuilds as a refusal.
+		// A refusal the resume itself raised, such as a dirty halt, is the
+		// caller's next command, not a crash: it rides the still-halted code
+		// the client already rebuilds as a refusal.
 		writeErr(w, http.StatusConflict, remote.CodeChainStillHalted, msg)
 	default:
 		writeErr(w, http.StatusInternalServerError, "", msg)

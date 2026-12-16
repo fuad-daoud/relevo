@@ -83,7 +83,7 @@ func TestServedWorkflowChainPlanRoundPromptNamesTheStoredCheck(t *testing.T) {
 
 	rt, _, _ := servedChainRuntime(t)
 	req := servedChainRequest("shop")
-	req.Workflow = []byte(flowGateParamWorkflow)
+	req.Workflow = postedWorkflow(t, "default", map[string]string{"gate": "make check"})
 	servedChainStart(t, rt, req)
 
 	if got := chainBinding(t, rt, "shop").Gate; got != "" {

@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
@@ -335,7 +334,6 @@ func runStatusChains(asJSON bool, mastermindRef string, allMasterMinds bool) err
 
 func printChainsStatus(doc relevo.ChainsDoc) error {
 	for _, c := range doc.Chains {
-		indent := strings.Repeat("  ", c.Depth)
 		stepPlans := ""
 		if c.Step != "" {
 			stepPlans = fmt.Sprintf("%s · plans %d/%d", sanitize.Text(c.Step), c.PlanPos, c.PlanTotal)
@@ -347,9 +345,9 @@ func printChainsStatus(doc relevo.ChainsDoc) error {
 		if where == "" {
 			where = "local"
 		}
-		fmt.Printf("%s%s  %s  %s  %s  %s\n", indent, c.Name, sanitize.Text(c.Status), stepPlans, elapsed, where)
+		fmt.Printf("%s  %s  %s  %s  %s\n", c.Name, sanitize.Text(c.Status), stepPlans, elapsed, where)
 		if c.Reason != "" {
-			fmt.Printf("%s  %s\n", indent, sanitize.Text(c.Reason))
+			fmt.Printf("  %s\n", sanitize.Text(c.Reason))
 		}
 	}
 	return nil

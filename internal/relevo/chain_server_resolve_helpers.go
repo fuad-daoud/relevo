@@ -14,21 +14,17 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-// chainServerResolveLocal resolves the workflow and the chain's repository
-// read-only: the definition source, the working directory, and its settings.
-func chainServerResolveLocal(ctx context.Context, rt Runtime, opts ChainOptions) (workflow.Definition, string, string, RepoSettings, error) {
-	fail := func(err error) (workflow.Definition, string, string, RepoSettings, error) {
-		return workflow.Definition{}, "", "", RepoSettings{}, err
+// chainServerResolveLocal resolves the chain's repository read-only: the
+// working directory and its settings.
+func chainServerResolveLocal(ctx context.Context, rt Runtime) (string, RepoSettings, error) {
+	fail := func(err error) (string, RepoSettings, error) {
+		return "", RepoSettings{}, err
 	}
 	if rt.Remote == nil {
 		return fail(ErrRemoteUnavailable)
 	}
 	if rt.Transport == nil {
 		return fail(errors.New("no remote transport configured"))
-	}
-	def, origin, err := resolve.ResolveWorkflow(rt.Config, opts.Workflow)
-	if err != nil {
-		return fail(err)
 	}
 	// The chain's repository is resolved before the params are computed: the
 	// gate param and the chain settings both read the repository's own
@@ -41,15 +37,14 @@ func chainServerResolveLocal(ctx context.Context, rt Runtime, opts ChainOptions)
 	if err != nil {
 		return fail(err)
 	}
-	return def, origin, repo, repoSet, nil
+	return repo, repoSet, nil
 }
 
 // chainServerResolveBodies computes the workflow params and reads the plan
-// bodies read-only: a custom workflow takes any plan count, the shipped
-// default takes at least one --plan. A chain with no cleanup posts the
-// pruned shape an old server parses, while one with a cleanup keeps the new
-// keys only a server with cleanup support accepts.
-func chainServerResolveBodies(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition, origin, repo string, repoSet RepoSettings) (chainServerPlan, error) {
+// bodies read-only. A chain with no cleanup posts the pruned shape an old
+// server parses, while one with a cleanup keeps the new keys only a server with
+// cleanup support accepts.
+func chainServerResolveBodies(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition, repo string, repoSet RepoSettings) (chainServerPlan, error) {
 	values, cleanupRes, err := chainParamsFor(def, rt.Policy, opts, repoSet)
 	if err != nil {
 		return chainServerPlan{}, err
@@ -71,20 +66,11 @@ func chainServerResolveBodies(ctx context.Context, rt Runtime, opts ChainOptions
 	// From the same repository value, not a second working-directory probe.
 	plan.subdir = housekeep.ResolveSubdir(ctx, rt.Git, repo)
 	plan.trimpath = repoSet.Trimpath
-	if origin != "shipped" {
-		if err := chainValidateWorkflowOpts(opts); err != nil {
-			return chainServerPlan{}, err
-		}
-		if plan.bodies, err = chainPlanBodiesFor(opts); err != nil {
-			return chainServerPlan{}, err
-		}
-	} else {
-		if err := chainValidate(opts); err != nil {
-			return chainServerPlan{}, err
-		}
-		if plan.bodies, err = chainPlanBodies(opts.Plans); err != nil {
-			return chainServerPlan{}, err
-		}
+	if err := chainValidate(opts); err != nil {
+		return chainServerPlan{}, err
+	}
+	if plan.bodies, err = chainPlanBodies(opts.Plans); err != nil {
+		return chainServerPlan{}, err
 	}
 	if plan.ticket, err = chainTicket(ctx, rt, opts.Ticket, repo); err != nil {
 		return chainServerPlan{}, err
@@ -95,7 +81,7 @@ func chainServerResolveBodies(ctx context.Context, rt Runtime, opts ChainOptions
 // chainServerResolveGates checks the branch, the mastermind, and the server's
 // own features read-only: a server missing what the chain needs is refused
 // before anything exists.
-func chainServerResolveGates(ctx context.Context, rt Runtime, opts ChainOptions, plan chainServerPlan, origin string) (chainServerPlan, remote.WhoAmI, error) {
+func chainServerResolveGates(ctx context.Context, rt Runtime, opts ChainOptions, plan chainServerPlan) (chainServerPlan, remote.WhoAmI, error) {
 	fail := func(err error) (chainServerPlan, remote.WhoAmI, error) {
 		return chainServerPlan{}, remote.WhoAmI{}, err
 	}
@@ -121,14 +107,10 @@ func chainServerResolveGates(ctx context.Context, rt Runtime, opts ChainOptions,
 		return fail(fmt.Errorf("server %s does not carry binding subdirectories (pre-subdir server); upgrade it or start the chain at the repository root", opts.Server))
 	}
 	hasWorkflow := remote.HasFeature(who, remote.FeatureWorkflow)
-	if origin != "shipped" && !hasWorkflow {
-		return fail(fmt.Errorf("server %s cannot run workflow %s (missing the %s)",
-			opts.Server, opts.Workflow, remote.ChainFeatureList([]string{remote.FeatureWorkflow})))
-	}
-	// A shipped workflow other than the default rides the workflow wire path,
+	// A workflow other than the default rides the workflow wire path,
 	// so a server without the feature would silently run the default from
 	// legacy settings instead of the named graph.
-	if origin == "shipped" && !hasWorkflow && plan.def.Name != "" && plan.def.Name != "default" {
+	if !hasWorkflow && plan.def.Name != "default" {
 		return fail(fmt.Errorf("server %s cannot run workflow %s (missing the %s)",
 			opts.Server, opts.Workflow, remote.ChainFeatureList([]string{remote.FeatureWorkflow})))
 	}

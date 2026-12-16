@@ -1,0 +1,202 @@
+dry run:
+    workflow: direct-fix (shipped)
+    params:
+      builder=builder
+      gate=
+      max_corrections=3
+      planner=lite-planner
+      regate=0
+      reviewer=reviewer
+      scan=false
+      security=security
+    steps:
+      build [run] actor=builder placement=local refs={{params.builder}} {{plans.current}} edges=done=check
+      build-fix [run] actor=builder placement=local refs={{correct.plan}} {{params.builder}} edges=done=check
+      check [check] refs={{params.gate}} edges=green=review red=repair
+      correct [run] actor=lite-planner placement=local refs={{params.max_corrections}} {{params.planner}} edges=done=build-fix budget=halt: reviewer still wants changes after {{params.max_corrections}} corrections
+      fix-build [run] actor=builder placement=local refs={{fix-plan.plan}} {{params.builder}} edges=done=fix-check
+      fix-check [check] refs={{params.gate}} edges=green=fix-review red=fix-repair
+      fix-correct [run] actor=lite-planner placement=local refs={{params.max_corrections}} {{params.planner}} edges=done=fix-rebuild budget=halt: reviewer still wants changes after {{params.max_corrections}} corrections
+      fix-direct [run] actor=builder placement=local refs={{params.builder}} edges=done=check budget=correct
+      fix-plan [run] actor=lite-planner placement=local refs={{params.planner}} edges=done=fix-build
+      fix-rebuild [run] actor=builder placement=local refs={{fix-correct.plan}} {{params.builder}} edges=done=fix-check
+      fix-repair [run] actor=builder placement=local refs={{params.builder}} {{params.regate}} edges=done=fix-check budget=fix-review
+      fix-review [run] actor=reviewer placement=local refs={{params.reviewer}} edges=verdict=changes=fix-correct verdict=pass=done
+      plans [for-each] edges=empty=scan-gate next=build
+      repair [run] actor=builder placement=local refs={{params.builder}} {{params.regate}} edges=done=check budget=review
+      review [run] actor=reviewer placement=local refs={{params.reviewer}} edges=verdict=changes=fix-direct verdict=pass=plans
+      scan [run] actor=security placement=local refs={{params.security}} edges=findings=0=done findings>0=fix-plan
+      scan-gate [when] refs={{params.scan}} edges=false=done true=scan
+    members (chain name cap 27):
+      shop                     builder (writer)
+      shop-plan                lite-planner (reader)
+      shop-rev                 reviewer (reader)
+
+dry run:
+    workflow: direct-fix (shipped)
+    params:
+      builder=builder
+      cleanup_chain=tidy
+      cleanup_round=tidy
+      gate=make check (--gate)
+      max_corrections=3
+      planner=lite-planner
+      regate=0
+      reviewer=reviewer
+      scan=true
+      security=security
+    steps:
+      build [run] actor=builder placement=local refs={{params.builder}} {{plans.current}} edges=done=cleanup-round
+      build-fix [run] actor=builder placement=local refs={{correct.plan}} {{params.builder}} edges=done=cleanup-round
+      check [check] refs={{params.gate}} edges=green=review red=repair
+      cleanup-chain [cleanup] edges=done=done
+      cleanup-round [cleanup] edges=done=check
+      correct [run] actor=lite-planner placement=local refs={{params.max_corrections}} {{params.planner}} edges=done=build-fix budget=halt: reviewer still wants changes after {{params.max_corrections}} corrections
+      fix-build [run] actor=builder placement=local refs={{fix-plan.plan}} {{params.builder}} edges=done=fix-cleanup-round
+      fix-check [check] refs={{params.gate}} edges=green=fix-review red=fix-repair
+      fix-cleanup-round [cleanup] edges=done=fix-check
+      fix-correct [run] actor=lite-planner placement=local refs={{params.max_corrections}} {{params.planner}} edges=done=fix-rebuild budget=halt: reviewer still wants changes after {{params.max_corrections}} corrections
+      fix-direct [run] actor=builder placement=local refs={{params.builder}} edges=done=cleanup-round budget=correct
+      fix-plan [run] actor=lite-planner placement=local refs={{params.planner}} edges=done=fix-build
+      fix-rebuild [run] actor=builder placement=local refs={{fix-correct.plan}} {{params.builder}} edges=done=fix-cleanup-round
+      fix-repair [run] actor=builder placement=local refs={{params.builder}} {{params.regate}} edges=done=fix-cleanup-round budget=fix-review
+      fix-review [run] actor=reviewer placement=local refs={{params.reviewer}} edges=verdict=changes=fix-correct verdict=pass=cleanup-chain
+      plans [for-each] edges=empty=scan-gate next=build
+      repair [run] actor=builder placement=local refs={{params.builder}} {{params.regate}} edges=done=cleanup-round budget=review
+      review [run] actor=reviewer placement=local refs={{params.reviewer}} edges=verdict=changes=fix-direct verdict=pass=plans
+      scan [run] actor=security placement=local refs={{params.security}} edges=findings=0=cleanup-chain findings>0=fix-plan
+      scan-gate [when] refs={{params.scan}} edges=false=cleanup-chain true=scan
+    cleanup:
+      cleanup-chain: tidy (--cleanup) [chain, before done]
+      cleanup-round: tidy (--cleanup) [round, before check]
+      fix-cleanup-round: tidy (--cleanup) [round, before fix-check]
+    members (chain name cap 27):
+      shop                     builder (writer)
+      shop-plan                lite-planner (reader)
+      shop-rev                 reviewer (reader)
+      shop-sec                 security (reader)
+
+
+== no plans
+dry run problem: rule 6: plans is required but was not given
+start refused: rule 6: plans is required but was not given
+
+== no such builder
+dry run problem: step build: rule 2: run names unknown actor "nobody"
+dry run problem: step build-fix: rule 2: run names unknown actor "nobody"
+dry run problem: step fix-build: rule 2: run names unknown actor "nobody"
+dry run problem: step fix-direct: rule 2: run names unknown actor "nobody"
+dry run problem: step fix-rebuild: rule 2: run names unknown actor "nobody"
+dry run problem: step fix-repair: rule 2: run names unknown actor "nobody"
+dry run problem: step repair: rule 2: run names unknown actor "nobody"
+dry run problem: workflow direct-fix runs actor "nobody", which is not configured
+start refused: step build: rule 2: run names unknown actor "nobody" (define it with: relevo config set actors.nobody ...)
+
+== no such reviewer
+dry run problem: step fix-review: rule 2: run names unknown actor "nobody"
+dry run problem: step review: rule 2: run names unknown actor "nobody"
+dry run problem: workflow direct-fix runs actor "nobody", which is not configured
+start refused: step fix-review: rule 2: run names unknown actor "nobody" (define it with: relevo config set actors.nobody ...)
+
+== an actor name that is no name
+dry run problem: step fix-review: rule 2: run names unknown actor "No Body"
+dry run problem: step review: rule 2: run names unknown actor "No Body"
+dry run problem: workflow direct-fix runs actor "No Body", which is not configured
+start refused: step fix-review: rule 2: run names unknown actor "No Body" (define it with: relevo config set actors.No Body ...)
+
+== two actors that do not exist
+dry run problem: step build-fix: rule 4: seed names correct.plan, which correct does not expose
+dry run problem: step correct: rule 2: run names unknown actor "noone"
+dry run problem: step fix-build: rule 4: seed names fix-plan.plan, which fix-plan does not expose
+dry run problem: step fix-correct: rule 2: run names unknown actor "noone"
+dry run problem: step fix-plan: rule 2: run names unknown actor "noone"
+dry run problem: step fix-rebuild: rule 4: seed names fix-correct.plan, which fix-correct does not expose
+dry run problem: step fix-review: rule 2: run names unknown actor "nobody"
+dry run problem: step review: rule 2: run names unknown actor "nobody"
+dry run problem: workflow direct-fix runs actor "nobody", which is not configured
+start refused: step correct: rule 2: run names unknown actor "noone" (define it with: relevo config set actors.noone ...)
+
+== a reader as the builder
+dry run problem: step build: rule 3: uncovered: verdict=changes
+dry run problem: step build: rule 3: uncovered: verdict=pass
+dry run problem: step build-fix: rule 3: uncovered: verdict=changes
+dry run problem: step build-fix: rule 3: uncovered: verdict=pass
+dry run problem: step fix-build: rule 3: uncovered: verdict=changes
+dry run problem: step fix-build: rule 3: uncovered: verdict=pass
+dry run problem: step fix-direct: rule 3: uncovered: verdict=changes
+dry run problem: step fix-direct: rule 3: uncovered: verdict=pass
+dry run problem: step fix-rebuild: rule 3: uncovered: verdict=changes
+dry run problem: step fix-rebuild: rule 3: uncovered: verdict=pass
+dry run problem: step fix-repair: rule 3: uncovered: verdict=changes
+dry run problem: step fix-repair: rule 3: uncovered: verdict=pass
+dry run problem: step repair: rule 3: uncovered: verdict=changes
+dry run problem: step repair: rule 3: uncovered: verdict=pass
+start refused: chain builder actor "reviewer" must be a writer actor, not a reader
+
+== a writer as the reviewer
+dry run problem: step fix-review: rule 3: actor "builder" declares no outcome "verdict"; declare it with: relevo config set actors.builder.outputs '{"findings":"artifact","verdict":{"one-of":["pass","changes"]}}'
+dry run problem: step fix-review: rule 3: uncovered: done
+dry run problem: step review: rule 3: actor "builder" declares no outcome "verdict"; declare it with: relevo config set actors.builder.outputs '{"findings":"artifact","verdict":{"one-of":["pass","changes"]}}'
+dry run problem: step review: rule 3: uncovered: done
+start refused: step fix-review: rule 3: actor "builder" declares no outcome "verdict"; declare it with: relevo config set actors.builder.outputs '{"findings":"artifact","verdict":{"one-of":["pass","changes"]}}'
+
+== a scanner as the reviewer
+dry run problem: step fix-review: rule 3: actor "security" declares no outcome "verdict"; declare it with: relevo config set actors.security.outputs '{"findings":"artifact","verdict":{"one-of":["pass","changes"]}}'
+dry run problem: step fix-review: rule 3: uncovered: findings=0
+dry run problem: step fix-review: rule 3: uncovered: findings>0
+dry run problem: step review: rule 3: actor "security" declares no outcome "verdict"; declare it with: relevo config set actors.security.outputs '{"findings":"artifact","verdict":{"one-of":["pass","changes"]}}'
+dry run problem: step review: rule 3: uncovered: findings=0
+dry run problem: step review: rule 3: uncovered: findings>0
+start refused: step fix-review: rule 3: actor "security" declares no outcome "verdict"; declare it with: relevo config set actors.security.outputs '{"findings":"artifact","verdict":{"one-of":["pass","changes"]}}'
+
+== a reviewer as the scanner
+dry run problem: step scan: rule 3: match "findings=0" branches on artifact "findings"
+dry run problem: step scan: rule 3: match "findings>0" names "findings", which is not a count
+dry run problem: step scan: rule 3: uncovered: verdict=changes
+dry run problem: step scan: rule 3: uncovered: verdict=pass
+start refused: step scan: rule 3: match "findings=0" branches on artifact "findings"
+
+== a reviewer as the planner
+dry run problem: step build-fix: rule 4: seed names correct.plan, which correct does not expose
+dry run problem: step correct: rule 3: uncovered: verdict=changes
+dry run problem: step correct: rule 3: uncovered: verdict=pass
+dry run problem: step fix-build: rule 4: seed names fix-plan.plan, which fix-plan does not expose
+dry run problem: step fix-correct: rule 3: uncovered: verdict=changes
+dry run problem: step fix-correct: rule 3: uncovered: verdict=pass
+dry run problem: step fix-plan: rule 3: uncovered: verdict=changes
+dry run problem: step fix-plan: rule 3: uncovered: verdict=pass
+dry run problem: step fix-rebuild: rule 4: seed names fix-correct.plan, which fix-correct does not expose
+start refused: step build-fix: rule 4: seed names correct.plan, which correct does not expose
+
+== a researcher everywhere
+dry run problem: step build-fix: rule 4: seed names correct.plan, which correct does not expose
+dry run problem: step fix-build: rule 4: seed names fix-plan.plan, which fix-plan does not expose
+dry run problem: step fix-rebuild: rule 4: seed names fix-correct.plan, which fix-correct does not expose
+dry run problem: step fix-review: rule 3: actor "researcher" declares no outcome "verdict"; declare it with: relevo config set actors.researcher.outputs '{"findings":"artifact","verdict":{"one-of":["pass","changes"]}}'
+dry run problem: step fix-review: rule 3: uncovered: done
+dry run problem: step review: rule 3: actor "researcher" declares no outcome "verdict"; declare it with: relevo config set actors.researcher.outputs '{"findings":"artifact","verdict":{"one-of":["pass","changes"]}}'
+dry run problem: step review: rule 3: uncovered: done
+dry run problem: step scan: rule 3: actor "researcher" declares no outcome "findings"; declare it with: relevo config set actors.researcher.outputs '{"findings":"count","report":"artifact"}'
+dry run problem: step scan: rule 3: uncovered: done
+start refused: step build-fix: rule 4: seed names correct.plan, which correct does not expose
+
+== no actor at all
+dry run problem: step fix-review: rule 2: run names unknown actor ""
+dry run problem: step review: rule 2: run names unknown actor ""
+dry run problem: workflow direct-fix runs actor "", which is not configured
+start refused: step fix-review: rule 2: run names unknown actor "" (define it with: relevo config set actors. ...)
+
+== a param neither chain has
+dry run refused: workflow: unknown param "colour"; the workflow takes: builder, cleanup_chain, cleanup_round, gate, max_corrections, planner, regate, reviewer, scan, security
+start refused: workflow: unknown param "colour"; the workflow takes: builder, cleanup_chain, cleanup_round, gate, max_corrections, planner, regate, reviewer, scan, security
+
+== a count that is no count
+dry run refused: workflow: param regate: want int: strconv.Atoi: parsing "many": invalid syntax
+start refused: workflow: param regate: want int: strconv.Atoi: parsing "many": invalid syntax
+
+== a count below zero
+starts
+
+== a switch that is no switch
+dry run refused: workflow: param scan: want bool: strconv.ParseBool: parsing "maybe": invalid syntax
+start refused: workflow: param scan: want bool: strconv.ParseBool: parsing "maybe": invalid syntax

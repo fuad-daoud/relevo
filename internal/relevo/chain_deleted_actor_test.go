@@ -54,7 +54,7 @@ func TestChainDeletedActorHaltKeepsOtherFailures(t *testing.T) {
 }
 
 // TestChainDeletedActorHaltRefusesAWrongFlag pins that a part with no resume
-// flag of its own never produces a command naming one: a custom workflow
+// flag of its own never produces a command naming one: such a
 // part reads as its param, and a member with no part keeps the input text.
 func TestChainDeletedActorHaltRefusesAWrongFlag(t *testing.T) {
 	t.Parallel()

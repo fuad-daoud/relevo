@@ -236,12 +236,8 @@ relevo status --chains
 `--workflow direct-fix` runs the shipped alternative: a reviewer's first
 `changes` on a plan goes straight back to the builder with the findings, with no
 planner round, and a second reaches the planner. It works with `--server` too, on
-a server new enough to know it; `--server` takes no other named workflow beyond
-the shipped ones.
-
-A `--workflow` also runs a saved workflow instead of the shipped
-build-review-correct graph; `relevo config workflow` lists, adds and edits the
-saved ones. `relevo help --json chain` lists every flag.
+a server new enough to know it. `default`, the build-review-correct graph, and
+`direct-fix` are the only workflows. `relevo help --json chain` lists every flag.
 
 Pin one member to a candidate without creating one actor per model, where
 `<token>` is a [candidate](candidates.md#choosing-a-candidate) token:
@@ -256,9 +252,8 @@ relevo chain --name shop --plan plan-a.md --no-feature --candidate builder=<toke
 refused, and a part without a pin takes the policy pick. `relevo chain
 --resume --candidate reviewer=<token>` re-pins that member and keeps every
 other member's stored pin; a pin naming a part the chain has no member for is
-refused, as is a re-pin on a resume halted at a fork join or on a member that
-runs on a server. A served chain (`--server`) resolves every pin against the
-server's own candidates.
+refused, as is a re-pin of a member that runs on a server. A served chain
+(`--server`) resolves every pin against the server's own candidates.
 
 When a member's actor was removed after the chain started, the chain halts
 naming the actor and the resume that swaps in another, e.g. `relevo chain
@@ -391,16 +386,15 @@ or the working index, and they are reclaimed automatically by the repository's
 own `git gc`.
 
 **What a binding records.** Beyond its round history and live state, a fresh
-`bind` fills in four more facts about the binding: which
+`bind` fills in three more facts about the binding: which
 repository it works in (the origin URL, normalised, and the git common
 directory — best-effort, so a directory git can't read leaves this blank
 rather than failing the command), the `--feature` label grouping it with
-other bindings (or that it serves none), the `--ticket` issue it serves
+other bindings (or that it serves none), and the `--ticket` issue it serves
 (stored as `#N`, `owner/repo#N`, an issue key like `ABC-123`, or an http(s)
-URL stored whole), and which
-binding and round it was forked from. None of this
-changes what you see day to day; it exists for [`relevo history`](commands.md#relevo-history)
-and [the database](database.md#the-database).
+URL stored whole). None of this changes what you see day to day; it exists for
+[`relevo history`](commands.md#relevo-history) and
+[the database](database.md#the-database).
 
 ## Gate
 

@@ -117,7 +117,7 @@ type Git interface {
 	// unset key is ("", nil), not an error.
 	Identity(ctx context.Context, dir string) (name, email string, err error)
 	// CurrentBranch names the branch dir has checked out, or "" when HEAD
-	// is detached. add/fork record it as a binding's BaseRef, the branch
+	// is detached. add records it as a binding's BaseRef, the branch
 	// `relevo land` rebases onto.
 	CurrentBranch(ctx context.Context, dir string) (string, error)
 	// Fetch fetches ref from remote, so origin/<ref> resolves afterwards.
@@ -129,10 +129,6 @@ type Git interface {
 	// escape hatch). On a conflict it returns the unmerged paths and aborts
 	// the merge, leaving the worktree as it was.
 	Merge(ctx context.Context, dir, ref string) ([]string, error)
-	// MergeKeep is Merge that leaves a conflict in the tree: it returns the
-	// unmerged paths and keeps the merge in progress, so the builder a fork
-	// routes to can resolve the markers in the tree it is handed.
-	MergeKeep(ctx context.Context, dir, ref string) ([]string, error)
 	// RemoteBranchExists reports whether remote already has branch.
 	RemoteBranchExists(ctx context.Context, dir, remote, branch string) (bool, error)
 }
@@ -303,10 +299,10 @@ type Runtime struct {
 	// waiting on still escalates.
 	Waits delivery.WaitClaimStore
 
-	// MasterMinds is the mastermind registry. bind, add, fork and
-	// ask resolve their mastermind through it, and the daemon back-fills a
-	// binding with no MasterMindID set. Nil means no registry is configured
-	// and resolution then fails with ErrNoMasterMind.
+	// MasterMinds is the mastermind registry. bind, add and ask resolve their
+	// mastermind through it, and the daemon back-fills a binding with no
+	// MasterMindID set. Nil means no registry is configured and resolution then
+	// fails with ErrNoMasterMind.
 	MasterMinds mastermind.Registry
 
 	// ProcStart reads a process's start time in Unix seconds, the pid-reuse

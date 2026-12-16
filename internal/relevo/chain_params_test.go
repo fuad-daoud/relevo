@@ -225,44 +225,9 @@ func TestChainParamsMatchChainSettings(t *testing.T) {
 	}
 }
 
-// TestCustomWorkflowParamDefaultsBeatPolicy pins the MasterMind decision: policy
-// fills a param only for the shipped default workflow, so a custom workflow's own
-// default stands and a custom reviewer is never overwritten.
-func TestCustomWorkflowParamDefaultsBeatPolicy(t *testing.T) {
-	def := workflow.Definition{
-		Name:   "triage",
-		Params: map[string]workflow.Param{"reviewer": {Kind: workflow.ParamString, Str: "custom-reviewer"}},
-	}
-	pol := policy.Policy{Chain: &policy.ChainPolicy{ReviewerActor: "policy-reviewer"}}
-
-	got, _, err := chainParamsFor(def, pol, ChainOptions{}, RepoSettings{})
-	if err != nil {
-		t.Fatalf("chainParamsFor(custom): %v", err)
-	}
-	if _, ok := got["reviewer"]; ok {
-		t.Errorf("chainParamsFor wrote reviewer = %q for a custom workflow, want policy to leave it alone", got["reviewer"])
-	}
-
-	// The repository entry fills nothing outside the shipped default either.
-	got, _, err = chainParamsFor(def, pol, ChainOptions{}, RepoSettings{BuilderActor: "repo-builder", ReviewerActor: "repo-reviewer"})
-	if err != nil {
-		t.Fatalf("chainParamsFor(custom repo): %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("chainParamsFor wrote %v for a custom workflow, want the repo entry to leave it alone", got)
-	}
-	applied, err := workflow.WithParams(def, got)
-	if err != nil {
-		t.Fatalf("WithParams: %v", err)
-	}
-	if r := workflow.RenderParams(applied, "{{params.reviewer}}"); r != "custom-reviewer" {
-		t.Errorf("reviewer = %q, want the custom default", r)
-	}
-}
-
 // TestChainRepoSuppliedActors pins which parts the repository entry supplies:
 // an entry actor with no flag override, and only when the definition carries
-// that value -- a --param override or a custom workflow leaves the map empty,
+// that value -- a --param override or a definition without it leaves the map empty,
 // so the refusal never blames the entry for an actor it did not supply.
 func TestChainRepoSuppliedActors(t *testing.T) {
 	t.Parallel()
@@ -304,12 +269,11 @@ func TestChainRepoSuppliedActors(t *testing.T) {
 		t.Errorf("supplied with a planner --param = %v, want builder and reviewer only", got)
 	}
 
-	custom := workflow.Definition{
-		Name:   "triage",
-		Params: map[string]workflow.Param{"reviewer": {Kind: workflow.ParamString, Str: "custom-reviewer"}},
+	other := workflow.Definition{
+		Params: map[string]workflow.Param{"reviewer": {Kind: workflow.ParamString, Str: "other-reviewer"}},
 	}
-	if got := chainRepoSuppliedActors(custom, ChainOptions{}, repo); len(got) != 0 {
-		t.Errorf("supplied for a custom workflow = %v, want empty", got)
+	if got := chainRepoSuppliedActors(other, ChainOptions{}, repo); len(got) != 0 {
+		t.Errorf("supplied without the entry's actors = %v, want empty", got)
 	}
 }
 

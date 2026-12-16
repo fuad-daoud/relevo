@@ -20,6 +20,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/view"
+	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
 type aliveRunner struct{}
@@ -962,5 +963,51 @@ func TestRenderGatesSanitizesNote(t *testing.T) {
 	}
 	if !strings.Contains(out, "\uFFFD") {
 		t.Errorf("RenderGates = %q, want a replacement rune", out)
+	}
+}
+
+// TestGoneStepOfAChainNamesAVerbItAccepts pins the step of a chain whose
+// members are all gone: the resume, or the close when the resume is always
+// refused, and that the chain takes that close.
+func TestGoneStepOfAChainNamesAVerbItAccepts(t *testing.T) {
+	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	s := newAdminServer(t, now)
+	rt := ownerRuntime(t, s, enrol(t, s, "alice"))
+	saveMemberlessChain(t, rt, "shop")
+	saveMemberlessChain(t, rt, "triage")
+	def := workflow.Default()
+	def.Name = "my-own"
+	if err := rt.Store.WithLock(func(tx *store.Tx) error {
+		row, err := tx.Chain("triage")
+		if err != nil {
+			return err
+		}
+		if row.WorkflowJSON, err = json.Marshal(def); err != nil {
+			return err
+		}
+		if row.StateJSON, err = json.Marshal(workflow.State{Status: workflow.StatusHalted, At: "build"}); err != nil {
+			return err
+		}
+		return tx.ChainPut(row)
+	}); err != nil {
+		t.Fatalf("give triage a custom workflow: %v", err)
+	}
+
+	owners, _, err := AdminStatus(context.Background(), s)
+	if err != nil || len(owners) != 1 {
+		t.Fatalf("AdminStatus = %d owners, %v; want one", len(owners), err)
+	}
+	steps := map[string]string{}
+	for _, r := range owners[0].Report.Bindings {
+		steps[r.Name] = r.GoneStep
+	}
+	if want := "relevo chain --resume --name shop"; steps["shop"] != want {
+		t.Errorf("shop's step = %q, want %q", steps["shop"], want)
+	}
+	if want := "relevo done triage"; steps["triage"] != want {
+		t.Errorf("triage's step = %q, want %q", steps["triage"], want)
+	}
+	if _, err := relevo.ChainDone(context.Background(), rt, "triage"); err != nil {
+		t.Errorf("ChainDone = %v, want the named close to work", err)
 	}
 }

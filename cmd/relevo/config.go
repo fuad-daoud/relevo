@@ -29,10 +29,6 @@ const configUsage = `usage: relevo config [--probe [token...]]
        relevo config secret set <client.key>
        relevo config secret rm <client.key>
        relevo config secret list
-       relevo config workflow add <file> [--replace] [--force] [--json]
-       relevo config workflow rm <name> [--json]
-       relevo config workflow show <name> [--json]
-       relevo config workflow edit <name> [--json]
        relevo config repo [--repo <path>] [--json]
        relevo config repo set <name|gate|trimpath|builder_actor|reviewer_actor|planner_actor> <value> [--repo <path>] [--json]
        relevo config repo unset <name|gate|trimpath|builder_actor|reviewer_actor|planner_actor> [--repo <path>] [--json]
@@ -72,8 +68,6 @@ func cmdConfig(args []string) error {
 		return configServer(args[1:])
 	case "secret":
 		return configSecret(args[1:])
-	case "workflow":
-		return configWorkflow(args[1:])
 	case "repo":
 		return cmdConfigRepo(args[1:])
 	case "help", "-h", "--help":
@@ -142,7 +136,5 @@ func configShow(args []string) error {
 	fmt.Print(formatPolicy(rt))
 	fmt.Println("candidates")
 	fmt.Print(formatCandidates(rt))
-	fmt.Println("workflows")
-	fmt.Print(formatWorkflows(L))
 	return nil
 }

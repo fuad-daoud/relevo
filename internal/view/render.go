@@ -71,15 +71,12 @@ func writeBindingRow(sb *strings.Builder, b BindingStatus) {
 // writeChainRow renders one chain's block in place of its members' rows. A
 // member's own block still renders through writeBindingRow, underneath, in
 // the status <chain> view.
-//
-// A fork's child prints indented under the parent that forked it, and keeps its
-// own step and status: a child is a chain like any other, so it reads like one.
 func writeChainRow(sb *strings.Builder, b BindingStatus) {
 	cwd := b.CWD
 	if cwd == "" {
 		cwd = "-"
 	}
-	fmt.Fprintf(sb, "%-8s %-40s chain  %s  %s", indentName(b), cwd, b.Chain.Status, ChainSegment(*b.Chain))
+	fmt.Fprintf(sb, "%-8s %-40s chain  %s  %s", b.Name, cwd, b.Chain.Status, ChainSegment(*b.Chain))
 	if pending := ChainPendingSegment(*b.Chain); pending != "" {
 		fmt.Fprintf(sb, "  %s", sanitize.StripControls(pending))
 	}
@@ -99,16 +96,6 @@ func reasonLines(reason string) string {
 		lines[i] = sanitize.StripControls(line)
 	}
 	return strings.Join(lines, "\n           ")
-}
-
-// indentName is a row's name prefixed with two spaces per level. A fork
-// child takes its level from the parent its facts name, so the nesting has
-// one source and a surface cannot disagree with the statusline about it.
-func indentName(b BindingStatus) string {
-	if b.Chain != nil && b.Chain.Parent != "" {
-		return "  " + b.Name
-	}
-	return b.Name
 }
 
 func writeRoundLine(sb *strings.Builder, b BindingStatus) {

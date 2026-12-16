@@ -8,7 +8,7 @@ import (
 
 // TestNameCapFromLongestMemberSuffix pins the cap: the binding name cap
 // less the longest member suffix, so the default's "-plan" caps a chain at 27
-// and a custom workflow running lite-planner caps at 19.
+// and a definition whose members keep their actor names caps at 19.
 func TestNameCapFromLongestMemberSuffix(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -29,9 +29,9 @@ func TestNameCapFromLongestMemberSuffix(t *testing.T) {
 	}
 }
 
-// TestNameCapCountsLongestSuffixForChild pins that a dotted child chain name
+// TestNameCapCountsLongestSuffixOfADottedName pins that a dotted chain name
 // counts the longest suffix beyond its own name.
-func TestNameCapCountsLongestSuffixForChild(t *testing.T) {
+func TestNameCapCountsLongestSuffixOfADottedName(t *testing.T) {
 	members := []PlannedMember{
 		{Name: "shop.1"},
 		{Name: "shop.1-reviewer"},

@@ -41,22 +41,9 @@ func changedBodies(t *testing.T) map[Section]string {
 		Prices:     `{"as_of":"2026-02-02","source":"file","models":{}}`,
 		Servers:    `{"zen":{"url":"https://other:7777","fingerprint":"sha256:ffff"}}`,
 		Hooks:      `{"state_changed":[["10-x","/bin/true"]]}`,
-		Workflows:  changedWorkflows(t),
+		Workflows:  `{"custom":{"source":"name: custom\nstart: check\nsteps:\n  check: { run: reviewer }\n","definition":{"name":"custom","inputs":{"plans":"none","task":"none"},"params":{},"start":"check","steps":{"check":{"run":"reviewer"}}}}}`,
 		Repos:      `{"bbbbbbbb":{"gate":"make check"}}`,
 	}
-}
-
-// changedWorkflows is the workflow section machine A stores: the one workflow
-// under a definition its source actually parses to.
-func changedWorkflows(t *testing.T) string {
-	t.Helper()
-	body, err := EncodeWorkflows(map[string]StoredWorkflow{
-		"custom": {Source: wfOtherSource, Definition: wfParse(t, wfOtherSource)},
-	})
-	if err != nil {
-		t.Fatalf("EncodeWorkflows: %v", err)
-	}
-	return string(body)
 }
 
 // openMachine opens one machine's pair and returns a store bound to its local

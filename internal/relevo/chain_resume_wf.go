@@ -47,10 +47,8 @@ func chainResumePreflight(ctx context.Context, rt Runtime, c db.ChainRow, opts R
 	if err := resumeRefusal(c); err != nil {
 		return fail(err)
 	}
-	// A child's resume needs its parent able to follow it back into the fork,
-	// so the parent is asked first and nothing is written on a refusal.
-	if err := chainForkParentGate(rt, c); err != nil {
-		return fail(err)
+	if why := chain.CannotRun(c); why != "" {
+		return fail(refusal.New("chain %s cannot be resumed: %s", c.Name, why))
 	}
 	// A gate change on a server-run writer must reach that server's binding, so
 	// it is refused where the server cannot take it. The delivering push waits
@@ -75,19 +73,6 @@ func chainResumePreflight(ctx context.Context, rt Runtime, c db.ChainRow, opts R
 	set, err := resumeSettings(rt, c, opts)
 	if err != nil {
 		return fail(err)
-	}
-	// A parent on a fork cannot re-enter the fork step: entering it starts the
-	// children a second time. So a fork with a child still standing is refused
-	// here, before anything is written and before the end delivery is
-	// superseded: the human resumes the child instead.
-	if err := chainForkResumeRefusal(c, before); err != nil {
-		return fail(err)
-	}
-	// A parent's resume answers the earned join by running the merge, which
-	// discards re-pins, so a pin would be silently ignored. It is refused
-	// instead, before anything is written.
-	if len(opts.Candidates) > 0 && len(before.Awaiting.Children) > 0 {
-		return fail(refusal.New("chain %s is halted at the fork join %q: --candidate on a fork-parent resume is refused; the pin was not applied", c.Name, before.Awaiting.Step))
 	}
 	// The old flags fill the params exactly as a start's do, so a resume can
 	// replace the check or the budgets the chain runs under.
@@ -210,12 +195,9 @@ type chainResumePrepared struct {
 }
 
 func chainResumeLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, def workflow.Definition, before workflow.State, from string, set chain.Settings, merged map[string]string, repins chainResumeRepins) (ChainResult, error) {
-	prep, handled, res, err := chainResumePrepareLocked(ctx, rt, tx, opts, def, before, from, set, merged)
+	prep, err := chainResumePrepareLocked(ctx, rt, tx, opts, def, before, from, set)
 	if err != nil {
 		return ChainResult{}, err
-	}
-	if handled {
-		return res, nil
 	}
 	if prep, err = chainResumeCommitLocked(ctx, rt, tx, prep, def, before, set, merged, repins); err != nil {
 		return ChainResult{}, err
@@ -225,11 +207,10 @@ func chainResumeLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts Resum
 
 // chainResumePrepareLocked loads the row and resolves the resumed engine
 // state, still inside the caller's lock. Nothing is written yet, so its
-// errors return plain — except the fork-parent handled path, which answers
-// the earned join through chainForkResumeParent before returning handled=true.
-func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, def workflow.Definition, before workflow.State, from string, set chain.Settings, merged map[string]string) (chainResumePrepared, bool, ChainResult, error) {
-	fail := func(err error) (chainResumePrepared, bool, ChainResult, error) {
-		return chainResumePrepared{}, false, ChainResult{}, err
+// errors return plain.
+func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, def workflow.Definition, before workflow.State, from string, set chain.Settings) (chainResumePrepared, error) {
+	fail := func(err error) (chainResumePrepared, error) {
+		return chainResumePrepared{}, err
 	}
 	row, err := tx.Chain(opts.Name)
 	if err != nil {
@@ -237,11 +218,6 @@ func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opt
 	}
 	if err := resumeRefusal(row); err != nil {
 		return fail(err)
-	}
-	if handled, res, err := chainForkResumeParent(ctx, rt, tx, row, def, before); err != nil {
-		return fail(err)
-	} else if handled {
-		return chainResumePrepared{}, true, res, nil
 	}
 	snap, err := newChainResumeSnapshot(tx, row)
 	if err != nil {
@@ -275,7 +251,7 @@ func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opt
 	if closed != nil && !sameRound {
 		manualRound = closed.Round
 	}
-	return chainResumePrepared{row: row, resumed: resumed, acts: acts, snap: snap, toConfirm: toConfirm, manualRound: manualRound}, false, ChainResult{}, nil
+	return chainResumePrepared{row: row, resumed: resumed, acts: acts, snap: snap, toConfirm: toConfirm, manualRound: manualRound}, nil
 }
 
 // chainResumeCommitLocked writes the resumed row, still inside the caller's
@@ -343,9 +319,6 @@ func chainResumeApplyActionsLocked(ctx context.Context, rt Runtime, tx *store.Tx
 	}
 	if current, cerr := tx.Chain(opts.Name); cerr == nil {
 		row = current
-	}
-	if err := chainForkParentReopen(rt, tx, row); err != nil {
-		return ChainResult{}, prep.snap.restore(tx, err)
 	}
 	return ChainResult{Chain: row, Members: members, Plans: len(before.Iter["plans"].Items), ManualRound: prep.manualRound}, nil
 }

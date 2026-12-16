@@ -1,9 +1,12 @@
 package relevo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"strings"
@@ -45,6 +48,62 @@ func servedChainRequest(name string) ServedChainRequest {
 		AuthorName:  "Test User",
 		AuthorEmail: "test@example.com",
 	}
+}
+
+// postedWorkflow is the workflow a client posts for name: the shipped
+// definition with servedChainRequest's actors and then params on it, pruned as a
+// chain with no cleanup is.
+func postedWorkflow(t *testing.T, name string, params map[string]string) []byte {
+	t.Helper()
+	def, ok := workflow.Shipped(name)
+	if !ok {
+		t.Fatalf("no shipped workflow %q", name)
+	}
+	values := map[string]string{"reviewer": "reviewer", "planner": "lite-planner", "scan": "false"}
+	maps.Copy(values, params)
+	def, err := workflow.WithParams(def, values)
+	if err != nil {
+		t.Fatalf("WithParams: %v", err)
+	}
+	raw, err := json.Marshal(workflow.PruneEmptyCleanup(def))
+	if err != nil {
+		t.Fatalf("marshal %s: %v", name, err)
+	}
+	return raw
+}
+
+// TestServedChainPreflightRefusesAWorkflowThatIsNotShipped pins that a server
+// takes the shipped workflows alone: one an older client saved is refused
+// naming the two there are, and nothing is created.
+func TestServedChainPreflightRefusesAWorkflowThatIsNotShipped(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"custom", ""} {
+		rt, _, _ := servedChainRuntime(t)
+		req := servedChainRequest("shop")
+		req.Workflow = fmt.Appendf(nil, `{"name":%q,"inputs":{"plans":"required","task":"none"},"params":{},"start":"build","steps":{"build":{"run":"builder","on":{"done":"done"}}}}`, name)
+		_, err := ServedChainPreflight(rt, req)
+		want := fmt.Sprintf("there is no workflow %q; the workflows are default and direct-fix", name)
+		if err == nil || err.Error() != want || !errors.Is(err, refusal.ErrRefused) {
+			t.Errorf("ServedChainPreflight(%q) = %v, want the refusal %q", name, err, want)
+		}
+		assertServedChainAbsent(t, rt, "shop")
+	}
+}
+
+// TestServedChainPreflightRefusesAShippedNameWithMoreInIt pins that a shipped
+// name does not carry a step this server cannot run past the check.
+func TestServedChainPreflightRefusesAShippedNameWithMoreInIt(t *testing.T) {
+	t.Parallel()
+
+	rt, _, _ := servedChainRuntime(t)
+	req := servedChainRequest("shop")
+	req.Workflow = bytes.Replace(postedWorkflow(t, "default", nil), []byte(`"steps":{`), []byte(`"steps":{"split":{"fork":{},"on":{"joined":"done"}},`), 1)
+	_, err := ServedChainPreflight(rt, req)
+	if want := `workflow "default" has parts this relevo cannot run`; err == nil || err.Error() != want || !errors.Is(err, refusal.ErrRefused) {
+		t.Errorf("ServedChainPreflight = %v, want the refusal %q", err, want)
+	}
+	assertServedChainAbsent(t, rt, "shop")
 }
 
 // servedChainStart preflights and creates one served chain, returning what the
@@ -859,30 +918,15 @@ func TestServedChainViewCarriesRoundsAndTrace(t *testing.T) {
 	}
 }
 
-// TestServedChainPreflightCustomWorkflow pins the preflight for a custom
+// TestServedChainPreflightPostedWorkflow pins the preflight for a posted
 // workflow: the hand-built request yields a plan whose members match
 // chain.MemberNames.
-func TestServedChainPreflightCustomWorkflow(t *testing.T) {
+func TestServedChainPreflightPostedWorkflow(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	const customYAML = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: r
-  r:
-    run: reviewer
-    on:
-      verdict=pass: done
-      else: done
-`
 	req := servedChainRequest("custom")
-	req.Workflow = []byte(customYAML)
+	req.Workflow = postedWorkflow(t, "direct-fix", nil)
 	req.ClientActorIDs = map[string]string{
 		"builder":  "b-link-id",
 		"reviewer": "r-link-id",
@@ -954,27 +998,12 @@ func TestServedChainPreflightPinsWorkflowMemberCandidate(t *testing.T) {
 	t.Parallel()
 
 	rt := servedPinRuntime(t)
-	const customYAML = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: r
-  r:
-    run: reviewer
-    on:
-      verdict=pass: done
-      else: done
-`
 	req := servedChainRequest("custom")
-	req.Workflow = []byte(customYAML)
+	req.Workflow = postedWorkflow(t, "direct-fix", nil)
 	req.Candidates = map[string]string{"reviewer": "claude/test/alt"}
 	servedChainStart(t, rt, req)
 
-	if got := chainBinding(t, rt, "custom-reviewer").BuilderCandidate; got != "claude/test/alt" {
+	if got := chainBinding(t, rt, "custom-rev").BuilderCandidate; got != "claude/test/alt" {
 		t.Errorf("reviewer candidate = %q, want the pinned claude/test/alt", got)
 	}
 	if got := chainBinding(t, rt, "custom").BuilderCandidate; got == "claude/test/alt" {
@@ -1007,16 +1036,6 @@ func TestServedChainBuilderPinSurvivesAWindowRepick(t *testing.T) {
 		rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
 		return rt
 	}
-	const flow = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: done
-`
 	for _, tc := range []struct {
 		name     string
 		workflow string
@@ -1025,7 +1044,7 @@ steps:
 		pinned   bool
 	}{
 		{name: "settings pin", pins: map[string]string{"builder": "claude/test/m"}, want: "claude/test/m", pinned: true},
-		{name: "workflow pin", workflow: flow, pins: map[string]string{"builder": "claude/test/m"}, want: "claude/test/m", pinned: true},
+		{name: "workflow pin", workflow: "direct-fix", pins: map[string]string{"builder": "claude/test/m"}, want: "claude/test/m", pinned: true},
 		{name: "no pin follows the window", want: "opencode/test/m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1033,7 +1052,9 @@ steps:
 
 			rt := windowed(t)
 			req := servedChainRequest("shop")
-			req.Workflow = []byte(tc.workflow)
+			if tc.workflow != "" {
+				req.Workflow = postedWorkflow(t, tc.workflow, nil)
+			}
 			req.Candidates = tc.pins
 			servedChainStart(t, rt, req)
 
@@ -1126,23 +1147,8 @@ func TestServedChainPreflightRefusesAPinWithoutMember(t *testing.T) {
 		t.Parallel()
 
 		rt := servedPinRuntime(t)
-		const customYAML = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: r
-  r:
-    run: reviewer
-    on:
-      verdict=pass: done
-      else: done
-`
 		req := servedChainRequest("custom")
-		req.Workflow = []byte(customYAML)
+		req.Workflow = postedWorkflow(t, "direct-fix", nil)
 		req.Candidates = map[string]string{"security": "claude/test/m"}
 
 		_, err := ServedChainPreflight(rt, req)

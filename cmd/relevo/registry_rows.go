@@ -29,11 +29,11 @@ var registryBindChain = []verbEntry{
 	{
 		Name:    "chain",
 		Summary: "start a chain: build, review and correct across a list of plans",
-		Args:    "--name <n> (--plan <file> [--plan <file>...] (--feature <label>|--no-feature) | --resume) [--workflow <name|path>] [--param k=v] [--task <text>|--task-file <path>] [--dry-run] [--json]",
+		Args:    "--name <n> (--plan <file> [--plan <file>...] (--feature <label>|--no-feature) | --resume) [--workflow default|direct-fix] [--param k=v] [--dry-run] [--json]",
 		Flags: []string{
 			"--base", "--builder-actor", "--candidate", "--cleanup", "--cleanup-after", "--dry-run", "--feature", "--from", "--gate", "--json", "--mastermind", "--max-corrections",
 			"--name", "--no-cleanup", "--no-feature", "--no-gate", "--no-security", "--param", "--plan", "--planner-actor", "--regate",
-			"--resume", "--reviewer-actor", "--security", "--security-actor", "--server", "--task", "--task-file",
+			"--resume", "--reviewer-actor", "--security", "--security-actor", "--server",
 			"--ticket", "--workflow",
 		},
 		Output: "json:ChainDoc",
