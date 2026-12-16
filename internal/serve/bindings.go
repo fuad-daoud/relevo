@@ -79,7 +79,7 @@ func parseCreateRequest(r *http.Request) (remote.CreateBindingRequest, string) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return req, err.Error()
 	}
-	if err := store.ValidName(req.Name); err != nil {
+	if err := store.NewName(req.Name); err != nil {
 		return req, err.Error()
 	}
 	if len(req.RepoID) != 64 || !isHex(req.RepoID) || strings.ToLower(req.RepoID) != req.RepoID {

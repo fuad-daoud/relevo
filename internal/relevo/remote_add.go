@@ -177,7 +177,7 @@ func validateRemoteAddInput(ctx context.Context, rt Runtime, opts *AddOptions, r
 	// server's own paths join it in.
 	input.subdir = housekeep.ResolveSubdir(ctx, rt.Git, opts.Repo)
 
-	if err := store.ValidName(opts.Name); err != nil {
+	if err := store.NewName(opts.Name); err != nil {
 		return remoteAddInput{}, err
 	}
 	if opts.Feature != "" {

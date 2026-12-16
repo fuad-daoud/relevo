@@ -283,7 +283,7 @@ func addResolveRoleTier(ctx context.Context, rt Runtime, opts *AddOptions, rec m
 			return resolve.Resolution{}, "", "", refusal.BadInputf("--regate: a reader round has no check")
 		}
 	}
-	if err := store.ValidName(opts.Name); err != nil {
+	if err := store.NewName(opts.Name); err != nil {
 		return resolve.Resolution{}, "", "", err
 	}
 	if opts.Feature != "" {
@@ -546,7 +546,7 @@ func DefaultBindingName(branch string) (string, error) {
 	}
 
 	name := strings.Trim(sb.String(), "-")
-	if err := store.ValidName(name); err != nil {
+	if err := store.NewName(name); err != nil {
 		return "", err
 	}
 	return name, nil

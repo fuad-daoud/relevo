@@ -336,7 +336,7 @@ func chainActorOrBuilder(actor string) string {
 // already a chain, or used by an archived chain.
 func chainFreeNames(rt Runtime, members []chainMember) error {
 	for _, m := range members {
-		if err := store.ValidName(m.name); err != nil {
+		if err := store.NewName(m.name); err != nil {
 			return err
 		}
 		if _, err := rt.Store.Load(m.name); err == nil {

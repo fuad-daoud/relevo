@@ -135,6 +135,21 @@ func TestCreateBindingStoresAuthor(t *testing.T) {
 	}
 }
 
+// TestCreateBindingRefusesRelevosOwnNames pins the server's own check: a client
+// may be another program, and an owner's root holds relevo's folders too.
+func TestCreateBindingRefusesRelevosOwnNames(t *testing.T) {
+	env := setupTestEnv(t)
+
+	createBody, err := json.Marshal(remote.CreateBindingRequest{Name: "tmp", RepoID: env.repoID, BaseCommit: env.headSHA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "keeps its own data") {
+		t.Fatalf("create tmp = %d %s, want a 400 naming the reason", resp.StatusCode, body)
+	}
+}
+
 // TestCreateBindingRejectsBadAuthor: a malformed author is a 400 invalid and
 // stores nothing, so a value that could forge a line in the builder's
 // environment never reaches the store.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -205,6 +206,26 @@ func ValidName(name string) error {
 		return invalidOf(ErrInvalidName, "binding name %q must not end with %q", name, ".lock")
 	}
 
+	return nil
+}
+
+// ownNames are the files and folders relevo itself keeps directly under a state
+// root. A binding's directory lies beside them and is removed with the binding,
+// so a binding of the same name would take relevo's own data with it.
+var ownNames = []string{
+	"bugreports", "costs", "daemon.log", "installation.json", "last-error.json", "planners", "serve", "tmp",
+}
+
+// NewName is ValidName for a binding that is about to be made, which must also
+// not take a name relevo uses. ValidName alone keeps accepting those, so a
+// binding that already has one can still be read and ended.
+func NewName(name string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	if slices.Contains(ownNames, name) {
+		return invalidOf(ErrInvalidName, "binding name %q is the name of a place relevo keeps its own data in; choose another with --name", name)
+	}
 	return nil
 }
 

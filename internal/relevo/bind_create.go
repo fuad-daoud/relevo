@@ -52,7 +52,7 @@ func createValidateBind(ctx context.Context, rt Runtime, opts BindOptions) (stri
 	if name == "" {
 		name = SanitizeName(baseName(opts.CWD))
 	}
-	if err := store.ValidName(name); err != nil {
+	if err := store.NewName(name); err != nil {
 		return "", "", RepoSettings{}, err
 	}
 	if opts.Feature != "" {
