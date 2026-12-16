@@ -249,7 +249,7 @@ type BindingView struct {
 	// sends it; nil from an older server.
 	Live *LiveView `json:"live,omitempty"`
 
-	// ID is the server's binding_record id and Installation the server's own
+	// ID is the server's binding id and Installation the server's own
 	// installation id, so a client can record which server copy its row is
 	// linked to. Both are empty from a pre-origin server.
 	ID           string `json:"id,omitempty"`

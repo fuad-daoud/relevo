@@ -2387,9 +2387,9 @@ func TestMirrorLogWritesNoRowWhileRunning(t *testing.T) {
 		t.Fatalf("roundFileFromCalls = %v, want [0, 3]", fr.roundFileFromCalls)
 	}
 	d := openStoreDB(t, st)
-	rec, ok, err := d.RecordGet("", "api")
+	rec, ok, err := d.LiveBinding("", "api")
 	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
+		t.Fatalf("LiveBinding: ok=%v err=%v", ok, err)
 	}
 	if _, ok, err := d.RoundFileGet(rec.ID, filepath.Base(logPath)); err != nil || ok {
 		t.Fatalf("log row while running: ok=%v err=%v, want none", ok, err)
@@ -4835,9 +4835,9 @@ func TestCatchUpReplacesTheMirrorFileWithARow(t *testing.T) {
 		t.Fatalf("mirror file still on disk after the close: %v", err)
 	}
 	d := openStoreDB(t, st)
-	rec, ok, err := d.RecordGet("", "api")
+	rec, ok, err := d.LiveBinding("", "api")
 	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
+		t.Fatalf("LiveBinding: ok=%v err=%v", ok, err)
 	}
 	body, ok, err := st.ArchivedFile(rec.ID, filepath.Base(logPath))
 	if err != nil || !ok {

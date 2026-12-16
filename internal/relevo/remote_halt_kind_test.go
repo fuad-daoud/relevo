@@ -166,9 +166,7 @@ func TestOlderBrokenHaltClearsOnARunningView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DB: %v", err)
 	}
-	if _, err := d.RecordPut(db.Record{Owner: "", Name: b.Name, Round: b.Round, JSON: string(raw)}); err != nil {
-		t.Fatalf("RecordPut: %v", err)
-	}
+	storetest.PutDoc(t, d, "", b.Name, string(raw))
 
 	got, err := st.Load("api")
 	if err != nil {

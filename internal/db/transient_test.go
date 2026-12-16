@@ -79,16 +79,3 @@ func TestIsTransient(t *testing.T) {
 		})
 	}
 }
-
-func TestConstraintMapsToErrInvalid(t *testing.T) {
-	for _, code := range []int{19, 2067} {
-		err := mapMasterMindKey(codedError(code))
-		if !errors.Is(err, ErrInvalid) {
-			t.Errorf("mapMasterMindKey(code %d) = %v, want ErrInvalid", code, err)
-		}
-	}
-	fallback := mapMasterMindKey(errors.New("UNIQUE constraint failed: mastermind.session_id"))
-	if !errors.Is(fallback, ErrInvalid) {
-		t.Errorf("text fallback = %v, want ErrInvalid", fallback)
-	}
-}

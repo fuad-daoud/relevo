@@ -2,74 +2,95 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
+	"strings"
+	"time"
 )
 
-// Events returns bindingID's events, restricted to round when it is non-zero.
-func (d *DB) Events(bindingID string, round int) ([]Event, error) {
-	return listEvents(context.Background(), d.sqlDB, bindingID, round)
+const eventCols = `binding_id, seq, round, ts, kind, direction, entry, path, confirmed, delivered_at, route, admitted_at`
+
+func scanEvent(s rowScanner) (Event, error) {
+	var e Event
+	err := s.Scan(&e.BindingID, &e.Seq, &e.Round, textTime{&e.TS}, &e.Kind, &e.Direction, &e.Entry,
+		orEmpty{&e.Path}, &e.Confirmed, textTimePtr{&e.DeliveredAt}, orEmpty{&e.Route}, textTimePtr{&e.AdmittedAt})
+	return e, err
 }
 
-func (t *Tx) Events(bindingID string, round int) ([]Event, error) {
-	return listEvents(t.ctx, t.conn, bindingID, round)
-}
-
-func listEvents(ctx context.Context, q queryer, bindingID string, round int) ([]Event, error) {
-	query := `SELECT id, binding_id, round_id, seq, ts, kind, direction, note, path, delivered_at,
-			confirmed, late, flagged, flagged_by, entry_json
-		FROM event WHERE binding_id = ?`
-	args := []any{bindingID}
-	if round != 0 {
-		query += ` AND round_id IN (SELECT id FROM round WHERE binding_id = ? AND number = ?)`
-		args = append(args, bindingID, round)
-	}
-	query += ` ORDER BY seq ASC`
-
-	rows, err := q.QueryContext(ctx, query, args...)
+func listEvents(ctx context.Context, q queryer, bindingID, where string, args ...any) ([]Event, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+eventCols+` FROM event WHERE binding_id = ? `+where+` ORDER BY seq ASC`,
+		append([]any{bindingID}, args...)...)
 	if err != nil {
-		return nil, fmt.Errorf("db: events: %w", err)
+		return nil, fmt.Errorf("db: events of %s: %w", bindingID, mapBusy(err))
 	}
 	out, err := collectRows(rows, scanEvent)
 	if err != nil {
-		return nil, fmt.Errorf("db: events: %w", err)
+		return nil, fmt.Errorf("db: events of %s: %w", bindingID, mapBusy(err))
 	}
 	return out, nil
 }
 
-func scanEvent(s rowScanner) (Event, error) {
-	var e Event
-	var roundID sql.Null[string]
-	var ts string
-	var note, path, deliveredAt sql.Null[string]
-	var confirmed, late int64
-	var flagged sql.Null[int64]
-	var flaggedBy sql.Null[string]
-
-	if err := s.Scan(&e.ID, &e.BindingID, &roundID, &e.Seq, &ts, &e.Kind, &e.Direction, &note, &path, &deliveredAt,
-		&confirmed, &late, &flagged, &flaggedBy, &e.EntryJSON); err != nil {
-		return Event{}, fmt.Errorf("scan: %w", err)
+// Events returns a binding's log in order, restricted to one round when round is not 0.
+func (d *DB) Events(bindingID string, round int) ([]Event, error) {
+	if round == 0 {
+		return listEvents(context.Background(), d.sqlDB, bindingID, "")
 	}
+	return listEvents(context.Background(), d.sqlDB, bindingID, `AND round = ?`, round)
+}
 
-	t, err := parseTime(ts)
-	if err != nil {
-		return Event{}, fmt.Errorf("parse ts: %w", err)
-	}
-	e.TS = t
-	e.RoundID = ptrIfValid(roundID)
-	e.Note = ptrIfValid(note)
-	e.Path = ptrIfValid(path)
-	if deliveredAt.Valid {
-		dt, err := parseTime(deliveredAt.V)
-		if err != nil {
-			return Event{}, fmt.Errorf("parse delivered_at: %w", err)
-		}
-		e.DeliveredAt = &dt
-	}
-	e.Confirmed = confirmed != 0
-	e.Late = late != 0
-	e.Flagged = intPtr(flagged)
-	e.FlaggedBy = ptrIfValid(flaggedBy)
+// EventsAfter returns the entries of a binding's log that follow one of them.
+func (d *DB) EventsAfter(bindingID string, seq int) ([]Event, error) {
+	return listEvents(context.Background(), d.sqlDB, bindingID, `AND seq > ?`, seq)
+}
 
-	return e, nil
+// EventsFor returns what some rounds of a binding are computed from: their own
+// entries, and every entry of the kinds that count for the rounds after them.
+func (t *Tx) EventsFor(bindingID string, rounds []int, kinds ...string) ([]Event, error) {
+	args := make([]any, 0, len(rounds)+len(kinds))
+	for _, n := range rounds {
+		args = append(args, n)
+	}
+	for _, k := range kinds {
+		args = append(args, k)
+	}
+	return listEvents(t.ctx, t.conn, bindingID,
+		`AND (round IN (`+marks(len(rounds))+`) OR kind IN (`+marks(len(kinds))+`))`, args...)
+}
+
+// marks is a list of n placeholders.
+func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
+
+func (t *Tx) appendEvent(bindingID string, e Event) error {
+	if _, err := t.exec(`INSERT INTO event (`+eventCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		bindingID, e.Seq, e.Round, formatTime(e.TS), e.Kind, e.Direction, e.Entry, nullIfEmpty(e.Path),
+		e.Confirmed, timeOrNull(e.DeliveredAt), nullIfEmpty(e.Route), timeOrNull(e.AdmittedAt)); err != nil {
+		return fmt.Errorf("db: event %s#%d: %w", bindingID, e.Seq, mapBusy(err))
+	}
+	return nil
+}
+
+// EventConfirm marks one entry delivered at a time, by route when that is not empty.
+// The entry itself says nothing about its delivery and is never written again.
+func (t *Tx) EventConfirm(bindingID string, seq int, at time.Time, route string) error {
+	if _, err := t.exec(`UPDATE event SET confirmed = 1, delivered_at = ?, route = ? WHERE binding_id = ? AND seq = ?`,
+		formatTime(at), nullIfEmpty(route), bindingID, seq); err != nil {
+		return fmt.Errorf("db: confirm event %s#%d: %w", bindingID, seq, mapBusy(err))
+	}
+	return nil
+}
+
+// EventAdmit records when a push route took one entry, or with nil that it did not.
+func (t *Tx) EventAdmit(bindingID string, seq int, at *time.Time) error {
+	if _, err := t.exec(`UPDATE event SET admitted_at = ? WHERE binding_id = ? AND seq = ?`,
+		timeOrNull(at), bindingID, seq); err != nil {
+		return fmt.Errorf("db: admit event %s#%d: %w", bindingID, seq, mapBusy(err))
+	}
+	return nil
+}
+
+// EventMaxSeq returns the number of the newest entry of a binding's log, 0 for none.
+func (t *Tx) EventMaxSeq(bindingID string) (n int, err error) {
+	if err := t.queryRow(`SELECT MAX(seq) FROM event WHERE binding_id = ?`, bindingID).Scan(orZero[int]{&n}); err != nil {
+		return 0, fmt.Errorf("db: newest event of %s: %w", bindingID, mapBusy(err))
+	}
+	return n, nil
 }

@@ -298,21 +298,13 @@ func TestViewedStampLivesInOverlay(t *testing.T) {
 	if len(listed) != 1 || listed[0].ViewedAt == nil || !listed[0].ViewedAt.Equal(at) {
 		t.Errorf("List ViewedAt = %v, want [%v]", listed, at)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	rec, ok, err := d.RecordGet(s.owner, "webshop")
-	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
-	}
-	if rec.ViewedAt != nil {
-		t.Errorf("shared row viewed_at = %v, want nil (a stamp writes no shared column)", rec.ViewedAt)
+	if docs := string(bindingDocs(t, s, "webshop")); strings.Contains(docs, `"viewed_at"`) {
+		t.Errorf("row = %s, want no view in it", docs)
 	}
 }
 
 // TestMarkViewedWritesNoRecord pins the issue's exact ask: repeated reads
-// write no binding_record row, while ViewedAt keeps reading each stamp
+// write no binding row, while ViewedAt keeps reading each stamp
 // back.
 func TestMarkViewedWritesNoRecord(t *testing.T) {
 	s := newStore(t)
@@ -329,8 +321,8 @@ func TestMarkViewedWritesNoRecord(t *testing.T) {
 		if got, ok := s.ViewedAt("api"); !ok || !got.Equal(at) {
 			t.Fatalf("ViewedAt after stamp %d = (%v, %v), want (%v, true)", i+1, got, ok, at)
 		}
-		if rows := writes.Rows(t, "binding_record"); len(rows) != 0 {
-			t.Fatalf("stamp %d wrote %d binding_record rows, want 0", i+1, len(rows))
+		if rows := writes.Rows(t, "binding"); len(rows) != 0 {
+			t.Fatalf("stamp %d wrote %d binding rows, want 0", i+1, len(rows))
 		}
 	}
 }
@@ -363,10 +355,9 @@ func TestMarkViewedPreservesOverlaySiblings(t *testing.T) {
 	}
 }
 
-// TestViewedMissingAndSeedBranches pins the edges: a missing name stamps
-// nothing and reads false, while a row whose column already carries a stamp
-// and which holds no overlay still reads viewed.
-func TestViewedMissingAndSeedBranches(t *testing.T) {
+// TestViewedMissingAndUnviewed pins the edges: a missing name stamps nothing and
+// reads false, and so does a binding nobody looked at.
+func TestViewedMissingAndUnviewed(t *testing.T) {
 	s := newStore(t)
 	if err := s.MarkViewed("missing", time.Now().UTC()); err != nil {
 		t.Errorf("MarkViewed(missing) = %v, want nil", err)
@@ -374,43 +365,14 @@ func TestViewedMissingAndSeedBranches(t *testing.T) {
 	if _, ok := s.ViewedAt("missing"); ok {
 		t.Errorf("ViewedAt(missing) = ok true, want false")
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
+	if docs, err := testDB(t, s).LiveList(); err != nil || len(docs) != 0 {
+		t.Errorf("missing-name stamp wrote live documents %v, %v, want none", docs, err)
 	}
-	if keys, err := d.KVKeys("live/"); err != nil {
-		t.Fatalf("KVKeys: %v", err)
-	} else if len(keys) != 0 {
-		t.Errorf("missing-name stamp wrote overlay keys %v, want none", keys)
+	if err := s.Save(newBinding("fresh", "/repo/fresh")); err != nil {
+		t.Fatalf("Save: %v", err)
 	}
-
-	seeded := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
-	b := newBinding("legacy", "/repo/legacy")
-	raw, err := strippedJSON(b)
-	if err != nil {
-		t.Fatalf("strippedJSON: %v", err)
-	}
-	if _, err := d.RecordPut(db.Record{
-		Owner:    s.owner,
-		Name:     "legacy",
-		State:    string(b.State),
-		Round:    b.Round,
-		CWD:      b.CWD,
-		JSON:     string(raw),
-		ViewedAt: &seeded,
-	}); err != nil {
-		t.Fatalf("RecordPut legacy: %v", err)
-	}
-	got, ok := s.ViewedAt("legacy")
-	if !ok || !got.Equal(seeded) {
-		t.Errorf("ViewedAt(legacy) = (%v, %v), want (%v, true) from the row seed", got, ok, seeded)
-	}
-	loaded, err := s.Load("legacy")
-	if err != nil {
-		t.Fatalf("Load legacy: %v", err)
-	}
-	if loaded.ViewedAt == nil || !loaded.ViewedAt.Equal(seeded) {
-		t.Errorf("Load legacy ViewedAt = %v, want %v", loaded.ViewedAt, seeded)
+	if _, ok := s.ViewedAt("fresh"); ok {
+		t.Error("a binding nobody looked at reads as viewed")
 	}
 }
 
@@ -960,7 +922,7 @@ func TestLoadIgnoresRemovedLegacyKeys(t *testing.T) {
 				if err := s.Save(got); err != nil {
 					t.Fatalf("Save: %v", err)
 				}
-				if raw := bindingRecordJSON(t, s, "old"); strings.Contains(string(raw), "preamble_pending") {
+				if raw := bindingDocs(t, s, "old"); strings.Contains(string(raw), "preamble_pending") {
 					t.Errorf("round-trip must drop preamble_pending, got:\n%s", raw)
 				}
 			},
@@ -970,7 +932,7 @@ func TestLoadIgnoresRemovedLegacyKeys(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(t)
-			putRecordJSON(t, s, "old", tc.body)
+			putDoc(t, s, "old", tc.body)
 			tc.check(t, s)
 		})
 	}
@@ -981,7 +943,7 @@ func TestLoadIgnoresRemovedLegacyKeys(t *testing.T) {
 func TestLoadKeepsALegacyEdgesRecord(t *testing.T) {
 	s := newStore(t)
 	body := `{"name":"old","cwd":"/repo","planner":{"pane_id":"w2:p3","kind":"claude"},"builder":{"pane_id":"w2:p4","kind":"agy"},"edges":[{"id":"a1b2c3","round":1,"when":"report","then":"send","target":"client","prompt":"/plans/client.md","mode":"queue","added_at":"2026-09-01T10:00:00Z","fired":true,"result":"queued"}],"round":1,"state":"active","round_cap":20,"round_timeout_ms":1800000}`
-	putRecordJSON(t, s, "old", body)
+	putDoc(t, s, "old", body)
 
 	got, err := s.Load("old")
 	if err != nil {
@@ -1002,7 +964,7 @@ func TestLegacyPaneBindingReSavesByteIdentical(t *testing.T) {
 	if err := s.Save(b); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	before := bindingRecordJSON(t, s, "webshop")
+	before := bindingDocs(t, s, "webshop")
 	for _, key := range []string{`"mode"`, `"pid"`, `"started_at"`, `"log_path"`} {
 		if strings.Contains(string(before), key) {
 			t.Errorf("a pane binding's record must not carry %s:\n%s", key, before)

@@ -133,29 +133,25 @@ func TestASessionsAnswerIsUnstamped(t *testing.T) {
 	}
 }
 
-// TestAPeerRowDoesNotAnswerForThisMachine pins whose answer a read returns when the
-// file holds two installations' rows for one URL: a person's decision must not be
-// answerable from what another installation decided.
-func TestAPeerRowDoesNotAnswerForThisMachine(t *testing.T) {
+// TestARepositorysAnswerIsOne pins whose answer a read returns: a repository with a
+// remote is one project on every machine, so the last answer of a person holds for all of
+// them. One that only exists here is answered here alone.
+func TestARepositorysAnswerIsOne(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "stores")
-	ref := Repo{OriginURL: ptr(consentURL)}
-	own := openConsentDB(t, path, "01HQ0000000000000000000000")
+	here := openConsentDB(t, path, "01HQ0000000000000000000000")
 	peer := openConsentDB(t, path, "01HQPEER000000000000000000")
-	if _, err := peer.SetRepoConsent(ref, ConsentYes, consentNow()); err != nil {
-		t.Fatalf("the peer's SetRepoConsent: %v", err)
-	}
-
-	if got, err := own.RepoConsent(ref); err != nil || got != ConsentUnset {
-		t.Errorf("RepoConsent = %q, %v before this machine answered, want unset", got, err)
-	}
-	if _, err := own.SetRepoConsent(ref, ConsentNo, consentNow()); err != nil {
-		t.Fatalf("SetRepoConsent: %v", err)
-	}
-	if got, err := own.RepoConsent(ref); err != nil || got != ConsentNo {
-		t.Errorf("RepoConsent = %q, %v, want this machine's own no", got, err)
-	}
-	if got, err := peer.RepoConsent(ref); err != nil || got != ConsentYes {
-		t.Errorf("the peer's RepoConsent = %q, %v, want its yes left alone", got, err)
+	for _, step := range []struct {
+		by     *DB
+		answer Consent
+	}{{peer, ConsentYes}, {here, ConsentNo}} {
+		if _, err := step.by.SetRepoConsent(Repo{OriginURL: ptr(consentURL)}, step.answer, consentNow()); err != nil {
+			t.Fatalf("SetRepoConsent: %v", err)
+		}
+		for _, d := range []*DB{here, peer} {
+			if got, err := d.RepoConsent(Repo{OriginURL: ptr(consentURL)}); err != nil || got != step.answer {
+				t.Errorf("machine %s reads %q, %v, want %q", d.Machine(), got, err, step.answer)
+			}
+		}
 	}
 }

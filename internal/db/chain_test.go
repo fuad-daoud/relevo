@@ -98,8 +98,8 @@ func TestChainPutGetRoundTrip(t *testing.T) {
 	if _, ok, err := d.ChainGet("", "x"); err != nil || ok {
 		t.Errorf("ChainGet after delete = (found %v, err %v), want (false, nil)", ok, err)
 	}
-	if left := queryStrings(t, d, `SELECT chain_id FROM chain_event`); len(left) != 0 {
-		t.Errorf("trace rows after delete = %v, want none", left)
+	if left, err := d.ChainEvents(again.ID); err != nil || len(left) != 1 {
+		t.Errorf("trace after delete = %+v, %v, want it kept", left, err)
 	}
 }
 

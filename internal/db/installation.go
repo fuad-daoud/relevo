@@ -41,18 +41,8 @@ func (d *DB) InstallationList() ([]Installation, error) {
 // machine that was first seen at the epoch.
 func scanInstallation(s rowScanner) (Installation, error) {
 	var in Installation
-	var firstSeen, lastSeen string
-	if err := s.Scan(&in.ID, &in.Label, &firstSeen, &lastSeen); err != nil {
-		return Installation{}, err
-	}
-	var err error
-	if in.FirstSeen, err = parseTime(firstSeen); err != nil {
-		return Installation{}, fmt.Errorf("parse first_seen: %w", err)
-	}
-	if in.LastSeen, err = parseTime(lastSeen); err != nil {
-		return Installation{}, fmt.Errorf("parse last_seen: %w", err)
-	}
-	return in, nil
+	err := s.Scan(&in.ID, &in.Label, textTime{&in.FirstSeen}, textTime{&in.LastSeen})
+	return in, err
 }
 
 // InstallationTouch upserts the installation directory row: this

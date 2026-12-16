@@ -168,7 +168,7 @@ func waitFailure(err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return fail(codeBindingNotFound, "%v", err)
 	}
-	if errors.Is(err, store.ErrWrittenElsewhere) {
+	if errors.Is(err, store.ErrOtherMachine) {
 		return fail(codeRefused, "%v", err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

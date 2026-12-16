@@ -97,38 +97,50 @@ func (s *Store) Close() error {
 	return err
 }
 
-// recordEventOf projects a LogEntry onto the binding_event columns.
-func recordEventOf(e LogEntry, entryJSON string) db.RecordEvent {
-	return db.RecordEvent{
-		Seq:         e.Seq,
-		TS:          e.TS,
-		Round:       e.Round,
-		Direction:   string(e.Direction),
-		Kind:        string(e.Kind),
-		Confirmed:   e.Confirmed,
-		DeliveredAt: e.DeliveredAt,
-		Route:       e.Route,
-		JSON:        entryJSON,
+// eventOf is e's row: what the entry says as JSON, and beside it, in columns, where its
+// file is and whether it was delivered. Those are about this machine and change after
+// the entry was written, which never does.
+func eventOf(e LogEntry) (db.Event, error) {
+	said := e
+	said.Path, said.Confirmed, said.DeliveredAt, said.Route, said.AdmittedAt = "", false, nil, "", nil
+	raw, err := json.Marshal(storedEntry{logEntryAlias: (*logEntryAlias)(&said)})
+	if err != nil {
+		return db.Event{}, fmt.Errorf("encode log entry: %w", err)
 	}
+	return db.Event{
+		Seq: e.Seq, TS: e.TS, Round: e.Round, Kind: string(e.Kind), Direction: string(e.Direction), Entry: string(raw),
+		Path: e.Path, Confirmed: e.Confirmed, DeliveredAt: e.DeliveredAt, Route: e.Route, AdmittedAt: e.AdmittedAt,
+	}, nil
 }
 
-// logEntriesOf decodes stored events back into LogEntry values. entry_json is
-// authoritative for the content; Seq, Confirmed, DeliveredAt and Route come
-// from the promoted columns.
-func logEntriesOf(events []db.RecordEvent) ([]LogEntry, error) {
+// storedEntry is a log entry without the one key that is written even when it is zero
+// and that a column holds.
+type storedEntry struct {
+	*logEntryAlias
+	Confirmed omitted `json:"confirmed,omitempty"`
+}
+
+// EntryOf is the log entry an event's row holds.
+func EntryOf(ev db.Event) (LogEntry, error) {
+	var e LogEntry
+	if err := json.Unmarshal([]byte(ev.Entry), &e); err != nil {
+		return LogEntry{}, fmt.Errorf("decode log entry: %w", err)
+	}
+	e.Seq = ev.Seq
+	e.Path, e.Confirmed, e.DeliveredAt, e.Route, e.AdmittedAt = ev.Path, ev.Confirmed, ev.DeliveredAt, ev.Route, ev.AdmittedAt
+	return e, nil
+}
+
+func logEntriesOf(events []db.Event) ([]LogEntry, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
 	out := make([]LogEntry, 0, len(events))
 	for _, ev := range events {
-		var e LogEntry
-		if err := json.Unmarshal([]byte(ev.JSON), &e); err != nil {
-			return nil, fmt.Errorf("decode log entry: %w", err)
+		e, err := EntryOf(ev)
+		if err != nil {
+			return nil, err
 		}
-		e.Seq = ev.Seq
-		e.Confirmed = ev.Confirmed
-		e.DeliveredAt = ev.DeliveredAt
-		e.Route = ev.Route
 		out = append(out, e)
 	}
 	return out, nil

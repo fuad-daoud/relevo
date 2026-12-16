@@ -69,11 +69,8 @@ func TestQueryFilters(t *testing.T) {
 // the stored form exactly.
 func TestFilterTicketsMatchTheStoredForms(t *testing.T) {
 	d := openTestDB(t)
-	repoID := upsertRepo(t, d, Repo{OriginURL: ptr("https://example.test/t.git"), CommonDir: ptr("/home/x/t/.git"), FirstSeen: repoSeenAt})
-	mastermindID, err := d.UpsertMasterMind(MasterMind{HarnessKind: "claude", SessionID: "sess-tickets", FirstSeen: repoSeenAt, LastSeen: repoSeenAt})
-	if err != nil {
-		t.Fatalf("UpsertMasterMind: %v", err)
-	}
+	const url = "https://example.test/t.git"
+	projectID := seeProject(t, d, url, "/home/x/t/.git")
 	tickets := map[string]string{
 		"ledger":  "grp/sub/proj#5",
 		"bare":    "#5",
@@ -83,13 +80,8 @@ func TestFilterTicketsMatchTheStoredForms(t *testing.T) {
 	}
 	for name, ticket := range tickets {
 		b := newTestBinding(name, repoSeenAt)
-		b.RepoID = ptr(repoID)
-		b.MasterMindID = ptr(mastermindID)
-		b.Ticket = ptr(ticket)
-		id := upsertBinding(t, d, b)
-		if _, err := d.UpsertRound(newTestRound(id, 1, OutcomeReported)); err != nil {
-			t.Fatalf("UpsertRound %s: %v", name, err)
-		}
+		b.Project, b.ProjectURL, b.Ticket = projectID, url, ticket
+		saveRounds(t, d, newTestRound(saveBinding(t, d, b), 1, OutcomeReported))
 	}
 
 	cases := []struct {
@@ -173,33 +165,22 @@ func TestQueryRowCarriesTokensDurationAndMode(t *testing.T) {
 
 func seedTokenRounds(t *testing.T, d *DB) {
 	t.Helper()
-	server := "contabo"
-	bindingID, err := d.UpsertBinding(Binding{
-		Name: "remote-run", CWD: "/home/x/remote", BuilderMode: "headless",
-		Server: &server, CreatedAt: time.Date(2026, 9, 12, 9, 0, 0, 0, time.UTC),
-		IngestSource: IngestLive,
-	})
-	if err != nil {
-		t.Fatalf("UpsertBinding: %v", err)
-	}
+	b := newTestBinding("remote-run", time.Date(2026, 9, 12, 9, 0, 0, 0, time.UTC))
+	b.Server = "contabo"
+	bindingID := saveBinding(t, d, b)
 
 	started := time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
 	closed := started.Add(27 * time.Minute)
 	in, cache, write, out := int64(1000), int64(2000), int64(3000), int64(4000)
 	mode, report := "remote", "done"
-	if _, err := d.UpsertRound(Round{
+	saveRounds(t, d, Round{
 		BindingID: bindingID, Number: 1, StartedAt: started, ClosedAt: &closed,
 		Outcome: OutcomeReported, InTokens: &in, CacheTokens: &cache,
 		WriteTokens: &write, OutTokens: &out, Mode: &mode, ReportOutcome: &report,
-	}); err != nil {
-		t.Fatalf("UpsertRound 1: %v", err)
-	}
-	if _, err := d.UpsertRound(Round{
+	}, Round{
 		BindingID: bindingID, Number: 2, StartedAt: started.Add(24 * time.Hour),
 		Outcome: OutcomeOpen,
-	}); err != nil {
-		t.Fatalf("UpsertRound 2: %v", err)
-	}
+	})
 }
 
 func assertTokenRow(t *testing.T, got RoundRow) {
@@ -276,13 +257,11 @@ func TestBindingNewestByName(t *testing.T) {
 	s := seedDB(t)
 	d := s.d
 
-	dup, err := d.UpsertBinding(Binding{
-		Name: "webshop", CWD: "/home/x/webshop2", BuilderMode: "headless",
-		CreatedAt: s.day2.Add(24 * time.Hour), IngestSource: IngestLive,
-	})
-	if err != nil {
-		t.Fatalf("UpsertBinding dup: %v", err)
-	}
+	removed := newTestBinding("webshop", s.day1.Add(time.Hour))
+	removed.RemovedAt = &s.day2
+	inTx(t, d, func(tx *Tx) error { return tx.BindingRemove(s.webshopID, s.day2) })
+	saveBinding(t, d, removed)
+	dup := saveBinding(t, d, newTestBinding("webshop", s.day2.Add(24*time.Hour)))
 
 	br, ok, err := d.Binding("webshop")
 	if err != nil {
@@ -312,26 +291,11 @@ func TestRoundsAscending(t *testing.T) {
 
 func TestEventsRoundZeroIsAll(t *testing.T) {
 	d := openTestDB(t)
-	bindingID, err := d.UpsertBinding(newTestBinding("webshop", time.Now()))
-	if err != nil {
-		t.Fatalf("UpsertBinding: %v", err)
-	}
-	round1ID, err := d.UpsertRound(newTestRound(bindingID, 1, OutcomeReported))
-	if err != nil {
-		t.Fatalf("UpsertRound 1: %v", err)
-	}
-	round2ID, err := d.UpsertRound(newTestRound(bindingID, 2, OutcomeOpen))
-	if err != nil {
-		t.Fatalf("UpsertRound 2: %v", err)
-	}
-
-	evs := []Event{
-		{BindingID: bindingID, RoundID: &round1ID, Seq: 1, TS: time.Now(), Kind: "send", Direction: "mastermind_to_builder", EntryJSON: "{}"},
-		{BindingID: bindingID, RoundID: &round2ID, Seq: 2, TS: time.Now(), Kind: "send", Direction: "mastermind_to_builder", EntryJSON: "{}"},
-	}
-	if _, err := d.AppendEvents(bindingID, evs); err != nil {
-		t.Fatalf("AppendEvents: %v", err)
-	}
+	bindingID := saveBinding(t, d, newTestBinding("webshop", time.Now()))
+	saveRounds(t, d, newTestRound(bindingID, 1, OutcomeReported), newTestRound(bindingID, 2, OutcomeOpen))
+	first, second := testEvent(1), testEvent(2)
+	second.Round = 2
+	saveEvents(t, d, bindingID, first, second)
 
 	all, err := d.Events(bindingID, 0)
 	if err != nil {
@@ -365,8 +329,8 @@ func TestStatsCounts(t *testing.T) {
 	if stats.Rows["round"] != 6 {
 		t.Errorf("Rows[round] = %d, want 6", stats.Rows["round"])
 	}
-	if stats.Rows["repo"] != 2 {
-		t.Errorf("Rows[repo] = %d, want 2", stats.Rows["repo"])
+	if stats.Rows["project"] != 2 {
+		t.Errorf("Rows[project] = %d, want 2", stats.Rows["project"])
 	}
 	if stats.NewestRound == nil || !stats.NewestRound.Equal(s.day2) {
 		t.Errorf("NewestRound = %v, want %v", stats.NewestRound, s.day2)

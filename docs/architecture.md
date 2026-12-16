@@ -12,7 +12,7 @@ the MasterMind's call.
 | --- | --- | --- |
 | CLI | every `relevo` verb; parses flags and maps errors to exit codes | `cmd/relevo` |
 | Engine | bind, send, round life, status, chains: the handoff policy | `internal/relevo` |
-| Daemon | ticks every binding: reconciles finished rounds, delivers reports, ingests history, upgrades itself | `internal/relevo` (the tick), started by `cmd/relevo` |
+| Daemon | ticks every binding: reconciles finished rounds, delivers reports, upgrades itself | `internal/relevo` (the tick), started by `cmd/relevo` |
 | Database | `.stores/shared.db` and `.stores/private.db`; every process opens both itself, and writers queue on a lock file | `internal/db`, `internal/flock` |
 | Runners | the harness processes (Claude Code, OpenCode, Muse and others) a round starts | `internal/harness`, `internal/spawn`, `internal/proc` |
 | Remote server and client | run builders on another machine over HTTPS and git bundles | `internal/serve`, `internal/remote`, `internal/remote/client`, `internal/uplink` |
@@ -32,7 +32,7 @@ The packages fall into five bands, bottom to top:
 | --- | --- | --- |
 | Foundations | `text`, `sanitize`, `tmpdir`, `trail`, `refusal`, `jsonshape`, `patch`, `pathscope`, `spawn`, `skill`, `shipped`, `serviceunit`, `diskfree`, `account`, `flock`, `hlc`, `keys` | Pure helpers and small primitives with no relevo imports: display text, untrusted-text cleaning, the state-root layout, the refusal errors the CLI maps to exit codes, the process model, the file locks writers queue on, the clock that orders edits made on several machines, the keys and certificates machines know each other by. |
 | Records | `db`, `filestore`, `store`, `installation`, `usage`, `transcript`, `reporttail`, `harness`, `proc`, `agentsrc`, `candidate`, `policy`, `roles`, `workflow` | The system of record and the documents in it: the database, the folder that keeps files by their hash, bindings and the round log, what a harness is and how to start one, candidates, policy, actors and workflows. |
-| Services | `config`, `availability`, `resolve`, `capture`, `ingest`, `delivery`, `consult`, `chain`, `git`, `housekeep`, `mastermind`, `remote`, `remote/client`, `histq`, `upgrade`, `chatlabel`, `release`, `convert`, `convert/oldschema`, `convert/oldfixture`, `pairing` | One job each, used by the engine: configuration and secrets, which candidate serves an actor, what a round changed, reading history into the database, getting reports to a MasterMind, consults, git, remote protocol, reading the databases v0.27.3 left, how two machines come to trust each other. |
+| Services | `config`, `availability`, `resolve`, `capture`, `delivery`, `consult`, `chain`, `git`, `housekeep`, `mastermind`, `remote`, `remote/client`, `histq`, `upgrade`, `chatlabel`, `release`, `convert`, `convert/oldschema`, `convert/oldfixture`, `pairing` | One job each, used by the engine: configuration and secrets, which candidate serves an actor, what a round changed, getting reports to a MasterMind, consults, git, remote protocol, reading the databases v0.27.3 left, how two machines come to trust each other. |
 | Engine | `view`, `relevo`, `bugreport` | `relevo` runs the handoff. `view` holds the plain types a status or listing is drawn from, and renders them; `relevo` computes and fills them. |
 | Surfaces | `doctor`, `setup`, `uplink`, `serve`, `mcp`, `cmd/relevo` | What a human, a harness or another machine talks to: the health checks, the setup wizard, the remote server, the MCP server and the CLI. |
 
@@ -94,8 +94,9 @@ A new package goes into the table in the same change.
 6. **Deliver.** `internal/delivery` gets the report to the MasterMind over the
    route its harness supports.
 7. **Done.** The MasterMind verifies the round and runs `relevo done`.
-   The daemon's ingest (`internal/ingest`) folds each binding's rounds and
-   events into the database that history reads.
+   There is no separate history to fill: `internal/store` computes a round's row
+   from the log in the transaction that writes the log, and `relevo history`
+   reads those rows. Unbinding takes a binding off the live list and keeps them.
 
 ## Related
 

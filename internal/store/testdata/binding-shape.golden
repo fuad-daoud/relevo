@@ -4,6 +4,7 @@ abandoned_sessions[].id
 abandoned_sessions[].kind
 account
 actor
+archived
 base
 base_ref
 branch

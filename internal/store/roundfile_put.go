@@ -36,11 +36,11 @@ func (t *Tx) PutRoundFile(name string, round int, path string, body []byte) erro
 	if err != nil {
 		return err
 	}
-	rec, ok, err := d.RecordGet(t.s.owner, name)
+	cur, err := t.s.live(d, name)
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if cur == nil {
 		return fmt.Errorf("%s: %w", name, ErrNotFound)
 	}
 
@@ -52,5 +52,5 @@ func (t *Tx) PutRoundFile(name string, round int, path string, body []byte) erro
 	if err != nil {
 		return err
 	}
-	return index(d, rec.ID, []db.RoundFile{{Name: file, Round: round, Hash: hash, Bytes: size, MTime: time.Now()}})
+	return t.saveFiles(d, cur, []db.RoundFile{{Name: file, Round: round, Hash: hash, Bytes: size, MTime: time.Now()}})
 }

@@ -195,7 +195,7 @@ func TestSaveWritesCurrentFormat(t *testing.T) {
 	if err := s.Save(newBinding("webshop", "/home/dev/projects/webshop")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	raw := bindingRecordJSON(t, s, "webshop")
+	raw := bindingDocs(t, s, "webshop")
 	if !bytes.Contains(raw, []byte(fmt.Sprintf(`"format":%d`, BindingFormat))) {
 		t.Errorf("a binding must carry format %d:\n%s", BindingFormat, raw)
 	}
@@ -217,7 +217,7 @@ func TestBindingShapeDefaultsToWriter(t *testing.T) {
 	if err := s.Save(newBinding("webshop", "/home/dev/projects/webshop")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	raw := bindingRecordJSON(t, s, "webshop")
+	raw := bindingDocs(t, s, "webshop")
 	if !bytes.Contains(raw, []byte(`"shape":"writer"`)) {
 		t.Errorf("a binding must carry shape \"writer\":\n%s", raw)
 	}
@@ -235,12 +235,11 @@ func TestLegacyBurstRecordLoadsAndResavesWithoutBurst(t *testing.T) {
 	if err := s.Save(newBinding("webshop", "/home/dev/projects/webshop")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	raw := bindingRecordJSON(t, s, "webshop")
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err := json.Unmarshal([]byte(bindingRow(t, s, "webshop").Doc), &doc); err != nil {
 		t.Fatalf("Unmarshal saved record: %v", err)
 	}
-	doc["format"] = 20
+	doc["format"], doc["cwd"] = 20, "/home/dev/projects/webshop"
 	doc["burst"] = map[string]any{
 		"forward": map[string]any{
 			"node":           "b12",
@@ -268,7 +267,7 @@ func TestLegacyBurstRecordLoadsAndResavesWithoutBurst(t *testing.T) {
 	if !bytes.Contains(legacy, []byte(`"burst"`)) || !bytes.Contains(legacy, []byte(`"remote_node"`)) {
 		t.Fatalf("the fixture must carry burst and remote_node, got:\n%s", legacy)
 	}
-	putRecordJSON(t, s, "webshop", string(legacy))
+	putDoc(t, s, "webshop", string(legacy))
 
 	got, err := s.Load("webshop")
 	if err != nil {
@@ -277,7 +276,7 @@ func TestLegacyBurstRecordLoadsAndResavesWithoutBurst(t *testing.T) {
 	if err := s.Save(got); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	stored := bindingRecordJSON(t, s, "webshop")
+	stored := bindingDocs(t, s, "webshop")
 	if !bytes.Contains(stored, []byte(fmt.Sprintf(`"format":%d`, BindingFormat))) {
 		t.Errorf("re-saved record must carry format %d:\n%s", BindingFormat, stored)
 	}
@@ -320,7 +319,7 @@ func TestSaveRefusesANewerFormat(t *testing.T) {
 	if !bytes.Contains(raw, []byte(fmt.Sprintf(`"format":%d`, BindingFormat+1))) {
 		t.Fatalf("the fixture must carry format %d, got:\n%s", BindingFormat+1, raw)
 	}
-	putRecordJSON(t, s, b.Name, string(raw))
+	putDoc(t, s, b.Name, string(raw))
 	if _, err := s.Load(b.Name); !errors.As(err, &newer) {
 		t.Fatalf("Load of a newer-format record = %v, want *ErrNewerFormat", err)
 	}

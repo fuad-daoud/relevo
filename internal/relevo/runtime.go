@@ -19,7 +19,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/policy"
@@ -386,16 +385,6 @@ func (rt Runtime) RoleRegistry() *roles.Registry {
 		return rt.Registry
 	}
 	return resolve.LegacyRegistry(rt.Candidates, rt.Policy)
-}
-
-// IngestDeps builds internal/ingest's Deps from rt: Git carries through
-// nil-safe (a nil rt.Git converts to a nil ingest.GitFacts, since both are
-// true nil interfaces), and Now is time.Now.
-func IngestDeps(rt Runtime) ingest.Deps {
-	return ingest.Deps{
-		Git: rt.Git,
-		Now: time.Now,
-	}
 }
 
 // AvailabilityDeps builds internal/availability's Deps from rt. Now carries

@@ -1164,7 +1164,7 @@ func plentyDisk(string) (uint64, error) { return 1 << 62, nil }
 // --- the per-round write ceiling -------------------------------------------
 
 const (
-	// ceilingE2EBindingRecords is the most binding_record rows a round may
+	// ceilingE2EBindingRecords is the most binding rows a round may
 	// write, enumerated from the measured rows: send (the save that opens
 	// round 1), the round's first progress observation (the tick that creates
 	// the record's progress object, whose tree fields are the record's own), the close
@@ -1176,10 +1176,8 @@ const (
 	// clocks and the served live copy -- machine-local overlay fields -- and
 	// writes no shared row at all.
 	ceilingE2EBindingRecords = 4
-	// The ingest mirror runs on the daemon's ticks with the machine database
-	// wired, as it does in production; its first sighting of the mastermind
-	// is burned before the window, and a mirror run is not a new sighting,
-	// so nothing in the round may write a mastermind row.
+	// The hook noted the mastermind's session before the window, and a save is not a
+	// new sighting, so nothing in the round may write a session row.
 	ceilingE2EMastermindRows = 0
 
 	// The two streaming volumes: a quiet round and one whose builder streams
@@ -1192,7 +1190,7 @@ const (
 // TestHeadlessRoundWritesNoRecordPerTick pins the same ceiling on the
 // real headless round: one daemon tick loop with a fake harness streaming
 // ~0 lines and one streaming 200 lines across many ticks must each stay
-// within the transition rows and write no mastermind rows at all.
+// within the transition rows and write no session rows at all.
 func TestHeadlessRoundWritesNoRecordPerTick(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -1200,11 +1198,11 @@ func TestHeadlessRoundWritesNoRecordPerTick(t *testing.T) {
 	for _, lines := range []string{ceilingQuietLines, ceilingHeavyLines} {
 		got := runCeilingRound(t, ctx, lines)
 		if got.BindingRecords > ceilingE2EBindingRecords {
-			t.Errorf("a round streaming %s lines wrote %d binding_record rows, want at most %d (send, first observation, close, done): any other row is a per-tick shared-row rewrite",
+			t.Errorf("a round streaming %s lines wrote %d binding rows, want at most %d (send, first observation, close, done): any other row is a per-tick shared-row rewrite",
 				lines, got.BindingRecords, ceilingE2EBindingRecords)
 		}
 		if got.MastermindRows != ceilingE2EMastermindRows {
-			t.Errorf("a round streaming %s lines wrote %d mastermind rows, want %d", lines, got.MastermindRows, ceilingE2EMastermindRows)
+			t.Errorf("a round streaming %s lines wrote %d session rows, want %d", lines, got.MastermindRows, ceilingE2EMastermindRows)
 		}
 	}
 }
@@ -1217,9 +1215,8 @@ type ceilingCounts struct {
 
 // runCeilingRound builds the TestHeadlessE2E world (isolated state, the fake
 // claude, the hook-registered mastermind, a live push holder), and runs one
-// full round of it with the daemon's ingest mirror wired to the machine
-// database: the same per-tick mirror a served machine runs. The rows
-// written are counted from round start through Done.
+// full round of it with the machine database wired, as a served machine
+// runs. The rows written are counted from round start through Done.
 func runCeilingRound(t *testing.T, ctx context.Context, streamLines string) ceilingCounts {
 	t.Helper()
 
@@ -1236,16 +1233,13 @@ func runCeilingRound(t *testing.T, ctx context.Context, streamLines string) ceil
 	root := filepath.Join(home, ".local", "state", "relevo")
 	rt, reg := newHeadlessRuntime(t, root, configDir)
 	repo := newRepo(t)
-	return runCeilingRoundWithMirror(t, ctx, rt, reg, repo, home)
+	return countCeilingRound(t, ctx, rt, reg, repo, home)
 }
 
-// runCeilingRoundWithMirror is the round itself, kept short of the setup.
-func runCeilingRoundWithMirror(t *testing.T, ctx context.Context, rt relevo.Runtime, reg *mastermind.DBRegistry, repo, home string) ceilingCounts {
+// countCeilingRound is the round itself, kept short of the setup.
+func countCeilingRound(t *testing.T, ctx context.Context, rt relevo.Runtime, reg *mastermind.DBRegistry, repo, home string) ceilingCounts {
 	t.Helper()
 
-	// The daemon's mirror: with the machine database wired, every tick that
-	// changes a binding's revision runs the ingest pass, as it does in
-	// production.
 	mdb, err := rt.Store.DB()
 	if err != nil {
 		t.Fatalf("machine db: %v", err)
@@ -1272,11 +1266,10 @@ func runCeilingRoundWithMirror(t *testing.T, ctx context.Context, rt relevo.Runt
 		t.Fatalf("relevo.Add(%s): %v", name, err)
 	}
 
-	// One tick over the just-added binding lets the mirror see it first: the
-	// mastermind row's one insert is a new sighting, not a re-stamp, and the
-	// counted window measures the running round's cost.
+	// One tick over the just-added binding settles what it sees first, so the counted
+	// window measures the running round's cost.
 	if err := daemon.Tick(ctx); err != nil {
-		t.Fatalf("mirror-prime Tick: %v", err)
+		t.Fatalf("settling Tick: %v", err)
 	}
 
 	// Round start: the window opens at the send, so the pinned count
@@ -1307,7 +1300,7 @@ func runCeilingRoundWithMirror(t *testing.T, ctx context.Context, rt relevo.Runt
 	}
 
 	return ceilingCounts{
-		BindingRecords: len(writes.Rows(t, "binding_record")),
-		MastermindRows: len(writes.Rows(t, "mastermind")),
+		BindingRecords: len(writes.Rows(t, "binding")),
+		MastermindRows: len(writes.Rows(t, "session")),
 	}
 }

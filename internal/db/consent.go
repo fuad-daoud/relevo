@@ -37,18 +37,14 @@ func (c Consent) Valid() error {
 // RepoConsent reads ref's answer: ConsentUnset for a repo relevo has never
 // seen, for one that has not answered, or for a ref naming neither key.
 func (d *DB) RepoConsent(ref Repo) (Consent, error) {
-	return repoConsent(context.Background(), d.sqlDB, d.machine, ref)
+	return repoConsent(context.Background(), d.sqlDB, ref)
 }
 
-// repoConsent reads ref's answer from the rows of one machine: only the row this
-// installation wrote is this machine's answer, and reading a peer's row would
-// answer for a repository a person never asked this machine about.
-func repoConsent(ctx context.Context, q queryer, machine string, ref Repo) (Consent, error) {
+func repoConsent(ctx context.Context, q queryer, ref Repo) (Consent, error) {
 	for _, k := range repoKeys(ref) {
 		var raw sql.Null[string]
 		err := q.QueryRowContext(ctx,
-			`SELECT mastermind_consent FROM repo WHERE `+machineScope+` AND `+k.col+` = ?`,
-			machine, k.val).Scan(&raw)
+			`SELECT consent FROM project WHERE `+k.where, k.val).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -64,22 +60,22 @@ func repoConsent(ctx context.Context, q queryer, machine string, ref Repo) (Cons
 	return ConsentUnset, nil
 }
 
-type repoKey struct{ col, val string }
+type repoKey struct{ where, val string }
 
 // repoKeys are ref's natural keys in lookup order: origin_url first, then
-// common_dir, the order UpsertRepo prefers. An absent or empty key is skipped.
+// common_dir, the order ProjectSeen prefers. An absent or empty key is skipped.
 func repoKeys(ref Repo) []repoKey {
 	var keys []repoKey
 	if ref.OriginURL != nil && *ref.OriginURL != "" {
-		keys = append(keys, repoKey{"origin_url", *ref.OriginURL})
+		keys = append(keys, repoKey{"origin_url = ?", *ref.OriginURL})
 	}
 	if ref.CommonDir != nil && *ref.CommonDir != "" {
-		keys = append(keys, repoKey{"common_dir", *ref.CommonDir})
+		keys = append(keys, repoKey{"id = (SELECT project_id FROM project_dir WHERE common_dir = ?)", *ref.CommonDir})
 	}
 	return keys
 }
 
-// SetRepoConsent stores ref's answer, creating the repo row when relevo has
+// SetRepoConsent stores ref's answer, creating the project row when relevo has
 // not seen the repo, and returns the row's id. ConsentUnset clears the answer:
 // the next session in the repository asks again.
 //
@@ -123,7 +119,7 @@ func (t *Tx) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) 
 	if err := c.Valid(); err != nil {
 		return "", err
 	}
-	id, err := t.UpsertRepo(Repo{OriginURL: ref.OriginURL, CommonDir: ref.CommonDir, FirstSeen: now})
+	p, err := t.ProjectSeen(textOf(ref.OriginURL), textOf(ref.CommonDir), now)
 	if err != nil {
 		return "", err
 	}
@@ -131,11 +127,18 @@ func (t *Tx) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) 
 	if c != ConsentUnset {
 		answer, at = string(c), formatTime(now)
 	}
-	if _, err := t.exec(`UPDATE repo SET mastermind_consent = ?, consent_at = ? WHERE id = ?`,
-		answer, at, id); err != nil {
+	if _, err := t.exec(`UPDATE project SET consent = ?, consent_at = ? WHERE id = ?`,
+		answer, at, p.ID); err != nil {
 		return "", fmt.Errorf("db: repo consent: %w", mapBusy(err))
 	}
-	return id, nil
+	return p.ID, nil
+}
+
+func textOf(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // SessionConsent reads a session's own answer: ConsentUnset for a session that

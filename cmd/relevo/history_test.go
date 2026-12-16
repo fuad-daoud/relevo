@@ -35,24 +35,9 @@ func TestHistoryPlainListsRounds(t *testing.T) {
 		t.Fatalf("db.Open: %v", err)
 	}
 
-	bindingID, err := d.UpsertBinding(db.Binding{
-		Name:         "histcase",
-		CWD:          "/work/histcase",
-		BuilderMode:  "pane",
-		CreatedAt:    time.Now(),
-		IngestSource: db.IngestLive,
+	saveHistory(t, d, db.Binding{Name: "histcase", CreatedAt: time.Now()}, db.Round{
+		Number: 1, StartedAt: time.Now(), Outcome: db.OutcomeReported,
 	})
-	if err != nil {
-		t.Fatalf("UpsertBinding: %v", err)
-	}
-	if _, err := d.UpsertRound(db.Round{
-		BindingID: bindingID,
-		Number:    1,
-		StartedAt: time.Now(),
-		Outcome:   db.OutcomeReported,
-	}); err != nil {
-		t.Fatalf("UpsertRound: %v", err)
-	}
 	if err := d.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}

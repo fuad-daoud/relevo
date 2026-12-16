@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
 func requireRefGone(t *testing.T, ctx context.Context, gc *git.Client, repo, ref string) {
@@ -35,14 +35,8 @@ func requireRefPresent(t *testing.T, ctx context.Context, gc *git.Client, repo, 
 
 func requireArchived(t *testing.T, rt relevo.Runtime, name string) {
 	t.Helper()
-	archived, err := rt.Store.ListArchived()
-	if err != nil {
-		t.Fatalf("list archived: %v", err)
-	}
-	for _, rec := range archived {
-		if rec.Binding.Name == name {
-			return
-		}
+	if slices.Contains(storetest.Archived(t, rt.Store), name) {
+		return
 	}
 	t.Errorf("binding %s has no archived record", name)
 }
@@ -333,9 +327,7 @@ func TestTickPrunesAnUnusedRepo(t *testing.T) {
 	if !ok {
 		t.Fatalf("failOwner hex %q has no id", failOwnerHex)
 	}
-	if _, err := env.srv.cfg.DB.RecordPut(db.Record{Owner: string(failOwner), Name: "broken", Round: 1, JSON: "{"}); err != nil {
-		t.Fatalf("RecordPut failOwner: %v", err)
-	}
+	storetest.PutDoc(t, env.srv.cfg.DB, string(failOwner), "broken", "{")
 
 	if err := env.srv.Tick(ctx); err != nil {
 		t.Fatalf("tick: %v", err)
@@ -504,14 +496,8 @@ func TestCollectSettledDirtyWorktreeSurvivesTick(t *testing.T) {
 		t.Error("clean settled twin is still in List; want it collected")
 	}
 
-	archived, err := rt.Store.ListArchived()
-	if err != nil {
-		t.Fatalf("list archived: %v", err)
-	}
-	for _, rec := range archived {
-		if rec.Binding.Name == "dirty" {
-			t.Error("dirty binding was archived; want it live")
-		}
+	if slices.Contains(storetest.Archived(t, rt.Store), "dirty") {
+		t.Error("dirty binding was archived; want it live")
 	}
 	assertDirtySurvived(t, ctx, env, dirtyBare, dirtyWT, untracked)
 

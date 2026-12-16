@@ -5,13 +5,10 @@ package db
 // a write.
 
 import (
-	"bytes"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 )
 
 // ErrRelabelRefused reports ids the batch cannot touch: unknown, or owned by
@@ -48,20 +45,10 @@ type RelabelCounts struct {
 	Changes          []RelabelChange `json:"-"`
 }
 
-type relabelRecord struct{ id, json string }
-
-type relabelPlan struct {
-	counts  RelabelCounts
-	labels  []relabelWrite
-	records []relabelRecord
-}
-
 type relabelWrite struct{ id, feature string }
 
-func (d *DB) Relabel(p RelabelParams) (RelabelCounts, error) {
-	var counts RelabelCounts
-	err := d.Tx(func(t *Tx) error {
-		var err error
+func (d *DB) Relabel(p RelabelParams) (counts RelabelCounts, err error) {
+	err = d.Tx(func(t *Tx) error {
 		counts, err = t.Relabel(p)
 		return err
 	})
@@ -71,33 +58,31 @@ func (d *DB) Relabel(p RelabelParams) (RelabelCounts, error) {
 // Relabel plans the whole run from reads, then applies it only when the params
 // are not a dry run.
 func (t *Tx) Relabel(p RelabelParams) (RelabelCounts, error) {
-	plan, err := t.planRelabel(p)
+	counts, writes, err := t.planRelabel(p)
 	if err != nil {
 		return RelabelCounts{}, err
 	}
 	if p.DryRun {
-		return plan.counts, nil
+		return counts, nil
 	}
-	if err := t.applyRelabel(plan); err != nil {
-		return RelabelCounts{}, err
+	for _, w := range writes {
+		if err := t.BindingRelabel(w.id, nil, nil, &w.feature, nil); err != nil {
+			return RelabelCounts{}, err
+		}
 	}
-	return plan.counts, nil
+	return counts, nil
 }
 
-type relabelBinding struct {
-	name, createdAt string
-	feature         sql.Null[string]
-	machine         string
-}
+type relabelBinding struct{ name, feature, machine, doc string }
 
-func (t *Tx) planRelabel(p RelabelParams) (relabelPlan, error) {
-	plan := relabelPlan{counts: RelabelCounts{DryRun: p.DryRun, Requested: len(p.Entries)}}
+func (t *Tx) planRelabel(p RelabelParams) (RelabelCounts, []relabelWrite, error) {
+	counts := RelabelCounts{DryRun: p.DryRun, Requested: len(p.Entries)}
 	found := make([]relabelBinding, len(p.Entries))
 	var refusals []string
 	for i, e := range p.Entries {
 		b, refusal, err := t.relabelLookup(e)
 		if err != nil {
-			return plan, err
+			return counts, nil, err
 		}
 		if refusal != "" {
 			refusals = append(refusals, refusal)
@@ -105,20 +90,33 @@ func (t *Tx) planRelabel(p RelabelParams) (relabelPlan, error) {
 		found[i] = b
 	}
 	if len(refusals) > 0 {
-		return plan, fmt.Errorf("db: relabel: %w: %s", ErrRelabelRefused, strings.Join(refusals, "; "))
+		return counts, nil, fmt.Errorf("db: relabel: %w: %s", ErrRelabelRefused, strings.Join(refusals, "; "))
 	}
+	var writes []relabelWrite
 	for i, e := range p.Entries {
-		if err := t.classifyRelabel(&plan, p, e, found[i]); err != nil {
-			return plan, err
+		b := found[i]
+		switch {
+		case b.feature == e.Feature:
+			counts.Unchanged++
+			continue
+		case b.feature != "" && !p.Overwrite:
+			counts.SkippedLabelled++
+			continue
 		}
+		counts.Labelled++
+		if string(relabelDoc([]byte(b.doc), nil, &e.Feature, nil)) != b.doc {
+			counts.RecordsRewritten++
+		}
+		writes = append(writes, relabelWrite{e.ID, e.Feature})
+		counts.Changes = append(counts.Changes, RelabelChange{ID: e.ID, Name: b.name, Old: b.feature, New: e.Feature})
 	}
-	return plan, nil
+	return counts, writes, nil
 }
 
 func (t *Tx) relabelLookup(e RelabelEntry) (relabelBinding, string, error) {
 	var b relabelBinding
-	err := t.queryRow(`SELECT name, created_at, feature, machine FROM binding WHERE id = ?`, e.ID).
-		Scan(&b.name, &b.createdAt, &b.feature, &b.machine)
+	err := t.queryRow(`SELECT name, feature, machine, doc FROM binding WHERE id = ?`, e.ID).
+		Scan(&b.name, orEmpty{&b.feature}, &b.machine, &b.doc)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return b, fmt.Sprintf("line %d: unknown id %s", e.Line, e.ID), nil
@@ -128,93 +126,4 @@ func (t *Tx) relabelLookup(e RelabelEntry) (relabelBinding, string, error) {
 		return b, fmt.Sprintf("line %d: id %s belongs to machine %s", e.Line, e.ID, b.machine), nil
 	}
 	return b, "", nil
-}
-
-func (t *Tx) classifyRelabel(plan *relabelPlan, p RelabelParams, e RelabelEntry, b relabelBinding) error {
-	switch {
-	case b.feature.Valid && b.feature.V == e.Feature:
-		plan.counts.Unchanged++
-		return nil
-	case b.feature.Valid && !p.Overwrite:
-		plan.counts.SkippedLabelled++
-		return nil
-	}
-	recs, err := t.relabelRecords(b, e.Feature)
-	if err != nil {
-		return err
-	}
-	plan.counts.Labelled++
-	plan.counts.RecordsRewritten += len(recs)
-	plan.labels = append(plan.labels, relabelWrite{e.ID, e.Feature})
-	plan.records = append(plan.records, recs...)
-	plan.counts.Changes = append(plan.counts.Changes, RelabelChange{ID: e.ID, Name: b.name, Old: b.feature.V, New: e.Feature})
-	return nil
-}
-
-// relabelRecords finds the record rows of one binding whose JSON changes.
-// Binding and record share no id, so a record is the binding's
-// when it carries the binding's name and a created_at that formats to the
-// binding's created_at; names are reused across time, so the name alone never
-// decides. A record with no usable created_at matches nothing.
-func (t *Tx) relabelRecords(b relabelBinding, feature string) ([]relabelRecord, error) {
-	rows, err := t.queryIDValues(`SELECT id, record_json FROM binding_record WHERE `+machineScope+` AND name = ?`, t.machine, b.name)
-	if err != nil {
-		return nil, err
-	}
-	var out []relabelRecord
-	for _, r := range rows {
-		var head struct {
-			CreatedAt time.Time `json:"created_at"`
-		}
-		if json.Unmarshal([]byte(r.value), &head) != nil || head.CreatedAt.IsZero() || formatTime(head.CreatedAt) != b.createdAt {
-			continue
-		}
-		if next, changed := setRecordFeature([]byte(r.value), feature); changed {
-			out = append(out, relabelRecord{r.id, string(next)})
-		}
-	}
-	return out, nil
-}
-
-// setRecordFeature rewrites the feature key byte-preservingly, appending the
-// key when the object has none. changed is false when the bytes would not move
-// or raw is not one JSON object.
-func setRecordFeature(raw []byte, feature string) (out []byte, changed bool) {
-	enc := encodeJSONString(feature)
-	seen := false
-	out, mapped, ok := mapObject(raw, func(key string, val json.RawMessage) (json.RawMessage, bool) {
-		if key != "feature" {
-			return val, false
-		}
-		seen = true
-		return enc, !bytes.Equal(val, enc)
-	})
-	if !ok {
-		return raw, false
-	}
-	if !seen {
-		sep := ","
-		if bytes.Equal(out, []byte("{}")) {
-			sep = ""
-		}
-		out = append(append(append(out[:len(out)-1:len(out)-1], sep...), `"feature":`...), append(enc, '}')...)
-		return out, true
-	}
-	return out, mapped
-}
-
-func (t *Tx) applyRelabel(plan relabelPlan) error {
-	for _, w := range plan.labels {
-		if _, err := t.exec(`UPDATE binding SET feature = ? WHERE id = ? AND `+machineScope,
-			w.feature, w.id, t.machine); err != nil {
-			return fmt.Errorf("db: relabel: update binding %s: %w", w.id, mapBusy(err))
-		}
-	}
-	for _, r := range plan.records {
-		if _, err := t.exec(`UPDATE binding_record SET record_json = ? WHERE id = ? AND `+machineScope,
-			r.json, r.id, t.machine); err != nil {
-			return fmt.Errorf("db: relabel: update record %s: %w", r.id, mapBusy(err))
-		}
-	}
-	return nil
 }

@@ -10,7 +10,7 @@ import (
 
 // TestForeignKeysAreOnForEveryPooledConnection pins the per-connection pragma:
 // every connection the pool hands out enforces foreign keys, not only the first,
-// so a delete cascades from binding_record to its binding_event rows.
+// so a delete cascades from a chain to its events.
 func TestForeignKeysAreOnForEveryPooledConnection(t *testing.T) {
 	d := openTestDB(t)
 	ctx := context.Background()
@@ -34,25 +34,19 @@ func TestForeignKeysAreOnForEveryPooledConnection(t *testing.T) {
 		}
 	}
 
-	recordID, err := d.RecordPut(testRecord("cascade"))
-	if err != nil {
-		t.Fatalf("RecordPut: %v", err)
-	}
-	if err := d.Tx(func(tx *Tx) error {
-		return tx.EventAppend(recordID, RecordEvent{Seq: 1, TS: time.Now(), Round: 1, JSON: "{}"})
-	}); err != nil {
-		t.Fatalf("EventAppend: %v", err)
-	}
-
-	if _, err := d.sqlDB.ExecContext(ctx, `DELETE FROM binding_record WHERE id = ?`, recordID); err != nil {
-		t.Fatalf("delete binding_record: %v", err)
+	c := testChain("cascade")
+	chainID := c.ID
+	putChain(t, d, c)
+	appendChainEvent(t, d, chainID, ChainEventRow{Seq: 1, TS: time.Now(), Event: `{"kind":"started"}`})
+	if _, err := d.sqlDB.ExecContext(ctx, `DELETE FROM chain WHERE id = ?`, chainID); err != nil {
+		t.Fatalf("delete chain: %v", err)
 	}
 	var n int
-	if err := d.sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM binding_event WHERE record_id = ?`, recordID).Scan(&n); err != nil {
-		t.Fatalf("count binding_event: %v", err)
+	if err := d.sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM chain_event WHERE chain_id = ?`, chainID).Scan(&n); err != nil {
+		t.Fatalf("count chain_event: %v", err)
 	}
 	if n != 0 {
-		t.Errorf("binding_event rows = %d, want 0: the foreign-key cascade is off", n)
+		t.Errorf("chain_event rows = %d, want 0: the foreign-key cascade is off", n)
 	}
 }
 

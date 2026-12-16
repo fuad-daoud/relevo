@@ -17,7 +17,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
@@ -1659,11 +1658,7 @@ func TestReconcileBrokenToActiveClearsHalt(t *testing.T) {
 	fr := newFakeRunner()
 	rt := newRuntime(t)
 	rt.Runner = fr
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
+	d := openStoreDB(t, rt.Store)
 	rt.DB = d
 
 	if _, err := Bind(context.Background(), rt, BindOptions{
@@ -1720,9 +1715,6 @@ func TestReconcileBrokenToActiveClearsHalt(t *testing.T) {
 		t.Errorf("HaltAt = %v, want zero", got.HaltAt)
 	}
 
-	if _, err := ingest.Ingest(context.Background(), ingest.StoreSource(rt.Store, "webshop"), d, IngestDeps(rt)); err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
 	row, found, err := d.Binding("webshop")
 	if err != nil || !found {
 		t.Fatalf("mirror Binding: found=%v err=%v", found, err)

@@ -15,7 +15,7 @@ import (
 )
 
 // ServedView is the wire view of an owned binding. recordID is the
-// server's binding_record id and installation the server's own installation id;
+// server's binding id and installation the server's own installation id;
 // both are what a client records to link its row to this server's copy, and
 // both are "" for a caller that holds neither.
 func ServedView(b store.Binding, entries []store.LogEntry, recordID, installation string) remote.BindingView {

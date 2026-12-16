@@ -273,9 +273,9 @@ func chainPullMember(ctx context.Context, rt Runtime, mv remote.ChainMemberView)
 		return nil
 	}
 	b, err := rt.Store.Load(name)
-	if errors.Is(err, store.ErrWrittenElsewhere) {
-		// Its rounds are the writing machine's to install, and an error here
-		// would keep every other member's rounds and the chain's end away.
+	if memberGone(err) {
+		// There is nothing to install its rounds into, and an error here would
+		// keep every other member's rounds and the chain's end away.
 		return nil
 	}
 	if err != nil {
@@ -481,7 +481,7 @@ func chainAllCaughtUp(tx *store.Tx, view remote.ChainView) bool {
 			continue
 		}
 		b, err := tx.Load(mv.Name)
-		if errors.Is(err, store.ErrWrittenElsewhere) {
+		if memberGone(err) {
 			// Nothing more of it is ever installed here.
 			continue
 		}

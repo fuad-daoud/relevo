@@ -368,7 +368,7 @@ func TestALeavingDaemonHandsOverWorkThatJustArrived(t *testing.T) {
 // TestAnUnreadableSampleIsBusy pins that a daemon that cannot tell what it has
 // to do stays.
 func TestAnUnreadableSampleIsBusy(t *testing.T) {
-	for table, column := range map[string]string{"chains": "status", "binding_event": "direction"} {
+	for table, column := range map[string]string{"chain": "status", "event": "direction"} {
 		t.Run(table, func(t *testing.T) {
 			root := t.TempDir()
 			st := store.New(root)

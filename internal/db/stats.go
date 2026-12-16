@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-var statsTables = []string{"repo", "mastermind", "binding", "round", "event", "ingest_cursor"}
+var statsTables = []string{"project", "session", "binding", "round", "event", "round_file"}
 
 // Stats summarises row counts per table, the db's on-disk size, its schema
 // version and the newest round's started_at.

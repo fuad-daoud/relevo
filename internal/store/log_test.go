@@ -506,8 +506,8 @@ func TestConfirmIndexClearsPending(t *testing.T) {
 	}
 }
 
-// TestAdmitIndexMarksButDoesNotConfirm pins the admit marker: it is written
-// into the entry's JSON, it is not a confirmation, a later confirm keeps it,
+// TestAdmitIndexMarksButDoesNotConfirm pins the admit marker: it is
+// a column of its own, it is not a confirmation, a later confirm keeps it,
 // and a second admit leaves the original stamp alone.
 func TestAdmitIndexMarksButDoesNotConfirm(t *testing.T) {
 	s, name := seedBinding(t)
@@ -539,14 +539,13 @@ func TestAdmitIndexMarksButDoesNotConfirm(t *testing.T) {
 	if len(stored) != 1 {
 		t.Fatalf("stored events = %d, want 1", len(stored))
 	}
-	if !strings.Contains(stored[0].JSON, `"admitted_at"`) {
-		t.Errorf("confirmed entry = %s, want the admitted key kept", stored[0].JSON)
+	if ev := stored[0]; ev.AdmittedAt == nil || !ev.Confirmed || ev.Route != "channel" || ev.DeliveredAt == nil {
+		t.Errorf("confirmed entry = %+v, want it confirmed and the admit kept", ev)
 	}
-	if !strings.Contains(stored[0].JSON, `"confirmed":true`) {
-		t.Errorf("confirmed entry = %s, want it confirmed", stored[0].JSON)
-	}
-	if !strings.Contains(stored[0].JSON, `"seq":1`) {
-		t.Errorf("confirmed entry = %s, want the seq written through", stored[0].JSON)
+	for _, key := range []string{"admitted_at", "confirmed", "delivered_at", "route"} {
+		if strings.Contains(stored[0].Entry, `"`+key+`"`) {
+			t.Errorf("entry = %s, want nothing in it about its delivery", stored[0].Entry)
+		}
 	}
 
 	// A second admit is idempotent: the original stamp stands.
@@ -616,11 +615,11 @@ func TestClearAdmitIndexUnadmitsWithoutConfirming(t *testing.T) {
 	if len(stored) != 1 {
 		t.Fatalf("stored events = %d, want 1", len(stored))
 	}
-	if strings.Contains(stored[0].JSON, `"admitted_at"`) {
-		t.Errorf("stored entry = %s, want the admitted key gone", stored[0].JSON)
+	if stored[0].AdmittedAt != nil {
+		t.Errorf("stored admitted_at = %v, want it gone", stored[0].AdmittedAt)
 	}
-	if !strings.Contains(stored[0].JSON, `"seq":1`) {
-		t.Errorf("stored entry = %s, want the seq written through", stored[0].JSON)
+	if !strings.Contains(stored[0].Entry, `"seq":1`) {
+		t.Errorf("stored entry = %s, want its number in it", stored[0].Entry)
 	}
 
 	// A second clear is idempotent: there is no stamp left to remove.
@@ -659,8 +658,8 @@ func TestClearAdmitIndexLeavesAConfirmedEntryAlone(t *testing.T) {
 	if len(stored) != 1 {
 		t.Fatalf("stored events = %d, want 1", len(stored))
 	}
-	if !strings.Contains(stored[0].JSON, `"confirmed":true`) {
-		t.Errorf("stored entry = %s, want the confirmed keys untouched", stored[0].JSON)
+	if ev := stored[0]; !ev.Confirmed || ev.Route != "deliverer:opencode" || ev.AdmittedAt == nil {
+		t.Errorf("stored entry = %+v, want it as it was confirmed", ev)
 	}
 }
 
@@ -785,19 +784,17 @@ func TestConfirmIndexKeepsSeq(t *testing.T) {
 		}
 	}
 
-	// The rewrite writes Seq through: the second entry's entry_json now
-	// carries "seq":2.
 	stored := bindingEvents(t, s, name)
 	if len(stored) != 3 {
 		t.Fatalf("stored events = %d, want 3", len(stored))
 	}
-	if !strings.Contains(stored[1].JSON, `"seq":2`) {
-		t.Errorf("second entry_json = %s, want it to contain %q", stored[1].JSON, `"seq":2`)
+	if !stored[1].Confirmed || !strings.Contains(stored[1].Entry, `"seq":2`) {
+		t.Errorf("second entry = %+v, want it confirmed and its number in it", stored[1])
 	}
 }
 
 // TestConfirmIndexPreservesUnknownKeys pins that a key a newer relevo wrote
-// survives, and every unchanged line keeps its bytes.
+// survives: a confirm writes no byte of any entry.
 func TestConfirmIndexPreservesUnknownKeys(t *testing.T) {
 	s, name := seedBinding(t)
 
@@ -818,21 +815,12 @@ func TestConfirmIndexPreservesUnknownKeys(t *testing.T) {
 	if len(stored) != len(before) {
 		t.Fatalf("stored events = %d, want %d", len(stored), len(before))
 	}
-	if stored[0].JSON != before[0] {
-		t.Errorf("unchanged entry 0 changed:\n got %s\nwant %s", stored[0].JSON, before[0])
-	}
-	if stored[2].JSON != before[2] {
-		t.Errorf("unchanged entry 2 changed:\n got %s\nwant %s", stored[2].JSON, before[2])
-	}
 	for i, ev := range stored {
-		if !strings.Contains(ev.JSON, `"future_key":1`) {
-			t.Errorf("entry %d lost future_key: %s", i, ev.JSON)
+		if ev.Entry != before[i] {
+			t.Errorf("entry %d changed:\n got %s\nwant %s", i, ev.Entry, before[i])
 		}
 	}
-	if !strings.Contains(stored[1].JSON, `"confirmed":true`) {
-		t.Errorf("confirmed entry = %s, want it confirmed", stored[1].JSON)
-	}
-	if !strings.Contains(stored[1].JSON, `"route":"channel"`) {
-		t.Errorf("confirmed entry = %s, want the route recorded", stored[1].JSON)
+	if ev := stored[1]; !ev.Confirmed || ev.Route != "channel" {
+		t.Errorf("confirmed entry = %+v, want it confirmed by the channel", ev)
 	}
 }

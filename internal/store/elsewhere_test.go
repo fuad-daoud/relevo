@@ -5,65 +5,150 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
-// TestWrittenElsewhereErrorNamesTheMachine pins the sentence: it names the machine
-// by its label when it has one, and by its id when it does not, and carries none of
-// the control bytes a peer can put in either.
-func TestWrittenElsewhereErrorNamesTheMachine(t *testing.T) {
-	t.Parallel()
+// otherMachineID is a machine whose bindings a test puts into this one's database.
+const otherMachineID = "01LAPTOP"
 
-	for _, c := range []struct {
-		err  WrittenElsewhereError
-		want string
-	}{
-		{WrittenElsewhereError{Name: "hw", Writer: "id-zen", Label: "zen"},
-			`binding "hw" belongs to zen, and this machine keeps its history: use another name here`},
-		{WrittenElsewhereError{Name: "hw", Writer: "id-zen"},
-			`binding "hw" belongs to id-zen, and this machine keeps its history: use another name here`},
-	} {
-		if got := c.err.Error(); got != c.want {
-			t.Errorf("Error() = %q, want %q", got, c.want)
+// copyFromLaptop stores a binding as the laptop would have sent it: the shared half of
+// its row, its log, and the rounds. It returns the binding's id.
+func copyFromLaptop(t *testing.T, s *Store, b Binding) string {
+	t.Helper()
+	doc, _, err := splitBinding(b)
+	if err != nil {
+		t.Fatalf("splitBinding: %v", err)
+	}
+	testDB(t, s)
+	laptop, err := db.Open(s.StoresDir(), db.Options{Machine: otherMachineID})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = laptop.Close() }()
+	id := db.NewID()
+	ev, err := eventOf(LogEntry{Seq: 1, TS: time.Unix(1, 0).UTC(), Round: 1, Direction: DirToBuilder, Kind: KindPrompt})
+	if err != nil {
+		t.Fatalf("eventOf: %v", err)
+	}
+	if err := laptop.Tx(func(tx *db.Tx) error {
+		if err := tx.InstallationTouch(otherMachineID, "laptop", time.Now()); err != nil {
+			return err
+		}
+		return tx.BindingSave(db.BindingWrite{
+			Binding: db.Binding{ID: id, Name: b.Name, State: string(b.State), Round: b.Round, CreatedAt: time.Unix(1, 0), Doc: string(doc)},
+			Events:  []db.Event{ev},
+		})
+	}); err != nil {
+		t.Fatalf("copy %s: %v", b.Name, err)
+	}
+	return id
+}
+
+// TestAnotherMachinesBindingIsReadOnly gives this machine a copy of a binding the laptop
+// writes, and asks for each change by the name a person gives it. Every one is refused
+// with the same error and changes nothing, while the copy can be read.
+func TestAnotherMachinesBindingIsReadOnly(t *testing.T) {
+	s := newStore(t)
+	own := newBinding("api", "/repo")
+	if err := s.Save(own); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	theirs := newBinding("api", "/laptop/repo")
+	theirs.Round = 7
+	id := copyFromLaptop(t, s, theirs)
+	before, ok, err := testDB(t, s).BindingByID(id)
+	if err != nil || !ok {
+		t.Fatalf("BindingByID = %v, %v", ok, err)
+	}
+
+	for _, name := range []string{"laptop/api", otherMachineID + "/api"} {
+		changed := newBinding(name, "/repo")
+		entry := LogEntry{Round: 1, Direction: DirToBuilder, Kind: KindPrompt}
+		for what, do := range map[string]func() error{
+			"a load":          func() error { _, err := s.Load(name); return err },
+			"a save":          func() error { return s.Save(changed) },
+			"a save with log": func() error { return s.WithLock(func(tx *Tx) error { return tx.SaveWithLog(changed, entry) }) },
+			"an entry":        func() error { return s.AppendLog(name, entry) },
+			"a confirm":       func() error { return s.ConfirmIndex(name, 0, "") },
+			"an admit":        func() error { return s.AdmitIndex(name, 0) },
+			"a cleared admit": func() error { return s.ClearAdmitIndex(name, 0) },
+			"an archive":      func() error { _, err := s.Archive(name); return err },
+			"a removal":       func() error { return s.Delete(name) },
+		} {
+			err := do()
+			var other *OtherMachineError
+			if !errors.Is(err, ErrOtherMachine) || !errors.As(err, &other) || other.RecordID != id || other.Machine != otherMachineID {
+				t.Errorf("%s of %s = %v, want ErrOtherMachine with the copy's id", what, name, err)
+			}
+			if errors.Is(err, ErrNotFound) {
+				t.Errorf("%s of %s reads as a binding that is gone: %v", what, name, err)
+			}
 		}
 	}
-	for _, label := range []string{"", "box\u009b31m-b"} {
-		msg := (&WrittenElsewhereError{Name: "bind\x1b[2Jing", Writer: "id\a", Label: label}).Error()
-		if strings.ContainsAny(msg, "\x1b\a\u009b") {
-			t.Errorf("label %q: the error carries control bytes: %q", label, msg)
+	if after, _, err := testDB(t, s).BindingByID(id); err != nil || after.Doc != before.Doc || after.RemovedAt != nil || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Errorf("the copy = %+v, %v\nwant %+v", after, err, before)
+	}
+
+	// The bare name is this machine's own.
+	if got, err := s.Load("api"); err != nil || got.Round != 1 || got.CWD != "/repo" {
+		t.Errorf("Load(api) = round %d in %s, %v, want this machine's own", got.Round, got.CWD, err)
+	}
+	if list, err := s.List(); err != nil || len(list) != 1 || list[0].Round != 1 {
+		t.Errorf("List = %+v, %v, want this machine's own alone", list, err)
+	}
+	ab, err := s.Copy(id)
+	if err != nil || ab.Binding.Round != 7 || ab.Binding.CWD != "" || !ab.ArchivedAt.IsZero() {
+		t.Errorf("Copy = %+v, %v, want the laptop's round 7 without its directory", ab, err)
+	}
+	if log, err := s.ArchivedLog(id); err != nil || len(log) != 1 || log[0].Kind != KindPrompt {
+		t.Errorf("ArchivedLog of the copy = %+v, %v, want its entry", log, err)
+	}
+}
+
+// TestOtherMachineErrorNamesTheMachine pins the sentence: it names the machine as the
+// one who asked did, and carries none of the control bytes a peer can put in a name.
+func TestOtherMachineErrorNamesTheMachine(t *testing.T) {
+	t.Parallel()
+	err := &OtherMachineError{Name: "hw", Asked: "zen/hw"}
+	if got, want := err.Error(), `binding "hw" belongs to zen, and this machine only reads it`; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if got := (&OtherMachineError{Name: "hw", Asked: "my/box/hw"}).Who(); got != "my/box" {
+		t.Errorf("Who() = %q, want a label with a slash whole", got)
+	}
+	msg := (&OtherMachineError{Name: "bind\x1b[2Jing", Asked: "box\u009b31m-b\a/x"}).Error()
+	if strings.ContainsAny(msg, "\x1b\a\u009b") {
+		t.Errorf("the error carries control bytes: %q", msg)
+	}
+}
+
+// TestANameOfNoOtherMachineIsNoName pins that machine/name is refused as any other name
+// that cannot be one when this machine has no copy of it, with or without a database.
+func TestANameOfNoOtherMachineIsNoName(t *testing.T) {
+	t.Parallel()
+	opened := newStore(t)
+	testDB(t, opened)
+	for what, s := range map[string]*Store{"no database": newStore(t), "no such binding": opened} {
+		_, err := s.Load("laptop/api")
+		if err == nil || errors.Is(err, ErrOtherMachine) || errors.Is(err, ErrNotFound) || err.Error() != ValidName("laptop/api").Error() {
+			t.Errorf("%s: Load = %v, want the refusal of a bad name", what, err)
+		}
+		if _, err := s.Copy("missing"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: Copy = %v, want not found", what, err)
 		}
 	}
 }
 
-func TestAnUnknownForeignRecordIsNotFound(t *testing.T) {
+// TestAFailedReadIsNotAMissingBinding pins that a load, a sealed round file and a name of
+// another machine report the read that failed: a chain ends on a member that answers not
+// found, and a failed read says nothing about whether the member is there.
+func TestAFailedReadIsNotAMissingBinding(t *testing.T) {
 	t.Parallel()
-
-	// The first store has no database file, the second one has an empty one.
-	empty := New(t.TempDir())
-	opened := New(t.TempDir())
-	if _, err := opened.DB(); err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	for name, s := range map[string]*Store{"no database": empty, "no such record": opened} {
-		t.Cleanup(func() { _ = s.Close() })
-		if _, err := s.ForeignRecord("missing"); !errors.Is(err, ErrNotFound) {
-			t.Errorf("%s: ForeignRecord = %v, want not found", name, err)
-		}
-	}
-}
-
-// TestAFailedForeignReadIsNotAMissingBinding pins that load and a sealed round file
-// report the read that failed: a chain ends on a member that answers not found, and a
-// failed read says nothing about whether the member is there.
-func TestAFailedForeignReadIsNotAMissingBinding(t *testing.T) {
-	t.Parallel()
-
-	s := New(t.TempDir())
-	t.Cleanup(func() { _ = s.Close() })
-	if _, err := s.DB(); err != nil {
-		t.Fatalf("DB: %v", err)
-	}
+	s := newStore(t)
+	testDB(t, s)
 	path := s.ReportPath("webshop", 1)
 	if _, err := s.Load("webshop"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Load before the failure = %v, want not found", err)
@@ -72,21 +157,15 @@ func TestAFailedForeignReadIsNotAMissingBinding(t *testing.T) {
 		t.Fatalf("sealedLookup before the failure = %v, %v, want not found", found, err)
 	}
 
-	// Of the reads of a record by name, only the foreign one asks who created it.
-	raw, err := db.OpenRaw(db.SharedPath(s.StoresDir()))
-	if err != nil {
-		t.Fatalf("OpenRaw: %v", err)
+	if _, err := dbtest.RawOpen(t, db.SharedPath(s.StoresDir())).Exec(`ALTER TABLE binding RENAME COLUMN owner TO owner_gone`); err != nil {
+		t.Fatalf("break the reads: %v", err)
 	}
-	defer func() { _ = raw.Close() }()
-	if _, err := raw.Exec(`ALTER TABLE binding_record RENAME COLUMN origin TO origin_gone`); err != nil {
-		t.Fatalf("break the foreign read: %v", err)
+	for _, name := range []string{"webshop", "laptop/webshop"} {
+		if _, err := s.Load(name); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrOtherMachine) || !strings.Contains(err.Error(), "owner") {
+			t.Errorf("Load(%s) = %v, want the failed read", name, err)
+		}
 	}
-
-	_, err = s.Load("webshop")
-	if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrWrittenElsewhere) {
-		t.Errorf("Load = %v, want the failed read", err)
-	}
-	if _, _, _, _, err := s.sealedLookup(path); err == nil || !strings.Contains(err.Error(), "foreign record") {
+	if _, _, _, _, err := s.sealedLookup(path); err == nil || !strings.Contains(err.Error(), "owner") {
 		t.Errorf("sealedLookup of %s = %v, want the failed read", filepath.Base(path), err)
 	}
 }

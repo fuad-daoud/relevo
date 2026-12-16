@@ -134,8 +134,8 @@ func TestTxRollsBackOnError(t *testing.T) {
 	wantErr := errFake
 
 	err = d.Tx(func(tx *Tx) error {
-		if _, err := tx.UpsertRepo(Repo{OriginURL: &origin}); err != nil {
-			t.Fatalf("UpsertRepo inside Tx: %v", err)
+		if _, err := tx.ProjectSeen(origin, "", time.Now()); err != nil {
+			t.Fatalf("ProjectSeen inside Tx: %v", err)
 		}
 		return wantErr
 	})
@@ -144,8 +144,8 @@ func TestTxRollsBackOnError(t *testing.T) {
 	}
 
 	var count int
-	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM repo`).Scan(&count); err != nil {
-		t.Fatalf("count repo: %v", err)
+	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM project`).Scan(&count); err != nil {
+		t.Fatalf("count project: %v", err)
 	}
 	if count != 0 {
 		t.Errorf("repo has %d rows after rollback, want 0", count)
@@ -299,17 +299,10 @@ func TestOpenWithShortBusyFailsFast(t *testing.T) {
 func TestRoundAccountRoundTrips(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	bindingID, err := d.UpsertBinding(newTestBinding("webshop", now))
-	if err != nil {
-		t.Fatalf("UpsertBinding: %v", err)
-	}
+	bindingID := saveBinding(t, d, newTestBinding("webshop", now))
 	acct := "cp2"
-	if _, err := d.UpsertRound(Round{BindingID: bindingID, Number: 1, StartedAt: now, Outcome: OutcomeOpen, Account: &acct}); err != nil {
-		t.Fatalf("UpsertRound: %v", err)
-	}
-	if _, err := d.UpsertRound(Round{BindingID: bindingID, Number: 2, StartedAt: now, Outcome: OutcomeOpen}); err != nil {
-		t.Fatalf("UpsertRound 2: %v", err)
-	}
+	saveRounds(t, d, Round{BindingID: bindingID, Number: 1, StartedAt: now, Outcome: OutcomeOpen, Account: &acct},
+		Round{BindingID: bindingID, Number: 2, StartedAt: now, Outcome: OutcomeOpen})
 
 	rounds, err := d.Rounds(bindingID)
 	if err != nil {
@@ -413,22 +406,11 @@ func seedConcurrentRead(t *testing.T, d *DB) concurrentRead {
 		recordJSON: `{"name":"reader"}`, kv: `{"n":7}`,
 		events: concurrentReadEvents,
 	}
-	id, err := d.RecordPut(Record{
-		Owner: want.owner, Name: want.name, State: "ACTIVE", Round: 1, JSON: want.recordJSON,
-	})
-	if err != nil {
-		t.Fatalf("RecordPut: %v", err)
-	}
-	want.recordID = id
+	b := newTestBinding(want.name, time.Now())
+	b.Owner, b.Doc = want.owner, want.recordJSON
+	want.recordID = saveBinding(t, d, b)
 	for seq := 1; seq <= concurrentReadEvents; seq++ {
-		e := RecordEvent{
-			Seq: seq, TS: time.Now(), Round: 1,
-			Direction: "to_mastermind", Kind: "report",
-			JSON: fmt.Sprintf(`{"seq":%d}`, seq),
-		}
-		if err := d.EventAppend(id, e); err != nil {
-			t.Fatalf("EventAppend #%d: %v", seq, err)
-		}
+		saveEvents(t, d, want.recordID, testEvent(seq))
 	}
 	if err := d.KVPut(want.key, []byte(want.kv)); err != nil {
 		t.Fatalf("KVPut: %v", err)
@@ -449,23 +431,23 @@ func readRepeatedly(d *DB, want concurrentRead) error {
 	return nil
 }
 
-// checkConcurrentRead is one reader's single pass: RecordGet, EventsOf and
+// checkConcurrentRead is one reader's single pass: LiveBinding, Events and
 // KVGet, each held to exactly what the setup wrote. It is the same check the
 // single-threaded baseline runs, so a value that drifts fails either way.
 func checkConcurrentRead(d *DB, want concurrentRead) error {
-	r, ok, err := d.RecordGet(want.owner, want.name)
+	r, ok, err := d.LiveBinding(want.owner, want.name)
 	if err != nil {
-		return fmt.Errorf("RecordGet: %w", err)
+		return fmt.Errorf("LiveBinding: %w", err)
 	}
-	if !ok || r.ID != want.recordID || r.JSON != want.recordJSON {
-		return fmt.Errorf("RecordGet = (id %q, found %v, json %q), want the seeded row", r.ID, ok, r.JSON)
+	if !ok || r.ID != want.recordID || r.Doc != want.recordJSON {
+		return fmt.Errorf("LiveBinding = (id %q, found %v, json %q), want the seeded row", r.ID, ok, r.Doc)
 	}
-	events, err := d.EventsOf(want.recordID, 0)
+	events, err := d.Events(want.recordID, 0)
 	if err != nil {
-		return fmt.Errorf("EventsOf: %w", err)
+		return fmt.Errorf("Events: %w", err)
 	}
 	if len(events) != want.events {
-		return fmt.Errorf("EventsOf returned %d events, want %d", len(events), want.events)
+		return fmt.Errorf("Events returned %d events, want %d", len(events), want.events)
 	}
 	value, ok, err := d.KVGet(want.key)
 	if err != nil {

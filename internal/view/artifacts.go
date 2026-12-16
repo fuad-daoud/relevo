@@ -22,11 +22,24 @@ type ArtifactFile struct {
 	MTime time.Time `json:"mtime"`
 }
 
-// RoundArtifacts is the listing without the Runtime, so a caller that
-// already holds a *store.Store (the daemon's seal pass) can list the same
-// files.
+// RoundArtifacts lists round's artifact files in the directory of actor: those of the
+// live binding name, or of the one that left the live list last.
 func RoundArtifacts(st *store.Store, name string, round int, actor, output string) ([]ArtifactFile, error) {
-	rels, err := ArtifactRels(st, name, round, actor)
+	_, err := st.Load(name)
+	if errors.Is(err, store.ErrNotFound) {
+		removed, found, rerr := st.Removed(name)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !found {
+			return nil, fmt.Errorf("binding %q not found (live or archived): %w", name, store.ErrNotFound)
+		}
+		return SavedArtifacts(st, removed.RecordID, round, actor, output)
+	}
+	if err != nil {
+		return nil, err
+	}
+	rels, err := artifactRels(st, name, round, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -46,53 +59,46 @@ func RoundArtifacts(st *store.Store, name string, round int, actor, output strin
 	return out, nil
 }
 
-// roundFileNames lists binding name's round files: the live binding's, this
-// machine's copy of one another machine writes, or the newest archived record's.
-func roundFileNames(st *store.Store, name string) ([]string, error) {
-	_, err := st.Load(name)
-	if err == nil {
-		return st.RoundFiles(name)
-	}
-	var foreign *store.WrittenElsewhereError
-	if errors.As(err, &foreign) {
-		return st.ArchivedFiles(foreign.RecordID)
-	}
-	if !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-	archived, err := st.ListArchived()
+// SavedArtifacts is RoundArtifacts for the binding with this id, live or not: what was
+// saved of it, whoever has its name now.
+func SavedArtifacts(st *store.Store, id string, round int, actor, output string) ([]ArtifactFile, error) {
+	files, err := st.SavedFiles(id)
 	if err != nil {
 		return nil, err
 	}
-	recordID := ""
-	for i := range archived {
-		if archived[i].Binding.Name == name {
-			recordID = archived[i].RecordID
+	out := make([]ArtifactFile, 0, len(files))
+	for _, f := range files {
+		if rel, ok := artifactRel(f.Name, round, actor); ok {
+			out = append(out, ArtifactFile{Rel: rel, Size: f.Bytes, MTime: f.MTime})
 		}
 	}
-	if recordID == "" {
-		return nil, fmt.Errorf("binding %q not found (live or archived): %w", name, store.ErrNotFound)
-	}
-	return st.ArchivedFiles(recordID)
+	SortArtifacts(out, output)
+	return out, nil
 }
 
-// ArtifactRels lists the Rel names of round's artifact files for actor in
-// binding name.
-func ArtifactRels(st *store.Store, name string, round int, actor string) ([]string, error) {
-	prefix := fmt.Sprintf("%03d-%s/", round, actor)
+// ArtifactName is the round file name of rel in round's artifact directory of actor.
+func ArtifactName(round int, actor, rel string) string {
+	return fmt.Sprintf("%03d-%s/%s", round, actor, rel)
+}
 
-	names, err := roundFileNames(st, name)
+// artifactRel undoes ArtifactName, for a file that is in that directory.
+func artifactRel(name string, round int, actor string) (string, bool) {
+	rel, ok := strings.CutPrefix(name, ArtifactName(round, actor, ""))
+	return rel, ok && rel != ""
+}
+
+// artifactRels lists the Rel names of round's artifact files for actor in the live
+// binding name.
+func artifactRels(st *store.Store, name string, round int, actor string) ([]string, error) {
+	names, err := st.RoundFiles(name)
 	if err != nil {
 		return nil, err
 	}
-
 	out := make([]string, 0, len(names))
 	for _, n := range names {
-		rel, ok := strings.CutPrefix(n, prefix)
-		if !ok || rel == "" {
-			continue
+		if rel, ok := artifactRel(n, round, actor); ok {
+			out = append(out, rel)
 		}
-		out = append(out, rel)
 	}
 	return out, nil
 }

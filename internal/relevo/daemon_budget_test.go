@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -109,18 +110,12 @@ func idleTickFixture(t *testing.T) (Runtime, *fakeGit, []string) {
 	return rt, fg, live
 }
 
-// mirrorCursorKey is the source an ingest cursor row is keyed on: the
-// binding's mirror log.
-func mirrorCursorKey(rt Runtime, name string) string {
-	return filepath.Join(rt.Store.Dir(name), "log.jsonl")
-}
-
-// TestIdleTickRunsNoGitAndNoMirror pins the idle tick's two cheap bounds at
-// once: it makes no git call at all, and it rewrites neither the mirror's
-// cursor nor the binding record. A tick that did either would run a git
-// subprocess and a mirror transaction every two seconds on a machine whose
-// builders are all still working.
-func TestIdleTickRunsNoGitAndNoMirror(t *testing.T) {
+// TestIdleTickRunsNoGitAndWritesNothing pins the idle tick's two cheap bounds at
+// once: it makes no git call at all, and it writes no row of what a binding
+// is and has. A tick that did either would run a git subprocess and a
+// transaction every two seconds on a machine whose builders are all still
+// working.
+func TestIdleTickRunsNoGitAndWritesNothing(t *testing.T) {
 	rt, fg, live := idleTickFixture(t)
 	d := NewDaemon(rt, time.Second)
 	ctx := context.Background()
@@ -129,20 +124,15 @@ func TestIdleTickRunsNoGitAndNoMirror(t *testing.T) {
 		t.Fatalf("warm tick: %v", err)
 	}
 
-	cursors := make(map[string]time.Time, len(live))
 	records := make(map[string]time.Time, len(live))
 	for _, name := range live {
-		c, found, err := rt.DB.Cursor(mirrorCursorKey(rt, name))
-		if err != nil || !found {
-			t.Fatalf("mirror cursor(%s) after the warm tick: found=%v err=%v", name, found, err)
-		}
-		cursors[name] = c.UpdatedAt
 		b, err := rt.Store.Load(name)
 		if err != nil {
 			t.Fatalf("Load(%s): %v", name, err)
 		}
 		records[name] = b.UpdatedAt
 	}
+	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
 
 	idleFrom := fg.calls
 	for i := 0; i < idleBudgetTicks; i++ {
@@ -155,13 +145,6 @@ func TestIdleTickRunsNoGitAndNoMirror(t *testing.T) {
 	}
 
 	for _, name := range live {
-		c, _, err := rt.DB.Cursor(mirrorCursorKey(rt, name))
-		if err != nil {
-			t.Fatalf("mirror cursor(%s) after the idle ticks: %v", name, err)
-		}
-		if !c.UpdatedAt.Equal(cursors[name]) {
-			t.Errorf("an idle tick rewrote the mirror cursor at %v, want it untouched at %v", c.UpdatedAt, cursors[name])
-		}
 		b, err := rt.Store.Load(name)
 		if err != nil {
 			t.Fatalf("Load(%s) after the idle ticks: %v", name, err)
@@ -169,6 +152,10 @@ func TestIdleTickRunsNoGitAndNoMirror(t *testing.T) {
 		if !b.UpdatedAt.Equal(records[name]) {
 			t.Errorf("an idle tick rewrote the binding record at %v, want it untouched at %v", b.UpdatedAt, records[name])
 		}
+	}
+
+	if got := writes.Rows(t, "binding", "round", "event", "round_file", "project", "session"); len(got) != 0 {
+		t.Errorf("%d idle ticks wrote %v, want nothing", idleBudgetTicks, got)
 	}
 
 	// Positive control, so the zero above is not a dead counter: the
@@ -191,6 +178,9 @@ func TestIdleTickRunsNoGitAndNoMirror(t *testing.T) {
 	closed, err := rt.Store.Load(name)
 	if err != nil {
 		t.Fatalf("Load(%s) after the marker: %v", name, err)
+	}
+	if len(writes.Rows(t, "event")) == 0 {
+		t.Error("the marker close wrote no event; the recorder may be dead")
 	}
 	if closed.Round != 2 {
 		t.Errorf("round after the marker close = %d, want 2", closed.Round)

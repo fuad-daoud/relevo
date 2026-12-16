@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,9 +12,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/capture"
-	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
@@ -25,8 +22,8 @@ import (
 // while round 1 is the binding's latest closed round -- the mastermind and
 // a repair round still read them (D2/A1). Once the round after it closes,
 // the following tick saves them and deletes the working copies
-// -- and every reader still returns the same content: Show, ReadDiff,
-// Pull's PushText and ingest's StoreSource.
+// -- and every reader still returns the same content: Show, ReadDiff and
+// Pull's PushText.
 func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 	t.Parallel()
 
@@ -52,17 +49,12 @@ func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 	}
 	touch(t, rt.Store.DonePath("webshop", 1))
 
-	// With a database of its own the daemon's ingest runs too, beside the seal.
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	rt.DB = d
+	rt.DB = openStoreDB(t, rt.Store)
 
 	// Tick 1 closes round 1. Its files must survive: the round it closes is
 	// still the binding's round, so nothing is sealable yet.
-	if err := NewDaemon(rt, time.Second).Tick(context.Background()); err != nil {
+	err := NewDaemon(rt, time.Second).Tick(context.Background())
+	if err != nil {
 		t.Fatalf("first Tick: %v", err)
 	}
 	b, err = rt.Store.Load("webshop")
@@ -144,35 +136,20 @@ func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 		t.Errorf("pullPending text does not carry the sealed report: %q", text)
 	}
 
-	src := ingest.StoreSource(rt.Store, "webshop")
-	rc, size, err := src.Open("001-report.md")
-	if err != nil {
-		t.Fatalf("StoreSource.Open: %v", err)
-	}
-	body, err := io.ReadAll(rc)
-	if cerr := rc.Close(); cerr != nil {
-		t.Fatalf("StoreSource.Close: %v", cerr)
-	}
-	if err != nil || !bytes.Equal(body, report) {
-		t.Errorf("StoreSource.Open(report) = %q (err %v), want %q", body, err, report)
-	}
-	if size != int64(len(report)) {
-		t.Errorf("StoreSource.Open(report) size = %d, want %d", size, len(report))
-	}
-	names, err := src.List()
+	names, err := rt.Store.RoundFiles("webshop")
 	if err != nil || !slices.Contains(names, "001-report.md") {
-		t.Errorf("StoreSource.List = %v (err %v), want the sealed 001-report.md", names, err)
+		t.Errorf("RoundFiles = %v (err %v), want the sealed 001-report.md", names, err)
 	}
 
 	// The archive keeps the sealed files as rows of the archived record.
 	if _, err := rt.Store.Archive("webshop"); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
-	archived, err := rt.Store.ListArchived()
-	if err != nil || len(archived) != 1 {
-		t.Fatalf("ListArchived = %+v, %v, want exactly one record", archived, err)
+	archived, ok, err := rt.Store.Removed("webshop")
+	if err != nil || !ok {
+		t.Fatalf("Removed = %v, %v, want the binding", ok, err)
 	}
-	sealed, found, aerr := rt.Store.ArchivedFile(archived[0].RecordID, "001-report.md")
+	sealed, found, aerr := rt.Store.ArchivedFile(archived.RecordID, "001-report.md")
 	if aerr != nil || !found || !bytes.Equal(sealed, report) {
 		t.Errorf("archived report = %q (%v, ok=%v), want %q", sealed, aerr, found, report)
 	}
@@ -182,9 +159,9 @@ func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 // is in the binding's directory.
 func savedRoundFile(t *testing.T, st *store.Store, binding, name string) []byte {
 	t.Helper()
-	rec, ok, err := openStoreDB(t, st).RecordGet("", binding)
+	rec, ok, err := openStoreDB(t, st).LiveBinding("", binding)
 	if err != nil || !ok {
-		t.Fatalf("RecordGet(%s): %v, %v", binding, ok, err)
+		t.Fatalf("LiveBinding(%s): %v, %v", binding, ok, err)
 	}
 	body, ok, err := st.ArchivedFile(rec.ID, name)
 	if err != nil || !ok {

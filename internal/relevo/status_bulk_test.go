@@ -260,10 +260,9 @@ func TestRouteAndWaitLiveSurviveAMissingBulkEntry(t *testing.T) {
 	}
 }
 
-// TestViewedAtComesFromTheBindingRow pins step 4, which Phase 3 already met:
-// the unread marker's stamp rides the binding the List read, so a stamped row
-// reads read and an unstamped one reads unread, and marking one does not touch
-// the other. A per-row RecordGet that ignored the binding would flip both.
+// TestViewedAtComesFromTheBindingRow pins where the unread marker's stamp comes from:
+// it rides the binding the List read, so a stamped row reads read and an unstamped one
+// reads unread, and marking one does not touch the other.
 func TestViewedAtComesFromTheBindingRow(t *testing.T) {
 	rt, _ := bulkRuntime(t, "webshop", "other")
 	for _, name := range []string{"webshop", "other"} {

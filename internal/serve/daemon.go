@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -121,14 +120,6 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.settleAllServed(); err != nil {
 		slog.Warn("settle served reports failed", "err", err)
 	}
-
-	var mirror sync.WaitGroup
-	mirror.Add(1)
-	go func() {
-		defer mirror.Done()
-		s.mirrorLoop(ctx)
-	}()
-	defer mirror.Wait()
 
 	ticks := 0
 	for {

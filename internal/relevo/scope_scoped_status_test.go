@@ -240,15 +240,17 @@ func corruptOneLog(t *testing.T, rt Runtime, name string) {
 	if err != nil {
 		t.Fatalf("store DB: %v", err)
 	}
-	rec, ok, err := d.RecordGet("", name)
+	row, ok, err := d.LiveBinding("", name)
 	if err != nil || !ok {
-		t.Fatalf("RecordGet(%q) = (%v, %v), want the seeded row", name, ok, err)
+		t.Fatalf("LiveBinding(%q) = (%v, %v), want the seeded row", name, ok, err)
 	}
-	bad := db.RecordEvent{
+	bad := db.Event{
 		Seq: 900, TS: baseTime, Round: 1,
-		Direction: string(store.DirToMasterMind), Kind: string(store.KindReport), JSON: "not json",
+		Direction: string(store.DirToMasterMind), Kind: string(store.KindReport), Entry: "not json",
 	}
-	if err := d.EventAppend(rec.ID, bad); err != nil {
-		t.Fatalf("EventAppend: %v", err)
+	if err := d.Tx(func(tx *db.Tx) error {
+		return tx.BindingSave(db.BindingWrite{Binding: row, Events: []db.Event{bad}})
+	}); err != nil {
+		t.Fatalf("BindingSave: %v", err)
 	}
 }

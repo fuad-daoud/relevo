@@ -133,6 +133,7 @@ func TestTheDriverNamesBusyAndConstraintErrors(t *testing.T) {
 
 	// The second row of one key violates the primary key.
 	_, err := d.sqlDB.ExecContext(ctx, `INSERT INTO store_meta (key, value) VALUES ('k', '1'), ('k', '2')`)
+	const sqliteConstraint = 19
 	if code, ok := errCode(err); !ok || code&0xff != sqliteConstraint {
 		t.Errorf("errCode(%v) = %d, %t; want a constraint code", err, code, ok)
 	}

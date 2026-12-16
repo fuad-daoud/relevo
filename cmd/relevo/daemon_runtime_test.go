@@ -59,7 +59,7 @@ func TestDaemonRuntimeOpensTheDatabaseOnce(t *testing.T) {
 
 	report := runDaemonHelperChild(t)
 	if !report.RTDBSet {
-		t.Error("rt.DB is nil: the daemon's own ingest is not on its one handle")
+		t.Error("rt.DB is nil: the daemon's reads are not on its one handle")
 	}
 	if !report.SameStore {
 		t.Error("rt.Store.DB() != rt.DB: the runtime's store did not borrow the daemon's handle")

@@ -71,9 +71,9 @@ func TestChainGetByMemberFallsBackToLegacyColumns(t *testing.T) {
 	}
 }
 
-// TestChainDeleteRemovesMembersAndChecks pins that ChainDelete removes the
+// TestADeletedChainKeepsItsHistory pins that ChainDelete removes the
 // chain's member and check rows, which carry no foreign key of their own.
-func TestChainDeleteRemovesMembersAndChecks(t *testing.T) {
+func TestADeletedChainKeepsItsHistory(t *testing.T) {
 	d := openTestDB(t)
 	c := testChain("x")
 	putChain(t, d, c)
@@ -88,12 +88,27 @@ func TestChainDeleteRemovesMembersAndChecks(t *testing.T) {
 	if _, ok, err := d.ChainGet("", "x"); err != nil || ok {
 		t.Errorf("ChainGet after delete = (found %v, err %v), want (false, nil)", ok, err)
 	}
-	members, err := d.ChainMembers(c.ID)
-	if err != nil || len(members) != 0 {
-		t.Errorf("ChainMembers after delete = (%+v, %v), want none", members, err)
+	if list, err := d.ChainList(""); err != nil || len(list) != 0 {
+		t.Errorf("ChainList after delete = (%+v, %v), want none", list, err)
 	}
-	if _, ok, err := d.ChainCheckGet(c.ID, 1); err != nil || ok {
-		t.Errorf("ChainCheckGet after delete = (found %v, err %v), want (false, nil)", ok, err)
+	if _, ok, err := d.ChainGetByMember("", "x-rev"); err != nil || ok {
+		t.Errorf("ChainGetByMember after delete = (found %v, err %v), want (false, nil)", ok, err)
+	}
+	members, err := d.ChainMembers(c.ID)
+	if err != nil || len(members) != 1 {
+		t.Errorf("ChainMembers after delete = (%+v, %v), want the member kept", members, err)
+	}
+	if _, ok, err := d.ChainCheckGet(c.ID, 1); err != nil || !ok {
+		t.Errorf("ChainCheckGet after delete = (found %v, err %v), want the check kept", ok, err)
+	}
+
+	again := testChain("x")
+	putChain(t, d, again)
+	if got, ok, err := d.ChainGet("", "x"); err != nil || !ok || got.ID != again.ID {
+		t.Errorf("ChainGet = (%s, %v, %v), want the new chain of the name", got.ID, ok, err)
+	}
+	if members, err := d.ChainMembers(again.ID); err != nil || len(members) != 0 {
+		t.Errorf("the new chain has members %+v, %v, want none of the old one's", members, err)
 	}
 }
 

@@ -14,8 +14,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// captureRepo best-effort captures cwd's git identity for the coming history
-// database. It never fails the caller: a nil Git, or any error RepoFacts
+// captureRepo best-effort captures cwd's git identity, by which the history finds
+// a binding's rounds. It never fails the caller: a nil Git, or any error RepoFacts
 // returns, is logged at Debug and reported as a nil *store.RepoRef.
 func captureRepo(ctx context.Context, rt Runtime, cwd string) *store.RepoRef {
 	if rt.Git == nil {
@@ -29,6 +29,44 @@ func captureRepo(ctx context.Context, rt Runtime, cwd string) *store.RepoRef {
 	return &store.RepoRef{
 		OriginURL: git.NormalizeOriginURL(originURL),
 		CommonDir: commonDir,
+	}
+}
+
+// missingRepo is the repository of a binding that was made while git could not name
+// it, nil for one that has its own, for a served one, which is filed under the bare
+// repository it is kept in, and while git still cannot. The source checkout answers
+// for a worktree that is gone.
+func missingRepo(ctx context.Context, rt Runtime, b store.Binding) *store.RepoRef {
+	if b.RepoRef != nil || b.Serve != nil {
+		return nil
+	}
+	for _, dir := range []string{b.CWD, b.Repo} {
+		if dir == "" {
+			continue
+		}
+		if ref := captureRepo(ctx, rt, dir); ref != nil {
+			return ref
+		}
+	}
+	return nil
+}
+
+// recordMissingRepo gives a binding the repository that missingRepo finds, and so puts
+// every round it had in that repository's history. A send goes on without it.
+func recordMissingRepo(ctx context.Context, rt Runtime, b store.Binding) {
+	ref := missingRepo(ctx, rt, b)
+	if ref == nil {
+		return
+	}
+	if err := rt.Store.WithLock(func(tx *store.Tx) error {
+		cur, err := tx.Load(b.Name)
+		if err != nil || cur.RepoRef != nil || cur.CWD != b.CWD {
+			return err
+		}
+		cur.RepoRef = ref
+		return tx.Save(cur)
+	}); err != nil {
+		slog.Debug("repository of a binding not recorded", "binding", b.Name, "err", err)
 	}
 }
 

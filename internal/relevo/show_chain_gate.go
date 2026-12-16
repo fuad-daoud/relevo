@@ -13,16 +13,16 @@ import (
 // are numbered across the whole chain, so the round's files are listed
 // rather than probed run by run. With no check log for the round, res is
 // left as it is.
-func showChainCheckGate(rt Runtime, name string, round int, read func(path string) (text string, missing bool, err error), list func() ([]string, error), res *ShowResult) error {
-	names, err := list()
+func showChainCheckGate(rt Runtime, sr showRound, res *ShowResult) error {
+	names, err := sr.files.list()
 	if err != nil {
 		return err
 	}
-	run := text.NewestCheckRun(names, round)
+	run := text.NewestCheckRun(names, sr.number)
 	if run == 0 {
 		return nil
 	}
-	body, missing, err := read(rt.Store.CheckLogPath(name, round, run))
+	body, missing, err := sr.files.read(rt.Store.CheckLogPath(sr.name, sr.number, run))
 	if err != nil || missing {
 		return err
 	}

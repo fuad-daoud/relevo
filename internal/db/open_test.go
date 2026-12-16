@@ -25,7 +25,7 @@ func TestOpenMakesBothFiles(t *testing.T) {
 		d    *DB
 		has  string
 		not  string
-	}{{"shared", d, "binding_record", "secret"}, {"private", d.Private(), "secret", "binding_record"}} {
+	}{{"shared", d, "binding", "secret"}, {"private", d.Private(), "secret", "binding"}} {
 		for pragma, want := range map[string]string{
 			"user_version": "1", "journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "5000",
 		} {
@@ -210,7 +210,7 @@ func TestOpenRefusesAForeignFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenRaw: %v", err)
 	}
-	if _, err := raw.Exec(`CREATE TABLE repo (theirs TEXT)`); err != nil {
+	if _, err := raw.Exec(`CREATE TABLE project (theirs TEXT)`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	_ = raw.Close()

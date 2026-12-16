@@ -31,28 +31,67 @@ func collectRows[T any](rows *sql.Rows, scan func(rowScanner) (T, error)) (out [
 	return out, nil
 }
 
-func ptrIfValid[T any](v sql.Null[T]) *T {
-	if !v.Valid {
-		return nil
+// textTime scans a TEXT column that holds a time.
+type textTime struct{ to *time.Time }
+
+func (t textTime) Scan(v any) error {
+	var s sql.Null[string]
+	err := s.Scan(v)
+	if err == nil {
+		*t.to, err = parseTime(s.V)
 	}
-	return &v.V
+	return err
 }
 
-func intPtr(v sql.Null[int64]) *int {
-	if !v.Valid {
+// textTimePtr scans a TEXT column that may hold a time.
+type textTimePtr struct{ to **time.Time }
+
+func (t textTimePtr) Scan(v any) error {
+	if v == nil {
+		*t.to = nil
 		return nil
 	}
-	n := int(v.V)
-	return &n
+	*t.to = new(time.Time)
+	return textTime{*t.to}.Scan(v)
 }
 
-func firstValid(vs ...sql.Null[string]) *string {
-	for _, v := range vs {
-		if v.Valid {
-			return &v.V
-		}
+// orEmpty scans a TEXT column whose NULL means the same as no text.
+type orEmpty struct{ to *string }
+
+func (o orEmpty) Scan(v any) error {
+	var s sql.Null[string]
+	if err := s.Scan(v); err != nil {
+		return err
 	}
+	*o.to = s.V
 	return nil
+}
+
+// orZero scans an INTEGER column whose NULL means 0.
+type orZero[T int | int64] struct{ to *T }
+
+func (o orZero[T]) Scan(v any) error {
+	var n sql.Null[int64]
+	if err := n.Scan(v); err != nil {
+		return err
+	}
+	*o.to = T(n.V)
+	return nil
+}
+
+// nullIfEmpty stores an optional TEXT column: an empty string becomes NULL.
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func timeOrNull(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return formatTime(*t)
 }
 
 func scanString(s rowScanner) (string, error) {
@@ -61,15 +100,4 @@ func scanString(s rowScanner) (string, error) {
 		return "", err
 	}
 	return v, nil
-}
-
-func nullTimeFrom(s sql.Null[string]) (*time.Time, error) {
-	if !s.Valid {
-		return nil, nil
-	}
-	t, err := parseTime(s.V)
-	if err != nil {
-		return nil, err
-	}
-	return &t, nil
 }

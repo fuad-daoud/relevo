@@ -321,7 +321,7 @@ func writeError(err error) error {
 	var envErr *relevo.EnvironmentError
 	var remoteOpen *relevo.RemoteRoundOpenError
 	switch {
-	case errors.Is(err, store.ErrWrittenElsewhere):
+	case errors.Is(err, store.ErrOtherMachine):
 		return fail(codeRefused, "%v", err)
 	case errors.Is(err, delivery.ErrAckForeignBinding):
 		return fail(codeMastermindMismatch, "%v", err)

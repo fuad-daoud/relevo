@@ -61,7 +61,15 @@ func scanRoundFile(s rowScanner) (RoundFile, error) {
 // RoundFileGet returns one file's row; ok is false when the binding has no file of
 // that name, so "never saved" is told from a failure.
 func (d *DB) RoundFileGet(bindingID, name string) (f RoundFile, ok bool, err error) {
-	f, err = scanRoundFile(d.sqlDB.QueryRowContext(context.Background(),
+	return roundFileGet(context.Background(), d.sqlDB, bindingID, name)
+}
+
+func (t *Tx) RoundFileGet(bindingID, name string) (f RoundFile, ok bool, err error) {
+	return roundFileGet(t.ctx, t.conn, bindingID, name)
+}
+
+func roundFileGet(ctx context.Context, q queryer, bindingID, name string) (f RoundFile, ok bool, err error) {
+	f, err = scanRoundFile(q.QueryRowContext(ctx,
 		`SELECT `+roundFileCols+` FROM round_file WHERE binding_id = ? AND name = ?`, bindingID, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoundFile{}, false, nil

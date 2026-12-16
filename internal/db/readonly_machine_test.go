@@ -16,9 +16,7 @@ func TestReadOnlyOpenIsScopedByMachine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if _, err := w.RecordPut(testRecord("api")); err != nil {
-		t.Fatalf("RecordPut: %v", err)
-	}
+	saveBinding(t, w, newTestBinding("api", repoSeenAt))
 	if err := w.Close(); err != nil {
 		t.Fatalf("close writer: %v", err)
 	}
@@ -28,8 +26,8 @@ func TestReadOnlyOpenIsScopedByMachine(t *testing.T) {
 		t.Fatalf("Open own machine: %v", err)
 	}
 	t.Cleanup(func() { _ = own.Close() })
-	if _, ok, err := own.RecordGet("", "api"); err != nil || !ok {
-		t.Errorf("own-machine RecordGet = (_, %v, %v), want the saved row", ok, err)
+	if _, ok, err := own.LiveBinding("", "api"); err != nil || !ok {
+		t.Errorf("own-machine LiveBinding = (_, %v, %v), want the saved row", ok, err)
 	}
 
 	other, err := Open(path, Options{ReadOnly: true, Machine: "01BBBBBBBBBBBBBBBBBBBBBBBB"})
@@ -37,12 +35,12 @@ func TestReadOnlyOpenIsScopedByMachine(t *testing.T) {
 		t.Fatalf("Open other machine: %v", err)
 	}
 	t.Cleanup(func() { _ = other.Close() })
-	if _, ok, err := other.RecordGet("", "api"); err != nil || ok {
-		t.Errorf("other-machine RecordGet = (_, %v, %v), want no row", ok, err)
+	if _, ok, err := other.LiveBinding("", "api"); err != nil || ok {
+		t.Errorf("other-machine LiveBinding = (_, %v, %v), want no row", ok, err)
 	}
-	if list, err := other.RecordList(""); err != nil {
-		t.Fatalf("other-machine RecordList: %v", err)
+	if list, err := other.LiveBindings(""); err != nil {
+		t.Fatalf("other-machine LiveBindings: %v", err)
 	} else if len(list) != 0 {
-		t.Errorf("other-machine RecordList = %+v, want no rows", list)
+		t.Errorf("other-machine LiveBindings = %+v, want no rows", list)
 	}
 }

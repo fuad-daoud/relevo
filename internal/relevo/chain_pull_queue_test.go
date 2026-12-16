@@ -1,15 +1,12 @@
 package relevo
 
 import (
-	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
@@ -38,41 +35,29 @@ func queueEntries(t *testing.T, rt Runtime, name string, round int) []store.LogE
 	return out
 }
 
-// mirrorQueueEvents is the mirror database's queue rows for one binding.
-func mirrorQueueEvents(t *testing.T, d *db.DB, name string) []db.Event {
+// storedQueueEvents is what the event table has of one binding's queue records.
+func storedQueueEvents(t *testing.T, d *db.DB, name string) []store.LogEntry {
 	t.Helper()
 	b, found, err := d.Binding(name)
 	if err != nil || !found {
-		t.Fatalf("mirror Binding %s: found=%v err=%v", name, found, err)
+		t.Fatalf("Binding %s: found=%v err=%v", name, found, err)
 	}
 	evs, err := d.Events(b.ID, 0)
 	if err != nil {
 		t.Fatalf("Events %s: %v", name, err)
 	}
-	out := []db.Event{}
+	var out []store.LogEntry
 	for _, e := range evs {
 		if e.Kind != string(store.KindQueue) {
 			continue
 		}
-		out = append(out, db.Event{Kind: e.Kind, Note: e.Note})
+		entry, err := store.EntryOf(e)
+		if err != nil {
+			t.Fatalf("EntryOf: %v", err)
+		}
+		out = append(out, entry)
 	}
 	return out
-}
-
-// mirrorTheChain runs the pull and then mirrors the member into a database, so a
-// test reads what history/status/site would read.
-func mirrorTheChain(t *testing.T, rt Runtime, name string) *db.DB {
-	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	rt.DB = d
-	if _, err := ingest.Ingest(context.Background(), ingest.StoreSource(rt.Store, name), d, IngestDeps(rt)); err != nil {
-		t.Fatalf("ingest: %v", err)
-	}
-	return d
 }
 
 // TestChainPullRecordsTheServersQueueWait pins case (a): a round the server
@@ -112,12 +97,12 @@ func TestChainPullRecordsTheServersQueueWait(t *testing.T) {
 	}
 }
 
-// TestChainPullQueueWaitIsQueryable pins case (e): the record reaches the mirror
-// database's event table, so `history --json` and the site read the wait rather
+// TestChainPullQueueWaitIsQueryable pins case (e): the record reaches the
+// event table, so `history --json` and the site read the wait rather
 // than only the log behind them.
 //
 // Mutation: keep the record out of `event` (or store it under a kind no reader
-// collects), and the mirror shows no queue row.
+// collects), and the history shows no queue row.
 func TestChainPullQueueWaitIsQueryable(t *testing.T) {
 	t.Parallel()
 
@@ -125,13 +110,13 @@ func TestChainPullQueueWaitIsQueryable(t *testing.T) {
 	seedServerChain(t, rt, "shop")
 	pullRounds(t, rt, "shop")
 
-	d := mirrorTheChain(t, rt, "shop")
-	rows := mirrorQueueEvents(t, d, "shop")
+	d := openStoreDB(t, rt.Store)
+	rows := storedQueueEvents(t, d, "shop")
 	if len(rows) != 1 {
-		t.Fatalf("mirror holds %d queue events, want 1: %+v", len(rows), rows)
+		t.Fatalf("the database holds %d queue events, want 1: %+v", len(rows), rows)
 	}
-	if rows[0].Note == nil || !strings.Contains(*rows[0].Note, "zen") {
-		t.Errorf("mirrored queue note = %v, want it to name the server", rows[0].Note)
+	if !strings.Contains(rows[0].Note, "zen") {
+		t.Errorf("stored queue note = %q, want it to name the server", rows[0].Note)
 	}
 }
 

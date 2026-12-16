@@ -36,17 +36,14 @@ func TestOpenHasNoCapturePool(t *testing.T) {
 
 	// The other half of the claim: writes still land, through the pool, on a
 	// handle that has no capture connection of its own.
-	recordID, err := d.RecordPut(testRecord("plain"))
-	if err != nil {
-		t.Fatalf("RecordPut: %v", err)
-	}
+	recordID := saveBinding(t, d, newTestBinding("plain", repoSeenAt))
 	putRow(t, d, recordID, RoundFile{Name: "001-plain.jsonl", Round: 1, Hash: aHash("a")})
 	var rows int
 	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM round_file WHERE binding_id = ?`, recordID).Scan(&rows); err != nil {
 		t.Fatalf("count round_file: %v", err)
 	}
 	if rows != 1 {
-		t.Errorf("round_file rows for the record = %d, want 1", rows)
+		t.Errorf("round_file rows for the binding = %d, want 1", rows)
 	}
 }
 

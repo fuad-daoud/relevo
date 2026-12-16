@@ -188,6 +188,9 @@ func Init(reg Registry, in InitInput) (Record, InitResult, error) {
 			rec, res, e = initLocked(dr.ops(tx), in)
 			return e
 		})
+		if err == nil {
+			dr.registered(rec)
+		}
 		return rec, res, err
 	}
 	return initLocked(regAdapter{reg}, in)

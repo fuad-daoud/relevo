@@ -38,11 +38,18 @@ type Registry interface {
 	Forget(id string, inUse func(id string) bool) error
 }
 
+// RegistryKV is what a DBRegistry keeps its records in, and the history that a
+// registered session is noted in.
+type RegistryKV interface {
+	db.DBTxKV
+	SessionSeen(s db.Session) error
+}
+
 // DBRegistry is relevo's registry over the store root database's kv rows.
 // Every mutating method runs inside one DBTxKV.Tx, so two hook firings
 // serialise: whichever runs second sees the first's record.
 type DBRegistry struct {
-	KV db.DBTxKV
+	KV RegistryKV
 
 	// Now supplies the clock for records this registry writes. Nil means
 	// time.Now; tests pin it.
@@ -56,6 +63,17 @@ func (r *DBRegistry) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+// registered notes a record's session in the history, where a session that registers
+// again finds the id it had. It runs after the record is written, because the two are in
+// different databases and a refused registration is no session. Nothing is lost when it
+// fails: the first binding the session saves notes it too.
+func (r *DBRegistry) registered(rec Record) {
+	_ = r.KV.SessionSeen(db.Session{
+		ID: rec.ID, HarnessKind: rec.HarnessKind, SessionID: rec.SessionID,
+		FirstSeen: rec.CreatedAt, LastSeen: rec.SeenAt,
+	})
 }
 
 // ops is initLocked's lock-free view of this registry over one transaction.
@@ -213,6 +231,9 @@ func (r *DBRegistry) Create(rec Record) (Record, error) {
 		out, e = r.createIn(tx, rec)
 		return e
 	})
+	if err == nil {
+		r.registered(out)
+	}
 	return out, err
 }
 
@@ -260,6 +281,9 @@ func (r *DBRegistry) MoveSession(id, sessionID string, now time.Time) (Record, e
 		out, e = r.moveSessionIn(tx, id, sessionID, now)
 		return e
 	})
+	if err == nil {
+		r.registered(out)
+	}
 	return out, err
 }
 

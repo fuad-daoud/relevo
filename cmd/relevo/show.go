@@ -279,7 +279,7 @@ func classifyReadErr(err error) error {
 		return fail(codeBindingNotFound, "%v", err)
 	case errors.Is(err, relevo.ErrNoCompletedRound):
 		return fail(codeRoundNotFound, "%v", err)
-	case errors.Is(err, store.ErrWrittenElsewhere):
+	case errors.Is(err, store.ErrOtherMachine):
 		// The sections only a live binding answers: another machine has it.
 		return fail(codeRefused, "%v", err)
 	case errors.Is(err, refusal.ErrRoundNotFound):
@@ -399,7 +399,7 @@ func printShow(rt relevo.Runtime, opts relevo.ShowOptions, markViewed, allowDB b
 	switch {
 	case loadErr == nil:
 		live = true
-	case errors.Is(loadErr, store.ErrWrittenElsewhere):
+	case errors.Is(loadErr, store.ErrOtherMachine):
 		// Read from the state database, like a live one.
 	case !errors.Is(loadErr, store.ErrNotFound):
 		return loadErr

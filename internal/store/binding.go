@@ -207,13 +207,15 @@ type Binding struct {
 	// refuses to overwrite a Format it does not know.
 	Format int `json:"format,omitempty"`
 
-	// ViewedAt is the binding's .viewed stamp: nil when this machine has not
-	// displayed it. It is not part of the stored document, so it is excluded
-	// from the JSON this struct marshals. List and Load fill it from the row
-	// they just read, so a reader with the binding needs no second RecordGet:
-	// the machine-local overlay wins when it holds a stamp, and viewed_at is
-	// only the row's seed otherwise.
+	// ViewedAt is when this machine last displayed the binding's newest report: nil
+	// when it has not. It is not part of the stored document, so it is excluded
+	// from the JSON this struct marshals. List and Load fill it from the live
+	// document they read anyway.
 	ViewedAt *time.Time `json:"-"`
+
+	// Archived is set when the binding is taken off the live list with its work kept,
+	// and not only unbound: a chain refuses the name of an archived one.
+	Archived bool `json:"archived,omitempty"`
 
 	Name string `json:"name"`
 	CWD  string `json:"cwd"`
@@ -405,9 +407,9 @@ type Binding struct {
 	// not stamp: a binary that drops it loses only the link.
 	Link *RemoteLink `json:"link,omitempty"`
 
-	// RecordID is the binding_record id a save should use, set only by a
+	// RecordID is the id the binding's row should get, set only by a
 	// caller that must know the id before the save -- addRemote pre-mints it
-	// so the server can be told its client's id. It is not part of bind.json:
+	// so the server can be told its client's id. It is not part of the document:
 	// the row already carries the id.
 	RecordID string `json:"-"`
 

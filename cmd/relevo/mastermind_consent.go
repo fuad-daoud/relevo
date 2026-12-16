@@ -54,7 +54,7 @@ func mastermindPriorIDFunc(d *db.DB) func(kind, session string) (string, bool) {
 		return nil
 	}
 	return func(kind, session string) (string, bool) {
-		p, ok, err := d.MasterMindBySession(kind, session)
+		p, ok, err := d.SessionBySession(kind, session)
 		if err != nil || !ok {
 			return "", false
 		}

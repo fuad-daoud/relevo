@@ -12,12 +12,11 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// The daemon's local maintenance: scratch sweeps, round sealing, ingest, and
+// The daemon's local maintenance: scratch sweeps, round sealing, and
 // the hourly mastermind prune Tick runs before its early return.
 
 // mastermindPruneInterval is how often the daemon prunes dead mastermind records:
@@ -155,55 +154,6 @@ func backfillMasterMindID(rt Runtime, b store.Binding) store.Binding {
 	b.MasterMindID = rec.ID
 	slog.Debug("mastermind backfilled", "binding", b.Name, "mastermind", rec.ID)
 	return b
-}
-
-// ingestLiveBindings runs internal/ingest over every live binding whose store
-// revision changed since the last run, so the database stays current and an
-// unchanged binding costs one digest rather than a mirror transaction. A nil
-// DB is a no-op; a source or database error skips that binding this tick and
-// never fails the tick.
-//
-// The revision is read before the run and recorded only after it succeeds: a
-// change that lands mid-run is caught by the next tick, and a run that fails
-// is retried rather than remembered as done. A binding that is gone between
-// the caller's list and here is dropped from the map and skipped as normal use.
-func (d *Daemon) ingestLiveBindings(ctx context.Context, bindings []store.Binding) {
-	if d.rt.DB == nil {
-		return
-	}
-	deps := IngestDeps(d.rt)
-	seen := make(map[string]string, len(bindings))
-	for _, b := range bindings {
-		if ctx.Err() != nil {
-			return
-		}
-		rev, rerr := d.rt.Store.Revision(b.Name)
-		if errors.Is(rerr, store.ErrNotFound) {
-			continue
-		}
-		if rerr == nil && d.ingestSeen[b.Name] == rev {
-			seen[b.Name] = rev
-			continue
-		}
-		if rerr != nil {
-			// A revision that cannot be read must not stop the mirror: fall
-			// through to the run and let the next tick try again.
-			slog.Warn("ingest: revision", "binding", b.Name, "err", rerr)
-		}
-		stats, err := ingest.Ingest(ctx, ingest.StoreSource(d.rt.Store, b.Name), d.rt.DB, deps)
-		if err != nil {
-			slog.Warn("ingest", "binding", b.Name, "err", err)
-			continue
-		}
-		if rerr == nil {
-			seen[b.Name] = rev
-		}
-		if stats != (ingest.Stats{}) {
-			slog.Info("ingest", "binding", b.Name,
-				"rounds", stats.Rounds, "events", stats.Events)
-		}
-	}
-	d.ingestSeen = seen
 }
 
 // mastermindPrunedAt is when the daemon last ran mastermind.Prune.

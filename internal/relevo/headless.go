@@ -20,7 +20,7 @@ var ErrBuilderBusy = refusal.Sentinel("the previous process is still running; wa
 
 // ErrReportPending reports a send refused because the current round already
 // has its completion marker or report on disk, but the daemon has not yet
-// ingested the close. The round is over: restaging its plan would make the
+// taken in the close. The round is over: restaging its plan would make the
 // daemon close on the stale marker and deliver the old report. The caller
 // retries once the report is delivered.
 var ErrReportPending = refusal.Sentinel("the round's output is on disk but not yet delivered; relevo wait delivers it, then send the next round")

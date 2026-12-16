@@ -81,8 +81,7 @@ func chainPullPrompt(ctx context.Context, rt Runtime, b store.Binding, r int) ([
 //
 // The entry carries the server's own start, so a mirror's duration is the
 // round's real one rather than the pull-to-close gap. A server sending no
-// start falls back to the clock, the ingest time the mirror always recorded
-// before.
+// start falls back to the clock: the time the mirror took the round.
 func chainPullPromptEntry(rt Runtime, tx *store.Tx, b store.Binding, r int, body []byte, startedAt time.Time) error {
 	entries, err := tx.ReadLog(b.Name)
 	if err != nil {

@@ -42,16 +42,11 @@ type Daemon struct {
 	// The zero time means "no failure to back off from".
 	releaseRetryAt time.Time
 
-	// ingestSeen is the store revision each binding was last mirrored at, so a
-	// tick whose data did not change costs one digest instead of a mirror run.
-	// It is process state on purpose: a restart mirrors everything once, and a
-	// change the daemon never saw cannot hide behind a revision it wrote.
-	ingestSeen map[string]string
-
 	// tickPassed is the revision each done binding's last full pass ran at, so
 	// a done binding that moved nothing and owes nothing costs one read on
-	// later ticks. It is process state on the same terms as ingestSeen: the
-	// first tick after a start reconciles every binding in full.
+	// later ticks. It is process state on purpose: the first tick after a start
+	// reconciles every binding in full, and a change the daemon never saw cannot
+	// hide behind a revision it wrote.
 	tickPassed map[string]string
 
 	// backoff remembers servers whose prefetch failed, so a dead server costs
@@ -71,17 +66,6 @@ type Daemon struct {
 	// after a failure in the same tick, so while a server is failing it names
 	// the dial that failed, and the next turn goes to the binding after it.
 	lastDial map[string]string
-
-	// archived is the archived mirror's progress: the first tick's pass is
-	// full, and every later tick lists only records archived since the pass
-	// before. It is daemon state on purpose: a restart heals through a full
-	// pass, and a failed record is retried, never dropped, until one
-	// succeeds. A served runtime has no mirror database, so serve's one-tick
-	// daemons never use it.
-	archived ArchiveCursor
-	// archiveBackend is the archived mirror's collaborator. Nil means the
-	// live store and database; tests set it to count or fail backend calls.
-	archiveBackend archiveBackend
 
 	// tmpSweptAt is when this daemon last ran the tmp sweep; the zero time
 	// means never, so a daemon's first tick sweeps. It is daemon state rather
@@ -194,12 +178,6 @@ func (d *Daemon) Tick(ctx context.Context) error {
 	// What dead saves left in the files folder goes the same way, as a daemon that
 	// saves nothing for days opens that folder never.
 	d.safely("files sweep", d.sweepFiles)
-	// Every archived record the mirror has not seen is ingested: the first
-	// tick's pass is full, and every later tick costs only the records
-	// archived since the pass before. The live ingest below never sees
-	// archived records. It stays before the no-bindings early return, so a
-	// machine with only archived records still mirrors.
-	d.mirrorArchived(ctx)
 	// A running chain whose members have left the binding list still has to be
 	// swept: a member's record can be gone while the chain row says running,
 	// and then there is no binding left to reconcile it on.
@@ -243,11 +221,11 @@ func (d *Daemon) Tick(ctx context.Context) error {
 
 	fresh, err := d.rt.Store.List()
 	if err != nil {
-		slog.Warn("list bindings for the ingest", "err", err)
+		slog.Warn("list bindings for the housekeeping", "err", err)
 		return nil
 	}
 
-	// Abandoned harness sessions are deleted here, before ingest: the delete
+	// Abandoned harness sessions are deleted here: the delete
 	// runs outside the state lock, so a harness that would resume the session
 	// on its own is stopped with the tick's own liveness read already in hand.
 	d.safely("reap sessions", func() { reapAll(ctx, d.rt, fresh) })
@@ -258,8 +236,6 @@ func (d *Daemon) Tick(ctx context.Context) error {
 
 	// Each of Tick's non-binding phases runs through safely, so a panic in
 	// one cannot take the whole daemon down: the next tick tries again.
-	d.safely("ingest", func() { d.ingestLiveBindings(ctx, fresh) })
-
 	d.safely("refresh", func() { d.refreshRelease(ctx) })
 
 	return nil

@@ -45,6 +45,9 @@ func TestDoctorCountsUnusedAndDamagedFiles(t *testing.T) {
 	}
 	used := put("named")
 	if err := d.Tx(func(tx *db.Tx) error {
+		if err := tx.BindingSave(db.BindingWrite{Binding: db.Binding{ID: "b", Name: "api", State: "active", CreatedAt: time.Now(), Doc: "{}"}}); err != nil {
+			return err
+		}
 		_, err := tx.RoundFilePut("b", db.RoundFile{Name: "001-report.md", Round: 1, Hash: used, Bytes: 5, MTime: time.Now()})
 		return err
 	}); err != nil {

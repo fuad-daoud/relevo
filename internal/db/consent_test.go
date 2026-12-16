@@ -66,16 +66,15 @@ func TestRepoConsentRoundTrip(t *testing.T) {
 		t.Errorf("RepoConsent fallback = %q, want yes", c)
 	}
 
-	// An ingest upsert fills a missing column and must not clear the answer.
-	if _, err := d.UpsertRepo(Repo{OriginURL: ptr("https://github.com/o/r"), CommonDir: ptr("/repo/.git"), FirstSeen: now}); err != nil {
-		t.Fatalf("UpsertRepo: %v", err)
-	}
+	// A binding in the checkout must not clear the answer, nor must the checkout's
+	// first remote.
+	seeProject(t, d, "https://github.com/o/r", "/repo/.git")
 	c, err = d.RepoConsent(Repo{OriginURL: ptr("https://github.com/o/r")})
 	if err != nil {
-		t.Fatalf("RepoConsent after upsert: %v", err)
+		t.Fatalf("RepoConsent after the project was seen: %v", err)
 	}
 	if c != ConsentYes {
-		t.Errorf("consent after upsert = %q, want yes", c)
+		t.Errorf("consent after the project was seen = %q, want yes", c)
 	}
 }
 

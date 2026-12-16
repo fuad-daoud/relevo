@@ -32,7 +32,7 @@ func TestLoadLegacyStates(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode record JSON: %v", err)
 			}
-			putRecordJSON(t, s, "webshop", string(raw))
+			putDoc(t, s, "webshop", string(raw))
 
 			got, err := s.Load("webshop")
 			if err != nil {

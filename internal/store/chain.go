@@ -1,12 +1,13 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// Chains are the store's view of the chains tables: reads resolve a chain by
+// Chains are the store's view of the chain tables: reads resolve a chain by
 // name or by any of its member bindings, and writes run under the state lock.
 // The owner is the store's own, and every row is scoped to the store's origin.
 
@@ -116,25 +117,42 @@ func (t *Tx) ChainEventAppend(name string, e db.ChainEventRow) error {
 // in one database transaction: a member that cannot be prepared, or any write
 // that fails, leaves neither a chain row, a member binding nor a member row
 // behind.
+//
+// A live chain of this name takes c's place and keeps its id, as ChainPut does: the
+// copy of a server's chain is made again when the command that asked for it is.
 func (t *Tx) CreateChain(c db.ChainRow, members []Binding) error {
-	recs := make([]db.Record, 0, len(members))
+	d, err := t.s.dbForWrite()
+	if err != nil {
+		return err
+	}
+	switch live, err := t.s.chain(c.Name); {
+	case err == nil:
+		c.ID = live.ID
+	case !errors.Is(err, ErrNotFound):
+		return err
+	}
+	saves := make([]*bindingSave, 0, len(members))
 	rows := make([]db.ChainMemberRow, 0, len(members))
 	siblings := make([]string, 0, len(members))
 	for _, m := range members {
 		siblings = append(siblings, m.Name)
 	}
 	for _, m := range members {
-		b, rec, err := t.s.prepareSave(m, siblings)
+		cur, err := t.s.live(d, m.Name)
 		if err != nil {
 			return err
 		}
-		recs = append(recs, rec)
-		rows = append(rows, db.ChainMemberRow{ChainID: c.ID, Binding: b.Name, Actor: b.Role, Seq: len(rows)})
+		save, err := t.prepareSave(d, cur, m, siblings)
+		if err != nil {
+			return err
+		}
+		saves = append(saves, save)
+		rows = append(rows, db.ChainMemberRow{ChainID: c.ID, Binding: save.b.Name, Actor: save.b.Role, Seq: len(rows)})
 	}
 
-	return t.withDB(func(dtx *db.Tx) error {
-		for _, rec := range recs {
-			if _, err := dtx.RecordPut(rec); err != nil {
+	return d.Tx(func(dtx *db.Tx) error {
+		for _, save := range saves {
+			if err := save.commit(dtx); err != nil {
 				return err
 			}
 		}

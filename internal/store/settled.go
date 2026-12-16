@@ -70,11 +70,11 @@ func (t *Tx) SaveSettled(b Binding) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	rec, ok, err := d.RecordGet(t.s.owner, b.Name)
-	if err != nil || !ok {
+	cur, err := t.s.live(d, b.Name)
+	if err != nil || cur == nil {
 		return 0, err
 	}
-	rounds, err := t.roundsToSave(d, rec.ID, b)
+	rounds, err := t.roundsToSave(d, cur.row.ID, b)
 	if err != nil {
 		return 0, err
 	}
@@ -83,7 +83,7 @@ func (t *Tx) SaveSettled(b Binding) (int, error) {
 	for _, round := range rounds {
 		rows, err := t.SaveRoundFiles(b.Name, round)
 		if err == nil {
-			err = index(d, rec.ID, rows)
+			err = t.saveFiles(d, cur, rows)
 		}
 		if err != nil {
 			failed = append(failed, fmt.Errorf("round %d: %w", round, err))

@@ -87,7 +87,7 @@ func chainSweepFlow(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow
 	for _, m := range rows {
 		mb, lerr := tx.Load(m.Binding)
 		if memberGone(lerr) {
-			return chainSweepFlowHalt(ctx, rt, tx, c, memberGoneReason(m.Binding, lerr))
+			return chainSweepFlowHalt(ctx, rt, tx, c, fmt.Sprintf("member %s gone", m.Binding))
 		}
 		if lerr != nil {
 			return lerr

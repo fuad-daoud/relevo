@@ -29,9 +29,9 @@ type unbindFlagValues struct {
 func unbindFlagSet(fs *flag.FlagSet) *unbindFlagValues {
 	v := &unbindFlagValues{}
 	v.name = fs.String("name", "", "binding to unbind")
-	v.archive = fs.Bool("archive", false, "move the binding aside instead of deleting it, keeping its round log")
+	v.archive = fs.Bool("archive", false, "mark the binding as archived where its rounds stay readable")
 	v.done = fs.Bool("done", false, "clear the DONE bindings of the calling mastermind (--all-masterminds: of every mastermind)")
-	v.delete = fs.Bool("delete", false, "with --done: remove each finished binding's directory instead of archiving it")
+	v.delete = fs.Bool("delete", false, "with --done: forget each finished binding without marking it as archived")
 	v.dryRun = fs.Bool("dry-run", false, "with --done or --sweep: list what would be cleared, change nothing")
 	v.sweep = fs.Bool("sweep", false, "delete relevo/<name> branches and refs/relevo/<name>/* refs of bindings that no longer exist, once they are on a remote-tracking ref")
 	v.force = fs.Bool("force", false, "archive or delete the binding even when its worktree is kept (uncommitted changes); with --done: the DONE bindings too")

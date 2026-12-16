@@ -11,8 +11,8 @@ import (
 
 // TestEachFactIsInOneFile pins where a write lands, whichever of the two
 // handles makes it: a session's answers, a kv row and a secret in the private
-// file, and an ingest cursor beside the rows it accounts for. A fact in the
-// wrong file would leave this machine, or stay here, against what it is.
+// file with a binding's live document, and the binding in the shared one. A fact in
+// the wrong file would leave this machine, or stay here, against what it is.
 func TestEachFactIsInOneFile(t *testing.T) {
 	now := time.Now().UTC()
 	for name, pick := range map[string]func(d *db.DB) *db.DB{
@@ -28,13 +28,16 @@ func TestEachFactIsInOneFile(t *testing.T) {
 			t.Cleanup(func() { _ = d.Close() })
 			h := pick(d)
 
-			cursor := db.Cursor{Source: "planner::/work/plan.md", ByteOffset: 4096, HeadSHA: "abc", UpdatedAt: now}
+			binding := db.Binding{ID: "b1", Name: "api", State: "active", Doc: "{}", CreatedAt: now}
 			for what, err := range map[string]error{
 				"SetSessionConsent": h.SetSessionConsent("claude", "ses_abc", db.ConsentYes, now),
 				"SetSessionTold":    h.SetSessionTold("claude", "ses_abc", "token-1", now),
 				"KVPut":             h.KVPut("live/x", []byte(`{}`)),
 				"SecretPut":         db.SecretStore{DB: h}.SecretPut("key", []byte("v"), now),
-				"SaveCursor":        d.SaveCursor(cursor),
+				"LiveUpdate":        h.LiveUpdate("b1", func(string) (string, error) { return `{"pid":1}`, nil }),
+				"BindingSave": d.Tx(func(tx *db.Tx) error {
+					return tx.BindingSave(db.BindingWrite{Binding: binding})
+				}),
 			} {
 				if err != nil {
 					t.Fatalf("%s: %v", what, err)
@@ -47,12 +50,12 @@ func TestEachFactIsInOneFile(t *testing.T) {
 			if told, ok, err := h.SessionTold("claude", "ses_abc"); err != nil || !ok || told != "token-1" {
 				t.Errorf("SessionTold = %q, %t, %v, want token-1", told, ok, err)
 			}
-			if got, ok, err := d.Cursor(cursor.Source); err != nil || !ok || got.ByteOffset != 4096 || got.HeadSHA != "abc" {
-				t.Errorf("Cursor = %+v, %t, %v, want the saved row", got, ok, err)
+			if got, err := h.LiveGet("b1"); err != nil || got != `{"pid":1}` {
+				t.Errorf("LiveGet = %q, %v, want the saved document", got, err)
 			}
 			for file, want := range map[string][]string{
-				db.SharedPath(dir):  {"ingest_cursor"},
-				db.PrivatePath(dir): {"kv", "secret", "session_consent"},
+				db.SharedPath(dir):  {"binding"},
+				db.PrivatePath(dir): {"kv", "live", "secret", "session_consent"},
 			} {
 				if got := filledTables(t, file); !slices.Equal(got, want) {
 					t.Errorf("%s has rows in %v, want %v", filepath.Base(file), got, want)

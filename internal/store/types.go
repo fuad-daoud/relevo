@@ -370,8 +370,8 @@ func validIssueNumber(n string) bool {
 // tell the two copies apart from one binding the mastermind drives.
 type RemoteLink struct {
 	// Installation is the other installation's id, the value in its rows'
-	// origin column.
+	// machine column.
 	Installation string `json:"installation,omitempty"`
-	// ID is the other installation's binding_record id.
+	// ID is the id of the binding on that installation.
 	ID string `json:"id,omitempty"`
 }

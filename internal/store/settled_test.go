@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,15 +42,7 @@ func save(t *testing.T, s *Store, b Binding) Binding {
 // directory; ok is false when no row has the name.
 func savedAs(t *testing.T, s *Store, name string) (string, bool) {
 	t.Helper()
-	d, err := s.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, ok, err := d.RecordGet(s.owner, "webshop")
-	if err != nil || !ok {
-		t.Fatalf("RecordGet: %v, %v", ok, err)
-	}
-	body, ok, err := s.ArchivedFile(rec.ID, name)
+	body, ok, err := s.ArchivedFile(bindingRow(t, s, "webshop").ID, name)
 	if err != nil {
 		t.Fatalf("saved %s: %v", name, err)
 	}
@@ -430,7 +421,10 @@ func TestWorkingCopyGoesOnlyWhenTheIndexHasIt(t *testing.T) {
 			}
 		}, false},
 		"another row under its name": {func(t *testing.T, _ *Store, d *db.DB, recordID, _ string) {
-			if err := index(d, recordID, []db.RoundFile{{Name: "001-report.md", Round: 1, Hash: strings.Repeat("0", 64)}}); err != nil {
+			if err := d.Tx(func(tx *db.Tx) error {
+				_, err := tx.RoundFilePut(recordID, db.RoundFile{Name: "001-report.md", Round: 1, Hash: strings.Repeat("0", 64)})
+				return err
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}, false},
@@ -448,14 +442,7 @@ func TestWorkingCopyGoesOnlyWhenTheIndexHasIt(t *testing.T) {
 			write(t, path, "the report\n")
 			b.Round = 2
 			save(t, s, b)
-			d, err := s.DB()
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec, _, err := d.RecordGet(s.owner, "webshop")
-			if err != nil {
-				t.Fatal(err)
-			}
+			d, rec := testDB(t, s), bindingRow(t, s, "webshop")
 			change.do(t, s, d, rec.ID, path)
 			if err := s.WithLock(func(tx *Tx) error {
 				files, err := s.roundFilesOfDir("webshop", 1)
@@ -492,11 +479,11 @@ func TestAnUnsettledFileIsSavedByTheArchive(t *testing.T) {
 	if _, err := s.Archive("webshop"); err != nil {
 		t.Fatal(err)
 	}
-	archived, err := s.ListArchived()
-	if err != nil || len(archived) != 1 {
-		t.Fatalf("ListArchived = %d, %v", len(archived), err)
+	archived, ok, err := s.Removed("webshop")
+	if err != nil || !ok {
+		t.Fatalf("Removed = %v, %v", ok, err)
 	}
-	body, ok, err := s.ArchivedFile(archived[0].RecordID, "001-runner.jsonl")
+	body, ok, err := s.ArchivedFile(archived.RecordID, "001-runner.jsonl")
 	if err != nil || !ok || string(body) != "killed in the mid" {
 		t.Errorf("ArchivedFile = %q, %v, %v", body, ok, err)
 	}
@@ -552,11 +539,11 @@ func TestSavedFilesThatCannotBeReadAreNotMissing(t *testing.T) {
 			if _, err := s.Archive("webshop"); err != nil {
 				t.Fatal(err)
 			}
-			archived, err := s.ListArchived()
-			if err != nil || len(archived) != 1 {
-				t.Fatalf("ListArchived = %d, %v", len(archived), err)
+			archived, ok, err := s.Removed("webshop")
+			if err != nil || !ok {
+				t.Fatalf("Removed = %v, %v", ok, err)
 			}
-			if _, ok, err := s.ArchivedFile(archived[0].RecordID, "001-report.md"); ok || !errors.Is(err, spoil.want) {
+			if _, ok, err := s.ArchivedFile(archived.RecordID, "001-report.md"); ok || !errors.Is(err, spoil.want) {
 				t.Errorf("ArchivedFile = %v, %v; want %v", ok, err, spoil.want)
 			}
 		})
@@ -570,58 +557,6 @@ func storedFiles(t *testing.T, s *Store) []string {
 		t.Fatal(err)
 	}
 	return stored
-}
-
-// TestDeleteSavesNothing pins that a delete adds no file to the files folder, where
-// nothing would name it.
-func TestDeleteSavesNothing(t *testing.T) {
-	s := newStore(t)
-	b := save(t, s, newBinding("webshop", "/repo"))
-	write(t, s.ReportPath("webshop", 1), "the report\n")
-	b.Round = 2
-	save(t, s, b)
-	write(t, filepath.Join(s.Dir("webshop"), "002-prompt.md"), "never saved")
-	before := storedFiles(t, s)
-	if err := s.Delete("webshop"); err != nil {
-		t.Fatal(err)
-	}
-	if after := storedFiles(t, s); len(before) != 1 || !slices.Equal(after, before) {
-		t.Errorf("stored files = %v after the delete, %v before it; want the one", after, before)
-	}
-	if _, err := os.Stat(s.Dir("webshop")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the directory stays: %v", err)
-	}
-}
-
-// TestADeleteThatCannotRemoveTheDirectoryCanBeRetried pins which of the two goes
-// first: while round files are left, so is the record to delete them through.
-func TestADeleteThatCannotRemoveTheDirectoryCanBeRetried(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root removes from any directory")
-	}
-	s := newStore(t)
-	save(t, s, newBinding("webshop", "/repo"))
-	write(t, filepath.Join(s.Dir("webshop"), "001-reviewer", "notes.md"), "notes")
-	locked := filepath.Join(s.Dir("webshop"), "001-reviewer")
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, bindingDirMode) })
-	if err := s.Delete("webshop"); err == nil {
-		t.Error("a delete that left files behind says it is done")
-	}
-	if _, err := s.Load("webshop"); err != nil {
-		t.Errorf("the record went without its files: %v", err)
-	}
-	if err := os.Chmod(locked, bindingDirMode); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Delete("webshop"); err != nil {
-		t.Errorf("the second delete: %v", err)
-	}
-	if _, err := s.Load("webshop"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("Load = %v, want ErrNotFound", err)
-	}
 }
 
 // TestAFileThatCannotBeOpenedHoldsBackOnlyItself goes through every save of a round

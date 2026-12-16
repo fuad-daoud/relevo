@@ -3,82 +3,85 @@ package store
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/sanitize"
 )
 
-// ErrWrittenElsewhere reports a binding another machine writes: this one holds a
-// copy it may read, and never loads, sends or saves it.
-var ErrWrittenElsewhere = errors.New("binding written by another machine")
+// ErrOtherMachine reports a binding another machine writes: this one may have a
+// copy of it, which it reads, and never sends to, saves or ends it.
+var ErrOtherMachine = errors.New("binding of another machine")
 
-// WrittenElsewhereError names the machine that writes a binding.
-type WrittenElsewhereError struct {
-	Name string
-	// Writer is the installation id and Label the name it reports.
-	Writer string
-	Label  string
+// OtherMachineError names the machine that writes a binding.
+type OtherMachineError struct {
+	// Name is the binding's own, and Asked how it was asked for: machine/name.
+	Name, Asked string
+	// Machine is the id of the machine that writes it.
+	Machine string
 	// RecordID is the copy this machine holds.
 	RecordID string
 }
 
-// Who names the writing machine: its label when it has one, otherwise its id.
-func (e *WrittenElsewhereError) Who() string {
-	if label := sanitize.StripControls(e.Label); label != "" {
-		return label
-	}
-	return sanitize.StripControls(e.Writer)
+// Who names the machine as the one who asked did: by its label, or by its id.
+func (e *OtherMachineError) Who() string {
+	who, _, _ := cutMachine(e.Asked)
+	return sanitize.StripControls(who)
 }
 
-func (e *WrittenElsewhereError) Error() string {
-	return fmt.Sprintf("binding %q belongs to %s, and this machine keeps its history: use another name here",
+func (e *OtherMachineError) Error() string {
+	return fmt.Sprintf("binding %q belongs to %s, and this machine only reads it",
 		sanitize.StripControls(e.Name), e.Who())
 }
 
-func (e *WrittenElsewhereError) Is(target error) bool { return target == ErrWrittenElsewhere }
+func (e *OtherMachineError) Is(target error) bool { return target == ErrOtherMachine }
 
-// writtenElsewhere is the error load returns for a name this machine created and
-// another one writes, or nil when there is no such record. The record keeps its name
-// here, so a fresh bind is refused in words and not by a unique index. A failed read
-// is err and never nil, which load would answer as a missing binding: a chain ends on
-// one of those.
-func (s *Store) writtenElsewhere(d *db.DB, name string) (foreign *WrittenElsewhereError, err error) {
-	rec, found, err := d.ForeignRecord(s.owner, name)
-	if err != nil || !found || rec.Creator != d.Machine() {
-		return nil, err
+// cutMachine splits a binding's name that says whose it is. A label may hold a slash
+// and a binding's name does not.
+func cutMachine(asked string) (machine, name string, ok bool) {
+	i := strings.LastIndexByte(asked, '/')
+	if i < 0 {
+		return "", asked, false
 	}
-	out := &WrittenElsewhereError{Name: name, Writer: rec.Writer, RecordID: rec.ID}
-	if list, lerr := d.InstallationList(); lerr == nil {
-		for _, in := range list {
-			if in.ID == out.Writer {
-				out.Label = in.Label
-			}
-		}
-	}
-	return out, nil
+	return asked[:i], asked[i+1:], true
 }
 
-// ForeignRecord reads this machine's copy of a binding another machine writes. It
-// comes back as an archived one because that is how it reads: by its record id,
-// with no live overlay.
-func (s *Store) ForeignRecord(recordID string) (ArchivedBinding, error) {
+// ownName refuses a name that cannot be one of this machine's bindings. It is asked
+// before the name becomes a path or a row. machine/name is a binding of another
+// machine when this one has a copy of it, and no name otherwise.
+func (s *Store) ownName(name string) error {
+	invalid := ValidName(name)
+	machine, bare, ok := cutMachine(name)
+	if invalid == nil || !ok {
+		return invalid
+	}
+	d, err := s.dbForRead()
+	if err != nil || d == nil {
+		return errors.Join(invalid, err)
+	}
+	row, found, err := d.OtherMachinesBinding(machine, bare)
+	if err != nil || !found {
+		return errors.Join(invalid, err)
+	}
+	return &OtherMachineError{Name: row.Name, Asked: name, Machine: row.Machine, RecordID: row.ID}
+}
+
+// Copy reads a binding by its id, whoever writes it and whether it is live or not. It
+// comes without its live fields, which only the machine that writes it has.
+func (s *Store) Copy(recordID string) (ArchivedBinding, error) {
 	d, err := s.dbForRead()
 	if err != nil {
 		return ArchivedBinding{}, err
 	}
-	if d == nil {
-		return ArchivedBinding{}, fmt.Errorf("record %s: %w", recordID, ErrNotFound)
+	var row db.Binding
+	found := false
+	if d != nil {
+		if row, found, err = d.BindingByID(recordID); err != nil {
+			return ArchivedBinding{}, err
+		}
 	}
-	rec, ok, err := d.RecordGetByID(recordID)
-	if err != nil {
-		return ArchivedBinding{}, err
+	if !found {
+		return ArchivedBinding{}, fmt.Errorf("binding %s: %w", recordID, ErrNotFound)
 	}
-	if !ok {
-		return ArchivedBinding{}, fmt.Errorf("record %s: %w", recordID, ErrNotFound)
-	}
-	b, err := decodeBinding([]byte(rec.JSON), rec.Name)
-	if err != nil {
-		return ArchivedBinding{}, err
-	}
-	return ArchivedBinding{Binding: b, RecordID: rec.ID}, nil
+	return archivedOf(row)
 }

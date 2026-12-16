@@ -45,12 +45,12 @@ func (s *Store) RoundFiles(name string) ([]string, error) {
 		return nil, err
 	}
 	if d != nil {
-		rec, ok, err := d.RecordGet(s.owner, name)
+		id, err := s.liveID(d, name)
 		if err != nil {
 			return nil, err
 		}
-		if ok {
-			rows, err := d.RoundFileList(rec.ID)
+		if id != "" {
+			rows, err := d.RoundFileList(id)
 			if err != nil {
 				return nil, err
 			}
@@ -233,7 +233,7 @@ func ConsultActive(c Consult) bool {
 }
 
 // SealRound saves every settled file of name's round and then removes the working
-// copies, each only once the index holds the same hash. A name without a record has
+// copies, each only once the index holds the same hash. A name without a binding has
 // nothing to seal.
 func (t *Tx) SealRound(name string, round int) (int, error) {
 	b, err := t.Load(name)
@@ -271,22 +271,19 @@ func (t *Tx) sealFiles(name string, round int, files []diskRoundFile, all bool) 
 	if err != nil {
 		return 0, err
 	}
-	rec, ok, err := d.RecordGet(t.s.owner, name)
-	if err != nil {
+	cur, err := t.s.live(d, name)
+	if err != nil || cur == nil {
 		return 0, err
-	}
-	if !ok {
-		return 0, nil
 	}
 
 	rows, err := t.putDisk(name, files, all)
 	if err != nil {
 		return 0, fmt.Errorf("seal %q: %w", name, err)
 	}
-	if err := index(d, rec.ID, rows); err != nil {
+	if err := t.saveFiles(d, cur, rows); err != nil {
 		return 0, err
 	}
-	t.removeSaved(d, rec.ID, name, files)
+	t.removeSaved(d, cur.row.ID, name, files)
 
 	// The directories the removed files leave empty go bottom up. Remove never
 	// removes a non-empty directory, so anything still in one stays.

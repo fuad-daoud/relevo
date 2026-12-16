@@ -59,11 +59,13 @@ func setFormat(t *testing.T, path string, n int) {
 
 func newTestBinding(name string, createdAt time.Time) Binding {
 	return Binding{
-		Name:         name,
-		CWD:          "/home/x/" + name,
-		BuilderMode:  "headless",
-		CreatedAt:    createdAt,
-		IngestSource: IngestLive,
+		ID:        NewID(),
+		Name:      name,
+		State:     "active",
+		Round:     1,
+		CWD:       "/home/x/" + name,
+		Doc:       `{"name":"` + name + `"}`,
+		CreatedAt: createdAt,
 	}
 }
 
@@ -76,40 +78,82 @@ func newTestRound(bindingID string, number int, outcome string) Round {
 	}
 }
 
-func testRecord(name string) Record {
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	return Record{
-		Owner:     "",
-		Name:      name,
-		State:     "active",
-		Round:     1,
-		CWD:       "/tmp/" + name,
-		JSON:      `{"name":"` + name + `"}`,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-}
-
-func testEvent(seq int) RecordEvent {
-	return RecordEvent{
+func testEvent(seq int) Event {
+	return Event{
 		Seq:       seq,
 		TS:        time.Now().UTC().Truncate(time.Millisecond),
 		Round:     1,
 		Direction: "to_planner",
 		Kind:      "report",
-		JSON:      `{"seq":` + strconv.Itoa(seq) + `,"kind":"report","unknown_key":"kept"}`,
+		Entry:     `{"seq":` + strconv.Itoa(seq) + `,"kind":"report","unknown_key":"kept"}`,
 	}
 }
 
-func recordNames(rs []Record) []string {
-	out := make([]string, len(rs))
-	for i, r := range rs {
-		out[i] = r.Name
+// inTx runs fn in one write transaction and fails the test on its error.
+func inTx(t *testing.T, d *DB, fn func(*Tx) error) {
+	t.Helper()
+	if err := d.Tx(fn); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+// saveBinding writes b, off the live list when it has a RemovedAt, and returns its id.
+func saveBinding(t *testing.T, d *DB, b Binding) string {
+	t.Helper()
+	return saveBindingOf(t, d, b, nil)
+}
+
+// saveBindingOf is saveBinding for a binding that answers to a harness session.
+func saveBindingOf(t *testing.T, d *DB, b Binding, s *Session) string {
+	t.Helper()
+	inTx(t, d, func(tx *Tx) error {
+		if err := tx.BindingSave(BindingWrite{Binding: b, Session: s}); err != nil || b.RemovedAt == nil {
+			return err
+		}
+		return tx.BindingRemove(b.ID, *b.RemovedAt)
+	})
+	return b.ID
+}
+
+func saveRounds(t *testing.T, d *DB, rounds ...Round) {
+	t.Helper()
+	inTx(t, d, func(tx *Tx) error {
+		for _, r := range rounds {
+			if err := tx.BindingSave(BindingWrite{Binding: Binding{ID: r.BindingID}, Rounds: []Round{r}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func saveEvents(t *testing.T, d *DB, bindingID string, events ...Event) {
+	t.Helper()
+	inTx(t, d, func(tx *Tx) error {
+		return tx.BindingSave(BindingWrite{Binding: Binding{ID: bindingID}, Events: events})
+	})
+}
+
+// seeProject makes a repository's project and returns its id.
+func seeProject(t *testing.T, d *DB, url, dir string) string {
+	t.Helper()
+	var p Project
+	inTx(t, d, func(tx *Tx) (err error) {
+		p, err = tx.ProjectSeen(url, dir, repoSeenAt)
+		return err
+	})
+	return p.ID
+}
+
+func bindingNames(bs []Binding) []string {
+	out := make([]string, len(bs))
+	for i, b := range bs {
+		out[i] = b.Name
 	}
 	return out
 }
 
-func eventSeqs(evs []RecordEvent) []int {
+func eventSeqs(evs []Event) []int {
 	out := make([]int, len(evs))
 	for i, e := range evs {
 		out[i] = e.Seq
@@ -169,39 +213,26 @@ func seedDB(t *testing.T) seeded {
 	day1 := time.Date(2026, 9, 10, 9, 0, 0, 0, time.UTC)
 	day2 := time.Date(2026, 9, 11, 9, 0, 0, 0, time.UTC)
 
-	repoAID := upsertRepo(t, d, Repo{
-		OriginURL: ptr("https://example.test/a.git"),
-		CommonDir: ptr("/home/x/a/.git"),
-		FirstSeen: day1,
-	})
-	repoBID := upsertRepo(t, d, Repo{OriginURL: ptr("https://example.test/b.git"), FirstSeen: day1})
+	const urlA, urlB = "https://example.test/a.git", "https://example.test/b.git"
+	repoAID := seeProject(t, d, urlA, "/home/x/a/.git")
+	repoBID := seeProject(t, d, urlB, "")
+	session := &Session{ID: "mm_seed", HarnessKind: "claude", SessionID: "sess-1", FirstSeen: day1, LastSeen: day2}
 
-	mastermindID, err := d.UpsertMasterMind(MasterMind{HarnessKind: "claude", SessionID: "sess-1", FirstSeen: day1, LastSeen: day2})
-	if err != nil {
-		t.Fatalf("UpsertMasterMind: %v", err)
-	}
+	webshop := newTestBinding("webshop", day1)
+	webshop.Project, webshop.ProjectURL = repoAID, urlA
+	webshop.Feature, webshop.Ticket = "checkout", "o/r#607"
+	webshopID := saveBindingOf(t, d, webshop, session)
 
-	webshopID := upsertBinding(t, d, Binding{
-		Name: "webshop", RepoID: &repoAID, MasterMindID: &mastermindID, Feature: ptr("checkout"),
-		Ticket: ptr("o/r#607"),
-		CWD:    "/home/x/webshop", BuilderMode: "headless", CreatedAt: day1, IngestSource: IngestLive,
-	})
-	apiID := upsertBinding(t, d, Binding{
-		Name: "api", RepoID: &repoAID, MasterMindID: &mastermindID, Ticket: ptr("#607"),
-		CWD: "/home/x/api", BuilderMode: "headless", CreatedAt: day1,
-		ArchivedAt: ptr(day2), ArchivePath: ptr("/archive/api.tar.gz"), IngestSource: IngestArchive,
-	})
-	docsID := upsertBinding(t, d, Binding{
-		Name: "docs", RepoID: &repoBID, MasterMindID: &mastermindID, FinalState: ptr("needs_you"),
-		Ticket: ptr("#42"),
-		CWD:    "/home/x/docs", BuilderMode: "pane", CreatedAt: day1, IngestSource: IngestLive,
-	})
+	api := newTestBinding("api", day1)
+	api.Project, api.ProjectURL, api.Ticket = repoAID, urlA, "#607"
+	api.Doc, api.RemovedAt = `{"name":"api","archived":true}`, ptr(day2)
+	apiID := saveBindingOf(t, d, api, session)
 
-	for _, r := range seedRounds(webshopID, apiID, docsID, day1, day2) {
-		if _, err := d.UpsertRound(r); err != nil {
-			t.Fatalf("UpsertRound %+v: %v", r, err)
-		}
-	}
+	docs := newTestBinding("docs", day1)
+	docs.Project, docs.ProjectURL, docs.Ticket, docs.State = repoBID, urlB, "#42", "needs_you"
+	docsID := saveBindingOf(t, d, docs, session)
+
+	saveRounds(t, d, seedRounds(webshopID, apiID, docsID, day1, day2)...)
 
 	return seeded{d: d, repoAID: repoAID, repoBID: repoBID, webshopID: webshopID, apiID: apiID, docsID: docsID, day1: day1, day2: day2}
 }
@@ -243,24 +274,6 @@ func seedRounds(webshopID, apiID, docsID string, day1, day2 time.Time) []Round {
 			Provider: ptr("anthropic"), Model: ptr("sonnet"), ReportOutcome: ptr("halted"),
 		},
 	}
-}
-
-func upsertRepo(t *testing.T, d *DB, r Repo) string {
-	t.Helper()
-	id, err := d.UpsertRepo(r)
-	if err != nil {
-		t.Fatalf("UpsertRepo %+v: %v", r, err)
-	}
-	return id
-}
-
-func upsertBinding(t *testing.T, d *DB, b Binding) string {
-	t.Helper()
-	id, err := d.UpsertBinding(b)
-	if err != nil {
-		t.Fatalf("UpsertBinding %+v: %v", b, err)
-	}
-	return id
 }
 
 func isCrockford(c byte) bool {

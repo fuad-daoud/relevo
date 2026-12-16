@@ -10,8 +10,16 @@ import (
 // aHash is a file hash made of one character.
 func aHash(c string) string { return strings.Repeat(c, 64) }
 
+// putRow writes one file's row, of a binding that it makes when there is none.
 func putRow(t *testing.T, d *DB, bindingID string, f RoundFile) (changed bool) {
 	t.Helper()
+	if _, ok, err := d.BindingByID(bindingID); err != nil {
+		t.Fatalf("BindingByID: %v", err)
+	} else if !ok {
+		b := newTestBinding(bindingID, repoSeenAt)
+		b.ID = bindingID
+		saveBinding(t, d, b)
+	}
 	if err := d.Tx(func(tx *Tx) error {
 		var err error
 		changed, err = tx.RoundFilePut(bindingID, f)
@@ -73,33 +81,13 @@ func TestRoundFilePutTellsAChangeFromATouch(t *testing.T) {
 	}
 }
 
-// TestDeletingARecordTakesItsFileRows pins that a deleted binding's rows go with
-// it, and nobody else's: not those of a live one, nor those of an archived one that
-// had the same name.
-func TestDeletingARecordTakesItsFileRows(t *testing.T) {
+// TestAFileRowNeedsItsBinding pins that no file can be left without the binding whose
+// history it is in.
+func TestAFileRowNeedsItsBinding(t *testing.T) {
 	d := openTestDB(t)
-	ids := map[string]string{}
-	put := func(key, name string) {
-		id, err := d.RecordPut(testRecord(name))
-		if err != nil {
-			t.Fatalf("RecordPut(%s): %v", name, err)
-		}
-		ids[key] = id
-		putRow(t, d, id, RoundFile{Name: "003-report.md", Round: 3, Hash: aHash("a"), MTime: time.Now()})
-	}
-	put("archived", "gone")
-	if err := d.RecordArchive("", "gone", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	put("gone", "gone")
-	put("keep", "keep")
-	if err := d.RecordDelete("", "gone"); err != nil {
-		t.Fatalf("RecordDelete: %v", err)
-	}
-	for key, want := range map[string]int{"archived": 1, "gone": 0, "keep": 1} {
-		if files, err := d.RoundFileList(ids[key]); err != nil || len(files) != want {
-			t.Errorf("%s has %d file rows (%v), want %d", key, len(files), err, want)
-		}
+	f := RoundFile{Name: "001-done", Round: 1, Hash: aHash("a"), MTime: time.Now()}
+	if err := d.Tx(func(tx *Tx) error { _, err := tx.RoundFilePut("nobody", f); return err }); err == nil {
+		t.Error("a file of no binding was taken")
 	}
 }
 
@@ -141,9 +129,6 @@ func TestARoundFileRowThatCannotBeReadIsAnError(t *testing.T) {
 	}
 	if err := d.Tx(func(tx *Tx) error { _, err := tx.RoundFilePut("b1", f); return err }); err == nil {
 		t.Error("RoundFilePut wrote to a table that is gone")
-	}
-	if err := d.RecordDelete("", "any"); err == nil {
-		t.Error("RecordDelete left file rows behind and said nothing")
 	}
 }
 

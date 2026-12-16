@@ -130,9 +130,8 @@ type Server struct {
 	tmpSweptAt sync.Map
 	liveCache  *liveCache
 	settings   settingsCache
-	// tickFn and mirrorEvery, when set, replace Tick and ownerMirrorInterval.
-	tickFn      func(context.Context) error
-	mirrorEvery time.Duration
+	// tickFn, when set, replaces Tick.
+	tickFn func(context.Context) error
 }
 
 // EnsureStateRoot creates the state root's bindings directory, the directory

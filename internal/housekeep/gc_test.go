@@ -333,14 +333,14 @@ func TestGCArchivesByDefault(t *testing.T) {
 	if len(got) != 1 || !got[0].Archived || got[0].Deleted {
 		t.Fatalf("gc result = %+v, want an archive not a delete", got)
 	}
-	archived, err := deps.Store.ListArchived()
+	archived, ok, err := deps.Store.Removed("finished")
 	if err != nil {
-		t.Fatalf("ListArchived: %v", err)
+		t.Fatalf("Removed: %v", err)
 	}
-	if len(archived) != 1 || archived[0].Binding.Name != "finished" {
-		t.Fatalf("ListArchived = %+v, want the archived binding", archived)
+	if !ok || !archived.Binding.Archived {
+		t.Fatalf("Removed = %+v, %v, want the archived binding", archived, ok)
 	}
-	events, err := deps.Store.ArchivedLog(archived[0].RecordID)
+	events, err := deps.Store.ArchivedLog(archived.RecordID)
 	if err != nil || len(events) != 1 || events[0].Kind != store.KindPrompt {
 		t.Errorf("ArchivedLog = %+v, %v; want the plan entry the archive kept", events, err)
 	}
@@ -637,8 +637,11 @@ func TestGCDeleteRemovesTheDirectory(t *testing.T) {
 		t.Errorf("binding state still exists in store: %v", err)
 	}
 
-	if archived, err := deps.Store.ListArchived(); err != nil || len(archived) != 0 {
-		t.Errorf("ListArchived = %+v, %v; want nothing archived", archived, err)
+	if archived, err := deps.Store.HasArchived("finished"); err != nil || archived {
+		t.Errorf("HasArchived = %v, %v; want nothing archived", archived, err)
+	}
+	if _, ok, err := deps.Store.Removed("finished"); err != nil || !ok {
+		t.Errorf("Removed = %v, %v; want its history kept", ok, err)
 	}
 }
 

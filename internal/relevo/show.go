@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -143,9 +142,9 @@ func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error)
 		return res, nil
 	}
 	// This machine's copy of a binding another machine writes stays readable.
-	var foreign *store.WrittenElsewhereError
+	var foreign *store.OtherMachineError
 	if errors.As(err, &foreign) {
-		rec, lerr := rt.Store.ForeignRecord(foreign.RecordID)
+		rec, lerr := rt.Store.Copy(foreign.RecordID)
 		if lerr != nil {
 			return ShowResult{}, lerr
 		}
@@ -160,22 +159,17 @@ func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error)
 		return ShowResult{}, err
 	}
 
-	// An archived binding is answered from its record. ListArchived is
-	// ordered oldest-archived first, so the last match is the newest archive
-	// of the name; the database stays the fallback for a binding that has
-	// mirror rows but no record.
-	archived, err := rt.Store.ListArchived()
+	// A binding that is off the live list is answered from its own rows and files. The
+	// history stays the fallback for a name that only another owner or machine used.
+	removed, found, err := rt.Store.Removed(opts.Name)
 	if err != nil {
 		return ShowResult{}, err
 	}
-	var newest *store.ArchivedBinding
-	for i := range archived {
-		if archived[i].Binding.Name == opts.Name {
-			newest = &archived[i]
-		}
+	if found && removed.Binding.Archived {
+		return showArchived(rt, removed, opts)
 	}
-	if newest != nil {
-		return showArchived(rt, *newest, opts)
+	if found {
+		return showUnbound(rt, removed, opts)
 	}
 
 	if rt.DB != nil {
@@ -269,71 +263,59 @@ func showLive(rt Runtime, b store.Binding, opts ShowOptions) (ShowResult, error)
 		Section: opts.Section,
 	}
 
-	read := func(path string) (string, bool, error) {
-		return readFileOrMissing(rt.Store.ReadFile, path)
+	sr := showRound{
+		name: b.Name, number: round, actor: b.WriterRole(), shape: b.Shape, output: OutputFile(rt, b),
+		entries: entries, live: b.Builder, files: liveFiles(rt, b.Name),
 	}
-	readBytes := func(path string) ([]byte, bool, error) {
-		return readBytesMissing(rt.Store.ReadFile, path)
-	}
-	list := func() ([]string, error) { return rt.Store.RoundFiles(b.Name) }
-	if err := showSections(rt, b.Name, round, b.WriterRole(), b.Shape, OutputFile(rt, b), entries, b.Builder, read, readBytes, list, opts, &res); err != nil {
+	if err := showSections(rt, sr, opts, &res); err != nil {
 		return ShowResult{}, err
 	}
 	return res, nil
 }
 
-// showSections resolves opts.Section into res for one round of name: the
-// section switch showLive and showArchived share. actor and shape locate a
-// reader's artifact directory, output is its resolved output rel, entries
-// is the binding's log for ShowLog, read reports a missing file rather
-// than an error, live renders the transcript with the endpoint's own
-// segments and kind, and list backs the gate section's fallback.
-func showSections(rt Runtime, name string, round int, actor, shape, output string, entries []store.LogEntry, live store.Endpoint, read func(path string) (text string, missing bool, err error), readBytes func(path string) ([]byte, bool, error), list func() ([]string, error), opts ShowOptions, res *ShowResult) error {
+// showSections resolves opts.Section into res for one round: the section switch that a
+// live binding and one that is not share.
+func showSections(rt Runtime, sr showRound, opts ShowOptions, res *ShowResult) error {
 	var err error
 	switch opts.Section {
 	case ShowPrompt:
-		res.Text, res.Missing, err = read(rt.Store.PromptPath(name, round))
+		res.Text, res.Missing, err = sr.files.read(rt.Store.PromptPath(sr.name, sr.number))
 	case ShowReport, ShowOutput:
-		err = showReportSection(rt, name, round, actor, shape, output, entries, read, opts, res)
+		err = showReportSection(rt, sr, opts, res)
 	case ShowDiff:
-		res.Text, res.Missing, err = read(rt.Store.DiffPath(name, round))
+		res.Text, res.Missing, err = sr.files.read(rt.Store.DiffPath(sr.name, sr.number))
 	case ShowDrift:
-		res.Text, res.Missing, err = read(rt.Store.DriftPath(name, round))
+		res.Text, res.Missing, err = sr.files.read(rt.Store.DriftPath(sr.name, sr.number))
 	case ShowArtifacts:
-		err = showArtifactsSection(rt, name, round, actor, output, opts, res)
+		err = showArtifactsSection(sr, opts, res)
 	case ShowTranscript:
-		err = showTranscriptSection(rt, name, round, live, readBytes, res)
+		err = showTranscriptSection(rt, sr, res)
 	case ShowGate:
-		err = showGateSection(rt, name, round, read, list, res)
+		err = showGateSection(rt, sr, res)
 	case ShowFindings:
-		res.Text, res.Missing, err = read(rt.Store.FindingsPath(name, round, opts.FindingsID))
+		res.Text, res.Missing, err = sr.files.read(rt.Store.FindingsPath(sr.name, sr.number, opts.FindingsID))
 	case ShowLog:
-		showLogSection(round, entries, res)
+		showLogSection(sr, res)
 	}
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }
 
-// showReportSection resolves the report and output sections for one round:
-// reportPathFor -- a reader's report is its artifact directory's output file,
-// read through the artifact helper so a live, sealed or archived round all
-// answer; --output is that same file whatever the shape, and a writer's
-// report is the flat NNN-report.md.
-func showReportSection(rt Runtime, name string, round int, actor, shape, output string, entries []store.LogEntry, read func(path string) (text string, missing bool, err error), opts ShowOptions, res *ShowResult) error {
-	if shape == store.ShapeReader || opts.Section == ShowOutput {
-		text, err := readOutput(rt, name, round, actor, output)
+// showReportSection resolves the report and output sections for one round: a reader's
+// report is its artifact directory's output file; --output is that same file whatever
+// the shape, and a writer's report is the flat NNN-report.md.
+func showReportSection(rt Runtime, sr showRound, opts ShowOptions, res *ShowResult) error {
+	if sr.shape == store.ShapeReader || opts.Section == ShowOutput {
+		text, err := sr.files.readOutput(sr.number, sr.actor, sr.output)
 		if err != nil {
 			return err
 		}
 		res.Text, res.Missing = string(text), text == nil
 		if !res.Missing {
-			res.Text = view.WithFallbackHeader(entries, round, res.Text)
+			res.Text = view.WithFallbackHeader(sr.entries, sr.number, res.Text)
 		}
 		return nil
 	}
-	text, missing, err := read(rt.Store.ReportPath(name, round))
+	text, missing, err := sr.files.read(rt.Store.ReportPath(sr.name, sr.number))
 	res.Text, res.Missing = text, missing
 	return err
 }
@@ -341,16 +323,16 @@ func showReportSection(rt Runtime, name string, round int, actor, shape, output 
 // showArtifactsSection resolves the artifacts section: --artifact names one
 // file's raw bytes -- an unlisted rel is ErrNoArtifact, which the caller
 // reports as an error -- and otherwise the round's artifact list.
-func showArtifactsSection(rt Runtime, name string, round int, actor, output string, opts ShowOptions, res *ShowResult) error {
+func showArtifactsSection(sr showRound, opts ShowOptions, res *ShowResult) error {
 	if opts.ArtifactRel != "" {
-		data, err := ReadArtifact(rt, name, round, actor, opts.ArtifactRel)
+		data, err := sr.files.readArtifact(sr.number, sr.actor, opts.ArtifactRel)
 		if err != nil {
 			return err
 		}
 		res.Text = string(data)
 		return nil
 	}
-	artifacts, err := RoundArtifacts(rt, name, round, actor, output)
+	artifacts, err := sr.files.artifacts(sr.number, sr.actor, sr.output)
 	if err != nil {
 		return err
 	}
@@ -362,8 +344,8 @@ func showArtifactsSection(rt Runtime, name string, round int, actor, output stri
 // showTranscriptSection resolves the transcript section: the round's
 // NNN-builder.log when one exists, and otherwise its stream rendered per
 // segment.
-func showTranscriptSection(rt Runtime, name string, round int, live store.Endpoint, readBytes func(path string) ([]byte, bool, error), res *ShowResult) error {
-	text, _, found, err := RoundTranscript(rt.Store, name, round, live, readBytes)
+func showTranscriptSection(rt Runtime, sr showRound, res *ShowResult) error {
+	text, _, found, err := RoundTranscript(rt.Store, sr.name, sr.number, sr.live, sr.files.readBytes)
 	if err != nil {
 		return err
 	}
@@ -371,36 +353,49 @@ func showTranscriptSection(rt Runtime, name string, round int, live store.Endpoi
 	return nil
 }
 
-// showGateSection resolves the gate section: the round's gate log, read
-// through rt.Store.ReadFile live so a sealed round's log is found in the
-// database exactly as a present one is -- and archived, the record's own
-// sealed bytes -- with the chain-check fallback behind it.
-func showGateSection(rt Runtime, name string, round int, read func(path string) (text string, missing bool, err error), list func() ([]string, error), res *ShowResult) error {
-	text, missing, err := read(rt.Store.GateLogPath(name, round))
+// showGateSection resolves the gate section: the round's gate log, with the
+// chain-check fallback behind it.
+func showGateSection(rt Runtime, sr showRound, res *ShowResult) error {
+	text, missing, err := sr.files.read(rt.Store.GateLogPath(sr.name, sr.number))
 	if err != nil {
 		return err
 	}
 	res.Text, res.Missing = text, missing
 	if res.Missing {
-		return showChainCheckGate(rt, name, round, read, list, res)
+		return showChainCheckGate(rt, sr, res)
 	}
 	return nil
 }
 
 // showLogSection resolves the log section: the binding's entries for the
 // round, in order.
-func showLogSection(round int, entries []store.LogEntry, res *ShowResult) {
-	for _, e := range entries {
-		if e.Round == round {
+func showLogSection(sr showRound, res *ShowResult) {
+	for _, e := range sr.entries {
+		if e.Round == sr.number {
 			res.Events = append(res.Events, e)
 		}
 	}
 }
 
+// showUnbound resolves opts against a binding that was unbound and not archived. Its
+// last round is as finished as it will ever be, so with no --round the newest one that
+// ended is shown whether or not it left a report.
+func showUnbound(rt Runtime, ab store.ArchivedBinding, opts ShowOptions) (ShowResult, error) {
+	if opts.Round == 0 && opts.Section != ShowFindings && rt.DB != nil {
+		rounds, err := rt.DB.Rounds(ab.RecordID)
+		if err != nil {
+			return ShowResult{}, err
+		}
+		if opts.Round = newestEnded(rounds); opts.Round == 0 {
+			return ShowResult{}, ErrNoCompletedRound
+		}
+	}
+	return showArchived(rt, ab, opts)
+}
+
 // showArchived resolves opts against one archived record: the record's
-// events are the log and every round file comes from its sealed bytes.
-// Gate and findings come from the record too, where the mirror had no
-// row for them.
+// events are the log, gate and findings are read from them, and every round
+// file comes from its saved bytes.
 func showArchived(rt Runtime, ab store.ArchivedBinding, opts ShowOptions) (ShowResult, error) {
 	entries, err := rt.Store.ArchivedLog(ab.RecordID)
 	if err != nil {
@@ -443,36 +438,24 @@ func showArchived(rt Runtime, ab store.ArchivedBinding, opts ShowOptions) (ShowR
 		Round:      round,
 		Rounds:     rounds,
 		Live:       false,
-		Archived:   true,
+		Archived:   ab.Binding.Archived,
 		ArchivedAt: ab.ArchivedAt,
 		Section:    opts.Section,
 	}
 
-	read, readBytes, list := savedReaders(rt, ab.RecordID)
-	if err := showSections(rt, ab.Binding.Name, round, ab.Binding.WriterRole(), ab.Binding.Shape, OutputFile(rt, ab.Binding), entries, ab.Binding.Builder, read, readBytes, list, opts, &res); err != nil {
+	sr := showRound{
+		name: ab.Binding.Name, number: round, actor: ab.Binding.WriterRole(), shape: ab.Binding.Shape, output: OutputFile(rt, ab.Binding),
+		entries: entries, live: ab.Binding.Builder, files: savedFiles(rt, ab.RecordID),
+	}
+	if err := showSections(rt, sr, opts, &res); err != nil {
 		return ShowResult{}, err
 	}
 	return res, nil
 }
 
-// savedReaders are what showSections reads through for a binding that is not live.
-// Every section path it asks for is the same helper the live path uses, and the
-// rows are keyed by base name, so the name of a file is filepath.Base of that path.
-func savedReaders(rt Runtime, id string) (read func(path string) (string, bool, error), readBytes func(path string) ([]byte, bool, error), list func() ([]string, error)) {
-	readBytes = func(path string) ([]byte, bool, error) {
-		return rt.Store.ArchivedFile(id, filepath.Base(path))
-	}
-	read = func(path string) (string, bool, error) {
-		data, ok, err := readBytes(path)
-		return string(data), !ok, err
-	}
-	list = func() ([]string, error) { return rt.Store.ArchivedFiles(id) }
-	return read, readBytes, list
-}
-
 // showDB resolves opts against binding's rows in rt.DB, the fallback for a
-// binding that is neither live nor archived in the store: one with mirror
-// rows but no record, adopted by name only.
+// binding that this machine's own store never had: another owner's or another
+// machine's, adopted by name only.
 func showDB(rt Runtime, binding db.BindingRow, opts ShowOptions) (ShowResult, error) {
 	allRounds, err := rt.DB.Rounds(binding.ID)
 	if err != nil {
@@ -498,14 +481,10 @@ func showDB(rt Runtime, binding db.BindingRow, opts ShowOptions) (ShowResult, er
 
 	switch opts.Section {
 	case ShowLog:
-		// internal/ingest links event.round_id to its round once that
-		// round's row exists, so db.Events(bindingID, round) itself scopes
-		// to round -- no client-side re-filtering needed.
 		var events []db.Event
 		events, err = rt.DB.Events(binding.ID, round)
 		for _, e := range events {
-			var entry store.LogEntry
-			if jerr := json.Unmarshal([]byte(e.EntryJSON), &entry); jerr == nil {
+			if entry, jerr := store.EntryOf(e); jerr == nil {
 				res.Events = append(res.Events, entry)
 			}
 		}
@@ -520,13 +499,24 @@ func showDB(rt Runtime, binding db.BindingRow, opts ShowOptions) (ShowResult, er
 		if target.Harness != nil {
 			live.Kind = *target.Harness
 		}
-		read, readBytes, list := savedReaders(rt, binding.ID)
-		err = showSections(rt, binding.Name, round, "", store.ShapeWriter, "", nil, live, read, readBytes, list, opts, &res)
+		sr := showRound{name: binding.Name, number: round, shape: store.ShapeWriter, live: live, files: savedFiles(rt, binding.ID)}
+		err = showSections(rt, sr, opts, &res)
 	}
 	if err != nil {
 		return ShowResult{}, err
 	}
 	return res, nil
+}
+
+// newestEnded is the highest round that is not open, 0 when there is none.
+func newestEnded(rounds []db.Round) int {
+	newest := 0
+	for _, r := range rounds {
+		if r.Outcome != db.OutcomeOpen && r.Number > newest {
+			newest = r.Number
+		}
+	}
+	return newest
 }
 
 // resolveDBRound resolves opts.Round against the database rows: with no
@@ -538,16 +528,9 @@ func resolveDBRound(allRounds []db.Round, opts ShowOptions) (int, *db.Round, err
 
 	round := opts.Round
 	if round == 0 {
-		completed := 0
-		for _, r := range allRounds {
-			if r.Outcome != db.OutcomeOpen && r.Number > completed {
-				completed = r.Number
-			}
-		}
-		if completed < 1 {
+		if round = newestEnded(allRounds); round == 0 {
 			return 0, nil, ErrNoCompletedRound
 		}
-		round = completed
 	} else if round < 1 || round > total {
 		return 0, nil, refusal.Rangef("round %d: binding has %d rounds", round, total)
 	}

@@ -334,31 +334,20 @@ func TestTickWithoutRefreshIsUnchanged(t *testing.T) {
 // only that Tick wires both into the pass, using a binding with a closed
 // round, no pending payload, and an idle mastermind so the toast fires within
 // this one tick.
-// TestTickIngestsLiveBindings guards the daemon's end-of-tick ingest hook: with a db configured,
-// a tick over a live, sent binding must leave a matching binding and round
-// row behind.
-func TestTickIngestsLiveBindings(t *testing.T) {
+// TestASentRoundIsInTheHistory pins that a round is a row from the moment it is
+// sent: no tick has to come by for it.
+func TestASentRoundIsInTheHistory(t *testing.T) {
 	t.Parallel()
 
 	rt, _ := sentBinding(t)
-
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	rt.DB = d
-
-	if err := NewDaemon(rt, time.Second).Tick(context.Background()); err != nil {
-		t.Fatalf("Tick: %v", err)
-	}
+	d := openStoreDB(t, rt.Store)
 
 	b, found, err := d.Binding("webshop")
 	if err != nil {
 		t.Fatalf("Binding: %v", err)
 	}
 	if !found {
-		t.Fatal("Binding(webshop) not found after Tick")
+		t.Fatal("Binding(webshop) not found after the send")
 	}
 	rounds, err := d.Rounds(b.ID)
 	if err != nil {
@@ -369,50 +358,17 @@ func TestTickIngestsLiveBindings(t *testing.T) {
 	}
 }
 
-// TestTickWithoutDBIsUnchanged guards the nil-DB path: every call site
-// (here, the ingest hook) must treat Runtime.DB == nil exactly like a
-// machine with no database -- no panic, and nothing written into the ingest
-// mirror. The store keeps its own records in the same file, which the
-// fixture's Bind/Save creates, so the assertion is on the mirror's rows.
-func TestTickWithoutDBIsUnchanged(t *testing.T) {
+// TestTickWithoutDB guards the nil-DB path: a tick must treat Runtime.DB == nil
+// exactly like a machine with no database.
+func TestTickWithoutDB(t *testing.T) {
 	t.Parallel()
 
 	rt, _ := sentBinding(t)
-
+	if rt.DB != nil {
+		t.Fatal("the fixture has a database; this test needs none")
+	}
 	if err := NewDaemon(rt, time.Second).Tick(context.Background()); err != nil {
 		t.Fatalf("Tick: %v", err)
-	}
-
-	assertIngestMirrorEmpty(t, rt.Store.StoresDir())
-}
-
-// assertIngestMirrorEmpty asserts that the stores at path hold no ingest
-// mirror rows: binding, event and round are all empty. A database that does
-// not exist passes too. The store keeps its records in the same file, and a nil
-// Runtime.DB must still ingest nothing into the mirror.
-func assertIngestMirrorEmpty(t *testing.T, path string) {
-	t.Helper()
-
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		t.Fatalf("stat %s: %v", path, err)
-	}
-	d, err := db.Open(path, db.Options{})
-	if err != nil {
-		t.Fatalf("db.Open(%s, db.Options{}): %v", path, err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	stats, err := d.Stats()
-	if err != nil {
-		t.Fatalf("Stats: %v", err)
-	}
-	for _, tbl := range []string{"binding", "event", "round"} {
-		if n := stats.Rows[tbl]; n != 0 {
-			t.Errorf("ingest mirror %s has %d rows, want 0", tbl, n)
-		}
 	}
 }
 
@@ -859,9 +815,7 @@ func TestTickSkipsANewerFormatBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.RecordPut(db.Record{Owner: "", Name: b.Name, Round: 1, JSON: string(raw)}); err != nil {
-		t.Fatal(err)
-	}
+	storetest.PutDoc(t, d, "", b.Name, string(raw))
 
 	_, err = rt.Store.Load(b.Name)
 	var newer *store.ErrNewerFormat

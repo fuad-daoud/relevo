@@ -79,70 +79,94 @@ CREATE TABLE availability_event (
     machine TEXT NOT NULL
 );
 
-CREATE TABLE repo (
+-- A repository, under an id that two machines make alike from its remote URL. One
+-- without a remote is known by its directory on one machine.
+CREATE TABLE project (
     id TEXT PRIMARY KEY,
-    origin_url TEXT,
-    common_dir TEXT,
+    origin_url TEXT UNIQUE,
+    label TEXT NOT NULL,
     first_seen TEXT NOT NULL,
-    mastermind_consent TEXT,
+    machine TEXT NOT NULL,
+    consent TEXT,
     consent_at TEXT,
-    machine TEXT NOT NULL
+    stamp INTEGER NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX repo_machine_common_dir_uidx ON repo(machine, common_dir) WHERE common_dir IS NOT NULL;
-CREATE UNIQUE INDEX repo_machine_origin_url_uidx ON repo(machine, origin_url) WHERE origin_url IS NOT NULL;
 
-CREATE TABLE mastermind (
+-- Local: which project a git common directory of this machine belongs to.
+CREATE TABLE project_dir (
+    common_dir TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project(id)
+);
+
+-- Local: the harness sessions that owned bindings.
+CREATE TABLE session (
     id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
     harness_kind TEXT NOT NULL,
     session_id TEXT NOT NULL,
     transcript_locator TEXT,
     first_seen TEXT NOT NULL,
     last_seen TEXT NOT NULL,
-    machine TEXT NOT NULL
+    UNIQUE (machine, harness_kind, session_id)
 );
-CREATE UNIQUE INDEX mastermind_machine_harness_session_uidx ON mastermind(machine, harness_kind, session_id);
 
+-- One binding, live or not. Its rounds, events and files stay when it leaves the
+-- live list, and its name is free again: what belongs to it is found by its id.
 CREATE TABLE binding (
     id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,                  -- the one that writes it
+    owner TEXT NOT NULL DEFAULT '',         -- the client a server holds it for
     name TEXT NOT NULL,
-    repo_id TEXT REFERENCES repo(id),
-    mastermind_id TEXT REFERENCES mastermind(id),
+    project TEXT,
+    project_url TEXT,
     feature TEXT,
-    forked_from_binding_id TEXT REFERENCES binding(id),
-    forked_from_round INTEGER,
-    cwd TEXT NOT NULL,
-    worktree TEXT,
-    branch TEXT,
-    base_commit TEXT,
-    tier TEXT,
-    gate TEXT,
-    builder_mode TEXT NOT NULL,
+    ticket TEXT,
+    state TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    mastermind_id TEXT,
     server TEXT,
     created_at TEXT NOT NULL,
-    final_state TEXT,
-    archived_at TEXT,
-    archive_path TEXT,
-    ingest_source TEXT NOT NULL,
-    ticket TEXT,
-    machine TEXT NOT NULL
+    finished_at TEXT,                       -- when its state last became done
+    removed_at TEXT,                        -- off the live list; the history stays
+    doc TEXT NOT NULL,                      -- the JSON document without local fields
+    link_machine TEXT NOT NULL DEFAULT '',
+    link_id TEXT NOT NULL DEFAULT '',
+    -- local
+    cwd TEXT NOT NULL DEFAULT '',
+    local_doc TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    old_row TEXT                            -- JSON: what only an older relevo's history row had, or had otherwise
 );
-CREATE INDEX binding_feature_idx ON binding(feature);
-CREATE INDEX binding_mastermind_id_idx ON binding(mastermind_id);
-CREATE UNIQUE INDEX binding_machine_name_created_at_uidx ON binding(machine, name, created_at);
-CREATE INDEX binding_repo_id_idx ON binding(repo_id);
+CREATE UNIQUE INDEX binding_live_name ON binding(machine, owner, name) WHERE removed_at IS NULL;
+CREATE INDEX binding_name ON binding(name);
+CREATE INDEX binding_link ON binding(link_machine, link_id) WHERE link_id <> '';
 
+-- One round, computed from its binding's log in the transaction that writes the
+-- log. The columns up to server repeat the binding's, so that a history needs no
+-- other table.
 CREATE TABLE round (
-    id TEXT PRIMARY KEY,
     binding_id TEXT NOT NULL REFERENCES binding(id),
     number INTEGER NOT NULL,
+    machine TEXT NOT NULL,
+    owner TEXT NOT NULL DEFAULT '',
+    binding_name TEXT NOT NULL,
+    project TEXT,
+    project_url TEXT,
+    feature TEXT,
+    ticket TEXT,
+    mastermind_id TEXT,
+    server TEXT,
     started_at TEXT NOT NULL,
     closed_at TEXT,
     outcome TEXT NOT NULL,
+    needs_owner TEXT,                       -- the reason, while it waits for the owner
     candidate TEXT,
+    account TEXT,
     harness TEXT,
     provider TEXT,
     model TEXT,
     mode TEXT,
+    actor TEXT,
     tier TEXT,
     commits INTEGER,
     tree TEXT,
@@ -156,9 +180,7 @@ CREATE TABLE round (
     cost_usd REAL,
     cost_basis TEXT,
     report_outcome TEXT,
-    switches INTEGER NOT NULL,
-    actor TEXT NOT NULL DEFAULT 'builder',
-    account TEXT,
+    switches INTEGER NOT NULL DEFAULT 0,
     queue_wait_ms INTEGER,
     start_kind TEXT,
     rusage_cpu_ms INTEGER,
@@ -174,80 +196,35 @@ CREATE TABLE round (
     rusage_io_full_usec INTEGER,
     rusage_ev_high INTEGER,
     rusage_ev_max INTEGER,
-    rusage_ev_oom_kill INTEGER
+    rusage_ev_oom_kill INTEGER,
+    PRIMARY KEY (binding_id, number)
 );
-CREATE UNIQUE INDEX round_binding_number_uidx ON round(binding_id, number);
-CREATE INDEX round_candidate_idx ON round(harness, provider, model);
-CREATE INDEX round_started_at_idx ON round(started_at);
+CREATE INDEX round_started ON round(started_at);
+CREATE INDEX round_open ON round(machine) WHERE closed_at IS NULL;
 
 CREATE TABLE event (
-    id TEXT PRIMARY KEY,
     binding_id TEXT NOT NULL REFERENCES binding(id),
-    round_id TEXT REFERENCES round(id),
     seq INTEGER NOT NULL,
+    round INTEGER NOT NULL,
     ts TEXT NOT NULL,
     kind TEXT NOT NULL,
     direction TEXT NOT NULL,
-    note TEXT,
+    entry TEXT NOT NULL,                    -- the JSON log entry without path and delivery facts
+    -- local
     path TEXT,
-    delivered_at TEXT,
-    confirmed INTEGER NOT NULL,
-    late INTEGER NOT NULL,
-    flagged INTEGER,
-    flagged_by TEXT,
-    entry_json TEXT NOT NULL
-);
-CREATE INDEX event_binding_round_seq_idx ON event(binding_id, round_id, seq);
-CREATE UNIQUE INDEX event_binding_seq_uidx ON event(binding_id, seq);
-
-CREATE TABLE ingest_cursor (
-    source TEXT PRIMARY KEY,
-    byte_offset INTEGER NOT NULL,
-    head_sha TEXT NOT NULL,
-    whole_sha TEXT,
-    updated_at TEXT NOT NULL
-);
-
--- origin is the machine that made a record and machine the one that writes it.
--- A record made here and written elsewhere keeps its name taken here.
-CREATE TABLE binding_record (
-    id TEXT PRIMARY KEY,
-    owner TEXT NOT NULL DEFAULT '',
-    name TEXT NOT NULL,
-    state TEXT NOT NULL,
-    round INTEGER NOT NULL,
-    cwd TEXT NOT NULL,
-    record_json TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    viewed_at TEXT,
-    archived_at TEXT,
-    origin TEXT NOT NULL,
-    link_origin TEXT,
-    link_id TEXT,
-    machine TEXT NOT NULL
-);
-CREATE UNIQUE INDEX binding_record_machine_owner_name_uidx ON binding_record(machine, owner, name) WHERE archived_at IS NULL;
-
-CREATE TABLE binding_event (
-    record_id TEXT NOT NULL REFERENCES binding_record(id) ON DELETE CASCADE,
-    seq INTEGER NOT NULL,
-    ts TEXT NOT NULL,
-    round INTEGER NOT NULL,
-    direction TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    confirmed INTEGER NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0,
     delivered_at TEXT,
     route TEXT,
-    entry_json TEXT NOT NULL,
-    PRIMARY KEY (record_id, seq)
+    admitted_at TEXT,
+    old_entry TEXT,                         -- what an older relevo's history said, where it differed
+    PRIMARY KEY (binding_id, seq)
 );
+CREATE INDEX event_round ON event(binding_id, round);
+CREATE INDEX event_unconfirmed ON event(binding_id) WHERE confirmed = 0;
 
 -- One file of a round. Its contents are in the files folder, under hash.
--- binding_id is a binding_record's id or a binding's: both name bindings whose
--- files are read here, so no one table can be referred to.
 CREATE TABLE round_file (
-    binding_id TEXT NOT NULL,
+    binding_id TEXT NOT NULL REFERENCES binding(id),
     name TEXT NOT NULL,
     round INTEGER NOT NULL,
     hash TEXT NOT NULL,
@@ -258,85 +235,99 @@ CREATE TABLE round_file (
 CREATE INDEX round_file_hash ON round_file(hash);
 CREATE INDEX round_file_round ON round_file(binding_id, round);
 
-CREATE TABLE chains (
+-- Local, on a server: which closed rounds it holds for a client, and which of them
+-- the client has.
+CREATE TABLE served_round (
+    binding_id TEXT NOT NULL REFERENCES binding(id),
+    number INTEGER NOT NULL,
+    closed_at TEXT NOT NULL,
+    manifest TEXT NOT NULL,                 -- the manifest's hash; '' when none was made
+    confirmed_at TEXT,
+    confirmed_by TEXT,
+    needs INTEGER NOT NULL DEFAULT 1,       -- machines that must hold it
+    PRIMARY KEY (binding_id, number)
+);
+
+CREATE TABLE chain (
     id TEXT PRIMARY KEY,
     machine TEXT NOT NULL,
     owner TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     status TEXT NOT NULL,
-    reason TEXT NOT NULL DEFAULT '',
-    phase TEXT NOT NULL,
-    step TEXT NOT NULL,
-    plan INTEGER NOT NULL,
-    plans INTEGER NOT NULL,
-    plan_paths TEXT NOT NULL,            -- JSON array of the stored plan copies
-    corrections INTEGER NOT NULL DEFAULT 0,
-    awaiting_member TEXT NOT NULL DEFAULT '',
-    awaiting_round INTEGER NOT NULL DEFAULT 0,
-    settings TEXT NOT NULL DEFAULT '{}', -- JSON of the resolved settings
-    builder TEXT NOT NULL,
-    reviewer TEXT NOT NULL DEFAULT '',
-    planner TEXT NOT NULL DEFAULT '',
-    security TEXT NOT NULL DEFAULT '',
-    base TEXT NOT NULL DEFAULT '',
-    branch TEXT NOT NULL DEFAULT '',
-    repo TEXT NOT NULL DEFAULT '',
-    worktree TEXT NOT NULL DEFAULT '',
-    feature TEXT NOT NULL DEFAULT '',
-    ticket TEXT NOT NULL DEFAULT '',
-    server TEXT NOT NULL DEFAULT '',
-    mastermind_id TEXT NOT NULL DEFAULT '',
+    reason TEXT,
+    phase TEXT,
+    step TEXT,
+    parent TEXT,
+    plan INTEGER,
+    plans INTEGER,
+    corrections INTEGER,
+    awaiting_member TEXT,
+    awaiting_round INTEGER,
+    workflow TEXT,
+    state TEXT,
+    settings TEXT,                          -- JSON of the resolved settings
+    builder TEXT,
+    reviewer TEXT,
+    planner TEXT,
+    security TEXT,
+    base TEXT,
+    branch TEXT,
+    project TEXT,
+    feature TEXT,
+    ticket TEXT,
+    server TEXT,
+    mastermind_id TEXT,
+    plan_start_commit TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    plan_start_commit TEXT NOT NULL DEFAULT '',
-    workflow TEXT NOT NULL DEFAULT '',
-    state TEXT NOT NULL DEFAULT '',
-    parent TEXT NOT NULL DEFAULT ''
+    removed_at TEXT,
+    -- local
+    plan_paths TEXT,                        -- JSON array of the stored plan copies
+    repo TEXT,
+    worktree TEXT,
+    round_settings TEXT                     -- JSON of the settings its rounds carry to a server
 );
-CREATE UNIQUE INDEX chains_machine_owner_name_uidx ON chains(machine, owner, name);
-CREATE INDEX chains_owner_builder_idx ON chains(owner, builder);
-CREATE INDEX chains_owner_planner_idx ON chains(owner, planner);
-CREATE INDEX chains_owner_reviewer_idx ON chains(owner, reviewer);
-CREATE INDEX chains_owner_security_idx ON chains(owner, security);
+CREATE UNIQUE INDEX chain_live_name ON chain(machine, owner, name) WHERE removed_at IS NULL;
 
 CREATE TABLE chain_member (
-    chain_id TEXT NOT NULL,
+    chain_id TEXT NOT NULL REFERENCES chain(id) ON DELETE CASCADE,
     binding TEXT NOT NULL,
     actor TEXT NOT NULL,
     seq INTEGER NOT NULL,
     PRIMARY KEY (chain_id, binding)
 );
-CREATE INDEX chain_member_binding_idx ON chain_member(binding);
+CREATE INDEX chain_member_binding ON chain_member(binding);
 
 CREATE TABLE chain_event (
-    chain_id TEXT NOT NULL REFERENCES chains(id) ON DELETE CASCADE,
+    chain_id TEXT NOT NULL REFERENCES chain(id) ON DELETE CASCADE,
     seq INTEGER NOT NULL,
     ts TEXT NOT NULL,
-    phase TEXT NOT NULL,
-    step TEXT NOT NULL,
-    member TEXT NOT NULL,
-    round INTEGER NOT NULL,
+    phase TEXT,
+    step TEXT,
+    member TEXT,
+    round INTEGER,
     event TEXT NOT NULL,   -- JSON: {"kind":"builder_closed","outcome":"done","gate":"green"}
-    action TEXT NOT NULL,  -- JSON: {"kind":"send","member":"x-rev","seed":"reviewer"}
-    reason TEXT NOT NULL DEFAULT '',
-    plan INTEGER NOT NULL DEFAULT 0,
+    action TEXT,           -- JSON: {"kind":"send","member":"x-rev","seed":"reviewer"}
+    reason TEXT,
+    plan INTEGER,
     PRIMARY KEY (chain_id, seq)
 );
 
 CREATE TABLE chain_check (
-    chain_id TEXT NOT NULL,
+    chain_id TEXT NOT NULL REFERENCES chain(id) ON DELETE CASCADE,
     run INTEGER NOT NULL,
-    step TEXT NOT NULL,
-    visit INTEGER NOT NULL,
-    command TEXT NOT NULL,
-    pid INTEGER NOT NULL DEFAULT 0,
-    started_at INTEGER NOT NULL DEFAULT 0,
-    attempt INTEGER NOT NULL DEFAULT 0,
-    result TEXT NOT NULL DEFAULT '',
-    exit_code INTEGER NOT NULL DEFAULT 0,
-    duration_ms INTEGER NOT NULL DEFAULT 0,
-    log TEXT NOT NULL DEFAULT '',
-    note TEXT NOT NULL DEFAULT '',
+    step TEXT,
+    visit INTEGER,
+    command TEXT,
+    attempt INTEGER,
+    result TEXT,
+    exit_code INTEGER,
+    duration_ms INTEGER,
+    note TEXT,
     created_at TEXT NOT NULL,
+    -- local
+    pid INTEGER,
+    started_at INTEGER,
+    log TEXT,
     PRIMARY KEY (chain_id, run)
 );

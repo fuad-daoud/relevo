@@ -123,6 +123,8 @@ func Send(ctx context.Context, rt Runtime, name, file string, opts SendOptions) 
 		return SendResult{}, err
 	}
 
+	recordMissingRepo(ctx, rt, pf.b)
+
 	// A remote binding's preflight stops at the read-only checks; the round
 	// itself is still shipped above the engine, which contacts the server.
 	if pf.b.Builder.Remote() {

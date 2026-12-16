@@ -22,7 +22,6 @@ github.com/fuad-daoud/relevo/internal/harness 88.8
 github.com/fuad-daoud/relevo/internal/histq 94.5
 github.com/fuad-daoud/relevo/internal/hlc 100.0
 github.com/fuad-daoud/relevo/internal/housekeep 75.9
-github.com/fuad-daoud/relevo/internal/ingest 84.8
 github.com/fuad-daoud/relevo/internal/installation 76.5
 github.com/fuad-daoud/relevo/internal/jsonshape 89.5
 github.com/fuad-daoud/relevo/internal/keys 93.1

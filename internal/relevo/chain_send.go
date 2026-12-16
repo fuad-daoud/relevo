@@ -121,6 +121,9 @@ func stageSendChainPlan(ctx context.Context, rt Runtime, tx *store.Tx, cur store
 
 	baseline, baselineHead := capture.Baseline(ctx, captureDeps(rt), cur)
 	repoBaseline := escapeRepoBaseline(ctx, rt, cur, baseline)
+	if ref := missingRepo(ctx, rt, cur); ref != nil {
+		cur.RepoRef = ref
+	}
 	prompt := roundPrompt(rt, tx, cur, planPath, reportPath, donePath)
 
 	var pending []store.LogEntry

@@ -362,17 +362,16 @@ relevo deletes a branch in two places:
 A branch adopted with `--branch` is never deleted; `unbind`, `done` and a kept (dirty) worktree never delete anything.
 
 ```
-relevo unbind ai              # delete the binding and its whole directory
-relevo unbind ai --archive    # keep the binding's record, log and rounds in the database
+relevo unbind ai              # forget the binding and delete its directory
+relevo unbind ai --archive    # the same, and mark it archived
 relevo unbind --done          # archive this MasterMind's DONE bindings
-relevo unbind --done --delete # remove them instead
+relevo unbind --done --delete # forget them without the mark
 ```
 
-Archiving is the default because every other destruction decision in relevo keeps
-by default. An archived binding keeps every row it had -- its rounds, its events,
-its artifacts and its transcripts -- so [`relevo history`](commands.md#relevo-history) and
+Either way a binding keeps every row it had -- its rounds, its events, its
+artifacts and its transcripts -- so [`relevo history`](commands.md#relevo-history) and
 [`relevo show`](commands.md#relevo-show) still read it months later, and the
-name frees for a fresh binding.
+name frees for a fresh binding. An archived one is marked as such there.
 
 `unbind --done` only touches bindings the MasterMind marked `DONE`. A `PAUSED` or a `BROKEN`
 one is left alone: it still needs a

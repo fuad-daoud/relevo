@@ -13,6 +13,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
 // TestAnIdleTickWritesNothing covers a machine whose bindings have nothing to
@@ -139,7 +140,6 @@ func TestAnIdleRemoteBindingWritesNothing(t *testing.T) {
 // idleWorld is a machine with two remote bindings whose server has no round
 // running, and a count of every row any file of its database changes.
 type idleWorld struct {
-	mdb    *db.DB
 	writes *dbtest.Writes
 	fr     *fakeRemote
 	now    time.Time
@@ -162,7 +162,7 @@ func newIdleWorld(t *testing.T) *idleWorld {
 			t.Fatalf("save binding: %v", err)
 		}
 	}
-	w := &idleWorld{now: baseTime, mdb: mdb}
+	w := &idleWorld{now: baseTime}
 	w.fr = &fakeRemote{getBindingResp: remote.BindingView{
 		State: string(store.StateActive), Round: 1, RoundState: remote.RoundIdle,
 	}}
@@ -209,7 +209,7 @@ func (w *idleWorld) seedLocal(t *testing.T, name string) {
 			t.Fatalf("archive %s: %v", name, err)
 		}
 	case "given":
-		giveAway(t, w.mdb, name)
+		storetest.GiveAway(t, st, name, otherMachine, "laptop")
 	}
 }
 

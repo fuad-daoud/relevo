@@ -427,7 +427,7 @@ func chainServedCarrier(b store.Binding) bool {
 // ServedChainView is a chain's wire representation on the server: its row,
 // each member's binding view plus the closed rounds in
 // (acked_round, closed_round], the trace, and the security findings. recordID
-// resolves a member's server binding_record id and installation is this
+// resolves a member's server binding id and installation is this
 // server's own id, both exactly as ServedView takes them.
 func ServedChainView(rt Runtime, name string, recordID func(string) string, installation string) (remote.ChainView, error) {
 	c, view, err := servedChainViewHeader(rt, name)

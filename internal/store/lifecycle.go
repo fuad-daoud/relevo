@@ -1,12 +1,13 @@
 package store
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -112,7 +113,7 @@ func (s *Store) FindByCWD(cwd string) (Binding, bool, error) {
 // every name-taking read shares and the name becomes a path in the sibling
 // helpers; a name that cannot be a binding must not read as a missing one.
 func (s *Store) read(name string, fn func(tx *Tx) error) error {
-	if err := ValidName(name); err != nil {
+	if err := s.ownName(name); err != nil {
 		return err
 	}
 	return fn(&Tx{s: s})
@@ -123,20 +124,26 @@ func (s *Store) readAll(fn func(tx *Tx) error) error {
 	return fn(&Tx{s: s})
 }
 
-// Save writes a binding, overlay included, and skips the shared row when the
-// synced state is already on disk (saveLive). Callers that act on the shared-row
-// verdict use SaveWithOverlay.
+// Save writes a binding, its live fields included, and leaves its row alone when that
+// says the same already. A caller that acts on whether it did uses SaveWithOverlay.
 func (t *Tx) Save(b Binding) error {
-	_, err := t.saveLive(b)
+	_, err := t.saveBinding(b, nil)
 	return err
+}
+
+// SaveWithOverlay is Save that also reports whether the row changed, so a caller that
+// saves on every tick can skip its emit and its count when only live fields moved.
+func (t *Tx) SaveWithOverlay(b Binding) (bool, error) {
+	return t.saveBinding(b, nil)
 }
 
 // SaveWithLog saves a binding and appends entries to its log in one database
 // transaction: either all of it is written or none is. entries may be empty,
 // in which case it is exactly Save. Each entry gets the next seq after the
-// record's current maximum, in argument order.
+// log's current maximum, in argument order.
 func (t *Tx) SaveWithLog(b Binding, entries ...LogEntry) error {
-	return t.saveWithLog(b, entries)
+	_, err := t.saveBinding(b, entries)
+	return err
 }
 
 func (t *Tx) Load(name string) (Binding, error) {
@@ -174,240 +181,13 @@ func (s *Store) ensureBindingDir(name string) error {
 	return os.MkdirAll(dir, bindingDirMode)
 }
 
-// prepareSave validates and stamps a binding and builds the record Save writes.
-// siblings names the other bindings a create is about to write beside b, so a
-// chain's members, none of which is stored yet, are exempt from the
-// working-tree clash among themselves.
-func (s *Store) prepareSave(b Binding, siblings []string) (Binding, db.Record, error) {
-	// A binding written by a newer relevo is read-only for this binary: its
-	// rewrite would erase every field this relevo does not know.
-	if b.Format > BindingFormat {
-		return b, db.Record{}, &ErrNewerFormat{Kind: "binding", Name: b.Name, Have: b.Format, Know: BindingFormat}
-	}
-	b.Format = StoredFormat(recordFormat(b))
-	// The empty actor is builder, and is stored as the literal "builder" so a
-	// record always names the actor its runner plays.
-	if b.Role == "" {
-		b.Role = "builder"
-	}
-	// The empty shape is a writer: a reader is always named when it is bound.
-	// Every record therefore carries a shape, at every format.
-	if b.Shape == "" {
-		b.Shape = ShapeWriter
-	}
-
-	if err := ValidName(b.Name); err != nil {
-		return b, db.Record{}, err
-	}
-	if b.CWD == "" {
-		return b, db.Record{}, errors.New("binding has no working directory")
-	}
-
-	if err := s.assertCWDFree(b, siblings); err != nil {
-		return b, db.Record{}, err
-	}
-
-	now := time.Now().UTC()
-	if b.CreatedAt.IsZero() {
-		b.CreatedAt = now
-	}
-	b.UpdatedAt = now
-	if b.RoundCap == 0 {
-		b.RoundCap = DefaultRoundCap
-	}
-	if b.RoundTimeoutMS == 0 {
-		b.RoundTimeoutMS = defaultRoundMSecs
-	}
-
-	if err := s.ensureBindingDir(b.Name); err != nil {
-		return b, db.Record{}, fmt.Errorf("create binding dir: %w", err)
-	}
-
-	// The live fields -- the stream cursor, the progress sampling clocks, the
-	// served round's remote_live and the poll's status -- leave the synced row for the
-	// machine-local overlay: the record carries neither a live value nor a
-	// zero stand-in, and an absent key decodes to the zero, so no format bump
-	// is needed. mergeLiveInto puts the values back on read.
-	raw, err := strippedJSON(b)
-	if err != nil {
-		return b, db.Record{}, fmt.Errorf("marshal binding %q: %w", b.Name, err)
-	}
-	// The id is minted here, not by RecordPut's insert, so the overlay can be
-	// written overlay-first under the id the row is about to carry.
-	id := b.RecordID
-	if id == "" {
-		id = db.NewID()
-	}
-	rec := db.Record{
-		ID:        id,
-		Owner:     s.owner,
-		Name:      b.Name,
-		State:     string(b.State),
-		Round:     b.Round,
-		CWD:       b.CWD,
-		JSON:      string(raw),
-		CreatedAt: b.CreatedAt,
-		UpdatedAt: b.UpdatedAt,
-	}
-	// The link is promoted out of the JSON into its own columns, the same way
-	// the fields RecordPut's UPDATE and INSERT write are.
-	if b.Link != nil {
-		rec.LinkOrigin = b.Link.Installation
-		rec.LinkID = b.Link.ID
-	}
-	return b, rec, nil
-}
-
-// saveWithLog saves the binding and appends entries in one transaction, so a
-// failure anywhere leaves neither the record nor an entry behind. The rows of the
-// files of a round that it closes go with them.
-func (t *Tx) saveWithLog(b Binding, entries []LogEntry) error {
-	s := t.s
-	b, rec, err := s.prepareSave(b, nil)
-	if err != nil {
-		return err
-	}
-	d, err := s.dbForWrite()
-	if err != nil {
-		return err
-	}
-	// Overlay-first (see writeLiveOverlay). The id is the stored row's when
-	// there is one; RecordPut's UPDATE keeps it and ignores the prepared one.
-	cur, ok, err := d.RecordGet(s.owner, b.Name)
-	if err != nil {
-		return err
-	}
-	id := rec.ID
-	if ok {
-		id = cur.ID
-	}
-	if err := s.writeLiveOverlay(id, b); err != nil {
-		return err
-	}
-	var closing []db.RoundFile
-	if ok {
-		closing = t.closingRows(cur.Round, b)
-	}
-	err = d.Tx(func(dtx *db.Tx) error {
-		id, err := dtx.RecordPut(rec)
-		if err != nil {
-			return fmt.Errorf("save binding %q: %w", b.Name, err)
-		}
-		if err := indexIn(dtx, id, closing); err != nil {
-			return err
-		}
-		n, err := dtx.EventMaxSeq(id)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if n >= s.maxLog() {
-				return fmt.Errorf("log exceeds %d entries", s.maxLog())
-			}
-			n++
-			ev, err := encodeEvent(e, n)
-			if err != nil {
-				return err
-			}
-			if err := dtx.EventAppend(id, ev); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-// assertCWDFree refuses a second active writer on the same working tree.
-//
-// A remote binding is exempt on both sides: its CWD is never a working tree a
-// builder writes in, so it may share a CWD with any number of remote bindings.
-// Readers are exempt too: a reader leaves artifacts and never changes the
-// tree, so it never blocks a writer and is never blocked by one.
-//
-// Members of one chain share the chain's single tree by design: the writer b,
-// its already-stored siblings (found through chain_member) and the siblings a
-// create is writing beside it (passed in) are all exempt. Every other writer
-// on the tree is still refused, which is the point of the exemption.
-func (s *Store) assertCWDFree(b Binding, siblings []string) error {
-	if b.Builder.Remote() {
-		return nil
-	}
-	if !isWriter(b) {
-		return nil
-	}
-	exempt := map[string]bool{b.Name: true}
-	for _, name := range siblings {
-		exempt[name] = true
-	}
-	stored, err := s.chainMemberNames(b.Name)
-	if err != nil {
-		return err
-	}
-	for _, name := range stored {
-		exempt[name] = true
-	}
-	bindings, err := s.list()
-	if err != nil {
-		return err
-	}
-	for _, other := range bindings {
-		if other.Builder.Remote() {
-			continue
-		}
-		if !isWriter(other) {
-			continue
-		}
-		if other.CWD == b.CWD && !exempt[other.Name] && other.State != StateDone {
-			return fmt.Errorf("%s is driven by binding %q (builder %s, round %d): %w",
-				b.CWD, other.Name, other.BuilderCandidate, other.Round, ErrCWDTaken)
-		}
-	}
-	return nil
-}
-
-// chainMemberNames returns the names of every binding of the chain that names
-// name, in no particular order. A binding that is in no chain returns none, so
-// a lone writer is exempt only from itself.
-func (s *Store) chainMemberNames(name string) ([]string, error) {
-	c, err := s.chainByMember(name)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	d, err := s.dbForRead()
-	if err != nil {
-		return nil, err
-	}
-	if d == nil {
-		return nil, nil
-	}
-	rows, err := d.ChainMembers(c.ID)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(rows))
-	for _, row := range rows {
-		names = append(names, row.Binding)
-	}
-	return names, nil
-}
-
-// isWriter reports whether b's actor changes its tree. An empty shape is a
-// writer: a record with no shape key reads as one.
-func isWriter(b Binding) bool {
-	return b.Shape != ShapeReader
-}
-
 func (s *Store) load(name string) (Binding, error) {
 	if s.onLoad != nil {
 		s.onLoad(name)
 	}
+	if err := s.ownName(name); err != nil {
+		return Binding{}, err
+	}
 	d, err := s.dbForRead()
 	if err != nil {
 		return Binding{}, err
@@ -415,132 +195,110 @@ func (s *Store) load(name string) (Binding, error) {
 	if d == nil {
 		return Binding{}, fmt.Errorf("%s: %w", name, ErrNotFound)
 	}
-	rec, ok, err := d.RecordGet(s.owner, name)
-	if err != nil {
-		return Binding{}, fmt.Errorf("read binding %q: %w", name, err)
-	}
-	if !ok {
-		foreign, ferr := s.writtenElsewhere(d, name)
-		if ferr != nil {
-			return Binding{}, fmt.Errorf("read binding %q: %w", name, ferr)
-		}
-		if foreign != nil {
-			return Binding{}, foreign
-		}
-		return Binding{}, fmt.Errorf("%s: %w", name, ErrNotFound)
-	}
-	b, err := decodeBinding([]byte(rec.JSON), name)
+	st, err := s.live(d, name)
 	if err != nil {
 		return Binding{}, err
 	}
-	b.ViewedAt = rec.ViewedAt
-	// The live fields were stripped from record_json at save; merge the
-	// machine-local overlay back so callers keep reading Binding whole.
-	return s.mergeLiveInto(b, rec.ID)
+	if st == nil {
+		return Binding{}, fmt.Errorf("%s: %w", name, ErrNotFound)
+	}
+	return st.b, nil
 }
 
-// decodeBinding turns a binding's JSON into a Binding.
-func decodeBinding(raw []byte, name string) (Binding, error) {
-	var b Binding
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return Binding{}, fmt.Errorf("decode binding %q: %w", name, err)
-	}
-
-	// A binding written by a newer relevo is read-only for this binary: its
-	// rewrite would erase every field this relevo does not know.
-	if b.Format > BindingFormat {
-		return Binding{}, &ErrNewerFormat{Kind: "binding", Name: name, Have: b.Format, Know: BindingFormat}
-	}
-
-	// "held" was a delivery in flight and "orphaned" meant the mastermind's
-	// session had gone; both are simply active again now.
-	switch b.State {
-	case "held", "orphaned":
-		slog.Debug("legacy binding state mapped to active", "binding", name, "state", string(b.State))
-		b.State = StateActive
-	}
-
-	return b, nil
-}
-
-// archive marks a binding's record archived and removes its directory, so the
-// name frees for a fresh bind while its log and round files survive as rows.
+// archive takes a binding off the live list with its work kept, and removes its
+// directory, so the name is free for a fresh bind while its log, rounds and files stay.
 // Every round is sealed first, ignoring Sealable: the caller has stopped the
 // builder.
 func (t *Tx) archive(name string) (string, error) {
-	s := t.s
-	if err := ValidName(name); err != nil {
+	if err := t.s.ownName(name); err != nil {
 		return "", err
 	}
 	// load is the ErrNotFound check.
-	if _, err := s.load(name); err != nil {
+	if _, err := t.s.load(name); err != nil {
 		return "", err
 	}
-
-	if _, err := t.SealAll(name); err != nil {
-		return "", err
-	}
-
-	d, err := s.dbForWrite()
-	if err != nil {
-		return "", err
-	}
-	// The overlay goes with the binding (overlay-first, like every live
-	// write): an archived or deleted name must not leave a cursor a later
-	// reader could merge back, and the record-id key already stops a re-added
-	// name reading a stale one.
-	cur, ok, err := d.RecordGet(s.owner, name)
-	if err != nil {
-		return "", err
-	}
-	if ok {
-		if err := s.deleteLiveOverlay(cur.ID); err != nil {
-			return "", err
-		}
-	}
-	if err := d.RecordArchive(s.owner, name, time.Now().UTC()); err != nil {
-		return "", err
-	}
-
-	if err := os.RemoveAll(s.Dir(name)); err != nil {
-		return "", fmt.Errorf("remove archived binding %q: %w", name, err)
-	}
-
-	return "", nil
+	return "", t.takeOff(name, true)
 }
 
-// remove deletes a binding under the held lock: its directory, and its record with its
-// events and the rows that name its files. What the files folder holds of it stays,
-// because another row may name the same contents, and for that reason what is not saved
-// yet is not saved first: it would stay there with nothing to name it.
+// remove takes a binding off the live list, and removes its directory. Its log, rounds
+// and files stay in the history: another machine may know of them already.
 func (t *Tx) remove(name string) error {
-	s := t.s
-	if err := ValidName(name); err != nil {
+	if err := t.s.ownName(name); err != nil {
 		return err
 	}
+	return t.takeOff(name, false)
+}
+
+func (t *Tx) takeOff(name string, archived bool) error {
+	s := t.s
 	d, err := s.dbForWrite()
 	if err != nil {
 		return err
 	}
-	rec, ok, err := d.RecordGet(s.owner, name)
+	if _, err := t.SealAll(name); err != nil {
+		return err
+	}
+	cur, err := s.live(d, name)
 	if err != nil {
 		return err
 	}
-	// The directory goes before the record. The other way round, a stop in between
-	// leaves round files that a re-added name reads as its own, and no record through
-	// which to delete them again.
-	if err := os.RemoveAll(s.Dir(name)); err != nil {
-		return fmt.Errorf("delete binding %q: %w", name, err)
+	if cur != nil {
+		if err := s.takeOffRow(d, cur, archived); err != nil {
+			return err
+		}
 	}
-	if !ok {
-		return nil
+	return s.dropDir(name)
+}
+
+// removedPrefix starts the name of a directory whose binding is gone. No binding can have
+// such a name.
+const removedPrefix = ".removed-"
+
+// dropDir removes a binding's directory in two steps. The first takes it off the name at
+// once, so a process that dies among its files leaves none for the next binding of the
+// name. What one left that way, or could not delete, goes with the next directory.
+func (s *Store) dropDir(name string) error {
+	aside := filepath.Join(s.root, removedPrefix+db.NewID())
+	if err := os.Rename(s.Dir(name), aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove the directory of binding %q: %w", name, err)
 	}
-	// Overlay-first: the live fields leave before the row they described
-	// does, so a crash between the two strands an orphan key, not a stale
-	// cursor a reader could merge back -- and the record-id key means a
-	// re-added name reads a fresh one either way.
-	if err := s.deleteLiveOverlay(rec.ID); err != nil {
-		return err
+	// The binding is gone and its name is free by now, so files that stay are no failure.
+	if err := s.sweepRemoved(); err != nil {
+		slog.Warn("files of a removed binding stay on disk", "err", err)
 	}
-	return d.RecordDelete(s.owner, name)
+	return nil
+}
+
+func (s *Store) sweepRemoved() error {
+	entries, err := os.ReadDir(s.root)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), removedPrefix) {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(s.root, e.Name())))
+		}
+	}
+	return err
+}
+
+func (s *Store) takeOffRow(d *db.DB, cur *stored, archived bool) error {
+	w := db.BindingWrite{Binding: db.Binding{ID: cur.row.ID}}
+	if archived {
+		cur.b.Archived = true
+		w.Session = sessionOf(cur.b)
+		var err error
+		if w.Binding, err = s.rowOf(cur.row.ID, cur.b, cur.version); err != nil {
+			return err
+		}
+	}
+	if err := d.Tx(func(tx *db.Tx) error {
+		if err := tx.BindingSave(w); err != nil {
+			return err
+		}
+		return tx.BindingRemove(cur.row.ID, time.Now().UTC())
+	}); err != nil {
+		return fmt.Errorf("remove binding %q: %w", cur.row.Name, err)
+	}
+	// The binding is gone by now, and nothing reads the live document of one that is:
+	// its id never comes again.
+	_ = d.LiveDelete(cur.row.ID)
+	return nil
 }

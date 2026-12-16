@@ -11,7 +11,7 @@ import (
 
 // GCOptions controls how finished bindings are cleared away.
 type GCOptions struct {
-	// Delete removes each finished binding's directory instead of archiving it.
+	// Delete forgets each finished binding without marking it as archived.
 	// Archiving is the default because every other destruction decision in relevo
 	// keeps by default, and the round logs are the only record of how a feature
 	// was built.

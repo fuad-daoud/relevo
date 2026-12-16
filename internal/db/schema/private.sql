@@ -22,6 +22,13 @@ CREATE TABLE kv (
     updated_at TEXT NOT NULL
 );
 
+-- What moves on every tick of a running round and means nothing elsewhere. See
+-- store's live overlay.
+CREATE TABLE live (
+    binding_id TEXT PRIMARY KEY,
+    doc TEXT NOT NULL
+);
+
 CREATE TABLE latency_sample (
     id TEXT PRIMARY KEY,
     at_ms INTEGER NOT NULL,

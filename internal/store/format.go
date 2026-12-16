@@ -36,6 +36,7 @@ import (
 // One that drops round_cpus loses only the round's pin, which the next
 // assignment re-picks. One that drops the queue wait or wait_bytes loses
 // only the wait word on a queued row.
+// None drops archived, which is only in a row that is never written again.
 // One that drops serve's trimpath builds trimmed. One that drops progress's
 // resumed_at, cpu_ticks or cpu_ticks_at loses only the resumed-idle and
 // model-silence labels for the round in flight. One that drops

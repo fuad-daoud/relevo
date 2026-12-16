@@ -51,7 +51,9 @@ The state root holds only what cannot be a row:
   command take;
 - `.worktrees/`, the git worktrees relevo creates;
 - one directory per binding, holding the files of a round that is still open and,
-  until the round after it closes, the working copies of the one before;
+  until the round after it closes, the working copies of the one before. While a
+  binding is removed its directory is called `.removed-<id>`; one that is left goes
+  with the next removal;
 - on a server, `serve/repos/` (the bare repos), `serve/tmp/` (in-flight request
   bodies) and `serve/bindings/<owner>/` (one directory per owner).
 
@@ -64,7 +66,10 @@ round's files are saved in the moment it closes, and what is still written then,
 such as the log of a running gate, as soon as its writer has ended.
 `relevo db query` reads `shared.db` ad hoc and reaches neither `private.db` nor the text of a
 round's files, which `relevo show` prints; and `relevo db rename-repo` and
-`relevo db relabel` repair a renamed remote and finished labels;
+`relevo db relabel` repair a renamed remote and finished labels. A renamed remote
+needs the repair only where relevo has seen two clones of the repository on this
+machine, and one that was deleted since still counts. With a single clone, its history
+follows the new URL on the next bind.
 `relevo help --json db` lists the family.
 
 `relevo history` and `relevo show` read the database for anything that is not a

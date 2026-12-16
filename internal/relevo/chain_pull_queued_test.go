@@ -51,7 +51,7 @@ func TestChainPullAndPollAgreeOnAQueuedMember(t *testing.T) {
 		}
 	}
 	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
-	count := func() int { return writesPerTable(t, writes)["binding_record"] }
+	count := func() int { return writesPerTable(t, writes)["binding"] }
 
 	poll()
 	pullRounds(t, rt, "shop")
@@ -61,7 +61,7 @@ func TestChainPullAndPollAgreeOnAQueuedMember(t *testing.T) {
 		pullRounds(t, rt, "shop")
 	}
 	if got := count(); got != before {
-		t.Errorf("binding_record rows written = %d after three poll+pull ticks, want %d: a queued member's unchanged row is rewritten", got, before)
+		t.Errorf("binding rows written = %d after three poll+pull ticks, want %d: a queued member's unchanged row is rewritten", got, before)
 	}
 	q := chainBinding(t, rt, "shop").Builder.RemoteQueue
 	if q == nil || q.Position != 2 || q.Wait != "memory" {

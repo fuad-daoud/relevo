@@ -355,14 +355,11 @@ func (s *Store) MarkViewed(name string, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	rec, ok, err := d.RecordGet(s.owner, name)
-	if err != nil {
+	id, err := s.liveID(d, name)
+	if err != nil || id == "" {
 		return err
 	}
-	if !ok {
-		return nil
-	}
-	return s.writeViewedOverlay(rec.ID, at)
+	return putViewed(d, id, name, at)
 }
 
 func (s *Store) ViewedAt(name string) (time.Time, bool) {
@@ -370,19 +367,11 @@ func (s *Store) ViewedAt(name string) (time.Time, bool) {
 	if err != nil || d == nil {
 		return time.Time{}, false
 	}
-	rec, ok, err := d.RecordGet(s.owner, name)
-	if err != nil || !ok {
+	st, err := s.live(d, name)
+	if err != nil || st == nil || st.b.ViewedAt == nil {
 		return time.Time{}, false
 	}
-	if ov, ok, err := s.readLiveOverlay(rec.ID); err != nil {
-		return time.Time{}, false
-	} else if ok && !ov.ViewedAt.IsZero() {
-		return ov.ViewedAt, true
-	}
-	if rec.ViewedAt == nil {
-		return time.Time{}, false
-	}
-	return *rec.ViewedAt, true
+	return *st.b.ViewedAt, true
 }
 
 // AskPath is not NNN-question.md: that name belongs to QuestionPath, the

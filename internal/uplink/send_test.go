@@ -15,6 +15,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -26,7 +27,7 @@ import (
 
 // fakeGit is the git seam a send needs: branch resolution, the out-ref move
 // and the tag list. It embeds the exported interface and overrides only what
-// the ship reads.
+// a send reads.
 type fakeGit struct {
 	relevo.Git
 	refSHA map[string]string
@@ -46,6 +47,12 @@ func (f *fakeGit) UpdateRef(ctx context.Context, dir, ref, newSHA, oldSHA string
 		f.refSHA[ref] = newSHA
 	}
 	return nil
+}
+
+// RepoFacts answers as git does outside a repository: these bindings' directories do not
+// exist.
+func (f *fakeGit) RepoFacts(ctx context.Context, dir string) (string, string, error) {
+	return "", "", git.ErrNotRepo
 }
 
 func (f *fakeGit) ListTags(ctx context.Context, dir string) (map[string]string, error) {

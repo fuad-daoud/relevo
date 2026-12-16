@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-// Chains are durable state: one chains row per chain plus its append-only
+// Chains are durable state: one chain row per chain plus its append-only
 // chain_event trace. Membership lives in the row's four member columns, so a
-// closing binding finds its chain with one indexed lookup.
+// closing binding finds its chain with one lookup.
 
-// ChainRow is one chains row: the state machine's state, the resolved
+// ChainRow is one chain row: the state machine's state, the resolved
 // settings, the plan copies the chain holds, and the names of its builder,
 // reviewer, planner and security bindings.
 type ChainRow struct {
@@ -52,8 +52,11 @@ type ChainRow struct {
 	WorkflowJSON []byte
 	StateJSON    []byte
 	Parent       string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	// RoundSettingsJSON is what the chain's rounds carry to a server, "" when the
+	// chain has none of its own. It never leaves this machine.
+	RoundSettingsJSON []byte
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // ChainEventRow is one chain_event row: the transition the trace shows. Event
@@ -100,31 +103,29 @@ func (c ChainRow) Valid() error {
 const chainCols = `id, machine, owner, name, status, reason, phase, step, plan, plans, plan_paths, corrections,
 	awaiting_member, awaiting_round, settings, builder, reviewer, planner, security,
 	base, branch, repo, worktree, feature, ticket, server, mastermind_id, created_at, updated_at, plan_start_commit,
-	workflow, state, parent`
+	workflow, state, parent, round_settings`
+
+// liveChain is the scope of every lookup: a chain of this machine and owner that was
+// not removed.
+const liveChain = machineScope + ` AND owner = ? AND removed_at IS NULL`
 
 func scanChain(s rowScanner) (ChainRow, error) {
 	var c ChainRow
-	var planPaths, settings, createdAt, updatedAt string
-	var workflow, state string
-	if err := s.Scan(&c.ID, &c.Machine, &c.Owner, &c.Name, &c.Status, &c.Reason, &c.Phase, &c.Step,
-		&c.Plan, &c.Plans, &planPaths, &c.Corrections, &c.AwaitingMember, &c.AwaitingRound, &settings,
-		&c.Builder, &c.Reviewer, &c.Planner, &c.Security, &c.Base, &c.Branch, &c.Repo, &c.Worktree,
-		&c.Feature, &c.Ticket, &c.Server, &c.MasterMindID, &createdAt, &updatedAt, &c.PlanStartCommit,
-		&workflow, &state, &c.Parent); err != nil {
+	var planPaths, settings, workflow, state, roundSettings string
+	if err := s.Scan(&c.ID, &c.Machine, &c.Owner, &c.Name, &c.Status, orEmpty{&c.Reason}, orEmpty{&c.Phase}, orEmpty{&c.Step},
+		orZero[int]{&c.Plan}, orZero[int]{&c.Plans}, orEmpty{&planPaths}, orZero[int]{&c.Corrections},
+		orEmpty{&c.AwaitingMember}, orZero[int]{&c.AwaitingRound}, orEmpty{&settings},
+		orEmpty{&c.Builder}, orEmpty{&c.Reviewer}, orEmpty{&c.Planner}, orEmpty{&c.Security}, orEmpty{&c.Base},
+		orEmpty{&c.Branch}, orEmpty{&c.Repo}, orEmpty{&c.Worktree}, orEmpty{&c.Feature}, orEmpty{&c.Ticket},
+		orEmpty{&c.Server}, orEmpty{&c.MasterMindID}, textTime{&c.CreatedAt}, textTime{&c.UpdatedAt},
+		orEmpty{&c.PlanStartCommit}, orEmpty{&workflow}, orEmpty{&state}, orEmpty{&c.Parent}, orEmpty{&roundSettings}); err != nil {
 		return ChainRow{}, err
 	}
 	c.PlanPathsJSON = []byte(planPaths)
 	c.SettingsJSON = []byte(settings)
 	c.WorkflowJSON = []byte(workflow)
 	c.StateJSON = []byte(state)
-
-	var err error
-	if c.CreatedAt, err = parseTime(createdAt); err != nil {
-		return ChainRow{}, fmt.Errorf("parse created_at: %w", err)
-	}
-	if c.UpdatedAt, err = parseTime(updatedAt); err != nil {
-		return ChainRow{}, fmt.Errorf("parse updated_at: %w", err)
-	}
+	c.RoundSettingsJSON = []byte(roundSettings)
 	return c, nil
 }
 
@@ -132,8 +133,7 @@ func scanChain(s rowScanner) (ChainRow, error) {
 // whether it was found.
 func (d *DB) ChainGet(owner, name string) (ChainRow, bool, error) {
 	c, err := scanChain(d.sqlDB.QueryRowContext(context.Background(),
-		`SELECT `+chainCols+` FROM chains WHERE `+machineScope+` AND owner = ? AND name = ?`,
-		d.machine, owner, name))
+		`SELECT `+chainCols+` FROM chain WHERE `+liveChain+` AND name = ?`, d.machine, owner, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChainRow{}, false, nil
 	}
@@ -144,16 +144,15 @@ func (d *DB) ChainGet(owner, name string) (ChainRow, bool, error) {
 }
 
 // ChainGetByMember returns owner's chain that names member in any of its four
-// member columns, and whether it was found. The per-column indexes back the
-// OR.
+// member columns, and whether it was found.
 func (d *DB) ChainGetByMember(owner, member string) (ChainRow, bool, error) {
 	c, ok, err := d.chainByMemberTable(owner, member)
 	if err != nil || ok {
 		return c, ok, err
 	}
 	c, err = scanChain(d.sqlDB.QueryRowContext(context.Background(),
-		`SELECT `+chainCols+` FROM chains
-			WHERE `+machineScope+` AND owner = ? AND (builder = ? OR reviewer = ? OR planner = ? OR security = ?)
+		`SELECT `+chainCols+` FROM chain
+			WHERE `+liveChain+` AND (builder = ? OR reviewer = ? OR planner = ? OR security = ?)
 			LIMIT 1`,
 		d.machine, owner, member, member, member, member))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -170,8 +169,8 @@ func (d *DB) ChainGetByMember(owner, member string) (ChainRow, bool, error) {
 // back to those.
 func (d *DB) chainByMemberTable(owner, member string) (ChainRow, bool, error) {
 	c, err := scanChain(d.sqlDB.QueryRowContext(context.Background(),
-		`SELECT `+chainCols+` FROM chains JOIN chain_member m ON m.chain_id = chains.id
-			WHERE `+machineScope+` AND chains.owner = ? AND m.binding = ?
+		`SELECT `+chainCols+` FROM chain
+			WHERE `+liveChain+` AND id IN (SELECT chain_id FROM chain_member WHERE binding = ?)
 			LIMIT 1`,
 		d.machine, owner, member))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -186,7 +185,7 @@ func (d *DB) chainByMemberTable(owner, member string) (ChainRow, bool, error) {
 // ChainList returns owner's chains by name.
 func (d *DB) ChainList(owner string) ([]ChainRow, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT `+chainCols+` FROM chains WHERE `+machineScope+` AND owner = ? ORDER BY name ASC`,
+		`SELECT `+chainCols+` FROM chain WHERE `+liveChain+` ORDER BY name ASC`,
 		d.machine, owner)
 	if err != nil {
 		return nil, fmt.Errorf("db: chain list: %w", mapBusy(err))
@@ -216,17 +215,9 @@ func (d *DB) ChainEvents(id string) ([]ChainEventRow, error) {
 
 func scanChainEvent(s rowScanner) (ChainEventRow, error) {
 	var e ChainEventRow
-	var ts string
-	if err := s.Scan(&e.ChainID, &e.Seq, &ts, &e.Phase, &e.Step, &e.Member, &e.Round,
-		&e.Event, &e.Action, &e.Reason, &e.Plan); err != nil {
-		return ChainEventRow{}, err
-	}
-
-	var err error
-	if e.TS, err = parseTime(ts); err != nil {
-		return ChainEventRow{}, fmt.Errorf("parse chain event ts: %w", err)
-	}
-	return e, nil
+	err := s.Scan(&e.ChainID, &e.Seq, textTime{&e.TS}, orEmpty{&e.Phase}, orEmpty{&e.Step}, orEmpty{&e.Member},
+		orZero[int]{&e.Round}, &e.Event, orEmpty{&e.Action}, orEmpty{&e.Reason}, orZero[int]{&e.Plan})
+	return e, err
 }
 
 // ChainPut inserts or updates the live row for c.Owner and c.Name. A hit keeps
@@ -246,7 +237,7 @@ func (t *Tx) ChainPut(c ChainRow) error {
 	}
 
 	var id string
-	err := t.queryRow(`SELECT id FROM chains WHERE `+machineScope+` AND owner = ? AND name = ?`,
+	err := t.queryRow(`SELECT id FROM chain WHERE `+liveChain+` AND name = ?`,
 		t.machine, c.Owner, c.Name).Scan(&id)
 	switch {
 	case err == nil:
@@ -258,56 +249,48 @@ func (t *Tx) ChainPut(c ChainRow) error {
 	}
 }
 
+// chainProject is the project of the chain's builder, which has one before the chain
+// does.
+const chainProject = `(SELECT project FROM binding WHERE machine = ? AND owner = ? AND name = ? AND removed_at IS NULL)`
+
 func (t *Tx) updateChain(id string, c ChainRow, updatedAt time.Time) error {
-	if _, err := t.exec(`UPDATE chains SET owner = ?, status = ?, reason = ?, phase = ?, step = ?,
+	if _, err := t.exec(`UPDATE chain SET owner = ?, status = ?, reason = ?, phase = ?, step = ?,
 			plan = ?, plans = ?, plan_paths = ?, corrections = ?, awaiting_member = ?, awaiting_round = ?, settings = ?,
 			builder = ?, reviewer = ?, planner = ?, security = ?, base = ?, branch = ?, repo = ?, worktree = ?,
 			feature = ?, ticket = ?, server = ?, mastermind_id = ?, plan_start_commit = ?, updated_at = ?,
-			workflow = ?, state = ?, parent = ? WHERE id = ?`,
+			workflow = ?, state = ?, parent = ?, round_settings = ?,
+			project = COALESCE(project, `+chainProject+`) WHERE id = ?`,
 		c.Owner, c.Status, c.Reason, c.Phase, c.Step,
 		c.Plan, c.Plans, string(c.PlanPathsJSON), c.Corrections, c.AwaitingMember, c.AwaitingRound, string(c.SettingsJSON),
 		c.Builder, c.Reviewer, c.Planner, c.Security, c.Base, c.Branch, c.Repo, c.Worktree,
 		c.Feature, c.Ticket, c.Server, c.MasterMindID, c.PlanStartCommit, formatTime(updatedAt),
-		string(c.WorkflowJSON), string(c.StateJSON), c.Parent, id); err != nil {
+		string(c.WorkflowJSON), string(c.StateJSON), c.Parent, nullIfEmpty(string(c.RoundSettingsJSON)),
+		t.machine, c.Owner, c.Builder, id); err != nil {
 		return fmt.Errorf("db: chain put %q: update: %w", c.Name, mapBusy(err))
 	}
 	return nil
 }
 
 func (t *Tx) insertChain(c ChainRow, createdAt, updatedAt time.Time) error {
-	if _, err := t.exec(`INSERT INTO chains (`+chainCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := t.exec(`INSERT INTO chain (`+chainCols+`, project)
+		VALUES (`+marks(34)+`, `+chainProject+`)`,
 		c.ID, t.machine, c.Owner, c.Name, c.Status, c.Reason, c.Phase, c.Step, c.Plan, c.Plans,
 		string(c.PlanPathsJSON), c.Corrections, c.AwaitingMember, c.AwaitingRound, string(c.SettingsJSON),
 		c.Builder, c.Reviewer, c.Planner, c.Security, c.Base, c.Branch, c.Repo, c.Worktree,
 		c.Feature, c.Ticket, c.Server, c.MasterMindID, formatTime(createdAt), formatTime(updatedAt), c.PlanStartCommit,
-		string(c.WorkflowJSON), string(c.StateJSON), c.Parent); err != nil {
+		string(c.WorkflowJSON), string(c.StateJSON), c.Parent, nullIfEmpty(string(c.RoundSettingsJSON)),
+		t.machine, c.Owner, c.Builder); err != nil {
 		return fmt.Errorf("db: chain put %q: insert: %w", c.Name, mapBusy(err))
 	}
 	return nil
 }
 
-// ChainDelete removes owner's chain named name, with its trace and its member
-// and check rows. The trace goes with the row, through its foreign key. The
-// member and check rows have none, so they are deleted first, while the chain
-// row still names them.
+// ChainDelete takes owner's chain of this name off the live list, which frees the
+// name. Its members, checks and trace stay with it.
 func (t *Tx) ChainDelete(owner, name string) error {
-	if err := t.chainDeleteChildren(owner, name, []string{"chain_member", "chain_check"}); err != nil {
-		return err
-	}
-	if _, err := t.exec(`DELETE FROM chains WHERE `+machineScope+` AND owner = ? AND name = ?`,
-		t.machine, owner, name); err != nil {
+	if _, err := t.exec(`UPDATE chain SET removed_at = ? WHERE `+liveChain+` AND name = ?`,
+		formatTime(time.Now()), t.machine, owner, name); err != nil {
 		return fmt.Errorf("db: chain delete %q: %w", name, mapBusy(err))
-	}
-	return nil
-}
-
-func (t *Tx) chainDeleteChildren(owner, name string, tables []string) error {
-	scope := `SELECT id FROM chains WHERE ` + machineScope + ` AND owner = ? AND name = ?`
-	for _, table := range tables {
-		if _, err := t.exec(`DELETE FROM `+table+` WHERE chain_id IN (`+scope+`)`, t.machine, owner, name); err != nil {
-			return fmt.Errorf("db: chain delete %q: %s: %w", name, table, mapBusy(err))
-		}
 	}
 	return nil
 }

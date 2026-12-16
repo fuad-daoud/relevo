@@ -15,7 +15,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
-	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -23,6 +22,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/store/storetest"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
@@ -803,14 +803,7 @@ func TestHeldCPUsSkipsAFailingOwner(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(env.srv.cfg.Root, "bindings", cDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.srv.cfg.DB.RecordPut(db.Record{
-		Owner: string(ownerC.id),
-		Name:  "broken",
-		Round: 1,
-		JSON:  "{",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	storetest.PutDoc(t, env.srv.cfg.DB, string(ownerC.id), "broken", "{")
 
 	aDir, ok := env.id.Dir()
 	if !ok {

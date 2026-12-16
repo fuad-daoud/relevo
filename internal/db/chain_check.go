@@ -69,8 +69,8 @@ func (d *DB) ChainCheckOpen(owner string) ([]ChainCheckRow, error) {
 		`SELECT cc.chain_id, cc.run, cc.step, cc.visit, cc.command, cc.pid,
 			cc.started_at, cc.attempt, cc.result, cc.exit_code, cc.duration_ms,
 			cc.log, cc.note, cc.created_at
-		FROM chain_check cc JOIN chains ch ON ch.id = cc.chain_id
-		WHERE ch.machine = ? AND ch.owner = ? AND cc.result = '' AND cc.pid != 0`,
+		FROM chain_check cc JOIN chain ch ON ch.id = cc.chain_id
+		WHERE ch.machine = ? AND ch.owner = ? AND ch.removed_at IS NULL AND cc.result = '' AND cc.pid != 0`,
 		d.machine, owner)
 	if err != nil {
 		return nil, fmt.Errorf("db: chain check open %s: %w", owner, mapBusy(err))
@@ -94,15 +94,8 @@ func (t *Tx) ChainCheckNextRun(id string) (int, error) {
 
 func scanChainCheck(s rowScanner) (ChainCheckRow, error) {
 	var c ChainCheckRow
-	var createdAt string
-	if err := s.Scan(&c.ChainID, &c.Run, &c.Step, &c.Visit, &c.Command, &c.PID, &c.StartedAt,
-		&c.Attempt, &c.Result, &c.ExitCode, &c.DurationMS, &c.Log, &c.Note, &createdAt); err != nil {
-		return ChainCheckRow{}, err
-	}
-	parsed, err := parseTime(createdAt)
-	if err != nil {
-		return ChainCheckRow{}, fmt.Errorf("parse chain check created_at: %w", err)
-	}
-	c.CreatedAt = parsed
-	return c, nil
+	err := s.Scan(&c.ChainID, &c.Run, orEmpty{&c.Step}, orZero[int]{&c.Visit}, orEmpty{&c.Command}, orZero[int]{&c.PID},
+		orZero[int64]{&c.StartedAt}, orZero[int]{&c.Attempt}, orEmpty{&c.Result}, orZero[int]{&c.ExitCode},
+		orZero[int64]{&c.DurationMS}, orEmpty{&c.Log}, orEmpty{&c.Note}, textTime{&c.CreatedAt})
+	return c, err
 }

@@ -3,7 +3,7 @@ package store
 import "testing"
 
 // TestRoundOpenIsTheSingleDefinition pins the predicate the daemon, the served
-// view, `stop` and the history ingest all read. Every case here is a shape one
+// view, `stop` and the round rows all read. Every case here is a shape one
 // of those readers gets wrong when it spells the condition its own way.
 func TestRoundOpenIsTheSingleDefinition(t *testing.T) {
 	t.Parallel()

@@ -58,6 +58,9 @@ type DB struct {
 	// never writes the file itself.
 	lockPath string
 
+	// liveBinding is the statement of LiveBinding.
+	liveBinding keptStmt
+
 	// private is the private database beside a shared one, and nil on the private
 	// one itself.
 	private *DB

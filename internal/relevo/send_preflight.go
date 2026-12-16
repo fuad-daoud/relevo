@@ -33,7 +33,7 @@ var ErrSeedOverCap = errors.New("planner seed over cap")
 
 // pendingRoundFile returns the round's completion marker or report if either
 // is already on disk: the round's work is finished and the daemon has not yet
-// ingested the close, so a send into this round would race it. The done marker
+// taken in the close, so a send into this round would race it. The done marker
 // is checked first because the close keys on it. Any stat error, not-exist
 // included, counts as absent: an unreadable directory must not block a send.
 func pendingRoundFile(rt Runtime, name string, round int) (string, bool) {

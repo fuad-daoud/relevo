@@ -140,14 +140,15 @@
 - `relevo done NAME|--name N` — mark a binding done; relaying stops.
 - `relevo stop NAME|--name N` — kill the builder process and close its open
   round without a report. See [Stopping a round](rounds.md#stopping-a-round).
-- `relevo unbind NAME|--name N [--archive] [--force]` — forget a binding, deleting its directory or
-  archiving its record first. A worktree relevo keeps
+- `relevo unbind NAME|--name N [--archive] [--force]` — forget a binding and delete its directory.
+  Its rounds stay in the history, marked as archived with `--archive`. A worktree relevo keeps
   (uncommitted changes, or a failed check or removal) keeps the binding too and the verb refuses;
   commit or discard the work and unbind again, or pass `--force` to archive the binding anyway
   (`--force` goes with a named binding or `--done`). The refusal prints the reason and a
   `next:` line with the `--force` form; for a served binding `relevo serve unbind --force` runs on the server.
-  A binding another machine writes is not listed here: `relevo show` reads this machine's
-  copy of its rounds, and every verb that would write it refuses and names the machine.
+  A binding another machine writes is not listed here. `<machine>/<name>` names it:
+  `relevo show` reads this machine's copy of its rounds, and every verb that would write it
+  refuses and names the machine.
 
 - `relevo unbind --done [--dry-run] [--delete] [--force] [--mastermind P | --all-masterminds]` —
   clear the DONE bindings of the calling MasterMind (resolved like every
@@ -156,7 +157,7 @@
   remote-tracking ref. `--all-masterminds` clears every MasterMind's, including
   bindings with no MasterMind. If no MasterMind resolves, it refuses rather than
   clearing everything, and each line names the binding's MasterMind. Archives by
-  default; pass `--delete` to remove each binding's directory instead
+  default; pass `--delete` to leave out the mark
   (`relevo unbind --done --archive` is accepted as a no-op). A DONE binding whose worktree is
   kept stays DONE, reported as kept, so running it again retries once the tree is clean;
   `--force` archives or deletes it anyway. `--done` asks a remote binding's server
@@ -335,8 +336,8 @@ $ relevo history --by day --since 14d
 
 `relevo show` prints one round's prompt, report, diff, drift, log or
 transcript. A live binding is read straight from its files, exactly as
-today; anything not live -- an archived binding, or one this machine's
-database otherwise knows about -- is read from the database instead, so a
+today; anything not live -- a binding that was unbound, or one another
+machine writes -- is read from the database instead, so a
 round from months ago renders the same way a live one does.
 
 ```

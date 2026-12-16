@@ -249,8 +249,8 @@ func (s *Store) sealedRoundFile(path string) (body []byte, found bool, err error
 	return body, err == nil, err
 }
 
-// sealedRow is the row that holds path: the name's live record, or its most
-// recently archived one, where archive() put its round files.
+// sealedRow is the row that holds path, of the name's live binding or of the one that
+// was taken off the live list last.
 func (s *Store) sealedRow(path string) (d *db.DB, row db.RoundFile, found bool, err error) {
 	d, recordID, name, ok, err := s.sealedLookup(path)
 	if err != nil || !ok {
@@ -261,9 +261,8 @@ func (s *Store) sealedRow(path string) (d *db.DB, row db.RoundFile, found bool, 
 }
 
 // sealedLookup resolves path as a round file of the binding it names under
-// s.root and returns the record id whose round_file rows hold it: the name's
-// live record, this machine's copy of one another machine writes, or its most
-// recently archived one, where archive() put its round files. A flat path
+// s.root and returns the id of the binding whose round_file rows hold it: the name's
+// live one, or the one that was taken off the live list last. A flat path
 // resolves to its base name; a path inside a top-level NNN-<actor>/ directory
 // resolves to its nested "NNN-<actor>/<rel>" name.
 //
@@ -280,23 +279,16 @@ func (s *Store) sealedLookup(path string) (d *db.DB, recordID, name string, foun
 	if err != nil || d == nil {
 		return nil, "", "", false, err
 	}
-	rec, ok, err := d.RecordGet(s.owner, binding)
+	id, err := s.liveID(d, binding)
 	if err != nil {
 		return nil, "", "", false, err
 	}
-	if !ok {
-		// Before an archived record of the same name, the order load reads in.
-		foreign, ferr := s.writtenElsewhere(d, binding)
-		if ferr != nil {
-			return nil, "", "", false, ferr
-		}
-		if foreign != nil {
-			return d, foreign.RecordID, name, true, nil
-		}
-		rec, ok, err = d.RecordGetArchivedByName(s.owner, binding)
+	if id == "" {
+		removed, ok, err := d.RemovedBinding(s.owner, binding)
 		if err != nil || !ok {
 			return nil, "", "", false, err
 		}
+		id = removed.ID
 	}
-	return d, rec.ID, name, true, nil
+	return d, id, name, true, nil
 }

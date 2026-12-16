@@ -78,7 +78,7 @@ func assertPromptCopySealedState(t *testing.T, s *Store, binding string, copyPat
 	}
 }
 
-func TestPromptCopyNotIngestedAsRunnerOutput(t *testing.T) {
+func TestPromptCopyIsNoRunnerOutput(t *testing.T) {
 	s := newStore(t)
 	b := newBinding("webshop", "/home/dev/webshop")
 	b.Round = 1

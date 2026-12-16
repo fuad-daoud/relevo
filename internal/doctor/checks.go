@@ -34,7 +34,7 @@ func databaseCheck(st *store.Store) Check {
 		c.Fix = "fix the state root, or move the database aside"
 		return c
 	}
-	live, archived, err := d.RecordCounts()
+	live, archived, err := d.BindingCounts()
 	if err != nil {
 		c.Severity = SevFail
 		c.Detail = fmt.Sprintf("%s · %v", path, err)

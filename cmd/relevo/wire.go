@@ -140,7 +140,7 @@ func newRuntimeOn(root string, d *db.DB) (relevo.Runtime, error) {
 	if err := relevo.ConvertLegacyChains(rt); err != nil {
 		slog.Warn("chains not converted to workflows", "err", err)
 	}
-	// The daemon's own ingest writes through the same handle.
+	// The daemon's own reads of the history go through the same handle.
 	rt.DB = d
 	return rt, nil
 }

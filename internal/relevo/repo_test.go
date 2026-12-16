@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/config"
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
+	"github.com/fuad-daoud/relevo/internal/store"
 )
 
 // The per-repository settings: the identity the section keys on, the gate rule
@@ -576,5 +579,195 @@ func TestGateLineNamesTheSource(t *testing.T) {
 	}
 	if got := CheckLine("make check", resolve.GateSourceRepo); got != "check: make check (repo setting)" {
 		t.Errorf("CheckLine = %q, want check: make check (repo setting)", got)
+	}
+}
+
+// gitOfDirs answers RepoFacts for the directories it names, and for no other.
+type gitOfDirs struct {
+	*fakeGit
+	origins map[string]string
+}
+
+func (g gitOfDirs) RepoFacts(_ context.Context, dir string) (originURL, commonDir string, err error) {
+	origin, ok := g.origins[dir]
+	if !ok {
+		return "", "", git.ErrNotRepo
+	}
+	return origin, dir + "/.git", nil
+}
+
+// roundsIn counts the rounds the history shows for a repository.
+func roundsIn(t *testing.T, rt Runtime, url string) int {
+	t.Helper()
+	d, err := rt.Store.DB()
+	if err != nil {
+		t.Fatalf("DB: %v", err)
+	}
+	rows, err := d.Query(db.Filter{Repo: url})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	return len(rows)
+}
+
+// TestASendFindsTheRepositoryTheBindCouldNotName pins a binding that was made while git
+// could not name its repository: the next send asks again, in the tree and then in the
+// checkout the tree was cut from, and the history of the repository has its rounds.
+func TestASendFindsTheRepositoryTheBindCouldNotName(t *testing.T) {
+	t.Parallel()
+
+	const origin, url = "git@github.com:o/r.git", "https://github.com/o/r"
+	for name, c := range map[string]struct {
+		checkout string
+		origins  map[string]string
+		want     *store.RepoRef
+	}{
+		"in its tree":                {"/src", map[string]string{"/repo": origin, "/src": "git@github.com:o/src.git"}, &store.RepoRef{OriginURL: url, CommonDir: "/repo/.git"}},
+		"in the checkout it is from": {"/src", map[string]string{"/src": origin}, &store.RepoRef{OriginURL: url, CommonDir: "/src/.git"}},
+		"nowhere":                    {"/src", nil, nil},
+		// Git answers for no directory with the one this process runs in.
+		"not where relevo runs": {"", map[string]string{"": origin}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			rt, b := seedBound(t)
+			b.Repo = c.checkout
+			if err := rt.Store.Save(b); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			rt.Git = gitOfDirs{&fakeGit{}, c.origins}
+			if _, err := Send(context.Background(), rt, "webshop", writePlan(t, "x"), SendOptions{}); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+
+			got, err := rt.Store.Load("webshop")
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if !reflect.DeepEqual(got.RepoRef, c.want) {
+				t.Errorf("RepoRef = %+v, want %+v", got.RepoRef, c.want)
+			}
+			want := 0
+			if c.want != nil {
+				want = 1
+			}
+			if n := roundsIn(t, rt, url); n != want {
+				t.Errorf("the repository has %d rounds, want %d", n, want)
+			}
+		})
+	}
+}
+
+// TestARemoteSendFindsTheRepository pins the same for a binding whose rounds run on a
+// server: its repository is on this machine, and the history here is by that.
+func TestARemoteSendFindsTheRepository(t *testing.T) {
+	t.Parallel()
+
+	rt := newRuntime(t)
+	var shipped bool
+	rt.RemoteSend.Send = func(context.Context, Runtime, store.Binding, []byte, string, string, bool) (SendResult, error) {
+		shipped = true
+		return SendResult{}, nil
+	}
+	rt.Remote, rt.Transport = &fakeRemote{}, &fakeTransport{}
+	rt.Git = gitOfDirs{&fakeGit{refSHA: map[string]string{"refs/heads/relevo/api": reposRootCommit}},
+		map[string]string{"/repo": "git@github.com:o/r.git"}}
+	if err := rt.Store.Save(store.Binding{
+		Name: "api", CWD: "/repo", Repo: "/repo", Branch: "relevo/api", Round: 1, State: store.StateActive,
+		Builder: store.Endpoint{Mode: store.ModeRemote, Server: "zen"},
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	if _, err := Send(context.Background(), rt, "api", writePlan(t, "x"), SendOptions{}); err != nil || !shipped {
+		t.Fatalf("Send: %v, shipped %v", err, shipped)
+	}
+	got, err := rt.Store.Load("api")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if want := (&store.RepoRef{OriginURL: "https://github.com/o/r", CommonDir: "/repo/.git"}); !reflect.DeepEqual(got.RepoRef, want) {
+		t.Errorf("RepoRef = %+v, want %+v", got.RepoRef, want)
+	}
+}
+
+// TestAChainRoundFindsTheRepository pins the same for a chain's member, whose rounds the
+// chain sends.
+func TestAChainRoundFindsTheRepository(t *testing.T) {
+	t.Parallel()
+
+	rt, fg := chainRuntime(t)
+	fg.repoFactsErr = git.ErrGitUnavailable
+	startedChain(t, rt, ChainOptions{})
+	fg.repoFactsErr, fg.repoFactsOrigin, fg.repoFactsCommonDir = nil, "git@github.com:o/r.git", "/repo/.git"
+
+	if err := rt.Store.WithLock(func(tx *store.Tx) error {
+		m, err := tx.Load("shop-rev")
+		if err != nil {
+			return err
+		}
+		if m.RepoRef != nil {
+			t.Fatalf("RepoRef = %+v before the round, want none", m.RepoRef)
+		}
+		_, err = sendChainRound(context.Background(), rt, tx, m, "review the round")
+		return err
+	}); err != nil {
+		t.Fatalf("sendChainRound: %v", err)
+	}
+	if n := roundsIn(t, rt, "https://github.com/o/r"); n != 1 {
+		t.Errorf("the repository has %d rounds, want the member's one", n)
+	}
+}
+
+// TestMissingRepoLeavesABindingThatHasOne pins whom a send does not ask about: a binding
+// that names its repository, also when it was given it since the caller read it, one that
+// is gone, also when another has its name now, and a served one, which is filed under the
+// server's bare repository.
+func TestMissingRepoLeavesABindingThatHasOne(t *testing.T) {
+	t.Parallel()
+
+	rt, stale := seedBound(t)
+	fg := &fakeGit{repoFactsOrigin: "git@github.com:o/other.git"}
+	rt.Git = fg
+	own := stale
+	own.RepoRef = &store.RepoRef{OriginURL: "https://github.com/o/r", CommonDir: "/repo/.git"}
+	if err := rt.Store.Save(own); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	served := stale
+	served.Serve = &store.ServeFacts{BareRepo: "/srv/r.git"}
+	for _, b := range []store.Binding{own, served} {
+		if ref := missingRepo(context.Background(), rt, b); ref != nil {
+			t.Errorf("missingRepo = %+v, want none asked for", ref)
+		}
+	}
+	if len(fg.repoFactsCalls) != 0 {
+		t.Errorf("git was asked about %v", fg.repoFactsCalls)
+	}
+
+	recordMissingRepo(context.Background(), rt, stale)
+	if got, err := rt.Store.Load("webshop"); err != nil || !reflect.DeepEqual(got.RepoRef, own.RepoRef) {
+		t.Errorf("RepoRef = %+v (%v), want the one it was given", got.RepoRef, err)
+	}
+
+	other := stale
+	other.Name, other.CWD = "reused", "/elsewhere"
+	if err := rt.Store.Save(other); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	before := other
+	before.CWD = "/repo"
+	recordMissingRepo(context.Background(), rt, before)
+	if got, err := rt.Store.Load("reused"); err != nil || got.RepoRef != nil {
+		t.Errorf("RepoRef = %+v (%v), want none of the binding that had the name before", got.RepoRef, err)
+	}
+
+	gone := stale
+	gone.Name = "gone"
+	recordMissingRepo(context.Background(), rt, gone)
+	if _, err := rt.Store.Load("gone"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Load = %v, want a binding that is gone to stay gone", err)
 	}
 }

@@ -3,7 +3,6 @@ package relevo
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -378,43 +378,44 @@ func freeLogRoom(t *testing.T, rt Runtime, name string) {
 	if err != nil {
 		t.Fatalf("Store.DB: %v", err)
 	}
-	rec, ok, err := d.RecordGet(rt.Store.Owner(), name)
+	row, ok, err := d.LiveBinding(rt.Store.Owner(), name)
 	if err != nil || !ok {
-		t.Fatalf("RecordGet(%q) = (ok %v, %v)", name, ok, err)
+		t.Fatalf("LiveBinding(%q) = (ok %v, %v)", name, ok, err)
 	}
 	entries, err := rt.Store.ReadLog(name)
 	if err != nil {
 		t.Fatalf("ReadLog: %v", err)
 	}
-	var evs []db.RecordEvent
+	var kept []store.LogEntry
 	for _, e := range entries {
-		if e.Note == logFillerNote {
-			continue
+		if e.Note != logFillerNote {
+			kept = append(kept, e)
 		}
-		line, err := json.Marshal(e)
-		if err != nil {
-			t.Fatalf("marshal entry %d: %v", e.Seq, err)
-		}
-		// Renumbered from 1, and the renumbering is the point of the helper:
-		// appendLog refuses on the log's highest seq, so an entry that kept the
-		// position the filler gave it would leave the log at the cap.
-		evs = append(evs, db.RecordEvent{
-			Seq: len(evs) + 1, TS: e.TS, Round: e.Round,
-			Direction: string(e.Direction), Kind: string(e.Kind),
-			Confirmed: e.Confirmed, DeliveredAt: e.DeliveredAt, Route: e.Route,
-			JSON: string(line),
-		})
 	}
-	if err := d.EventReplaceAll(rec.ID, evs); err != nil {
-		t.Fatalf("EventReplaceAll: %v", err)
+	if _, err := dbtest.RawOpen(t, db.SharedPath(d.Dir())).Exec(`DELETE FROM event WHERE binding_id = ?`, row.ID); err != nil {
+		t.Fatalf("empty the log: %v", err)
+	}
+	// Appended again and so renumbered from 1, and the renumbering is the point of the
+	// helper: appendLog refuses on the log's highest seq, so an entry that kept the
+	// position the filler gave it would leave the log at the cap.
+	if err := rt.Store.WithLock(func(tx *store.Tx) error {
+		for _, e := range kept {
+			e.Seq = 0
+			if err := tx.AppendLog(name, e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("append what stays: %v", err)
 	}
 
 	got, err := rt.Store.ReadLog(name)
 	if err != nil {
 		t.Fatalf("ReadLog after freeing the room: %v", err)
 	}
-	if len(got) != len(evs) {
-		t.Fatalf("log holds %d entries after freeing the room, want %d", len(got), len(evs))
+	if len(got) != len(kept) {
+		t.Fatalf("log holds %d entries after freeing the room, want %d", len(got), len(kept))
 	}
 }
 

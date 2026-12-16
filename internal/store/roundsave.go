@@ -105,20 +105,6 @@ func (t *Tx) putDisk(name string, files []diskRoundFile, all bool) ([]db.RoundFi
 	return rows, nil
 }
 
-// index writes the rows of files that are saved already, in one transaction.
-func index(d *db.DB, recordID string, rows []db.RoundFile) error {
-	return d.Tx(func(dtx *db.Tx) error { return indexIn(dtx, recordID, rows) })
-}
-
-func indexIn(dtx *db.Tx, recordID string, rows []db.RoundFile) error {
-	for _, f := range rows {
-		if _, err := dtx.RoundFilePut(recordID, f); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // savedContents returns what a row names. A file that is missing or damaged is an
 // error and never reads as fs.ErrNotExist, which means that there was no such file.
 func savedContents(d *db.DB, f db.RoundFile) ([]byte, error) {
