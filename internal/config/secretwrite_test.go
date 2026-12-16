@@ -214,3 +214,22 @@ func TestAMalformedClientKeyIsNotStored(t *testing.T) {
 		t.Errorf("Log = %d revisions, %v, want none", len(rows), err)
 	}
 }
+
+// TestARefusedSecretIsNotInTheError pins the text a person may paste elsewhere: what
+// was refused is named and not shown, on both ways in.
+func TestARefusedSecretIsNotInTheError(t *testing.T) {
+	t.Parallel()
+
+	const value = "correct-horse-battery-staple"
+	s := openStore(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, clientKeyFile), value, 0o600)
+	_, importErr := s.ImportFiles(dir, time.Now())
+	for name, err := range map[string]error{
+		"PutSecret": s.PutSecret(SecretClientKey, []byte(value)), "ImportFiles": importErr,
+	} {
+		if err == nil || strings.Contains(err.Error(), value) {
+			t.Errorf("%s = %v, want a refusal without the value", name, err)
+		}
+	}
+}

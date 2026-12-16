@@ -1,42 +1,5 @@
 [
   {
-    "rev": 2,
-    "at": "<TIME>",
-    "source": "migration",
-    "message": "roles → actors",
-    "version": 4,
-    "changes": [
-      {
-        "path": "candidates[0].roles",
-        "op": "remove",
-        "before": [
-          "builder"
-        ]
-      },
-      {
-        "path": "actors",
-        "op": "add",
-        "after": {
-          "builder": {
-            "agent": "plan-executor",
-            "candidates": [
-              "m"
-            ]
-          },
-          "librarian": {
-            "agent": "librarian"
-          },
-          "researcher": {
-            "agent": "researcher"
-          },
-          "reviewer": {
-            "agent": "reviewer"
-          }
-        }
-      }
-    ]
-  },
-  {
     "rev": 1,
     "at": "<TIME>",
     "source": "cli",

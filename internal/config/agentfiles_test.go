@@ -308,10 +308,7 @@ func TestNativeFileChangeStamps(t *testing.T) {
 	store.setAgent(t, item)
 	stampNow := func() string {
 		t.Helper()
-		stamp, _, err := store.db.ConfigWriteStamp(key)
-		if err != nil {
-			t.Fatalf("ConfigWriteStamp: %v", err)
-		}
+		stamp, _ := writeStamp(t, store, key)
 		return stamp
 	}
 	seeded := stampNow()
@@ -401,11 +398,11 @@ func TestAgentFilesMemberSurvivesASectionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("splits: %v", err)
 	}
-	if !strings.Contains(string(items["my-agent"]), AgentsFilesMember) {
-		t.Errorf("the stored item = %s, want the files member", items["my-agent"])
+	if !strings.Contains(string(items.get("my-agent")), AgentsFilesMember) {
+		t.Errorf("the stored item = %s, want the files member", items.get("my-agent"))
 	}
-	if _, err := joins(Agents, items); err != nil {
-		t.Fatalf("joins: %v", err)
+	if again := joins(Agents, items); !sameValue(again, body) {
+		t.Errorf("joined again = %s, want %s", again, body)
 	}
 }
 
@@ -420,8 +417,8 @@ func (s *Store) setAgent(t *testing.T, item string) {
 		if err != nil {
 			t.Fatalf("splits: %v", err)
 		}
-		for name, raw := range items {
-			names[name] = string(raw)
+		for _, it := range items {
+			names[it.name] = string(it.value)
 		}
 	}
 	names["my-agent"] = item
@@ -454,7 +451,7 @@ func (s *Store) agentDoc(t *testing.T, name string) (AgentEntryDoc, error) {
 	t.Helper()
 	var body []byte
 	if err := s.db.Tx(func(tx *db.Tx) error {
-		raw, _, err := tx.ConfigGet(string(Agents))
+		raw, _, err := storedBody(tx, Agents)
 		body = raw
 		return err
 	}); err != nil {
@@ -464,7 +461,7 @@ func (s *Store) agentDoc(t *testing.T, name string) (AgentEntryDoc, error) {
 	if err != nil {
 		return AgentEntryDoc{}, err
 	}
-	return ParseAgentEntryDoc(name, items[name])
+	return ParseAgentEntryDoc(name, items.get(name))
 }
 
 // agentSection is the stored agents body as text.
@@ -598,6 +595,48 @@ func TestAnAgentNameIsOnePathComponent(t *testing.T) {
 		doc := AgentEntryDoc{Name: name, Entry: roles.AgentEntry{Shape: "writer"}}
 		if err := ValidateAgentEntryDoc(doc); !errors.Is(err, ErrAgentPath) {
 			t.Errorf("ValidateAgentEntryDoc of %q = %v, want the path refusal", name, err)
+		}
+	}
+}
+
+// TestACaptureNeverUndoesAnEditMadeWhileItReadTheDisk changes the document between
+// the two halves of a capture. What the disk said is then of an older agent.
+func TestACaptureNeverUndoesAnEditMadeWhileItReadTheDisk(t *testing.T) {
+	t.Parallel()
+	for name, meanwhile := range map[string]string{
+		"edited":  nativeItem("my-agent", "reader", map[string]roles.DefRow{"claude": {Agent: "my-native"}}, nil),
+		"removed": "{}",
+	} {
+		store, applier := agentsStore(t)
+		path := writeAgentFile(t, applier, "claude", "my-native", "# first\n")
+		store.setAgent(t, nativeItem("my-agent", "writer", map[string]roles.DefRow{"claude": {Agent: "my-native"}}, nil))
+		writeFile(t, path, "# edited by hand\n", 0o644)
+		captured, err := store.captureAgents()
+		if err != nil || captured == nil {
+			t.Fatalf("%s: captureAgents = %v, %v, want the edit", name, captured, err)
+		}
+
+		// Without a file applier the write makes no capture of its own.
+		plain := *store
+		plain.files = nil
+		if meanwhile == "{}" {
+			mustPut(t, &plain, Agents, meanwhile)
+		} else {
+			plain.setAgent(t, meanwhile)
+		}
+		before := settingRows(t, store)
+		if changed, err := store.storeCaptured(captured); err != nil || changed {
+			t.Errorf("%s: storeCaptured = %v, %v, want nothing stored", name, changed, err)
+		}
+		requireChanged(t, before, settingRows(t, store))
+		if meanwhile == "{}" {
+			continue
+		}
+		if changed, err := store.CaptureAgentFiles(); err != nil || !changed {
+			t.Errorf("%s: the next capture = %v, %v, want the file read again", name, changed, err)
+		}
+		if doc, err := store.agentDoc(t, "my-agent"); err != nil || string(doc.Files["claude"].Contents) != "# edited by hand\n" {
+			t.Errorf("%s: the stored file = %q, %v, want the edit", name, doc.Files["claude"].Contents, err)
 		}
 	}
 }

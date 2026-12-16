@@ -23,9 +23,9 @@ func mustLoadAndBody(t *testing.T, s *Store) {
 
 func localKeyCount(t *testing.T, s *Store) int {
 	t.Helper()
-	keys, err := s.db.ConfigLocalKeys("")
+	keys, err := s.db.SettingLocalKeys("")
 	if err != nil {
-		t.Fatalf("ConfigLocalKeys: %v", err)
+		t.Fatalf("SettingLocalKeys: %v", err)
 	}
 	return len(keys)
 }
@@ -72,7 +72,7 @@ func TestApplyDropsPeerMachineFieldsFromTheSharedBody(t *testing.T) {
 	mustLoadAndBody(t, s)
 }
 
-// TestStaleLocalRowNeverResurrectsADeletedItem pins that a config_local row for
+// TestStaleLocalRowNeverResurrectsADeletedItem pins that a setting_local row for
 // an agent, actor or server the shared body no longer holds is ignored.
 func TestStaleLocalRowNeverResurrectsADeletedItem(t *testing.T) {
 	t.Parallel()
@@ -87,7 +87,7 @@ func TestStaleLocalRowNeverResurrectsADeletedItem(t *testing.T) {
 			"servers/ghost":  `{"url":"https://ghost"}`,
 			"agents/my-exec": `{}`,
 		} {
-			if err := tx.ConfigLocalPut(key, []byte(patch), now); err != nil {
+			if err := tx.SettingLocalPut(key, []byte(patch), now); err != nil {
 				return err
 			}
 		}
@@ -137,7 +137,7 @@ func TestLocalWriteNeverAddsOrRemovesShared(t *testing.T) {
 				t.Fatalf("PutLocal = %v, want an invalid-value refusal", err)
 			}
 			if n := localKeyCount(t, s); n != before {
-				t.Errorf("config_local holds %d rows after a refused write, want the %d it held", n, before)
+				t.Errorf("setting_local holds %d rows after a refused write, want the %d it held", n, before)
 			}
 			mustLoadAndBody(t, s)
 		})

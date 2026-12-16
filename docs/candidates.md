@@ -412,14 +412,10 @@ path, the report path, the done marker and the closing `relevo` block. A custom
 definition only shapes behaviour; `requires` names the definitions your agent
 dispatches to (the shipped builder requires `researcher`).
 
-**Migrating.** A config with no actors section still reads its legacy `roles`
-section, or the candidates' `roles`/`tier` and the policy's `order`/`tier`, and
-keeps working. The first load after the update migrates it in one pass: it
-writes `agents` (when an actor needs a custom or native definition) and `actors`,
-drops the legacy fields, and records one revision whose source is `migration`.
-`relevo config log` lists that revision and `relevo config rollback <rev>`
-restores the pre-migration document. Once actors exist the legacy keys are
-ignored, and relevo warns about any that remain.
+**A config without actors.** A config with no actors section is read through its
+legacy keys: the `roles` section, or the candidates' `roles`/`tier` and the
+policy's `order`/`tier`. relevo does not rewrite it. Once the actors section is
+there, the legacy keys are ignored, and relevo warns about each one that remains.
 
 **Seeing it.** `relevo config` shows the actors block, then the pick per actor
 labelled `(config actors)`, then the candidates; `relevo status --json` has

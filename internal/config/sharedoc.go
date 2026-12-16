@@ -34,7 +34,7 @@ func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
 		return nil, err
 	}
 
-	items, err := itemsOf(shared, false)
+	items, err := itemsOf(shared)
 	if err != nil {
 		return nil, err
 	}
@@ -53,10 +53,8 @@ func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
 	return items, nil
 }
 
-// itemsOf is one value per syncable key of a shared document. A section that does
-// not split into named items is an error, or with lenient is left out: a body with
-// no named items has no keys to stamp.
-func itemsOf(shared Doc, lenient bool) (map[string]json.RawMessage, error) {
+// itemsOf is one value per syncable key of a shared document.
+func itemsOf(shared Doc) (map[string]json.RawMessage, error) {
 	out := map[string]json.RawMessage{}
 	for _, sec := range Sections {
 		body, ok := shared[sec]
@@ -65,13 +63,10 @@ func itemsOf(shared Doc, lenient bool) (map[string]json.RawMessage, error) {
 		}
 		items, err := splits(sec, body)
 		if err != nil {
-			if lenient {
-				continue
-			}
 			return nil, err
 		}
-		for name, item := range items {
-			out[docKeyOf(sec, name)] = item
+		for _, it := range items {
+			out[docKeyOf(sec, it.name)] = it.value
 		}
 	}
 	return out, nil
@@ -81,12 +76,16 @@ func itemsOf(shared Doc, lenient bool) (map[string]json.RawMessage, error) {
 // machine, which is what an arriving item is weighed against. An item that arrived
 // from a peer records none.
 func (d *SharedDoc) ItemWriteStampIn(t *db.Tx, key string) (hlc.Stamp, bool, error) {
-	text, ok, err := t.ConfigWriteStamp(key)
-	if err != nil || !ok {
+	rows, err := t.Settings(true)
+	if err != nil {
 		return 0, false, err
 	}
-	stamp, err := hlc.ParseStamp(text)
-	return stamp, err == nil, err
+	for _, row := range rows {
+		if row.Key == key {
+			return row.Stamp, row.Stamp != 0, nil
+		}
+	}
+	return 0, false, nil
 }
 
 // applyKeyIn writes one key's value, or removes the key when value is nil. It writes
@@ -123,12 +122,18 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 	if err != nil {
 		return nil, err
 	}
+	overrides := patches[sec]
+	stale := staleFields(sec, before.doc[sec], body, overrides)
+	patches[sec] = overlaid(overrides, stale)
 	merged, err := mergeDoc(prospective, patches)
 	if err != nil {
 		return invalidValueOf(err), nil
 	}
 	if err := validateProspective(merged); err != nil {
 		return err, nil
+	}
+	if err := s.writeMachineFields(t, overrides, stale); err != nil {
+		return nil, err
 	}
 	if body == nil {
 		return nil, s.deleteRecord(t, before, sec)
@@ -151,7 +156,7 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 		if err != nil {
 			return invalidValueOf(err), nil
 		}
-		if err := s.applyAgentFiles(t, name, items[name]); err != nil {
+		if err := s.applyAgentFiles(t, name, items.get(name)); err != nil {
 			return refusalOrFailure(err)
 		}
 		s.queueAgentRender(name)
@@ -183,12 +188,23 @@ func (s *Store) queueAgentRender(agent string) {
 // merged config cannot see: an agents item that capture would reject, which would
 // fail every later Items, and a section with fields of this machine that is not an
 // object, because laying those fields over it replaces it and hides that it is broken.
+// So is an item of a list that does not say the name its key does: its row is found by
+// the name it says, so it would land as another item or fail as the store does.
 // A delete, and every other section, passes.
 func validateArrivingItem(sec Section, name string, value json.RawMessage) error {
 	if value != nil && stripsMachineFields(sec) && !perItemSections[sec] {
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(value, &obj); err != nil || obj == nil {
 			return invalidValueOf(fmt.Errorf("%s: section is not an object", sec))
+		}
+	}
+	if value != nil && namedArraySection(sec) {
+		said, err := itemName(decodeObject(value))
+		if err != nil {
+			return invalidValueOf(fmt.Errorf("%s: %w", itemKey(sec, name), err))
+		}
+		if said != name {
+			return invalidValueOf(fmt.Errorf("%s: the item says its name is %q", itemKey(sec, name), said))
 		}
 	}
 	if sec != Agents || len(value) == 0 {
@@ -220,7 +236,7 @@ func setDocKey(doc Doc, sec Section, name string, value json.RawMessage) (json.R
 	if !perItemSections[sec] {
 		return value, nil
 	}
-	items := map[string]json.RawMessage{}
+	var items itemList
 	if len(doc[sec]) > 0 {
 		var err error
 		if items, err = splits(sec, doc[sec]); err != nil {
@@ -228,23 +244,28 @@ func setDocKey(doc Doc, sec Section, name string, value json.RawMessage) (json.R
 		}
 	}
 	if value == nil {
-		delete(items, name)
+		items = items.without(name)
 	} else {
-		items[name] = value
+		items = items.with(name, value)
 	}
-	return joins(sec, items)
+	return joins(sec, items), nil
 }
 
 // writeSection stores one shared section body and bumps the config version a
-// reader's reload watches. It is the shared write path, so a peer's change takes
-// effect as one made here by `relevo config set` does, with no restart.
+// reader's reload watches. It is the only way a section reaches its rows, so a
+// peer's change takes effect as one made here by `relevo config set` does, with no
+// restart.
 func (s *Store) writeSection(t *db.Tx, sec Section, body json.RawMessage) error {
-	return t.ConfigPut(string(sec), body, s.now().UTC())
+	items, err := splits(sec, body)
+	if err != nil {
+		return invalidValueOf(err)
+	}
+	return s.storeItems(t, sec, items, true)
 }
 
 // deleteSection removes one shared section, bumping the version with it.
 func (s *Store) deleteSection(t *db.Tx, sec Section) error {
-	return t.ConfigDelete(string(sec))
+	return s.storeItems(t, sec, nil, false)
 }
 
 // writeRecord stores a section and records the change in one transaction for callers
@@ -295,7 +316,7 @@ func (s *Store) recordSuperseded(t *db.Tx, before snapshot, key string, value js
 	if err != nil {
 		return err
 	}
-	_, err = t.RevisionInsert(db.RevisionRow{
+	_, err = t.SettingRevisionAdd(db.RevisionRow{
 		At:       s.now(),
 		Source:   supersededSourcePrefix + label,
 		Message:  cause.Error(),

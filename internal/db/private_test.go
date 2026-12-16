@@ -93,7 +93,7 @@ func filledTables(t *testing.T, path string) []string {
 		t.Fatalf("list the tables: %v", err)
 	}
 	for _, name := range names {
-		if name == "installation" || name == "config_meta" {
+		if name == "installation" {
 			continue
 		}
 		var n int

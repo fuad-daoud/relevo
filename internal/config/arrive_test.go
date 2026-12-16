@@ -201,6 +201,9 @@ func TestApplyInRefusesWhatThisMachineCannotHold(t *testing.T) {
 		"an agent climbing out":           {"agents/x", `{"shape":"writer","native":{"claude":{"agent":"../x"}}}`, ErrInvalidValue, "holds a slash"},
 		"an agent file over the cap": {"agents/x", `{"shape":"writer","native":{"claude":{"agent":"x"}},"files":{"claude":"` +
 			strings.Repeat("eHh4", MaxAgentFileBytes/3+1) + `"}}`, ErrInvalidValue, "over the 262144"},
+		"a candidate without a name":  {"candidates/foo", `{"harness":"claude","provider":"anthropic","model":"m"}`, ErrInvalidValue, "has no name"},
+		"a candidate of another name": {"candidates/foo", candidateNamed("other", "one"), ErrInvalidValue, `its name is "other"`},
+		"an account of another name":  {"accounts/foo", `{"name":"other","harness":"opencode","groups":["openai"],"integration":"i","label":"l"}`, ErrInvalidValue, `its name is "other"`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

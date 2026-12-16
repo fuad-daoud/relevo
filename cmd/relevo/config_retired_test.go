@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -27,16 +26,16 @@ func seedRetiredRows(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 	if err := d.Tx(func(tx *db.Tx) error {
-		if err := tx.ConfigPut("themes", []byte(`{"cockpit":{"bg":"#0f1115"}}`), time.Now().UTC()); err != nil {
-			return err
+		for _, row := range []db.Setting{
+			{Key: "themes", Value: []byte(`{"cockpit":{"bg":"#0f1115"}}`)},
+			{Key: "hooks", Value: []byte(`{"state_changed":[["/opt/ring.sh"]]}`)},
+			{Key: "repos/aaaa", Value: []byte(`{"gate":"make check","board_theme":"midnight"}`)},
+		} {
+			if err := tx.SettingPut(row); err != nil {
+				return err
+			}
 		}
-		if err := tx.ConfigPut("hooks", []byte(`{"state_changed":[["/opt/ring.sh"]]}`), time.Now().UTC()); err != nil {
-			return err
-		}
-		if err := tx.ConfigPut("repos", []byte(`{"aaaa":{"gate":"make check","board_theme":"midnight"}}`), time.Now().UTC()); err != nil {
-			return err
-		}
-		return nil
+		return tx.ConfigVersionBump()
 	}); err != nil {
 		t.Fatalf("seed the rows: %v", err)
 	}

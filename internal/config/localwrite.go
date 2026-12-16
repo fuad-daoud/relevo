@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 
@@ -15,70 +16,71 @@ import (
 // held here.
 func (s *Store) PutLocal(doc Doc) error {
 	return s.db.Tx(func(t *db.Tx) error {
+		written := Doc{}
 		for _, sec := range Sections {
 			next, ok := doc[sec]
 			if !ok {
 				continue
 			}
-			patches, err := localPatchesFor(t, sec, next)
+			patches, body, err := s.localPatchesFor(t, sec, next)
 			if err != nil {
 				return invalidValueOf(err)
 			}
 			if err := writeLocalPatches(t, patches, s.now().UTC()); err != nil {
 				return err
 			}
+			written[sec] = body
 		}
-		return validateLocalProspective(t, doc)
+		return validateLocalProspective(t, written)
 	})
 }
 
-// localPatchesFor returns the overrides turning sec's merged value into next,
-// one row per doc key. The local layer never adds or removes a section or an
-// item, so such a write is refused as a shared write the caller makes without
-// --local.
-func localPatchesFor(t *db.Tx, sec Section, next json.RawMessage) (map[string]json.RawMessage, error) {
-	shared, ok, err := t.ConfigGet(string(sec))
+// localPatchesFor returns the overrides turning sec's merged value into next, one
+// row per doc key, and the merged value they lead to: next itself, or next over a
+// section somebody changed since the caller read it. The local layer never adds or
+// removes a section or an item, so such a write is refused as a shared write the
+// caller makes without --local.
+func (s *Store) localPatchesFor(t *db.Tx, sec Section, next json.RawMessage) (map[string]json.RawMessage, json.RawMessage, error) {
+	shared, ok, err := storedBody(t, sec)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("%s: the shared config has no such section, and adding one is a shared write", sec)
+		return nil, nil, fmt.Errorf("%s: the shared config has no such section, and adding one is a shared write", sec)
 	}
 	if string(compactJSON(next)) == "null" {
-		return nil, fmt.Errorf("%s: a local override cannot remove a shared section", sec)
+		return nil, nil, fmt.Errorf("%s: a local override cannot remove a shared section", sec)
 	}
 	current, err := mergedBody(t, sec, shared)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
+	if next, err = s.rebased(sec, current, next); err != nil {
+		return nil, nil, err
+	}
+	heldItems, err := splits(sec, current)
+	if err != nil {
+		return nil, nil, err
+	}
+	nextItems, err := splits(sec, next)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, it := range nextItems {
+		if heldItems.index(it.name) < 0 {
+			return nil, nil, fmt.Errorf("%s: the shared config has no such item, and adding one is a shared write", docKeyOf(sec, it.name))
+		}
+	}
 	patches := map[string]json.RawMessage{}
-	if perItemSections[sec] {
-		heldItems, err := splits(sec, current)
-		if err != nil {
-			return nil, err
+	for _, it := range heldItems {
+		if nextItems.index(it.name) < 0 {
+			return nil, nil, fmt.Errorf("%s: a local override cannot remove a shared item", docKeyOf(sec, it.name))
 		}
-		nextItems, err := splits(sec, next)
-		if err != nil {
-			return nil, err
+		if patches, err = diffInto(t, patches, docKeyOf(sec, it.name), it.value, respelled(sec, nextItems.get(it.name))); err != nil {
+			return nil, nil, err
 		}
-		for name := range nextItems {
-			if _, held := heldItems[name]; !held {
-				return nil, fmt.Errorf("%s: the shared config has no such item, and adding one is a shared write", itemKey(sec, name))
-			}
-		}
-		for name := range heldItems {
-			if _, kept := nextItems[name]; !kept {
-				return nil, fmt.Errorf("%s: a local override cannot remove a shared item", itemKey(sec, name))
-			}
-			patches, err = diffInto(t, patches, itemKey(sec, name), heldItems[name], nextItems[name])
-			if err != nil {
-				return nil, err
-			}
-		}
-		return patches, nil
 	}
-	return diffInto(t, patches, string(sec), current, next)
+	return patches, next, nil
 }
 
 // diffInto records the merge-patch turning base into next under key, laid
@@ -91,7 +93,7 @@ func diffInto(t *db.Tx, patches map[string]json.RawMessage, key string, base, ne
 	if string(diff) == "{}" {
 		return patches, nil
 	}
-	held, _, err := t.ConfigLocalGet(key)
+	held, _, err := t.SettingLocalGet(key)
 	if err != nil {
 		return patches, err
 	}
@@ -164,10 +166,14 @@ func decodeObject(raw json.RawMessage) map[string]json.RawMessage {
 	return obj
 }
 
+// mustJSON encodes a decoded value again. It leaves &, < and > as they are: a
+// setting is read back by the person who wrote the command in it.
 func mustJSON(v any) json.RawMessage {
-	out, err := json.Marshal(v)
-	if err != nil {
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return json.RawMessage("{}")
 	}
-	return out
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
 }

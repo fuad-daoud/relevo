@@ -87,12 +87,6 @@ index sqlite_autoindex_chain_member_1 chain_member
 index sqlite_autoindex_chains_1 chains
 
 
-index sqlite_autoindex_config_doc_1 config_doc
-
-
-index sqlite_autoindex_config_local_1 config_local
-
-
 index sqlite_autoindex_config_write_stamp_1 config_write_stamp
 
 
@@ -115,6 +109,15 @@ index sqlite_autoindex_round_1 round
 
 
 index sqlite_autoindex_round_file_1 round_file
+
+
+index sqlite_autoindex_setting_1 setting
+
+
+index sqlite_autoindex_setting_conflict_1 setting_conflict
+
+
+index sqlite_autoindex_setting_local_1 setting_local
 
 
 index sqlite_autoindex_store_meta_1 store_meta
@@ -276,46 +279,6 @@ CREATE TABLE chains (
     parent TEXT NOT NULL DEFAULT ''
 )
 
-table config_doc config_doc
-CREATE TABLE config_doc (
-    name TEXT PRIMARY KEY,
-    body TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-)
-
-table config_import config_import
-CREATE TABLE config_import (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    source_path TEXT NOT NULL,
-    body BLOB NOT NULL,
-    imported_at TEXT NOT NULL
-)
-
-table config_local config_local
-CREATE TABLE config_local (
-    key TEXT PRIMARY KEY,
-    patch TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-)
-
-table config_meta config_meta
-CREATE TABLE config_meta (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    version INTEGER NOT NULL
-)
-
-table config_revision config_revision
-CREATE TABLE config_revision (
-    rev INTEGER PRIMARY KEY,
-    at TEXT NOT NULL,
-    source TEXT NOT NULL,
-    message TEXT NOT NULL,
-    version INTEGER NOT NULL,      -- config_meta.version after this write
-    changes TEXT NOT NULL,         -- JSON array; "[]" only for a baseline
-    snapshot TEXT NOT NULL         -- the whole config document after the write
-)
-
 table config_write_stamp config_write_stamp
 CREATE TABLE config_write_stamp (
     key TEXT PRIMARY KEY,
@@ -436,6 +399,49 @@ CREATE TABLE round_file (
     bytes INTEGER NOT NULL,
     mtime TEXT NOT NULL,
     PRIMARY KEY (binding_id, name)
+)
+
+table setting setting
+CREATE TABLE setting (
+    key TEXT PRIMARY KEY,
+    value TEXT,                    -- NULL exactly when removed
+    stamp INTEGER NOT NULL,        -- of the last edit a person made; 0 is none
+    machine TEXT NOT NULL,         -- which machine that edit was made on
+    updated_at TEXT NOT NULL,
+    position INTEGER NOT NULL,     -- orders the items of a section that is a list; 0 in the others
+    removed INTEGER NOT NULL DEFAULT 0,
+    CHECK ((value IS NULL) = (removed = 1))
+)
+
+table setting_conflict setting_conflict
+CREATE TABLE setting_conflict (
+    key TEXT NOT NULL,
+    kept_stamp INTEGER NOT NULL,
+    kept_machine TEXT NOT NULL,
+    lost_stamp INTEGER NOT NULL,
+    lost_machine TEXT NOT NULL,
+    lost_rev INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    seen_at TEXT,
+    PRIMARY KEY (key, lost_stamp, lost_machine)
+)
+
+table setting_local setting_local
+CREATE TABLE setting_local (
+    key TEXT PRIMARY KEY,
+    patch TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+
+table setting_revision setting_revision
+CREATE TABLE setting_revision (
+    rev INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    message TEXT NOT NULL,
+    version INTEGER NOT NULL,      -- the settings' version after this write
+    changes TEXT NOT NULL,         -- JSON array; "[]" only for a baseline
+    snapshot TEXT NOT NULL         -- all the shared settings after the write
 )
 
 table store_meta store_meta

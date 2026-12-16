@@ -283,13 +283,6 @@ func loadConfig(d *db.DB) (config.Loaded, error) {
 	if _, err := cs.EnsureCandidateNames(); err != nil {
 		slog.Warn("candidate names not written to config", "err", err)
 	}
-	// A pre-actors config becomes actors plus agents; the old config keeps
-	// working, so an error warns.
-	if migrated, err := cs.MigrateToActors(); err != nil {
-		slog.Warn("config: roles not migrated to actors", "err", err)
-	} else if migrated {
-		slog.Info("config: roles migrated to actors (relevo config log)")
-	}
 	return cs.Load()
 }
 

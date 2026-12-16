@@ -129,11 +129,11 @@ func configSetRun(args []string) error {
 			return err
 		}
 	} else {
-		body := []byte("{}")
+		body, read := []byte("{}"), config.Doc{}
 		if stored, present, err := rt.Config.Body(sec); err != nil {
 			return err
 		} else if present {
-			body = stored
+			body, read[sec] = stored, stored
 		}
 		updated, err := setJSON(body, keys, value)
 		if err != nil {
@@ -145,7 +145,7 @@ func configSetRun(args []string) error {
 		if err := guardCandidatesDrop(rt, sec, updated, *force); err != nil {
 			return err
 		}
-		if err := writeConfigSection(rt.Config.As("cli", "config set "+path), sec, updated, *v.local); err != nil {
+		if err := writeConfigSection(rt.Config.As("cli", "config set "+path).EditOf(read), sec, updated, *v.local); err != nil {
 			return err
 		}
 	}
@@ -233,7 +233,8 @@ func configUnsetRun(args []string) error {
 		if !removed {
 			return fail(codeConfigInvalid, "%s: not set", path)
 		}
-		if err := writeConfigSection(rt.Config.As("cli", "config unset "+path), sec, updated, *local); err != nil {
+		edit := rt.Config.As("cli", "config unset "+path).EditOf(config.Doc{sec: body})
+		if err := writeConfigSection(edit, sec, updated, *local); err != nil {
 			return err
 		}
 	}
@@ -287,6 +288,13 @@ func configEdit(args []string) error {
 	if len(bytes.TrimSpace(doc)) == 0 {
 		doc = []byte("{}\n")
 	}
+	// The editor can stay open for long, and a setting changed meanwhile must
+	// outlive the save.
+	read, err := decodeDoc(doc)
+	if err != nil {
+		return err
+	}
+	rt.Config = rt.Config.EditOf(read)
 
 	root := ""
 	if rt.Store != nil {

@@ -174,7 +174,7 @@ func TestApplyNeverWritesTheLocalLayer(t *testing.T) {
 
 	var patch string
 	err = s.db.Tx(func(t *db.Tx) error {
-		raw, ok, err := t.ConfigLocalGet("accounts/work")
+		raw, ok, err := t.SettingLocalGet("accounts/work")
 		if err != nil || !ok {
 			return err
 		}
@@ -182,7 +182,7 @@ func TestApplyNeverWritesTheLocalLayer(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("ConfigLocalGet: %v", err)
+		t.Fatalf("SettingLocalGet: %v", err)
 	}
 	if !strings.Contains(patch, "/tmp/claude-work") {
 		t.Errorf("the local override for accounts/work = %s, want the machine's own directory", patch)

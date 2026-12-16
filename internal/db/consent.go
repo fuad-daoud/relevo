@@ -11,8 +11,7 @@ import (
 )
 
 // consentStampPrefix starts the write-stamp key of every repository answer, so a
-// consent stamp is never read as a config section's: both live in the one table,
-// and no config section has this name.
+// consent stamp is never read as a usage limit's: both live in the one table.
 const consentStampPrefix = "consent/"
 
 // Consent is the answer a repository has given to "may relevo register this

@@ -34,22 +34,6 @@ func (s *Store) WithClock(now func() time.Time) *Store {
 	return &c
 }
 
-// readDoc reads every stored section in Sections order; secrets are never
-// part of it.
-func readDoc(t docReader) (Doc, error) {
-	doc := Doc{}
-	for _, sec := range Sections {
-		body, ok, err := t.ConfigGet(string(sec))
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			doc[sec] = body
-		}
-	}
-	return doc, nil
-}
-
 // snapshot is a document with the config version it was read at.
 type snapshot struct {
 	doc     Doc
@@ -76,9 +60,6 @@ func (s *Store) record(t *db.Tx, before snapshot, extra []Change) error {
 	if err != nil {
 		return err
 	}
-	if err := s.stampWrites(t, before.doc, after); err != nil {
-		return err
-	}
 
 	changes := append(DiffDocs(before.doc, after), extra...)
 	if len(changes) == 0 {
@@ -102,7 +83,7 @@ func (s *Store) record(t *db.Tx, before snapshot, extra []Change) error {
 			if err != nil {
 				return err
 			}
-			if _, err := t.RevisionInsert(db.RevisionRow{
+			if _, err := t.SettingRevisionAdd(db.RevisionRow{
 				At:       s.now(),
 				Source:   "baseline",
 				Message:  "config before revisions",
@@ -127,7 +108,7 @@ func (s *Store) record(t *db.Tx, before snapshot, extra []Change) error {
 	if err != nil {
 		return err
 	}
-	if _, err := t.RevisionInsert(db.RevisionRow{
+	if _, err := t.SettingRevisionAdd(db.RevisionRow{
 		At:       s.now(),
 		Source:   source,
 		Message:  s.message,
@@ -138,6 +119,17 @@ func (s *Store) record(t *db.Tx, before snapshot, extra []Change) error {
 		return err
 	}
 	return nil
+}
+
+// Current is the shared document, without this machine's overrides.
+func (s *Store) Current() (Doc, error) {
+	var doc Doc
+	err := s.db.ReadTx(func(t *db.ReadTx) error {
+		var err error
+		doc, err = readDoc(t)
+		return err
+	})
+	return doc, err
 }
 
 func (s *Store) Log(limit int) ([]db.RevisionRow, error) { return s.db.Revisions(limit) }
@@ -152,146 +144,4 @@ func (s *Store) Revision(rev int64) (db.RevisionRow, error) {
 		return db.RevisionRow{}, fmt.Errorf("%w: #%d", ErrNoRevision, rev)
 	}
 	return r, nil
-}
-
-// RollbackPlan returns the changes rolling back to rev would make, or
-// ErrNoChange when there are none, so the CLI answers without a transaction.
-func (s *Store) RollbackPlan(rev int64) ([]Change, error) {
-	target, err := s.Revision(rev)
-	if err != nil {
-		return nil, err
-	}
-	snapshot, err := decodeSnapshot(target.Snapshot)
-	if err != nil {
-		return nil, err
-	}
-	current, err := s.currentDoc()
-	if err != nil {
-		return nil, err
-	}
-	changes := DiffDocs(current, snapshot)
-	if len(changes) == 0 {
-		return nil, ErrNoChange
-	}
-	return changes, nil
-}
-
-// Rollback makes the stored config equal to rev's snapshot as one new
-// revision sourced "rollback" with message "rollback to #<rev>", plus
-// s.message when set. A snapshot that no longer validates writes nothing,
-// and an already-matching config returns ErrNoChange.
-func (s *Store) Rollback(rev int64) (db.RevisionRow, error) {
-	target, err := s.Revision(rev)
-	if err != nil {
-		return db.RevisionRow{}, err
-	}
-	snapshot, err := decodeSnapshot(target.Snapshot)
-	if err != nil {
-		return db.RevisionRow{}, err
-	}
-	if err := validateSnapshot(rev, snapshot); err != nil {
-		return db.RevisionRow{}, err
-	}
-
-	message := fmt.Sprintf("rollback to #%d", rev)
-	if s.message != "" {
-		message += "; " + s.message
-	}
-	s = s.As("rollback", message)
-
-	noChange := false
-	if err := s.db.Tx(func(t *db.Tx) error {
-		before, err := readSnapshot(t)
-		if err != nil {
-			return err
-		}
-		if len(DiffDocs(before.doc, snapshot)) == 0 {
-			noChange = true
-			return nil
-		}
-		return s.applySnapshot(t, before, snapshot)
-	}); err != nil {
-		return db.RevisionRow{}, err
-	}
-	if noChange {
-		return db.RevisionRow{}, ErrNoChange
-	}
-
-	rows, err := s.db.Revisions(1)
-	if err != nil {
-		return db.RevisionRow{}, err
-	}
-	if len(rows) == 0 {
-		return db.RevisionRow{}, errors.New("rollback recorded no revision")
-	}
-	return rows[0], nil
-}
-
-func validateSnapshot(rev int64, target Doc) error {
-	for _, sec := range Sections {
-		body, ok := target[sec]
-		if !ok {
-			continue
-		}
-		if _, err := Validate(sec, body); err != nil {
-			return fmt.Errorf("rollback to #%d: %w", rev, err)
-		}
-	}
-	return nil
-}
-
-func (s *Store) applySnapshot(t *db.Tx, before snapshot, target Doc) error {
-	now := s.now().UTC()
-	for _, sec := range Sections {
-		body, ok := target[sec]
-		if !ok {
-			continue
-		}
-		if current, present := before.doc[sec]; present && len(diffRaw(string(sec), current, body)) == 0 {
-			continue
-		}
-		if err := t.ConfigPut(string(sec), body, now); err != nil {
-			return err
-		}
-	}
-	for _, sec := range Sections {
-		if _, ok := target[sec]; ok {
-			continue
-		}
-		if _, present := before.doc[sec]; !present {
-			continue
-		}
-		if err := t.ConfigDelete(string(sec)); err != nil {
-			return err
-		}
-	}
-	return s.record(t, before, nil)
-}
-
-func (s *Store) Current() (Doc, error) { return s.currentDoc() }
-
-func (s *Store) currentDoc() (Doc, error) {
-	doc := Doc{}
-	for _, sec := range Sections {
-		body, ok, err := s.db.ConfigGet(string(sec))
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			doc[sec] = body
-		}
-	}
-	return doc, nil
-}
-
-func decodeSnapshot(raw []byte) (Doc, error) {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("revision snapshot: %w", err)
-	}
-	doc := Doc{}
-	for name, body := range m {
-		doc[Section(name)] = body
-	}
-	return doc, nil
 }

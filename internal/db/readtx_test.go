@@ -15,10 +15,10 @@ func TestReadTxIsOneSnapshotAndWaitsForNoWriter(t *testing.T) {
 	other := directOpen(t, path, Options{Busy: 30 * time.Second})
 	put := func(body string) error {
 		return other.Tx(func(tx *Tx) error {
-			if err := tx.ConfigLocalPut("policy", []byte(body), time.Now()); err != nil {
+			if err := tx.SettingLocalPut("policy", []byte(body), time.Now()); err != nil {
 				return err
 			}
-			return tx.ConfigPut("policy", []byte(body), time.Now())
+			return tx.SettingPut(Setting{Key: "policy", Value: []byte(body)})
 		})
 	}
 	if err := put(`{"n":1}`); err != nil {
@@ -26,20 +26,21 @@ func TestReadTxIsOneSnapshotAndWaitsForNoWriter(t *testing.T) {
 	}
 
 	err := d.ReadTx(func(tx *ReadTx) error {
-		first, _, err := tx.ConfigGet("policy")
-		if err != nil {
-			return err
+		rows, err := tx.Settings(false)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("Settings = %v, %v, want one row", rows, err)
 		}
+		first := rows[0].Value
 		if err := put(`{"n":2}`); err != nil {
 			t.Errorf("a write beside an open snapshot: %v", err)
 		}
 		release := holdTurn(t, path)
 		defer release()
-		keys, err := tx.ConfigLocalKeys("policy")
+		keys, err := tx.SettingLocalKeys("policy")
 		if err != nil || len(keys) != 1 {
-			t.Errorf("ConfigLocalKeys = %v, %v, want one key", keys, err)
+			t.Errorf("SettingLocalKeys = %v, %v, want one key", keys, err)
 		}
-		second, _, err := tx.ConfigLocalGet("policy")
+		second, _, err := tx.SettingLocalGet("policy")
 		if err != nil || string(second) != string(first) {
 			t.Errorf("the snapshot reads %s, %v after %s, want one state", second, err, first)
 		}
@@ -48,9 +49,9 @@ func TestReadTxIsOneSnapshotAndWaitsForNoWriter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadTx: %v", err)
 	}
-	body, _, err := d.ConfigGet("policy")
-	if err != nil || string(body) != `{"n":2}` {
-		t.Errorf("the next read = %s, %v, want the later state", body, err)
+	rows, err := d.Settings(false)
+	if err != nil || len(rows) != 1 || string(rows[0].Value) != `{"n":2}` {
+		t.Errorf("the next read = %v, %v, want the later state", rows, err)
 	}
 }
 

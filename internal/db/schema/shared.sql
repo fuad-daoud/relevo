@@ -1,49 +1,61 @@
 -- The shared database: the history and the settings of this installation.
 
 -- store_meta holds the facts about this file that must change in the same
--- transaction as the rows they describe: the hybrid clock's position, what was
+-- transaction as the rows they describe: the hybrid clock's position, the
+-- settings' version and which of their sections are there but empty, what was
 -- last captured from the settings files, and the two usage-limit ledgers.
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
-CREATE TABLE config_doc (
-    name TEXT PRIMARY KEY,
-    body TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+-- One row per item of the settings: "candidates/sonnet", "actors/builder", or
+-- "policy" for a section edited as a whole. A removed item keeps its row, so that
+-- its removal can win over an older edit made elsewhere.
+CREATE TABLE setting (
+    key TEXT PRIMARY KEY,
+    value TEXT,                    -- NULL exactly when removed
+    stamp INTEGER NOT NULL,        -- of the last edit a person made; 0 is none
+    machine TEXT NOT NULL,         -- which machine that edit was made on
+    updated_at TEXT NOT NULL,
+    position INTEGER NOT NULL,     -- orders the items of a section that is a list; 0 in the others
+    removed INTEGER NOT NULL DEFAULT 0,
+    CHECK ((value IS NULL) = (removed = 1))
 );
 
-CREATE TABLE config_meta (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    version INTEGER NOT NULL
-);
-INSERT INTO config_meta (id, version) VALUES (1, 0);
-
-CREATE TABLE config_revision (
-    rev INTEGER PRIMARY KEY,
-    at TEXT NOT NULL,
-    source TEXT NOT NULL,
-    message TEXT NOT NULL,
-    version INTEGER NOT NULL,      -- config_meta.version after this write
-    changes TEXT NOT NULL,         -- JSON array; "[]" only for a baseline
-    snapshot TEXT NOT NULL         -- the whole config document after the write
-);
-
-CREATE TABLE config_local (
+-- What this machine overrides: one merge patch over one setting. Local, like
+-- nothing else here that a person sets.
+CREATE TABLE setting_local (
     key TEXT PRIMARY KEY,
     patch TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE setting_revision (
+    rev INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    message TEXT NOT NULL,
+    version INTEGER NOT NULL,      -- the settings' version after this write
+    changes TEXT NOT NULL,         -- JSON array; "[]" only for a baseline
+    snapshot TEXT NOT NULL         -- all the shared settings after the write
+);
+
+-- Local: an edit that lost to one from another machine, until the owner saw it.
+CREATE TABLE setting_conflict (
+    key TEXT NOT NULL,
+    kept_stamp INTEGER NOT NULL,
+    kept_machine TEXT NOT NULL,
+    lost_stamp INTEGER NOT NULL,
+    lost_machine TEXT NOT NULL,
+    lost_rev INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    seen_at TEXT,
+    PRIMARY KEY (key, lost_stamp, lost_machine)
+);
+
+-- When a usage limit or a repository's answer was last edited here. A setting
+-- carries its own stamp.
 CREATE TABLE config_write_stamp (
     key TEXT PRIMARY KEY,
     stamp TEXT NOT NULL
-);
-
-CREATE TABLE config_import (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    source_path TEXT NOT NULL,
-    body BLOB NOT NULL,
-    imported_at TEXT NOT NULL
 );
 
 CREATE TABLE installation (

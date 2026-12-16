@@ -14,7 +14,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
 
-// Section names one config_doc row. Only the sections in sectionFile have an
+// Section names one part of the settings. Only the sections in sectionFile have an
 // import file, and FileName returns "" for the rest.
 type Section string
 
@@ -100,6 +100,9 @@ type Store struct {
 	// that came from a peer, the seed, a migration. Such a write records no
 	// write stamp.
 	unstamped bool
+	// base is the document this store's writes are edits of, and nil when a
+	// written body replaces what is stored.
+	base Doc
 	// files is where the agents section's embedded harness files are written. It
 	// is nil on a store that carries the config but writes no disk.
 	files FileApplier

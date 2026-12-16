@@ -158,7 +158,7 @@ func TestAnOverrideNeverInventsAnAccount(t *testing.T) {
 // --local write moves Store.Version(), the single counter both refreshers
 // compare per tick, and the next Load reads back the merged override, so a
 // running server or daemon picks the local edit up without a restart. It fails
-// against a ConfigLocalPut that does not bump.
+// against a SettingLocalPut that does not bump.
 func TestPutLocalMovesStoreVersion(t *testing.T) {
 	t.Parallel()
 
@@ -212,7 +212,7 @@ func TestPutLocalMovesStoreVersion(t *testing.T) {
 
 func localPatchFor(t *testing.T, s *Store, key string) string {
 	t.Helper()
-	patch, ok, err := s.db.ConfigLocalGet(key)
+	patch, ok, err := s.db.SettingLocalGet(key)
 	if err != nil {
 		t.Fatalf("the local override for %s: %v", key, err)
 	}
@@ -226,14 +226,13 @@ func localPatchFor(t *testing.T, s *Store, key string) string {
 // local override.
 func seedSharedDoc(t *testing.T, s *Store, bodies map[Section]string) {
 	t.Helper()
-	now := s.now().UTC()
 	err := s.db.Tx(func(t *db.Tx) error {
 		for _, sec := range Sections {
 			body, ok := bodies[sec]
 			if !ok {
 				continue
 			}
-			if err := t.ConfigPut(string(sec), []byte(body), now); err != nil {
+			if err := putRaw(t, sec, []byte(body)); err != nil {
 				return err
 			}
 		}

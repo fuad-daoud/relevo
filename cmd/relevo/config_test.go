@@ -80,8 +80,8 @@ func TestConfigBareShowsThreeHeadings(t *testing.T) {
 	}
 }
 
-// TestRolesInitIsGone pins R6: the verb returns the usage-coded refusal naming
-// the migration, and exits 2.
+// TestRolesInitIsGone pins that the verb returns the usage-coded refusal naming
+// the section to look at, and exits 2.
 func TestRolesInitIsGone(t *testing.T) {
 	initRoot(t)
 
@@ -144,10 +144,8 @@ func TestConfigSetGetUnsetRoundTrip(t *testing.T) {
 		t.Errorf("get after unset = %v, want policy.order.builder: not set", err)
 	}
 
-	// The section replace above migrated the legacy roles to an actor naming
-	// candidate m, so dropping the whole section needs --force.
 	if _, _, err := captureOutput(t, func() error {
-		return run([]string{"config", "unset", "candidates", "--force"})
+		return run([]string{"config", "unset", "candidates"})
 	}); err != nil {
 		t.Fatalf("unset candidates: %v", err)
 	}
@@ -254,8 +252,7 @@ func TestConfigSetRefusesInvalidPolicy(t *testing.T) {
 	}
 
 	// Nothing changed: the invalid policy was refused, so the refused key is
-	// absent and the section is still there. (A migration may have rewritten
-	// the stored policy's shape first, since it carried an order.)
+	// absent and the section is still there.
 	stdout, _, err := captureOutput(t, func() error {
 		return run([]string{"config", "get", "policy"})
 	})
@@ -636,30 +633,24 @@ func TestConfigLogListsRevisions(t *testing.T) {
 		t.Fatalf("config log: %v (stderr: %s)", err, stderr)
 	}
 	lines := strings.Split(strings.TrimSuffix(string(stdout), "\n"), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("config log printed %d lines, want 3 (the third is round 2's migration):\n%s", len(lines), stdout)
+	if len(lines) != 2 {
+		t.Fatalf("config log printed %d lines, want one per write:\n%s", len(lines), stdout)
 	}
-	if !strings.Contains(lines[0], "#3") || !strings.Contains(lines[0], "cli") ||
+	if !strings.Contains(lines[0], "#2") || !strings.Contains(lines[0], "cli") ||
 		!strings.Contains(lines[0], "config set policy.order.builder") {
-		t.Errorf("newest line = %q, want #3, cli and its message", lines[0])
+		t.Errorf("newest line = %q, want #2, cli and its message", lines[0])
 	}
-	if !strings.Contains(lines[1], "#2") || !strings.Contains(lines[1], "migration") {
-		t.Errorf("middle line = %q, want #2 and the migration source", lines[1])
-	}
-	if !strings.Contains(lines[2], "#1") || !strings.Contains(lines[2], "config set candidates") {
-		t.Errorf("oldest line = %q, want #1 and its message", lines[2])
+	if !strings.Contains(lines[1], "#1") || !strings.Contains(lines[1], "config set candidates") {
+		t.Errorf("oldest line = %q, want #1 and its message", lines[1])
 	}
 }
 
 func TestConfigLogRevShowsChanges(t *testing.T) {
 	initRoot(t)
 
-	// The first set migrates the legacy roles to an actor naming candidate m,
-	// so replacing the section with m2 drops a reference an actor still holds:
-	// --force is the explicit override.
 	for _, body := range []string{revCandidateA, revCandidateB} {
 		if _, stderr, err := captureOutput(t, func() error {
-			return run([]string{"config", "set", "candidates", body, "--force"})
+			return run([]string{"config", "set", "candidates", body})
 		}); err != nil {
 			t.Fatalf("set candidates: %v (stderr: %s)", err, stderr)
 		}
@@ -703,16 +694,13 @@ func TestConfigLogJSON(t *testing.T) {
 	if err := json.Unmarshal(stdout, &list); err != nil {
 		t.Fatalf("log --json is not JSON: %v\n%s", err, stdout)
 	}
-	if len(list) != 2 {
-		t.Fatalf("log --json = %+v, want two revisions: the write then round 2's migration", list)
+	if len(list) != 1 {
+		t.Fatalf("log --json = %+v, want the one write", list)
 	}
-	if list[0].Rev != 2 || list[0].Source != "migration" {
-		t.Errorf("newest = %+v, want the migration revision #2", list[0])
+	if list[0].Rev != 1 || list[0].Source != "cli" || list[0].Message != "config set candidates" {
+		t.Fatalf("revision = %+v, want one cli revision for config set candidates", list[0])
 	}
-	if list[1].Rev != 1 || list[1].Source != "cli" || list[1].Message != "config set candidates" {
-		t.Fatalf("oldest = %+v, want one cli revision for config set candidates", list[1])
-	}
-	if list[0].Snapshot != nil || list[1].Snapshot != nil {
+	if list[0].Snapshot != nil {
 		t.Errorf("list JSON carries a snapshot, want it omitted")
 	}
 
@@ -737,12 +725,9 @@ func TestConfigLogJSON(t *testing.T) {
 func TestConfigRollbackYes(t *testing.T) {
 	initRoot(t)
 
-	// The first set migrates the legacy roles to an actor naming candidate m,
-	// so replacing the section with m2 drops a reference an actor still holds:
-	// --force is the explicit override.
 	for _, body := range []string{revCandidateA, revCandidateB} {
 		if _, stderr, err := captureOutput(t, func() error {
-			return run([]string{"config", "set", "candidates", body, "--force"})
+			return run([]string{"config", "set", "candidates", body})
 		}); err != nil {
 			t.Fatalf("set candidates: %v (stderr: %s)", err, stderr)
 		}
@@ -757,7 +742,7 @@ func TestConfigRollbackYes(t *testing.T) {
 	if !strings.Contains(string(stdout), "rollback to #1 would change:") {
 		t.Errorf("rollback output = %q, want the preview header", stdout)
 	}
-	if !strings.Contains(string(stdout), "rolled back to #1 as #4") {
+	if !strings.Contains(string(stdout), "rolled back to #1 as #3") {
 		t.Errorf("rollback output = %q, want the rolled-back line", stdout)
 	}
 
@@ -777,26 +762,18 @@ func TestConfigRollbackYes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("log: %v (stderr: %s)", err, stderr)
 	}
-	if !strings.Contains(string(logOut), "rollback") || !strings.Contains(string(logOut), "rollback to #1") {
-		t.Errorf("log =\n%s\nwant the rollback revision present", logOut)
-	}
-	// The rollback restored the pre-actors config, so the very next runtime
-	// migrates it again as a new revision.
 	first := strings.SplitN(strings.TrimSuffix(string(logOut), "\n"), "\n", 2)[0]
-	if !strings.Contains(first, "migration") {
-		t.Errorf("newest log line = %q, want the re-migration after the rollback", first)
+	if !strings.Contains(first, "#3") || !strings.Contains(first, "rollback to #1") {
+		t.Errorf("newest log line = %q, want the rollback", first)
 	}
 }
 
 func TestConfigRollbackRefusesWithoutTerminal(t *testing.T) {
 	initRoot(t)
 
-	// The first set migrates the legacy roles to an actor naming candidate m,
-	// so replacing the section with m2 drops a reference an actor still holds:
-	// --force is the explicit override.
 	for _, body := range []string{revCandidateA, revCandidateB} {
 		if _, stderr, err := captureOutput(t, func() error {
-			return run([]string{"config", "set", "candidates", body, "--force"})
+			return run([]string{"config", "set", "candidates", body})
 		}); err != nil {
 			t.Fatalf("set candidates: %v (stderr: %s)", err, stderr)
 		}
@@ -828,14 +805,13 @@ func TestConfigRollbackRefusesWithoutTerminal(t *testing.T) {
 // TestConfigRollbackJSON pins `config rollback --json`: stdout is one document
 // with empty stderr, carrying the revision restored, the revision the rollback
 // wrote, and the config version it left -- the same numbers the human line
-// prints. The revision numbers mirror TestConfigRollbackYes: the two sets land
-// at revisions 1 and 3 with the migration at 2, so rolling back to 1 writes 4.
+// prints. The two sets land at revisions 1 and 2, so rolling back to 1 writes 3.
 func TestConfigRollbackJSON(t *testing.T) {
 	initRoot(t)
 
 	for _, body := range []string{revCandidateA, revCandidateB} {
 		if _, stderr, err := captureOutput(t, func() error {
-			return run([]string{"config", "set", "candidates", body, "--force"})
+			return run([]string{"config", "set", "candidates", body})
 		}); err != nil {
 			t.Fatalf("set candidates: %v (stderr: %s)", err, stderr)
 		}
@@ -861,8 +837,8 @@ func TestConfigRollbackJSON(t *testing.T) {
 	if err := json.Unmarshal(stdout, &doc); err != nil {
 		t.Fatalf("unmarshal %q: %v", stdout, err)
 	}
-	if doc.Target != 1 || doc.Rev != 4 {
-		t.Errorf("doc = %+v, want the rollback of #1 written as #4", doc)
+	if doc.Target != 1 || doc.Rev != 3 {
+		t.Errorf("doc = %+v, want the rollback of #1 written as #3", doc)
 	}
 	if doc.Version == 0 {
 		t.Error("version is zero, want the config version the rollback left")

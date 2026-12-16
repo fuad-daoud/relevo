@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// Config revisions: every config write appends one row in the same
+// Setting revisions: every edit of the settings appends one row in the same
 // transaction.
 
-// RevisionRow is one config_revision row: when a write happened, its label,
+// RevisionRow is one setting_revision row: when a write happened, its label,
 // the version it produced, the JSON-path diff and the document snapshot.
 type RevisionRow struct {
 	Rev      int64
@@ -27,24 +27,24 @@ type RevisionRow struct {
 // write still has a baseline slot.
 func (t *Tx) RevisionsExist() (bool, error) {
 	var exists bool
-	err := t.queryRow(`SELECT EXISTS(SELECT 1 FROM config_revision)`).Scan(&exists)
+	err := t.queryRow(`SELECT EXISTS(SELECT 1 FROM setting_revision)`).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("db: revisions exist: %w", mapBusy(err))
 	}
 	return exists, nil
 }
 
-// RevisionInsert inserts one revision row and returns its rev, the table's
+// SettingRevisionAdd inserts one revision row and returns its rev, the table's
 // rowid alias.
-func (t *Tx) RevisionInsert(r RevisionRow) (int64, error) {
-	res, err := t.exec(`INSERT INTO config_revision (at, source, message, version, changes, snapshot) VALUES (?, ?, ?, ?, ?, ?)`,
+func (t *Tx) SettingRevisionAdd(r RevisionRow) (int64, error) {
+	res, err := t.exec(`INSERT INTO setting_revision (at, source, message, version, changes, snapshot) VALUES (?, ?, ?, ?, ?, ?)`,
 		formatTime(r.At), r.Source, r.Message, r.Version, string(r.Changes), string(r.Snapshot))
 	if err != nil {
-		return 0, fmt.Errorf("db: revision insert: %w", mapBusy(err))
+		return 0, fmt.Errorf("db: setting revision add: %w", mapBusy(err))
 	}
 	rev, err := res.LastInsertId()
 	if err != nil {
-		return 0, fmt.Errorf("db: revision insert: %w", err)
+		return 0, fmt.Errorf("db: setting revision add: %w", err)
 	}
 	return rev, nil
 }
@@ -52,7 +52,7 @@ func (t *Tx) RevisionInsert(r RevisionRow) (int64, error) {
 // Revisions returns revisions newest first; limit <= 0 means every row. The
 // snapshot column is left out of the result: a snapshot can be large.
 func (d *DB) Revisions(limit int) ([]RevisionRow, error) {
-	q := `SELECT rev, at, source, message, version, changes FROM config_revision ORDER BY rev DESC`
+	q := `SELECT rev, at, source, message, version, changes FROM setting_revision ORDER BY rev DESC`
 	var args []any
 	if limit > 0 {
 		q += ` LIMIT ?`
@@ -89,7 +89,7 @@ func (d *DB) Revision(rev int64) (RevisionRow, bool, error) {
 	var r RevisionRow
 	var at, changes, snapshot string
 	err := d.sqlDB.QueryRowContext(context.Background(),
-		`SELECT rev, at, source, message, version, changes, snapshot FROM config_revision WHERE rev = ?`, rev).
+		`SELECT rev, at, source, message, version, changes, snapshot FROM setting_revision WHERE rev = ?`, rev).
 		Scan(&r.Rev, &at, &r.Source, &r.Message, &r.Version, &changes, &snapshot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RevisionRow{}, false, nil

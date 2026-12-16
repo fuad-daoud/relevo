@@ -35,9 +35,10 @@ type pendingImport struct {
 }
 
 // ImportFiles is the one-time migration and the way config is dropped in
-// (provisioning, tests). A present file is validated and stored with its raw
-// bytes, removed only after the commit, so a crash leaves the files and the
-// next verb re-imports the same bytes idempotently.
+// (provisioning, tests). A present file is validated, stored, and removed only
+// after the commit, so a crash leaves the files and the next verb re-imports the
+// same bytes idempotently. The fields that name things on this machine go to the
+// local layer, as in every other write.
 func (s *Store) ImportFiles(configDir string, now time.Time) (ImportResult, error) {
 	// Every revision this import writes is stamped with the time the caller
 	// gave, and labelled "import" unless the caller labelled it.
@@ -67,7 +68,7 @@ func (s *Store) ImportFiles(configDir string, now time.Time) (ImportResult, erro
 		clientKey:     clientKey,
 		haveClientKey: haveClientKey,
 	}
-	if err := s.commitImport(pending, now); err != nil {
+	if err := s.commitImport(pending); err != nil {
 		return ImportResult{}, err
 	}
 	return s.afterImport(configDir, pending, clientKeyPath)
@@ -91,6 +92,12 @@ func readConfigSections(configDir string) ([]pendingSection, error) {
 		if _, err := Validate(sec, data); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		if sec == Candidates {
+			// An item is stored under its name, and a file may leave names out.
+			if data, _, err = fillCandidateNames(data); err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+		}
 		sections = append(sections, pendingSection{sec: sec, path: path, data: data})
 	}
 	return sections, nil
@@ -99,7 +106,7 @@ func readConfigSections(configDir string) ([]pendingSection, error) {
 // commitImport stores the files read. The client key goes first and by itself,
 // because it is in the other database; its file is still there until afterImport,
 // so an import that stops between the two is run again whole by the next verb.
-func (s *Store) commitImport(p pendingImport, now time.Time) error {
+func (s *Store) commitImport(p pendingImport) error {
 	var extra []Change
 	if p.haveClientKey {
 		if err := s.storeSecret(SecretClientKey, p.clientKey); err != nil {
@@ -113,10 +120,18 @@ func (s *Store) commitImport(p pendingImport, now time.Time) error {
 			return err
 		}
 		for _, sf := range p.sections {
-			if err := t.ConfigPut(string(sf.sec), sf.data, now); err != nil {
+			overrides, err := readLocalPatches(t, sf.sec)
+			if err != nil {
 				return err
 			}
-			if err := t.ConfigImportRecord(filepath.Base(sf.path), sf.path, sf.data, now); err != nil {
+			body, taken, err := splitMachineFields(sf.sec, sf.data)
+			if err != nil {
+				return err
+			}
+			if err := s.writeMachineFields(t, overrides, taken); err != nil {
+				return err
+			}
+			if err := s.writeSection(t, sf.sec, body); err != nil {
 				return err
 			}
 		}

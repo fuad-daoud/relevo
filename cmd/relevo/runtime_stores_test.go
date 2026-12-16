@@ -95,8 +95,8 @@ func TestTheReadOnlyConfigLoadReadsTheStores(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	if err := d.Tx(func(tx *db.Tx) error {
-		return tx.ConfigPut("candidates",
-			[]byte(`[{"harness":"claude","provider":"p","model":"m","roles":["builder"]}]`), time.Now().UTC())
+		return tx.SettingPut(db.Setting{Key: "candidates/m",
+			Value: []byte(`{"harness":"claude","provider":"p","model":"m","roles":["builder"]}`)})
 	}); err != nil {
 		t.Fatalf("seed candidates: %v", err)
 	}

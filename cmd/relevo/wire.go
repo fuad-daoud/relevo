@@ -163,13 +163,6 @@ func newRuntimeWith(root string, d *db.DB) (relevo.Runtime, error) {
 	if _, err := cs.EnsureCandidateNames(); err != nil {
 		slog.Warn("candidate names not written to config", "err", err)
 	}
-	// One-time migration of a pre-actors config to actors plus agents; an
-	// error is a warning too, and the old config keeps working.
-	if migrated, err := cs.MigrateToActors(); err != nil {
-		slog.Warn("config: roles not migrated to actors", "err", err)
-	} else if migrated {
-		slog.Info("config: roles migrated to actors (relevo config log)")
-	}
 
 	L, err := cs.Load()
 	if err != nil {

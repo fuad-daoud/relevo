@@ -31,14 +31,12 @@ func (d *DB) ReadTx(fn func(*ReadTx) error) error {
 	return fn(&ReadTx{conn: conn, ctx: ctx})
 }
 
-func (t *ReadTx) ConfigGet(name string) ([]byte, bool, error) {
-	return configGet(t.ctx, t.conn, name)
+func (t *ReadTx) MetaGet(key string) (string, bool, error) { return metaGet(t.ctx, t.conn, key) }
+
+func (t *ReadTx) SettingLocalGet(key string) ([]byte, bool, error) {
+	return settingLocalGet(t.ctx, t.conn, key)
 }
 
-func (t *ReadTx) ConfigLocalGet(key string) ([]byte, bool, error) {
-	return configLocalGet(t.ctx, t.conn, key)
-}
-
-func (t *ReadTx) ConfigLocalKeys(prefix string) ([]string, error) {
-	return configLocalKeys(t.ctx, t.conn, prefix)
+func (t *ReadTx) SettingLocalKeys(prefix string) ([]string, error) {
+	return settingLocalKeys(t.ctx, t.conn, prefix)
 }

@@ -61,7 +61,7 @@ func cmdConfig(args []string) error {
 	case "init":
 		return cmdInit(args[1:])
 	case "roles-init":
-		return fail(codeUsage, "relevo config roles-init is gone: roles migrate to actors on their own (relevo config log)")
+		return fail(codeUsage, "relevo config roles-init is gone: the actors section holds what roles did (relevo config get actors)")
 	case "agents":
 		return cmdAgentInstall(args[1:])
 	case "server":
@@ -114,8 +114,8 @@ func configShow(args []string) error {
 		return fail(codeInternal, "%v", err)
 	}
 
-	// A config with no actors (a newer schema this binary did not migrate)
-	// keeps the roles block under its own heading.
+	// A config with no actors is read through its legacy keys, so the roles block
+	// keeps its own heading.
 	L, err := rt.Config.Load()
 	if err != nil {
 		return fail(codeConfigInvalid, "%v", err)

@@ -49,8 +49,8 @@ func assertAgentRefused(t *testing.T, key, item string) {
 			t.Error("a refused item wrote a file")
 		}
 	}
-	if stamp, ok, err := store.db.ConfigWriteStamp("agents/" + key); err != nil || ok {
-		t.Errorf("a refused item was stamped: %q, %v, %v", stamp, ok, err)
+	if stamp, ok := writeStamp(t, store, "agents/"+key); ok {
+		t.Errorf("a refused item was stamped: %q", stamp)
 	}
 	revs, err := store.Log(0)
 	if err != nil {
@@ -92,7 +92,7 @@ func TestAgentsDeleteBypassesValidationAndPoisonStaysVisible(t *testing.T) {
 	store, _ := agentsStore(t)
 	poison := agentItemBody(map[string]string{"poisoned": `{"shape":"writer","native":{"claude":{"agent":"../x"}}}`})
 	if err := store.db.Tx(func(tx *db.Tx) error {
-		return tx.ConfigPut(string(Agents), poison, store.now())
+		return putRaw(tx, Agents, poison)
 	}); err != nil {
 		t.Fatalf("seed poison: %v", err)
 	}

@@ -139,12 +139,7 @@ func cmdClientAddServerRun(args []string) error {
 		return err
 	}
 	servers := L.Servers
-	servers[name] = entry
-	body, err := client.EncodeServers(servers)
-	if err != nil {
-		return err
-	}
-	if _, err := rt.Config.As("cli", "config server add "+name).Put(config.Servers, body); err != nil {
+	if err := editServers(rt, "config server add "+name, servers, func() { servers[name] = entry }); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(w, "added server %s (%s)\n", name, rawURL); err != nil {
@@ -218,6 +213,21 @@ func cmdClientRmServerRun(args []string) error {
 	return plainServerRmRun(rt, name, *asJSON)
 }
 
+// editServers stores what change does to servers, the section as the caller read it.
+func editServers(rt relevo.Runtime, message string, servers remote.Servers, change func()) error {
+	read, err := client.EncodeServers(servers)
+	if err != nil {
+		return err
+	}
+	change()
+	body, err := client.EncodeServers(servers)
+	if err != nil {
+		return err
+	}
+	_, err = rt.Config.As("cli", message).EditOf(config.Doc{config.Servers: read}).Put(config.Servers, body)
+	return err
+}
+
 // plainServerRmRun forgets a configured server while nothing still names it;
 // uplink.ServerInUse is the pure rule this checks, so this wrapper needs no
 // harness or network to test the refusal shape.
@@ -238,12 +248,7 @@ func plainServerRmRun(rt relevo.Runtime, name string, asJSON bool) error {
 	if _, ok := servers[name]; !ok {
 		return fail(codeServerNotFound, "no such server %q", name)
 	}
-	delete(servers, name)
-	body, err := client.EncodeServers(servers)
-	if err != nil {
-		return err
-	}
-	if _, err := rt.Config.As("cli", "config server rm "+name).Put(config.Servers, body); err != nil {
+	if err := editServers(rt, "config server rm "+name, servers, func() { delete(servers, name) }); err != nil {
 		return err
 	}
 	if asJSON {
@@ -298,12 +303,7 @@ func retireServerRun(rt relevo.Runtime, name string, dryRun, asJSON bool) error 
 		return err
 	}
 	servers := L.Servers
-	delete(servers, name)
-	body, err := client.EncodeServers(servers)
-	if err != nil {
-		return err
-	}
-	if _, err := rt.Config.As("cli", "config server rm "+name).Put(config.Servers, body); err != nil {
+	if err := editServers(rt, "config server rm "+name, servers, func() { delete(servers, name) }); err != nil {
 		return err
 	}
 	if asJSON {

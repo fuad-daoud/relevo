@@ -86,13 +86,13 @@ func TestSectionsAreSharedAndSecretsArePrivate(t *testing.T) {
 
 	shared, private := dbtest.RawOpen(t, db.SharedPath(dir)), dbtest.RawOpen(t, db.PrivatePath(dir))
 	var sections, secrets int
-	if err := shared.QueryRow(`SELECT count(*) FROM config_doc`).Scan(&sections); err != nil || sections != len(Sections) {
+	if err := shared.QueryRow(`SELECT count(DISTINCT substr(key, 1, instr(key || '/', '/') - 1)) FROM setting`).Scan(&sections); err != nil || sections != len(Sections) {
 		t.Errorf("shared.db holds %d sections, %v, want %d", sections, err, len(Sections))
 	}
 	if err := private.QueryRow(`SELECT count(*) FROM secret WHERE name = ?`, otherSecret).Scan(&secrets); err != nil || secrets != 1 {
 		t.Errorf("private.db holds %d rows of the secret, %v, want one", secrets, err)
 	}
-	for table, file := range map[string]*sql.DB{"secret": shared, "config_doc": private, "config_revision": private} {
+	for table, file := range map[string]*sql.DB{"secret": shared, "setting": private, "setting_revision": private} {
 		if err := file.QueryRow(`SELECT 1 FROM ` + table).Err(); err == nil || !strings.Contains(err.Error(), "no such table") {
 			t.Errorf("the other file answers for %s: %v", table, err)
 		}

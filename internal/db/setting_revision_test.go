@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func TestRevisionInsertAndRead(t *testing.T) {
+func TestSettingRevisionAddAndRead(t *testing.T) {
 	d := openTestDB(t)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
@@ -75,7 +75,7 @@ func insertRevision(t *testing.T, d *DB, i int, source string, now time.Time) in
 		if want := i > 0; exists != want {
 			t.Errorf("RevisionsExist before insert %d = %v, want %v", i+1, exists, want)
 		}
-		rev, err = tx.RevisionInsert(RevisionRow{
+		rev, err = tx.SettingRevisionAdd(RevisionRow{
 			At:       now,
 			Source:   source,
 			Message:  "message " + source,

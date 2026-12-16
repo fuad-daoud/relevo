@@ -137,8 +137,9 @@ func TestAFileThatCannotLandIsARefusalOnlyWhenThisMachineWillNotTakeIt(t *testin
 func TestAFailingStoreIsNeverARefusal(t *testing.T) {
 	t.Parallel()
 	for name, breakage := range map[string]string{
-		"reading the local layer": `ALTER TABLE config_local RENAME COLUMN key TO gone`,
-		"recording the change":    `DROP TABLE config_revision`,
+		"reading the local layer":    `ALTER TABLE setting_local RENAME COLUMN key TO gone`,
+		"clearing a stale directory": `CREATE TRIGGER full BEFORE INSERT ON setting_local BEGIN SELECT RAISE(ABORT, 'full'); END`,
+		"recording the change":       `DROP TABLE setting_revision`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -150,6 +151,8 @@ func TestAFailingStoreIsNeverARefusal(t *testing.T) {
 			t.Cleanup(func() { _ = d.Close() })
 			s := Open(d)
 			seedDocConfig(t, s)
+			mustPut(t, s, Accounts, claudeAccount)
+			mustPut(t, s, Accounts, `[]`)
 
 			raw := dbtest.RawOpen(t, db.SharedPath(path))
 			_, err = raw.Exec(breakage)
@@ -159,7 +162,7 @@ func TestAFailingStoreIsNeverARefusal(t *testing.T) {
 			}
 
 			before := mustCurrent(t, s)
-			refusal, hard := applyOnce(s, "servers/zen", `{"url":"https://zen:2222","fingerprint":"sha256:abcd"}`)
+			refusal, hard := applyOnce(s, "accounts/work", opencodeAccount[1:len(opencodeAccount)-1])
 			if refusal != nil || hard == nil {
 				t.Fatalf("ApplyIn = refusal %v, failure %v; want a failure alone", refusal, hard)
 			}
@@ -189,9 +192,9 @@ func TestAMalformedItemOverALocalPatchIsARefusal(t *testing.T) {
 					"policy":        `{"serve":{"max_builders":3}}`,
 				}[key]
 				if err := s.db.Tx(func(tx *db.Tx) error {
-					return tx.ConfigLocalPut(key, []byte(patch), s.now())
+					return tx.SettingLocalPut(key, []byte(patch), s.now())
 				}); err != nil {
-					t.Fatalf("ConfigLocalPut: %v", err)
+					t.Fatalf("SettingLocalPut: %v", err)
 				}
 				before := mustCurrent(t, s)
 				refusal, hard := applyOnce(s, key, value)

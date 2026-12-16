@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
@@ -30,20 +29,10 @@ func (s *Store) Put(sec Section, body []byte) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		sharedBody, patches, err := splitMachineFields(sec, body)
-		if err != nil {
-			return invalidValueOf(err)
-		}
-		patches, err = s.clearsFor(t, sec, body, patches)
+		prospective, err := s.sharedHalf(t, before.doc, Doc{sec: body})
 		if err != nil {
 			return err
 		}
-		if err := writeLocalPatches(t, patches, s.now().UTC()); err != nil {
-			return err
-		}
-
-		prospective := copyDoc(before.doc)
-		prospective[sec] = sharedBody
 		merged, err := mergedDoc(t, prospective)
 		if err != nil {
 			return invalidValueOf(err)
@@ -51,11 +40,14 @@ func (s *Store) Put(sec Section, body []byte) ([]string, error) {
 		if err := validateProspective(merged); err != nil {
 			return err
 		}
+		if _, stays := prospective[sec]; !stays && known(sec) {
+			return nil
+		}
 		warnings, err = Validate(sec, merged[sec])
 		if err != nil {
 			return invalidValueOf(err)
 		}
-		return s.writeRecord(t, before, sec, sharedBody)
+		return s.writeRecord(t, before, sec, prospective[sec])
 	}); err != nil {
 		return nil, err
 	}
@@ -67,17 +59,12 @@ func (s *Store) Put(sec Section, body []byte) ([]string, error) {
 // still bumps when sec was absent: it is a change counter, not a section
 // count. A removal the next Load would refuse is refused here.
 //
-// Machine fields leave with the shared body and stay local, so removing a
-// section never takes this machine's directories with it.
+// The local layer stays, so removing a section never takes this machine's
+// directories with it.
 func (s *Store) Delete(sec Section) error {
 	if err := s.db.Tx(func(t *db.Tx) error {
 		before, err := readSnapshot(t)
 		if err != nil {
-			return err
-		}
-		if _, patches, err := splitMachineFields(sec, before.doc[sec]); err != nil {
-			return err
-		} else if err := writeLocalPatches(t, patches, s.now().UTC()); err != nil {
 			return err
 		}
 		merged, err := mergedDoc(t, docWithout(before.doc, sec))
@@ -114,15 +101,20 @@ func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
 	}
 
 	var warnings []string
-	now := s.now().UTC()
 	if err := s.db.Tx(func(t *db.Tx) error {
 		before, err := readSnapshot(t)
 		if err != nil {
 			return err
 		}
-		prospective, err := s.stripMachineFields(t, before.doc, doc, now)
+		prospective, err := s.sharedHalf(t, before.doc, doc)
 		if err != nil {
 			return err
+		}
+		written := Doc{}
+		for sec := range doc {
+			if body, stays := prospective[sec]; stays && known(sec) {
+				written[sec] = body
+			}
 		}
 		merged, err := mergedDoc(t, prospective)
 		if err != nil {
@@ -131,16 +123,15 @@ func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
 		if err := validateProspective(merged); err != nil {
 			return err
 		}
-		warnings, err = docWarnings(doc, merged)
+		warnings, err = docWarnings(written, merged)
 		if err != nil {
 			return err
 		}
 		for _, sec := range Sections {
-			if _, named := doc[sec]; !named {
-				continue
-			}
-			if err := s.writeSection(t, sec, prospective[sec]); err != nil {
-				return err
+			if body, named := written[sec]; named {
+				if err := s.writeSection(t, sec, body); err != nil {
+					return err
+				}
 			}
 		}
 		return s.record(t, before, nil)
@@ -150,54 +141,13 @@ func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
 	return warnings, nil
 }
 
-// clearsFor adds the nulls dropping machine fields the write no longer
-// carries, judged against the merged stored body rather than the shared one:
-// the shared body already lacks those fields, so comparing against it would
-// clear nothing.
-func (s *Store) clearsFor(t *db.Tx, sec Section, body json.RawMessage, patches map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-	stored, ok, err := t.ConfigGet(string(sec))
-	if err != nil || !ok {
-		return patches, err
-	}
-	merged, err := mergedBody(t, sec, stored)
-	if err != nil {
-		return patches, err
-	}
-	return clearedFields(sec, merged, body, patches), nil
-}
-
-// stripMachineFields writes the overrides each section of doc implies and
-// returns the prospective shared document: before.doc with the machine fields
-// of each named section taken out.
-func (s *Store) stripMachineFields(t *db.Tx, before Doc, doc Doc, now time.Time) (Doc, error) {
-	prospective := copyDoc(before)
-	for _, sec := range Sections {
-		body, ok := doc[sec]
-		if !ok {
-			continue
-		}
-		sharedBody, patches, err := splitMachineFields(sec, body)
-		if err != nil {
-			return nil, invalidValueOf(err)
-		}
-		if patches, err = s.clearsFor(t, sec, body, patches); err != nil {
-			return nil, err
-		}
-		if err := writeLocalPatches(t, patches, now); err != nil {
-			return nil, err
-		}
-		prospective[sec] = sharedBody
-	}
-	return prospective, nil
-}
-
-// docWarnings returns the warnings of every section doc names, read off the
+// docWarnings returns the warnings of every section written, read off the
 // merged bodies rather than the shared halves: the warned document is the one
 // a reader gets.
-func docWarnings(doc, merged Doc) ([]string, error) {
+func docWarnings(written, merged Doc) ([]string, error) {
 	var warnings []string
 	for _, sec := range Sections {
-		if _, named := doc[sec]; !named {
+		if _, named := written[sec]; !named {
 			continue
 		}
 		w, err := Validate(sec, merged[sec])

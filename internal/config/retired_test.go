@@ -28,7 +28,7 @@ func storeRaw(t *testing.T, s *Store, rows map[string]string) {
 	t.Helper()
 	if err := s.db.Tx(func(tx *db.Tx) error {
 		for _, name := range slices.Sorted(maps.Keys(rows)) {
-			if err := tx.ConfigPut(name, []byte(rows[name]), revAt); err != nil {
+			if err := putRaw(tx, Section(name), []byte(rows[name])); err != nil {
 				return err
 			}
 		}
@@ -40,11 +40,7 @@ func storeRaw(t *testing.T, s *Store, rows map[string]string) {
 
 func storedRow(t *testing.T, s *Store, name string) string {
 	t.Helper()
-	body, _, err := s.db.ConfigGet(name)
-	if err != nil {
-		t.Fatalf("ConfigGet(%s): %v", name, err)
-	}
-	return string(body)
+	return string(settingRows(t, s)[name].Value)
 }
 
 // TestStoredRetiredSectionIsIgnored pins the reads of an install whose database
@@ -64,9 +60,9 @@ func TestStoredRetiredSectionIsIgnored(t *testing.T) {
 		// What a machine kept to itself of the section sits beside it, and must not
 		// bring the section back.
 		if err := s.db.Tx(func(tx *db.Tx) error {
-			return tx.ConfigLocalPut(name, []byte(`{"local":{"state_changed":[["/opt/ring.sh"]]}}`), revAt)
+			return tx.SettingLocalPut(name, []byte(`{"local":{"state_changed":[["/opt/ring.sh"]]}}`), revAt)
 		}); err != nil {
-			t.Fatalf("ConfigLocalPut: %v", err)
+			t.Fatalf("SettingLocalPut: %v", err)
 		}
 
 		if _, err := s.Load(); err != nil {
@@ -201,10 +197,10 @@ func TestRollbackSkipsRetiredNames(t *testing.T) {
 	s := openStore(t).WithClock(atTime(revAt))
 	old := `{"hooks":` + retiredHooks + `,"policy":{"max_switches":1},"repos":` + retiredRepos + `,"sync":` + retiredSync + `,"themes":` + retiredThemes + `}`
 	if err := s.db.Tx(func(tx *db.Tx) error {
-		_, err := tx.RevisionInsert(db.RevisionRow{At: revAt, Source: "cli", Version: 1, Changes: []byte(`[{"path":"themes","op":"add"}]`), Snapshot: []byte(old)})
+		_, err := tx.SettingRevisionAdd(db.RevisionRow{At: revAt, Source: "cli", Version: 1, Changes: []byte(`[{"path":"themes","op":"add"}]`), Snapshot: []byte(old)})
 		return err
 	}); err != nil {
-		t.Fatalf("RevisionInsert: %v", err)
+		t.Fatalf("SettingRevisionAdd: %v", err)
 	}
 	storeRaw(t, s, map[string]string{"policy": `{"max_switches":2}`})
 

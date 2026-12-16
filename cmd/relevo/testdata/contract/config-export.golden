@@ -4,7 +4,10 @@
       "harness": "claude",
       "model": "m",
       "name": "m",
-      "provider": "p"
+      "provider": "p",
+      "roles": [
+        "builder"
+      ]
     }
   ],
   "actors": {

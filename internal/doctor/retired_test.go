@@ -46,14 +46,14 @@ func TestRetiredHooksRow(t *testing.T) {
 					if body == "" {
 						continue
 					}
-					if err := tx.ConfigPut(name, []byte(body), time.Now()); err != nil {
+					if err := tx.SettingPut(db.Setting{Key: name, Value: []byte(body)}); err != nil {
 						return err
 					}
 				}
 				if tc.local == "" {
 					return nil
 				}
-				return tx.ConfigLocalPut("hooks", []byte(tc.local), time.Now())
+				return tx.SettingLocalPut("hooks", []byte(tc.local), time.Now())
 			}); err != nil {
 				t.Fatalf("store the rows: %v", err)
 			}

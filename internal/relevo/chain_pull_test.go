@@ -1036,9 +1036,9 @@ func TestChainPullFailsWhenConfiguredServersCannotLoad(t *testing.T) {
 	rt.Config = config.Open(d)
 	t.Cleanup(func() { _ = d.Close() })
 	if err := d.Tx(func(tx *db.Tx) error {
-		return tx.ConfigPut(string(config.Servers), []byte("{not json"), baseTime)
+		return tx.SettingPut(db.Setting{Key: "servers/zen", Value: []byte("{not json")})
 	}); err != nil {
-		t.Fatalf("ConfigPut: %v", err)
+		t.Fatalf("SettingPut: %v", err)
 	}
 
 	err = chainPullServers(ctx, rt)

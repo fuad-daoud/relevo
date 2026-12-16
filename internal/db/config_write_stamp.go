@@ -7,8 +7,9 @@ import (
 	"fmt"
 )
 
-// ConfigWriteStamp is the stamp recorded when key was last written on this
-// machine; ok is false when no write here has stamped it.
+// ConfigWriteStamp is the stamp recorded when key, a usage limit or a
+// repository's answer, was last edited on this machine; ok is false when no edit
+// here has stamped it. A setting's stamp is in its own row.
 func (d *DB) ConfigWriteStamp(key string) (stamp string, ok bool, err error) {
 	err = d.sqlDB.QueryRowContext(context.Background(),
 		`SELECT stamp FROM config_write_stamp WHERE key = ?`, key).Scan(&stamp)

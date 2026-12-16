@@ -105,10 +105,10 @@ func TestStoreAcceptsAWriteThatRepairsTheDocument(t *testing.T) {
 	s := openStore(t)
 	// A dangling reference is seeded under the store: Put would refuse it.
 	if err := s.db.Tx(func(tx *db.Tx) error {
-		if err := tx.ConfigPut(string(Candidates), []byte(prospectiveCandidates), s.now().UTC()); err != nil {
+		if err := putRaw(tx, Candidates, []byte(prospectiveCandidates)); err != nil {
 			return err
 		}
-		return tx.ConfigPut(string(Actors), []byte(prospectiveActor), s.now().UTC())
+		return putRaw(tx, Actors, []byte(prospectiveActor))
 	}); err != nil {
 		t.Fatalf("seed dangling reference: %v", err)
 	}

@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
@@ -35,6 +36,8 @@ type capturedAgents struct {
 	items   map[string]json.RawMessage
 	hashes  map[string]agentFileValue
 	changed bool
+	// read is the stored items the capture was made over.
+	read itemList
 }
 
 // CaptureAgentFiles reads the harness files of every native agent and stores the
@@ -52,11 +55,30 @@ func (s *Store) CaptureAgentFiles() (changed bool, err error) {
 	if err != nil || captured == nil {
 		return false, err
 	}
+	return s.storeCaptured(captured)
+}
+
+// storeCaptured is the write half of CaptureAgentFiles. The disk was read outside
+// the transaction, so an agent may have been edited or removed in between. Then
+// nothing is stored, the hashes neither, and the next capture reads it all again:
+// storing would undo the edit or bring the removed agent back.
+func (s *Store) storeCaptured(captured *capturedAgents) (changed bool, err error) {
 	writer := s.As(agentsSource, "native agent files edited on disk")
 	err = writer.db.Tx(func(t *db.Tx) error {
 		before, err := readSnapshot(t)
 		if err != nil {
 			return err
+		}
+		stored, err := storedAgents(t)
+		if err != nil {
+			return err
+		}
+		body := stored
+		for _, name := range slices.Sorted(maps.Keys(captured.items)) {
+			if !sameValue(stored.get(name), captured.read.get(name)) {
+				return nil
+			}
+			body = body.with(name, captured.items[name])
 		}
 		encoded, err := json.Marshal(captured.hashes)
 		if err != nil {
@@ -65,22 +87,16 @@ func (s *Store) CaptureAgentFiles() (changed bool, err error) {
 		if err := t.MetaPut(agentHashKey, string(encoded)); err != nil {
 			return err
 		}
+		changed = true
 		if len(captured.items) == 0 {
-			return nil
-		}
-		body, err := writer.replaceAgentItems(t, captured.items)
-		if err != nil {
-			return err
-		}
-		if body == nil {
 			return nil
 		}
 		// The write goes through record, which is what stamps the items and
 		// leaves the revision. Without the stamp a captured edit would lose to
 		// any older copy a peer holds.
-		return writer.writeRecord(t, before, Agents, body)
+		return writer.writeRecord(t, before, Agents, joins(Agents, body))
 	})
-	return captured.changed, err
+	return changed && err == nil, err
 }
 
 // captureAgents is the read half of CaptureAgentFiles: the items the disk describes,
@@ -94,9 +110,10 @@ func (s *Store) captureAgents() (*capturedAgents, error) {
 	captured := &capturedAgents{
 		items:  map[string]json.RawMessage{},
 		hashes: map[string]agentFileValue{},
+		read:   stored,
 	}
-	for _, name := range sortedItemNames(stored) {
-		doc, err := ParseAgentEntryDoc(name, stored[name])
+	for _, it := range stored {
+		doc, err := ParseAgentEntryDoc(it.name, it.value)
 		if err != nil {
 			return nil, err
 		}
@@ -114,7 +131,7 @@ func (s *Store) captureAgents() (*capturedAgents, error) {
 		if err != nil {
 			return nil, invalidValueOf(err)
 		}
-		captured.items[name] = encoded
+		captured.items[it.name] = encoded
 	}
 	captured.changed = len(captured.items) > 0 || !sameAgentHashes(cache, captured.hashes)
 	if !captured.changed {
@@ -170,39 +187,25 @@ func (s *Store) readAgentFiles(doc AgentEntryDoc, cache, hashes map[string]agent
 	return changed, nil
 }
 
-// storedAgentItems reads the agents section as the items the doc keys name, in one
-// transaction so the split and the read are the same snapshot.
-func (s *Store) storedAgentItems() (map[string]json.RawMessage, error) {
-	var items map[string]json.RawMessage
+// storedAgentItems is the stored agents, for a reader that holds no transaction.
+func (s *Store) storedAgentItems() (itemList, error) {
+	var items itemList
 	err := s.db.ReadTx(func(t *db.ReadTx) error {
-		body, ok, err := t.ConfigGet(string(Agents))
-		if err != nil || !ok {
-			return err
-		}
-		items, err = splits(Agents, body)
+		var err error
+		items, err = storedAgents(t)
 		return err
 	})
-	if err != nil {
-		return nil, invalidValueOf(err)
-	}
-	return items, nil
+	return items, err
 }
 
-// replaceAgentItems rebuilds the agents body with the captured items laid over the
-// stored one, or nil when the section is not there to rebuild.
-func (s *Store) replaceAgentItems(t *db.Tx, items map[string]json.RawMessage) (json.RawMessage, error) {
-	body, ok, err := t.ConfigGet(string(Agents))
+// storedAgents reads the agents section as its items; an absent section has none.
+func storedAgents(t docReader) (itemList, error) {
+	body, ok, err := storedBody(t, Agents)
 	if err != nil || !ok {
 		return nil, err
 	}
-	stored, err := splits(Agents, body)
-	if err != nil {
-		return nil, invalidValueOf(err)
-	}
-	for name, item := range items {
-		stored[name] = item
-	}
-	return joins(Agents, stored)
+	items, err := splits(Agents, body)
+	return items, invalidValueOf(err)
 }
 
 // applyAgentFiles writes the harness files an arriving agents item carries, keeping
@@ -312,7 +315,7 @@ func (s *Store) recordAgentHashes(t *db.Tx, cache map[string]agentFileValue) err
 	if err != nil {
 		return err
 	}
-	if ok && sameJSON([]byte(existing), encoded) {
+	if ok && sameValue([]byte(existing), encoded) {
 		return nil
 	}
 	return t.MetaPut(agentHashKey, string(encoded))
@@ -346,8 +349,8 @@ func (s *Store) carriedAgentCount() int {
 		return 0
 	}
 	count := 0
-	for _, raw := range items {
-		doc, err := ParseAgentEntryDoc("", raw)
+	for _, it := range items {
+		doc, err := ParseAgentEntryDoc("", it.value)
 		if err != nil {
 			continue
 		}
@@ -368,8 +371,8 @@ func (s *Store) DriftedAgentFiles() ([]EditedAgentFile, error) {
 		return nil, err
 	}
 	var out []EditedAgentFile
-	for _, name := range sortedItemNames(items) {
-		doc, err := ParseAgentEntryDoc(name, items[name])
+	for _, it := range items {
+		doc, err := ParseAgentEntryDoc(it.name, it.value)
 		if err != nil || !doc.Native() {
 			continue
 		}
@@ -421,15 +424,6 @@ func sameAgentHashes(a, b map[string]agentFileValue) bool {
 		}
 	}
 	return true
-}
-
-func sortedItemNames(items map[string]json.RawMessage) []string {
-	names := make([]string, 0, len(items))
-	for name := range items {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // readLimited reads at most limit bytes and refuses a file longer than it,
