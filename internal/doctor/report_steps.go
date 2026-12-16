@@ -46,6 +46,7 @@ func appendInfraRows(rep *Report, rt relevo.Runtime, env Env, deps Deps, stateRo
 		if rounds, bindings, err := machineDB.OpenRoundsOnFinishedBindings(); err == nil {
 			rep.Checks = InsertGlobalCheck(rep.Checks, openRoundsCheck(rounds, bindings))
 		}
+		rep.Checks = InsertGlobalCheck(rep.Checks, savedFilesCheck(machineDB))
 	}
 	// The engine row sits next to the database row, so a report names what
 	// reads the file beside the file.

@@ -40,9 +40,9 @@ func TestOpenHasNoCapturePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordPut: %v", err)
 	}
-	putRoundFile(t, d, recordID, "plain.jsonl", "body\n")
+	putRow(t, d, recordID, RoundFile{Name: "001-plain.jsonl", Round: 1, Hash: aHash("a")})
 	var rows int
-	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM round_file WHERE record_id = ?`, recordID).Scan(&rows); err != nil {
+	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM round_file WHERE binding_id = ?`, recordID).Scan(&rows); err != nil {
 		t.Fatalf("count round_file: %v", err)
 	}
 	if rows != 1 {

@@ -123,8 +123,12 @@ func (s *Store) readAll(fn func(tx *Tx) error) error {
 	return fn(&Tx{s: s})
 }
 
+// Save writes a binding, overlay included, and skips the shared row when the
+// synced state is already on disk (saveLive). Callers that act on the shared-row
+// verdict use SaveWithOverlay.
 func (t *Tx) Save(b Binding) error {
-	return t.s.save(b)
+	_, err := t.saveLive(b)
+	return err
 }
 
 // SaveWithLog saves a binding and appends entries to its log in one database
@@ -132,7 +136,7 @@ func (t *Tx) Save(b Binding) error {
 // in which case it is exactly Save. Each entry gets the next seq after the
 // record's current maximum, in argument order.
 func (t *Tx) SaveWithLog(b Binding, entries ...LogEntry) error {
-	return t.s.saveWithLog(b, entries)
+	return t.saveWithLog(b, entries)
 }
 
 func (t *Tx) Load(name string) (Binding, error) {
@@ -149,14 +153,6 @@ func (t *Tx) Delete(name string) error {
 
 func (t *Tx) Archive(name string) (string, error) {
 	return t.archive(name)
-}
-
-// save writes a binding, overlay included, and skips the shared row when the
-// synced state is already on disk (saveLive). Every Save caller takes this
-// path; callers that act on the shared-row verdict use Tx.SaveWithOverlay.
-func (s *Store) save(b Binding) error {
-	_, err := s.saveLive(b)
-	return err
 }
 
 // ensureBindingDir refuses a binding directory reached through anything but a
@@ -263,8 +259,10 @@ func (s *Store) prepareSave(b Binding, siblings []string) (Binding, db.Record, e
 }
 
 // saveWithLog saves the binding and appends entries in one transaction, so a
-// failure anywhere leaves neither the record nor an entry behind.
-func (s *Store) saveWithLog(b Binding, entries []LogEntry) error {
+// failure anywhere leaves neither the record nor an entry behind. The rows of the
+// files of a round that it closes go with them.
+func (t *Tx) saveWithLog(b Binding, entries []LogEntry) error {
+	s := t.s
 	b, rec, err := s.prepareSave(b, nil)
 	if err != nil {
 		return err
@@ -286,10 +284,17 @@ func (s *Store) saveWithLog(b Binding, entries []LogEntry) error {
 	if err := s.writeLiveOverlay(id, b); err != nil {
 		return err
 	}
+	var closing []db.RoundFile
+	if ok {
+		closing = t.closingRows(cur.Round, b)
+	}
 	err = d.Tx(func(dtx *db.Tx) error {
 		id, err := dtx.RecordPut(rec)
 		if err != nil {
 			return fmt.Errorf("save binding %q: %w", b.Name, err)
+		}
+		if err := indexIn(dtx, id, closing); err != nil {
+			return err
 		}
 		n, err := dtx.EventMaxSeq(id)
 		if err != nil {
@@ -504,8 +509,10 @@ func (t *Tx) archive(name string) (string, error) {
 	return "", nil
 }
 
-// remove deletes a binding under the held lock: its record, its directory and,
-// through the record's cascade, its events and sealed round files.
+// remove deletes a binding under the held lock: its directory, and its record with its
+// events and the rows that name its files. What the files folder holds of it stays,
+// because another row may name the same contents, and for that reason what is not saved
+// yet is not saved first: it would stay there with nothing to name it.
 func (t *Tx) remove(name string) error {
 	s := t.s
 	if err := ValidName(name); err != nil {
@@ -519,24 +526,21 @@ func (t *Tx) remove(name string) error {
 	if err != nil {
 		return err
 	}
-	if ok {
-		// Overlay-first: the live fields leave before the row they described
-		// does, so a crash between the two strands an orphan key, not a stale
-		// cursor a reader could merge back -- and the record-id key means a
-		// re-added name reads a fresh one either way.
-		if err := s.deleteLiveOverlay(rec.ID); err != nil {
-			return err
-		}
-		if _, err := t.SealAll(name); err != nil {
-			return err
-		}
-		// The events and sealed files go with the row.
-		if err := d.RecordDelete(s.owner, name); err != nil {
-			return err
-		}
-	}
+	// The directory goes before the record. The other way round, a stop in between
+	// leaves round files that a re-added name reads as its own, and no record through
+	// which to delete them again.
 	if err := os.RemoveAll(s.Dir(name)); err != nil {
 		return fmt.Errorf("delete binding %q: %w", name, err)
 	}
-	return nil
+	if !ok {
+		return nil
+	}
+	// Overlay-first: the live fields leave before the row they described
+	// does, so a crash between the two strands an orphan key, not a stale
+	// cursor a reader could merge back -- and the record-id key means a
+	// re-added name reads a fresh one either way.
+	if err := s.deleteLiveOverlay(rec.ID); err != nil {
+		return err
+	}
+	return d.RecordDelete(s.owner, name)
 }

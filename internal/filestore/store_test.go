@@ -309,7 +309,7 @@ func TestStoreIsPrivate(t *testing.T) {
 	s := newStore(t)
 	put(t, s, text(1000, "x"))
 	put(t, s, noise(1000, 1))
-	p, err := s.Partial(hashOf([]byte("later")))
+	p, err := s.Partial(hashOf([]byte("later")), 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestOnlyAHashReachesThePath(t *testing.T) {
 		if _, err := s.Has(bad); !errors.Is(err, ErrBadHash) {
 			t.Errorf("Has(%q) = %v, want ErrBadHash", bad, err)
 		}
-		if _, err := s.Partial(bad); !errors.Is(err, ErrBadHash) {
+		if _, err := s.Partial(bad, 1); !errors.Is(err, ErrBadHash) {
 			t.Errorf("Partial(%q) = %v, want ErrBadHash", bad, err)
 		}
 	}
@@ -499,7 +499,7 @@ func TestWalkNamesEachStoredFileOnce(t *testing.T) {
 	if err := os.MkdirAll(s.path(other, plainExt), dirMode); err != nil {
 		t.Fatal(err)
 	}
-	p, err := s.Partial(other)
+	p, err := s.Partial(other, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestAStoreThatCannotBeReadIsAnError(t *testing.T) {
 	if _, _, err := s.Put(strings.NewReader("x")); err == nil {
 		t.Error("Put answered for a store that is gone")
 	}
-	if _, err := s.Partial(hash); err == nil {
+	if _, err := s.Partial(hash, 1); err == nil {
 		t.Error("Partial answered for a store that is gone")
 	}
 }
@@ -624,4 +624,41 @@ func TestOpenClearsOnlyWhatWasAbandoned(t *testing.T) {
 		t.Errorf("left %v, want %v", left, want)
 	}
 	wantStored(t, s, []byte("stored"))
+}
+
+func TestSweepReportsWhatItCannotClear(t *testing.T) {
+	s := newStore(t)
+	stuck := filepath.Join(s.temp(), "put-stuck", "inside")
+	writeFile(t, stuck, nil)
+	old := time.Now().Add(-2 * tempAge)
+	if err := os.Chtimes(filepath.Dir(stuck), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sweep(); err == nil {
+		t.Error("Sweep said nothing of a leftover it cannot remove")
+	}
+	if _, err := Open(s.dir); err != nil {
+		t.Errorf("Open = %v over a leftover", err)
+	}
+	if err := At(filepath.Join(t.TempDir(), "none")).Sweep(); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Sweep = %v, want the missing folder", err)
+	}
+}
+
+// TestAReaderMakesNothing opens a store that nothing was saved to yet, as a reader
+// of a state folder it may not write to does.
+func TestAReaderMakesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "files")
+	if _, err := get(At(dir), hashOf(nil)); !errors.Is(err, ErrMissing) {
+		t.Errorf("Open = %v, want ErrMissing", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a reader made the folder: %v", err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, s, []byte("x"))
+	wantStored(t, At(dir), []byte("x"))
 }

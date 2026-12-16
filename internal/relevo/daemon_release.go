@@ -387,8 +387,7 @@ func (c *ArchiveCursor) mirrorOne(ctx context.Context, b archiveBackend, recordI
 	}
 	if stats != (ingest.Stats{}) {
 		slog.Info("ingest", "binding", name, "archived", true,
-			"rounds", stats.Rounds, "events", stats.Events,
-			"artifacts", stats.Artifacts)
+			"rounds", stats.Rounds, "events", stats.Events)
 	}
 	return true
 }

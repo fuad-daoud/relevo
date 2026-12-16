@@ -23,3 +23,5 @@ func lockBlocking(f *os.File) error {
 	_, err := Try(f)
 	return err
 }
+
+func lockSharedBlocking(f *os.File) error { return lockBlocking(f) }

@@ -96,7 +96,7 @@ func handedRow(t *testing.T, rt Runtime) []string {
 		`SELECT id || machine || origin || state || record_json || coalesce(archived_at, '-') FROM binding_record`,
 		`SELECT id || machine || coalesce(archived_at, '-') FROM binding`,
 		`SELECT record_id || seq || entry_json FROM binding_event ORDER BY seq`,
-		`SELECT record_id || name FROM round_file ORDER BY name`,
+		`SELECT binding_id || name FROM round_file ORDER BY name`,
 	} {
 		out = append(out, queryStrings(t, raw, query)...)
 	}

@@ -251,6 +251,41 @@ func TestReadRunnerOutputRefusesSymlinks(t *testing.T) {
 	}
 }
 
+// TestAReportThatCannotBeReadIsNamedAsSuch covers both homes of a report, and that a
+// reader can tell what its runner left there from a report that is not there.
+func TestAReportThatCannotBeReadIsNamedAsSuch(t *testing.T) {
+	t.Parallel()
+
+	for leftName, leave := range map[string]func(path string) error{
+		"directory": func(path string) error { return os.Mkdir(path, bindingDirMode) },
+		"closed file": func(path string) error {
+			return os.WriteFile(path, []byte("the report\n"), 0)
+		},
+	} {
+		for _, home := range []string{"", outDirName} {
+			t.Run(leftName+" in "+home+"/", func(t *testing.T) {
+				if leftName == "closed file" && os.Geteuid() == 0 {
+					t.Skip("root opens every file")
+				}
+				s, name := seedBinding(t)
+				path := filepath.Join(s.Dir(name), home, "001-report.md")
+				if err := os.MkdirAll(filepath.Dir(path), bindingDirMode); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.ReadFile(path); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUnreadableOutput) {
+					t.Errorf("ReadFile with no report = %v, want fs.ErrNotExist alone", err)
+				}
+				if err := leave(path); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.ReadFile(path); !errors.Is(err, ErrUnreadableOutput) || errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("ReadFile = %v, want ErrUnreadableOutput", err)
+				}
+			})
+		}
+	}
+}
+
 // TestReadRunnerOutputRefusesSymlinkedIntermediateDir pins that a nested
 // NNN-<actor> directory swapped for a symlink out of out/ is refused by the
 // reads, the stat and the resolver, and its outside target is never touched.

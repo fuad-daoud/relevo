@@ -41,7 +41,8 @@ func writeTempAndRename(root, dest string, r io.Reader) error {
 	if err := housekeep.EnsureRealDir(root, dir); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(dest)+".tmp.*")
+	// The dot keeps a write under way out of the round's files.
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".tmp.*")
 	if err != nil {
 		return err
 	}

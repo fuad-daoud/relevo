@@ -2,8 +2,6 @@ package ingest
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -34,7 +32,7 @@ func TestIngestFixtureLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("db.Stats: %v", err)
 	}
-	wantRows := map[string]int{"repo": 1, "mastermind": 1, "binding": 1, "round": 3, "event": 9, "artifact": 0, "transcript": 0}
+	wantRows := map[string]int{"repo": 1, "mastermind": 1, "binding": 1, "round": 3, "event": 9}
 	for tbl, want := range wantRows {
 		if dbStats.Rows[tbl] != want {
 			t.Errorf("Rows[%s] = %d, want %d", tbl, dbStats.Rows[tbl], want)
@@ -95,28 +93,6 @@ func TestIngestFixtureLiveRounds(t *testing.T) {
 	}
 	if len(events) != 9 {
 		t.Errorf("len(events) = %d, want 9", len(events))
-	}
-
-	// Plain round-file artifacts are not mirrored: plan/report/diff/drift are
-	// absent for every round.
-	assertArtifact(t, d, rounds[0].ID, db.ArtifactPrompt, false)
-	assertArtifact(t, d, rounds[0].ID, db.ArtifactReport, false)
-	assertArtifact(t, d, rounds[0].ID, db.ArtifactDiff, false)
-	assertArtifact(t, d, rounds[0].ID, db.ArtifactGateLog, false)
-	assertArtifact(t, d, rounds[1].ID, db.ArtifactPrompt, false)
-	assertArtifact(t, d, rounds[1].ID, db.ArtifactReport, false)
-	assertArtifact(t, d, rounds[1].ID, db.ArtifactDrift, false)
-	assertArtifact(t, d, rounds[2].ID, db.ArtifactPrompt, false)
-	assertArtifact(t, d, rounds[2].ID, db.ArtifactReport, false)
-
-	for _, rd := range rounds {
-		recs, err := d.Transcript(db.OwnerRound, rd.ID, 0, 0)
-		if err != nil {
-			t.Fatalf("Transcript round %d: %v", rd.Number, err)
-		}
-		if len(recs) != 0 {
-			t.Errorf("round %d has %d round-owned transcript rows, want 0", rd.Number, len(recs))
-		}
 	}
 }
 
@@ -195,8 +171,6 @@ func TestIngestFixtureArchiveEqualsLive(t *testing.T) {
 		if !roundsEqual(lr, ar) {
 			t.Errorf("round %d mismatch: live=%+v archive=%+v", lr.Number, lr, ar)
 		}
-		compareArtifacts(t, liveDB, archiveDB, lr, ar)
-		compareTranscripts(t, liveDB, archiveDB, lr, ar)
 	}
 	compareEvents(t, liveDB, liveB.ID, archiveDB, archB.ID)
 }
@@ -231,36 +205,6 @@ func roundsEqual(lr, ar db.Round) bool {
 		strPtrEq(lr.Model, ar.Model) && intPtrEq(lr.Commits, ar.Commits) &&
 		strPtrEq(lr.Tree, ar.Tree) && strPtrEq(lr.GateResult, ar.GateResult) &&
 		lr.Switches == ar.Switches
-}
-
-func compareArtifacts(t *testing.T, liveDB, archiveDB *db.DB, lr, ar db.Round) {
-	t.Helper()
-	for _, kind := range []string{db.ArtifactPrompt, db.ArtifactReport, db.ArtifactDiff, db.ArtifactDrift} {
-		la, lfound, _ := liveDB.Artifact(lr.ID, kind)
-		aa, afound, _ := archiveDB.Artifact(ar.ID, kind)
-		if lfound != afound {
-			t.Errorf("round %d artifact %s found live=%v archive=%v", lr.Number, kind, lfound, afound)
-			continue
-		}
-		if lfound && (la.Text != aa.Text || la.SHA256 != aa.SHA256 || la.Bytes != aa.Bytes) {
-			t.Errorf("round %d artifact %s content mismatch", lr.Number, kind)
-		}
-	}
-}
-
-func compareTranscripts(t *testing.T, liveDB, archiveDB *db.DB, lr, ar db.Round) {
-	t.Helper()
-	lTranscript, _ := liveDB.Transcript(db.OwnerRound, lr.ID, 0, 0)
-	aTranscript, _ := archiveDB.Transcript(db.OwnerRound, ar.ID, 0, 0)
-	if len(lTranscript) != len(aTranscript) {
-		t.Errorf("round %d transcript count live=%d archive=%d", lr.Number, len(lTranscript), len(aTranscript))
-		return
-	}
-	for j := range lTranscript {
-		if lTranscript[j].RecordJSON != aTranscript[j].RecordJSON || lTranscript[j].Rendered != aTranscript[j].Rendered {
-			t.Errorf("round %d transcript row %d mismatch", lr.Number, j)
-		}
-	}
 }
 
 // compareEvents compares decoded entries, not raw entry_json: the live source is a
@@ -360,7 +304,7 @@ func TestIngestAppendsAfterNewRound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Ingest: %v", err)
 	}
-	// 004-plan.md is not mirrored into an artifact row.
+	// 004-plan.md is not mirrored.
 	want := Stats{Bindings: 1, Rounds: 1, Events: 1}
 	if stats2 != want {
 		t.Errorf("second Ingest Stats = %+v, want %+v", stats2, want)
@@ -484,8 +428,8 @@ func TestIngestResolvesGitOutsideTheTransaction(t *testing.T) {
 }
 
 // TestIngestIgnoresTheMasterMindTranscriptLocator pins that a locator written into
-// bind.json is dead state: ingest neither opens the file, writes a transcript row,
-// nor saves a cursor, and the file is left byte-for-byte alone.
+// bind.json is dead state: ingest neither opens the file nor
+// saves a cursor, and the file is left byte-for-byte alone.
 func TestIngestIgnoresTheMasterMindTranscriptLocator(t *testing.T) {
 	dir := copyFixture(t)
 
@@ -530,13 +474,6 @@ func TestIngestIgnoresTheMasterMindTranscriptLocator(t *testing.T) {
 		t.Fatalf("Ingest: %v", err)
 	}
 
-	dbStats, err := d.Stats()
-	if err != nil {
-		t.Fatalf("Stats: %v", err)
-	}
-	if dbStats.Rows["transcript"] != 0 {
-		t.Errorf("transcript rows = %d, want 0", dbStats.Rows["transcript"])
-	}
 	if _, found, err := d.Cursor("planner::" + sessionPath); err != nil || found {
 		t.Errorf("Cursor(planner) = (found %v, err %v), want (false, nil)", found, err)
 	}
@@ -553,61 +490,48 @@ func TestIngestIgnoresTheMasterMindTranscriptLocator(t *testing.T) {
 	}
 }
 
-// TestIngestWritesNoRoundFileMirror pins that every artifact row is an answer and
-// no transcript row is written at all.
-func TestIngestWritesNoRoundFileMirror(t *testing.T) {
+// TestIngestWritesNoRoundFiles pins that the mirror names no file: a round's files
+// belong to the binding's record.
+func TestIngestWritesNoRoundFiles(t *testing.T) {
 	d := openTestDB(t)
-	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
-	if _, err := Ingest(context.Background(), DirSource(copyFixture(t)), d, Deps{Now: func() time.Time { return now }}); err != nil {
+	if _, err := Ingest(context.Background(), DirSource(copyFixture(t)), d, Deps{}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-
-	dbStats, err := d.Stats()
-	if err != nil {
-		t.Fatalf("Stats: %v", err)
-	}
 	b := mustBinding(t, d, "fixture")
-	rounds := mustRounds(t, d, b.ID)
-	if len(rounds) == 0 {
-		t.Fatal("no rounds ingested, cannot check the mirror")
+	if files, err := d.RoundFileList(b.ID); err != nil || len(files) != 0 {
+		t.Errorf("RoundFileList = %+v, %v; want none", files, err)
 	}
+}
 
-	nonAnswerKinds := []string{
-		db.ArtifactPrompt, db.ArtifactReport, db.ArtifactDiff, db.ArtifactDrift,
-		db.ArtifactGateLog, db.ArtifactQuestion, db.ArtifactAsk, db.ArtifactFindings,
+// TestAnAnswerIsWholeInItsEvent pins where the text of an answer is kept: the event
+// of the entry that brought it, and nowhere else.
+func TestAnAnswerIsWholeInItsEvent(t *testing.T) {
+	dir := copyFixture(t)
+	log, err := os.OpenFile(filepath.Join(dir, "log.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	answers := 0
-	for _, r := range rounds {
-		for _, kind := range nonAnswerKinds {
-			_, found, err := d.Artifact(r.ID, kind)
-			if err != nil {
-				t.Fatalf("Artifact(round %d, %s): %v", r.Number, kind, err)
-			}
-			if found {
-				t.Errorf("round %d has a %q artifact row, want only %q rows", r.Number, kind, db.ArtifactAnswer)
-			}
-		}
-		_, found, err := d.Artifact(r.ID, db.ArtifactAnswer)
-		if err != nil {
-			t.Fatalf("Artifact(round %d, %s): %v", r.Number, db.ArtifactAnswer, err)
-		}
-		if found {
-			answers++
-		}
-		recs, err := d.Transcript(db.OwnerRound, r.ID, 0, 0)
-		if err != nil {
-			t.Fatalf("Transcript(round %d): %v", r.Number, err)
-		}
-		if len(recs) != 0 {
-			t.Errorf("round %d has %d owner_kind=%q transcript rows, want 0", r.Number, len(recs), db.OwnerRound)
-		}
+	const line = `{"ts":"2026-09-10T11:00:00.000Z","round":3,"direction":"to_builder","kind":"answer","confirmed":true,"payload":"use the second one,\nnot the first"}`
+	if _, err := log.WriteString(line + "\n"); err != nil {
+		t.Fatal(err)
 	}
-
-	if dbStats.Rows["artifact"] != answers {
-		t.Errorf("artifact rows = %d, want %d (one per answer artifact)", dbStats.Rows["artifact"], answers)
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if dbStats.Rows["transcript"] != 0 {
-		t.Errorf("transcript rows = %d, want 0", dbStats.Rows["transcript"])
+	d := openTestDB(t)
+	if _, err := Ingest(context.Background(), DirSource(dir), d, Deps{}); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	events, err := d.Events(mustBinding(t, d, "fixture").ID, 3)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("Events = %d, %v", len(events), err)
+	}
+	var entry store.LogEntry
+	if err := json.Unmarshal([]byte(events[len(events)-1].EntryJSON), &entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Kind != store.KindAnswer || entry.Payload != "use the second one,\nnot the first" {
+		t.Errorf("last event = %+v, want the whole answer", entry)
 	}
 }
 
@@ -634,50 +558,11 @@ func TestIngestBadBindIsErrSourceAndWritesNothing(t *testing.T) {
 }
 
 func TestStatsAdd(t *testing.T) {
-	a := Stats{Bindings: 1, Rounds: 2, Events: 3, Artifacts: 4, Skipped: 6}
-	b := Stats{Bindings: 1, Rounds: 1, Events: 1, Artifacts: 1, Skipped: 1}
-	want := Stats{Bindings: 2, Rounds: 3, Events: 4, Artifacts: 5, Skipped: 7}
+	a := Stats{Bindings: 1, Rounds: 2, Events: 3, Skipped: 6}
+	b := Stats{Bindings: 1, Rounds: 1, Events: 1, Skipped: 1}
+	want := Stats{Bindings: 2, Rounds: 3, Events: 4, Skipped: 7}
 	if got := a.Add(b); got != want {
 		t.Errorf("Add = %+v, want %+v", got, want)
-	}
-}
-
-// TestUpsertAnswerIfChanged pins the answer artifact's write-on-change rule: a
-// new text writes and reports a change, the same text is a no-op.
-func TestUpsertAnswerIfChanged(t *testing.T) {
-	d := openTestDB(t)
-	bindingID := seedMirrorBinding(t, d, "webshop")
-	roundID := seedMirrorRound(t, d, bindingID, 1)
-	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
-
-	if err := d.Tx(func(tx *db.Tx) error {
-		changed, err := upsertAnswerIfChanged(tx, roundID, "first", now)
-		if err != nil {
-			return err
-		}
-		if !changed {
-			t.Error("first write = no change, want changed")
-		}
-		changed, err = upsertAnswerIfChanged(tx, roundID, "first", now)
-		if err != nil {
-			return err
-		}
-		if changed {
-			t.Error("same text = changed, want no change")
-		}
-		_, err = upsertAnswerIfChanged(tx, roundID, "second", now)
-		return err
-	}); err != nil {
-		t.Fatalf("Tx: %v", err)
-	}
-
-	a, ok, err := d.Artifact(roundID, db.ArtifactAnswer)
-	if err != nil || !ok {
-		t.Fatalf("Artifact(answer) = (ok %v, err %v)", ok, err)
-	}
-	secondSum := sha256.Sum256([]byte("second"))
-	if a.Text != "second" || a.Bytes != int64(len("second")) || a.SHA256 != hex.EncodeToString(secondSum[:]) {
-		t.Errorf("answer artifact = %+v, want the last text with its size and hash", a)
 	}
 }
 

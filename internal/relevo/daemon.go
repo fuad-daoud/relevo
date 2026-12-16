@@ -191,6 +191,9 @@ func (d *Daemon) Tick(ctx context.Context) error {
 		}
 		housekeep.SweepTick(ctx, HousekeepDeps(d.rt), bindings, &d.tmpSweptAt, d.rt.Now())
 	})
+	// What dead saves left in the files folder goes the same way, as a daemon that
+	// saves nothing for days opens that folder never.
+	d.safely("files sweep", d.sweepFiles)
 	// Every archived record the mirror has not seen is ingested: the first
 	// tick's pass is full, and every later tick costs only the records
 	// archived since the pass before. The live ingest below never sees
@@ -316,8 +319,9 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 			return nil
 		}
 
-		// Before Reconcile, seal every closed round whose files nothing can
-		// still read. Errors are logged per binding and never fail the tick.
+		// Before Reconcile, save what settled in the closed rounds, and seal every
+		// one whose working copies nothing can still read. Errors are logged per
+		// binding and never fail the tick.
 		//
 		// A binding written before the out/ layout has its runner-output files
 		// moved into out/ first, so the seal and every read below see one home.
@@ -326,7 +330,7 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 		} else if moved > 0 {
 			slog.Info("out layout: migrated runner files into out/", "binding", name, "files", moved)
 		}
-		sealRounds(d.rt.Store, tx, loaded, d.rt.Policy.ArtifactMaxBytes())
+		sealRounds(d.rt.Store, tx, loaded)
 
 		fresh := backfillMasterMindID(d.rt, loaded)
 

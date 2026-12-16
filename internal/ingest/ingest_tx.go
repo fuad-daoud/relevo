@@ -1,8 +1,6 @@
 package ingest
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -262,10 +260,9 @@ func (r *ingestRun) upsertRounds(tx *db.Tx, bindingID string, all []store.LogEnt
 		storedAccount[rd.Number] = rd.Account
 	}
 
-	now := r.deps.Now()
 	roundIDs := make(map[int]string, len(rounds))
 	for _, n := range rounds {
-		roundID, err := r.upsertRound(tx, bindingID, n, all, now, hadRound, storedAccount)
+		roundID, err := r.upsertRound(tx, bindingID, n, all, hadRound, storedAccount)
 		if err != nil {
 			return nil, err
 		}
@@ -274,7 +271,7 @@ func (r *ingestRun) upsertRounds(tx *db.Tx, bindingID string, all []store.LogEnt
 	return roundIDs, nil
 }
 
-func (r *ingestRun) upsertRound(tx *db.Tx, bindingID string, n int, all []store.LogEntry, now time.Time, hadRound map[int]bool, storedAccount map[int]*string) (string, error) {
+func (r *ingestRun) upsertRound(tx *db.Tx, bindingID string, n int, all []store.LogEntry, hadRound map[int]bool, storedAccount map[int]*string) (string, error) {
 	rd := roundFacts(all, n, r.b.Builder.Mode == store.ModeRemote)
 	rd.BindingID = bindingID
 	rd.Number = n
@@ -315,16 +312,6 @@ func (r *ingestRun) upsertRound(tx *db.Tx, bindingID string, n int, all []store.
 	}
 	if !hadRound[n] {
 		r.stats.Rounds++
-	}
-
-	if text, ok := lastAnswerPayload(all, n); ok {
-		changed, err := upsertAnswerIfChanged(tx, roundID, text, now)
-		if err != nil {
-			return "", fmt.Errorf("artifact answer: %w", err)
-		}
-		if changed {
-			r.stats.Artifacts++
-		}
 	}
 	return roundID, nil
 }
@@ -396,37 +383,4 @@ func linkEventsToRounds(tx *db.Tx, bindingID string, roundIDs map[int]string) er
 		}
 	}
 	return nil
-}
-
-func lastAnswerPayload(events []store.LogEntry, n int) (string, bool) {
-	text, found := "", false
-	for _, e := range events {
-		if e.Round == n && e.Kind == store.KindAnswer {
-			text, found = e.Payload, true
-		}
-	}
-	return text, found
-}
-
-func upsertAnswerIfChanged(tx *db.Tx, roundID, text string, now time.Time) (bool, error) {
-	existing, found, err := tx.Artifact(roundID, db.ArtifactAnswer)
-	if err != nil {
-		return false, err
-	}
-	if found && existing.Text == text {
-		return false, nil
-	}
-	textSum := sha256.Sum256([]byte(text))
-	sha := hex.EncodeToString(textSum[:])
-	if err := tx.UpsertArtifact(db.Artifact{
-		RoundID:    roundID,
-		Kind:       db.ArtifactAnswer,
-		Text:       text,
-		Bytes:      int64(len(text)),
-		SHA256:     sha,
-		CapturedAt: now,
-	}); err != nil {
-		return false, err
-	}
-	return true, nil
 }

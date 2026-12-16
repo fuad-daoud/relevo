@@ -43,16 +43,15 @@ func (d Deps) defaults() Deps {
 
 // Stats summarises what one Ingest call wrote.
 type Stats struct {
-	Bindings, Rounds, Events, Artifacts, Skipped int
+	Bindings, Rounds, Events, Skipped int
 }
 
 func (s Stats) Add(o Stats) Stats {
 	return Stats{
-		Bindings:  s.Bindings + o.Bindings,
-		Rounds:    s.Rounds + o.Rounds,
-		Events:    s.Events + o.Events,
-		Artifacts: s.Artifacts + o.Artifacts,
-		Skipped:   s.Skipped + o.Skipped,
+		Bindings: s.Bindings + o.Bindings,
+		Rounds:   s.Rounds + o.Rounds,
+		Events:   s.Events + o.Events,
+		Skipped:  s.Skipped + o.Skipped,
 	}
 }
 
@@ -216,7 +215,7 @@ func (r *ingestRun) run(tx *db.Tx) (Stats, error) {
 	}
 
 	stats := r.stats
-	if stats.Rounds > 0 || stats.Events > 0 || stats.Artifacts > 0 {
+	if stats.Rounds > 0 || stats.Events > 0 {
 		stats.Bindings = 1
 	}
 	return stats, nil

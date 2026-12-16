@@ -2,15 +2,13 @@ package db
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
 )
 
-// rfc3339Nano is how a sealed file's mtime is stored: it keeps the file's own
+// rfc3339Nano is how a round file's mtime is stored: it keeps the file's own
 // precision, and parsing accepts a shorter fraction.
 const rfc3339Nano = time.RFC3339Nano
 
@@ -18,61 +16,82 @@ func formatMTime(t time.Time) string { return t.UTC().Format(rfc3339Nano) }
 
 func parseMTime(s string) (time.Time, error) { return time.Parse(rfc3339Nano, s) }
 
-// RoundFilePut inserts or replaces one sealed round file; (record_id, name) is
-// the primary key, so a retry writes the same bytes under the same row.
-func (t *Tx) RoundFilePut(recordID, name string, round int, body []byte, mtime, now time.Time) error {
-	// A nil body binds as SQL NULL, which the body column refuses.
-	if body == nil {
-		body = []byte{}
-	}
-	sum := sha256.Sum256(body)
-	sealedAt := now
-	if sealedAt.IsZero() {
-		sealedAt = time.Now()
-	}
-	if _, err := t.exec(`INSERT OR REPLACE INTO round_file
-			(record_id, name, round, body, bytes, sha256, mtime, sealed_at)
-		VALUES (?,?,?,?,?,?,?,?)`,
-		recordID, name, round, body, len(body), hex.EncodeToString(sum[:]),
-		formatMTime(mtime), formatTime(sealedAt)); err != nil {
-		return fmt.Errorf("db: round file put %s/%s: %w", recordID, name, mapBusy(err))
-	}
-	return nil
+// RoundFile is one file of a round: where it belongs, and the hash its contents
+// are kept under in the files folder.
+type RoundFile struct {
+	Name  string
+	Round int
+	Hash  string
+	Bytes int64
+	MTime time.Time
 }
 
-// RoundFileGet returns one sealed file's bytes and its mtime; ok is false when
-// the record has no such row, so "never sealed" is told from a failure.
-func (d *DB) RoundFileGet(recordID, name string) (body []byte, mtime time.Time, ok bool, err error) {
-	var mtimeText string
-	err = d.sqlDB.QueryRowContext(context.Background(),
-		`SELECT body, mtime FROM round_file WHERE record_id = ? AND name = ?`,
-		recordID, name).Scan(&body, &mtimeText)
+// RoundFilePut makes f the binding's file of that name. The contents must be in
+// the files folder already, flushed and held, because a row promises them.
+//
+// changed is whether the name now stands for other contents. Files are saved again
+// whenever their mtime moved, and one that is only touched is no news to anybody.
+func (t *Tx) RoundFilePut(bindingID string, f RoundFile) (changed bool, err error) {
+	var hash string
+	err = t.queryRow(`SELECT hash FROM round_file WHERE binding_id = ? AND name = ?`, bindingID, f.Name).Scan(&hash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("db: round file put %s/%s: %w", bindingID, f.Name, mapBusy(err))
+	}
+	if _, err := t.exec(`INSERT INTO round_file (binding_id, name, round, hash, bytes, mtime) VALUES (?,?,?,?,?,?)
+			ON CONFLICT (binding_id, name) DO UPDATE SET
+				round = excluded.round, hash = excluded.hash, bytes = excluded.bytes, mtime = excluded.mtime`,
+		bindingID, f.Name, f.Round, f.Hash, f.Bytes, formatMTime(f.MTime)); err != nil {
+		return false, fmt.Errorf("db: round file put %s/%s: %w", bindingID, f.Name, mapBusy(err))
+	}
+	return hash != f.Hash, nil
+}
+
+const roundFileCols = `name, round, hash, bytes, mtime`
+
+func scanRoundFile(s rowScanner) (RoundFile, error) {
+	var f RoundFile
+	var mtime string
+	err := s.Scan(&f.Name, &f.Round, &f.Hash, &f.Bytes, &mtime)
+	if err == nil {
+		f.MTime, err = parseMTime(mtime)
+	}
+	return f, err
+}
+
+// RoundFileGet returns one file's row; ok is false when the binding has no file of
+// that name, so "never saved" is told from a failure.
+func (d *DB) RoundFileGet(bindingID, name string) (f RoundFile, ok bool, err error) {
+	f, err = scanRoundFile(d.sqlDB.QueryRowContext(context.Background(),
+		`SELECT `+roundFileCols+` FROM round_file WHERE binding_id = ? AND name = ?`, bindingID, name))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, time.Time{}, false, nil
+		return RoundFile{}, false, nil
 	}
 	if err != nil {
-		return nil, time.Time{}, false, fmt.Errorf("db: round file get %s/%s: %w", recordID, name, mapBusy(err))
+		return RoundFile{}, false, fmt.Errorf("db: round file get %s/%s: %w", bindingID, name, mapBusy(err))
 	}
-	mtime, err = parseMTime(mtimeText)
-	if err != nil {
-		return nil, time.Time{}, false, fmt.Errorf("db: round file get %s/%s: parse mtime: %w", recordID, name, err)
-	}
-	// A zero-length blob scans back as a nil slice, not an absent body.
-	if body == nil {
-		body = []byte{}
-	}
-	return body, mtime, true, nil
+	return f, true, nil
 }
 
-func (d *DB) RoundFileList(recordID string) ([]string, error) {
+// RoundFileList returns every file of a binding, by name.
+func (d *DB) RoundFileList(bindingID string) ([]RoundFile, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT name FROM round_file WHERE record_id = ? ORDER BY name ASC`, recordID)
+		`SELECT `+roundFileCols+` FROM round_file WHERE binding_id = ? ORDER BY name ASC`, bindingID)
 	if err != nil {
-		return nil, fmt.Errorf("db: round file list %s: %w", recordID, mapBusy(err))
+		return nil, fmt.Errorf("db: round file list %s: %w", bindingID, mapBusy(err))
 	}
-	names, err := collectRows(rows, scanString)
+	files, err := collectRows(rows, scanRoundFile)
 	if err != nil {
-		return nil, fmt.Errorf("db: round file list %s: %w", recordID, mapBusy(err))
+		return nil, fmt.Errorf("db: round file list %s: %w", bindingID, mapBusy(err))
 	}
-	return names, nil
+	return files, nil
+}
+
+// FileUsed reports whether any row names the file stored under hash.
+func (d *DB) FileUsed(hash string) (bool, error) {
+	var used bool
+	if err := d.sqlDB.QueryRowContext(context.Background(),
+		`SELECT EXISTS (SELECT 1 FROM round_file WHERE hash = ?)`, hash).Scan(&used); err != nil {
+		return false, fmt.Errorf("db: file used %s: %w", hash, mapBusy(err))
+	}
+	return used, nil
 }

@@ -1,8 +1,5 @@
 == shared.db format=1
 
-index artifact_round_kind_consult_uidx artifact
-CREATE UNIQUE INDEX artifact_round_kind_consult_uidx ON artifact(round_id, kind, consult_id)
-
 index binding_feature_idx binding
 CREATE INDEX binding_feature_idx ON binding(feature)
 
@@ -57,11 +54,14 @@ CREATE UNIQUE INDEX round_binding_number_uidx ON round(binding_id, number)
 index round_candidate_idx round
 CREATE INDEX round_candidate_idx ON round(harness, provider, model)
 
+index round_file_hash round_file
+CREATE INDEX round_file_hash ON round_file(hash)
+
+index round_file_round round_file
+CREATE INDEX round_file_round ON round_file(binding_id, round)
+
 index round_started_at_idx round
 CREATE INDEX round_started_at_idx ON round(started_at)
-
-index sqlite_autoindex_artifact_1 artifact
-
 
 index sqlite_autoindex_availability_event_1 availability_event
 
@@ -119,24 +119,6 @@ index sqlite_autoindex_round_file_1 round_file
 
 index sqlite_autoindex_store_meta_1 store_meta
 
-
-index sqlite_autoindex_transcript_1 transcript
-
-
-index transcript_owner_seq_uidx transcript
-CREATE UNIQUE INDEX transcript_owner_seq_uidx ON transcript(owner_kind, owner_id, seq)
-
-table artifact artifact
-CREATE TABLE artifact (
-    id TEXT PRIMARY KEY,
-    round_id TEXT NOT NULL REFERENCES round(id),
-    kind TEXT NOT NULL,
-    consult_id TEXT NOT NULL DEFAULT '',
-    text TEXT NOT NULL,
-    bytes INTEGER NOT NULL,
-    sha256 TEXT NOT NULL,
-    captured_at TEXT NOT NULL
-)
 
 table availability_event availability_event
 CREATE TABLE availability_event (
@@ -447,30 +429,17 @@ CREATE TABLE round (
 
 table round_file round_file
 CREATE TABLE round_file (
-    record_id TEXT NOT NULL REFERENCES binding_record(id) ON DELETE CASCADE,
+    binding_id TEXT NOT NULL,
     name TEXT NOT NULL,
     round INTEGER NOT NULL,
-    body BLOB NOT NULL,
+    hash TEXT NOT NULL,
     bytes INTEGER NOT NULL,
-    sha256 TEXT NOT NULL,
     mtime TEXT NOT NULL,
-    sealed_at TEXT NOT NULL,
-    PRIMARY KEY (record_id, name)
+    PRIMARY KEY (binding_id, name)
 )
 
 table store_meta store_meta
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
-
-table transcript transcript
-CREATE TABLE transcript (
-    id TEXT PRIMARY KEY,
-    owner_kind TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    ts TEXT,
-    record_json TEXT NOT NULL,
-    rendered TEXT NOT NULL
-)
 
 == private.db format=1
 

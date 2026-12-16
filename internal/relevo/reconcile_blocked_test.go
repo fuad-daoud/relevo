@@ -229,7 +229,7 @@ func TestDedupedRoundCapHaltKeepsNotifiedArtifactCapReason(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	capReason := "artifacts over the cap: 2 > 1 MB; raise policy.artifact_max_mb to seal them"
+	capReason := "artifacts over the cap: 2 > 1 MB (policy.artifact_max_mb)"
 	if got.Round != 2 {
 		t.Fatalf("Round = %d, want 2: the close advances before the cap halt runs", got.Round)
 	}

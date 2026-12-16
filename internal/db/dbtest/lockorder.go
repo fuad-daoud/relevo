@@ -3,6 +3,7 @@ package dbtest
 import (
 	"path/filepath"
 
+	"github.com/fuad-daoud/relevo/internal/filestore"
 	"github.com/fuad-daoud/relevo/internal/flock"
 )
 
@@ -11,18 +12,21 @@ import (
 // of the order goes red when the two differ.
 const storeLockName = ".lock"
 
-// lockOrder records each time a test took the store's lock while a write
-// transaction was open on the same goroutine.
+// lockOrder records each time a test took the store's lock, or the lock of the
+// files folder, while a write transaction was open on the same goroutine.
 //
-// A writer takes the store's lock first and the database's second. The other
-// order lets two processes each hold what the other waits for, and it shows only
-// under load, so every database-backed suite watches for it instead of one test.
-var lockOrder = txWatch{what: "the store's lock was taken inside a write transaction; take it first"}
+// A writer takes these first and the database's last. The other order lets two
+// processes each hold what the other waits for, and it shows only under load, so
+// every database-backed suite watches for it instead of one test. The files lock
+// also stands for the save it covers, which flushes files to the disk while every
+// other writer would wait.
+var lockOrder = txWatch{what: "the store's lock or the files lock was taken inside a write transaction; take it first"}
 
 // watchLockOrder starts the watch. It must run before the tests do.
 func watchLockOrder() {
 	flock.SetObserver(func(path string) {
-		if filepath.Base(path) == storeLockName {
+		switch filepath.Base(path) {
+		case storeLockName, filestore.LockName:
 			lockOrder.note()
 		}
 	})

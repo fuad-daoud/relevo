@@ -14,7 +14,8 @@ type ArchivedBinding struct {
 }
 
 // SealAll seals every round present among name's NNN-* files, ignoring
-// Sealable: the caller has already stopped the builder.
+// Sealable: the caller has already stopped the builder. It fails on a file that cannot
+// be opened, because the caller removes the directory next.
 func (t *Tx) SealAll(name string) (int, error) {
 	rounds, err := t.s.RoundsOnDisk(name)
 	if err != nil {
@@ -23,7 +24,11 @@ func (t *Tx) SealAll(name string) (int, error) {
 
 	total := 0
 	for _, r := range rounds {
-		n, err := t.SealRound(name, r)
+		files, err := t.s.roundFilesOfDir(name, r)
+		if err != nil {
+			return total, err
+		}
+		n, err := t.sealFiles(name, r, files, true)
 		if err != nil {
 			return total, err
 		}
@@ -190,11 +195,12 @@ func (s *Store) ArchivedFile(recordID, name string) ([]byte, bool, error) {
 	if d == nil {
 		return nil, false, nil
 	}
-	body, _, ok, err := d.RoundFileGet(recordID, name)
-	if err != nil {
+	row, ok, err := d.RoundFileGet(recordID, name)
+	if err != nil || !ok {
 		return nil, false, err
 	}
-	return body, ok, nil
+	body, err := savedContents(d, row)
+	return body, err == nil, err
 }
 
 // ArchivedFiles returns the basenames of recordID's sealed round files.
@@ -206,5 +212,13 @@ func (s *Store) ArchivedFiles(recordID string) ([]string, error) {
 	if d == nil {
 		return nil, nil
 	}
-	return d.RoundFileList(recordID)
+	rows, err := d.RoundFileList(recordID)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(rows))
+	for _, f := range rows {
+		names = append(names, f.Name)
+	}
+	return names, nil
 }

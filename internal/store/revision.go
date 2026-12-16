@@ -49,10 +49,9 @@ type TickState struct {
 	// the admit nor the confirm moves Rev: both patch the entry in place.
 	AdmitsOpen int
 	// RoundsOnDisk is how many rounds still have files in the binding
-	// directory. Their seal can wait on the stream going quiet or on the
-	// artifact cap being raised -- a clock and a policy, neither of which is
-	// a store write -- so while one stands the directory may change without
-	// anything else moving, and the pass that retries the seal must run.
+	// directory. Their seal can wait on the stream going quiet, which is a
+	// clock and no store write, so while one stands the directory may change
+	// without anything else moving, and the pass that retries the seal must run.
 	RoundsOnDisk int
 }
 

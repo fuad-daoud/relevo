@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
-	"os"
 	"strconv"
 
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -105,27 +105,23 @@ func parseLogFrom(r *http.Request, kind string, w http.ResponseWriter) (fromOffs
 
 // readRoundBytes reads a round file: the log is its NNN-builder.log when one
 // exists, otherwise its rendered stream; every other kind comes from disk or the
-// sealed row.
-func readRoundBytes(rt relevo.Runtime, name string, n int, kind, path string, b store.Binding) ([]byte, bool) {
-	if kind != "log" {
-		data, err := rt.Store.ReadFile(path)
-		return data, err == nil
-	}
+// sealed row. found is false where the round has no such file, or where its runner left
+// something in its place that will never read: the client then halts on the missing
+// report. Any other failure is an error, which the client tries again, because it acks
+// a round without the file that it was told is missing.
+func readRoundBytes(rt relevo.Runtime, name string, n int, kind, path string, b store.Binding) (data []byte, found bool, err error) {
 	read := func(p string) ([]byte, bool, error) {
 		d, err := rt.Store.ReadFile(p)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, false, nil
-			}
-			return nil, false, err
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, store.ErrUnreadableOutput) {
+			return nil, false, nil
 		}
-		return d, true, nil
+		return d, err == nil, err
 	}
-	text, _, found, err := relevo.RoundTranscript(rt.Store, name, n, b.Builder, read)
-	if err != nil || !found {
-		return nil, false
+	if kind != "log" {
+		return read(path)
 	}
-	return text, true
+	data, _, found, err = relevo.RoundTranscript(rt.Store, name, n, b.Builder, read)
+	return data, found, err
 }
 
 func writeLogHeaders(w http.ResponseWriter, data []byte, fromOffset int64, hasFrom bool) {
@@ -185,7 +181,11 @@ func (s *Server) handleRoundFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	data, found := readRoundBytes(rt, name, n, kind, path, b)
+	data, found, err := readRoundBytes(rt, name, n, kind, path, b)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "", err.Error())
+		return
+	}
 	if !found {
 		writeErr(w, http.StatusNotFound, remote.CodeNotFound, "file not found")
 		return

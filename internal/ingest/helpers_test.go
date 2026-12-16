@@ -133,17 +133,6 @@ func intPtrEq(a, b *int) bool {
 	return *a == *b
 }
 
-func assertArtifact(t *testing.T, d *db.DB, roundID, kind string, wantFound bool) {
-	t.Helper()
-	_, found, err := d.Artifact(roundID, kind)
-	if err != nil {
-		t.Fatalf("Artifact(%s): %v", kind, err)
-	}
-	if found != wantFound {
-		t.Errorf("Artifact(%s) found = %v, want %v", kind, found, wantFound)
-	}
-}
-
 // seedStoreRecord puts the bind.json at dir/bind.json as name's record and the
 // log.jsonl lines as its events, so a store's database is the binding's home.
 func seedStoreRecord(t *testing.T, s *store.Store, name, dir string) {
@@ -318,30 +307,6 @@ func (f *txProbingGitFacts) RepoFacts(ctx context.Context, dir string) (string, 
 }
 
 var mirrorAt = time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
-
-func seedMirrorBinding(t *testing.T, d *db.DB, name string) string {
-	t.Helper()
-	id, err := d.UpsertBinding(db.Binding{
-		Name:         name,
-		CWD:          "/tmp/" + name,
-		BuilderMode:  "headless",
-		CreatedAt:    mirrorAt,
-		IngestSource: db.IngestLive,
-	})
-	if err != nil {
-		t.Fatalf("UpsertBinding(%s): %v", name, err)
-	}
-	return id
-}
-
-func seedMirrorRound(t *testing.T, d *db.DB, bindingID string, number int) string {
-	t.Helper()
-	id, err := d.UpsertRound(db.Round{BindingID: bindingID, Number: number, StartedAt: mirrorAt, Outcome: db.OutcomeOpen})
-	if err != nil {
-		t.Fatalf("UpsertRound(%d): %v", number, err)
-	}
-	return id
-}
 
 // recordJSON is the binding_record JSON for name whose builder harness kind is
 // builderKind.

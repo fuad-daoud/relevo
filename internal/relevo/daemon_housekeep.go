@@ -15,7 +15,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/store"
-	"github.com/fuad-daoud/relevo/internal/view"
 )
 
 // The daemon's local maintenance: scratch sweeps, round sealing, ingest, and
@@ -75,13 +74,10 @@ func sweepReaderScratch(ctx context.Context, rt Runtime, bindings []store.Bindin
 }
 
 // sealRounds seals every sealable closed round of one binding: the round's
-// NNN-* files become round_file rows and then leave the binding directory. It
-// never fails the tick: each error is logged and the next tick retries.
-//
-// artifactMaxBytes is policy.artifact_max_mb in bytes: a round whose artifact
-// directory is over it is left on disk, so nothing is dropped, until a later
-// tick sees the cap raised.
-func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes int64) {
+// NNN-* files are saved and then leave the binding directory. Of the other closed
+// rounds it saves what settled since, and the working copies stay. It never fails
+// the tick: each error is logged and the next tick retries.
+func sealRounds(st *store.Store, tx *store.Tx, b store.Binding) {
 	rounds, err := st.RoundsOnDisk(b.Name)
 	if err != nil {
 		slog.Warn("seal: list rounds", "binding", b.Name, "err", err)
@@ -92,10 +88,6 @@ func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes
 		if !store.Sealable(b, r, drained) {
 			continue
 		}
-		if over, total := view.ArtifactCapExceeded(st, b, r, artifactMaxBytes); over {
-			slog.Info("seal held: artifacts over the cap", "binding", b.Name, "round", r, "bytes", total)
-			continue
-		}
 		n, err := tx.SealRound(b.Name, r)
 		if err != nil {
 			slog.Warn("seal: round", "binding", b.Name, "round", r, "err", err)
@@ -104,6 +96,12 @@ func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes
 		if n > 0 {
 			slog.Info("seal", "binding", b.Name, "round", r, "files", n)
 		}
+	}
+
+	if n, err := tx.SaveSettled(b); err != nil {
+		slog.Warn("save: settled round files", "binding", b.Name, "err", err)
+	} else if n > 0 {
+		slog.Info("saved settled round files", "binding", b.Name, "rounds", n)
 	}
 
 	// A DONE binding is finished: once its rounds are sealed and the directory
@@ -202,8 +200,7 @@ func (d *Daemon) ingestLiveBindings(ctx context.Context, bindings []store.Bindin
 		}
 		if stats != (ingest.Stats{}) {
 			slog.Info("ingest", "binding", b.Name,
-				"rounds", stats.Rounds, "events", stats.Events,
-				"artifacts", stats.Artifacts)
+				"rounds", stats.Rounds, "events", stats.Events)
 		}
 	}
 	d.ingestSeen = seen

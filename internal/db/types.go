@@ -123,31 +123,6 @@ type Event struct {
 	EntryJSON   string
 }
 
-// Artifact is one captured file for a round: a plan, report, diff, drift
-// patch, gate log, or a consult's question/answer/ask/findings.
-type Artifact struct {
-	ID         string
-	RoundID    string
-	Kind       string
-	ConsultID  *string
-	Text       string
-	Bytes      int64
-	SHA256     string
-	CapturedAt time.Time
-}
-
-// TranscriptRecord is one record of a round's builder stream or a mastermind's
-// session, copied verbatim (RecordJSON) alongside its rendered line.
-type TranscriptRecord struct {
-	ID         string
-	OwnerKind  string
-	OwnerID    string
-	Seq        int
-	TS         *time.Time
-	RecordJSON string
-	Rendered   string
-}
-
 type Cursor struct {
 	Source     string
 	ByteOffset int64
@@ -224,39 +199,6 @@ const (
 func ValidOutcome(s string) bool {
 	switch s {
 	case OutcomeReported, OutcomeHalted, OutcomeExited, OutcomeSwitched, OutcomeDoneNoReport, OutcomeOpen:
-		return true
-	}
-	return false
-}
-
-const (
-	ArtifactPrompt   = "prompt"
-	ArtifactReport   = "report"
-	ArtifactDiff     = "diff"
-	ArtifactDrift    = "drift"
-	ArtifactGateLog  = "gate_log"
-	ArtifactQuestion = "question"
-	ArtifactAnswer   = "answer"
-	ArtifactAsk      = "ask"
-	ArtifactFindings = "findings"
-)
-
-func ValidArtifactKind(s string) bool {
-	switch s {
-	case ArtifactPrompt, ArtifactReport, ArtifactDiff, ArtifactDrift, ArtifactGateLog,
-		ArtifactQuestion, ArtifactAnswer, ArtifactAsk, ArtifactFindings:
-		return true
-	}
-	return false
-}
-
-const (
-	OwnerRound = "round"
-)
-
-func ValidOwnerKind(s string) bool {
-	switch s {
-	case OwnerRound:
 		return true
 	}
 	return false

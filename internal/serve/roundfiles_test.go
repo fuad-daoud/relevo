@@ -1,9 +1,11 @@
 package serve
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -134,5 +136,129 @@ func TestRoundFileGateServesTheWholeMultiStageLog(t *testing.T) {
 	}
 	if string(body) != full {
 		t.Errorf("served gate =\n%q\nwant the whole log\n%q", body, full)
+	}
+}
+
+// TestASavedRoundFileThatCannotBeReadIsNotAMiss pins the answer for a closed round's
+// file whose saved contents are damaged or gone. A client takes a 404 for "this round
+// has none" and acks the round, and then nothing asks for the file again.
+func TestASavedRoundFileThatCannotBeReadIsNotAMiss(t *testing.T) {
+	for name, spoil := range map[string]func(path string) error{
+		"damaged": func(path string) error { return os.WriteFile(path, []byte("other"), 0o600) },
+		"gone":    os.Remove,
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := setupTestEnv(t)
+			createAndAbsorb(t, env, "api")
+			rt := env.runtime(t)
+			b, err := rt.Store.Load("api")
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.Serve.ClosedRound = 1
+			paths := map[string]string{
+				"diff":   rt.Store.DiffPath("api", 1),
+				"log":    rt.Store.BuilderLogPath("api", 1),
+				"stream": rt.Store.RunnerStreamPath("api", 1),
+				"gate":   rt.Store.GateLogPath("api", 1),
+			}
+			if err := rt.Store.WithLock(func(tx *store.Tx) error {
+				if err := tx.Save(b); err != nil {
+					return err
+				}
+				for kind, path := range paths {
+					if err := tx.PutRoundFile("api", 1, path, []byte("the "+kind)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			get := func(kind string, want int) []byte {
+				t.Helper()
+				resp, body := doSigned(t, env.ts, env.kp, "GET", "/v1/bindings/api/rounds/1/files/"+kind, nil, "")
+				requireStatus(t, resp, body, want)
+				return body
+			}
+			for kind := range paths {
+				if body := get(kind, http.StatusOK); string(body) != "the "+kind {
+					t.Errorf("%s = %q before anything is spoiled", kind, body)
+				}
+			}
+			d, err := rt.Store.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := filepath.Glob(filepath.Join(db.FilesDir(d.Dir()), "??", "*"))
+			if err != nil || len(stored) != len(paths) {
+				t.Fatalf("stored files = %v, %v; want %d", stored, err, len(paths))
+			}
+			for _, path := range stored {
+				if err := spoil(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for kind := range paths {
+				get(kind, http.StatusInternalServerError)
+			}
+			get("report", http.StatusNotFound)
+		})
+	}
+}
+
+// TestAReportThatWillNeverReadIsAMiss pins the answer for what a runner left in place
+// of its report. The round closes all the same, and only a 404 makes the client halt for
+// a human: any other answer is tried again on every tick.
+func TestAReportThatWillNeverReadIsAMiss(t *testing.T) {
+	for name, leave := range map[string]func(t *testing.T, path string) error{
+		"symlink": func(t *testing.T, path string) error {
+			target := filepath.Join(t.TempDir(), "elsewhere.md")
+			if err := os.WriteFile(target, []byte("elsewhere\n"), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(target, path)
+		},
+		"directory": func(_ *testing.T, path string) error { return os.Mkdir(path, 0o700) },
+		"no permission": func(t *testing.T, path string) error {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads every file")
+			}
+			return os.WriteFile(path, []byte("the report\n"), 0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := setupTestEnv(t)
+			form, ct := makeRoundForm(t, 1, "# Plan 1", createAndAbsorb(t, env, "api"))
+			resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds", form, ct)
+			requireStatus(t, resp, body, http.StatusCreated)
+
+			rt := env.runtime(t)
+			if err := leave(t, rt.Store.ReportPath("api", 1)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(rt.Store.DonePath("api", 1), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env.runner.setAlive(false)
+			for range 2 {
+				if err := env.srv.Tick(context.Background()); err != nil {
+					t.Fatalf("tick: %v", err)
+				}
+			}
+			b, err := rt.Store.Load("api")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b.Serve.ClosedRound != 1 {
+				t.Fatalf("closed round = %d, want 1", b.Serve.ClosedRound)
+			}
+
+			resp, body = doSigned(t, env.ts, env.kp, "GET", "/v1/bindings/api/rounds/1/files/report", nil, "")
+			requireStatus(t, resp, body, http.StatusNotFound)
+			if !strings.Contains(string(body), "file not found") {
+				t.Errorf("body = %s, want the answer for a missing file", body)
+			}
+		})
 	}
 }

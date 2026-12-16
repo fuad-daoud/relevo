@@ -62,7 +62,7 @@ func (s *Store) runnerOutputExists(binding, path string) bool {
 	} else if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
 		return true
 	}
-	_, _, found, err := s.sealedRoundFile(path)
+	_, _, found, err := s.sealedRow(path)
 	return err == nil && found
 }
 

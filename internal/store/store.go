@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/filestore"
 	"github.com/fuad-daoud/relevo/internal/flock"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
@@ -105,6 +106,11 @@ type Store struct {
 // already held, and Tx never re-locks.
 type Tx struct {
 	s *Store
+
+	// saving is the files folder and release ends the hold on it; both are nil until
+	// the first file is saved. See files.
+	saving  *filestore.Store
+	release func()
 }
 
 // New returns a Store rooted at root, scoped to the local owner "".
@@ -256,5 +262,7 @@ func (s *Store) WithLock(fn func(tx *Tx) error) error {
 	}
 	defer release()
 
-	return fn(&Tx{s: s})
+	tx := &Tx{s: s}
+	defer tx.letGo()
+	return fn(tx)
 }

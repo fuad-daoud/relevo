@@ -53,7 +53,7 @@ func TestNothingIsKeptWhenTheDiskFills(t *testing.T) {
 	}
 	wantNoTemps(t, s)
 
-	p, err := s.Partial(hashOf(tooBig))
+	p, err := s.Partial(hashOf(tooBig), int64(len(tooBig)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestNothingIsKeptWhenTheDiskFills(t *testing.T) {
 		t.Fatal(err)
 	}
 	// With room again, the arrival goes on from what did fit.
-	p, err = s.Partial(hashOf(tooBig))
+	p, err = s.Partial(hashOf(tooBig), int64(len(tooBig)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestAnArrivalWithNoEndCannotBeResumed(t *testing.T) {
 	if err := unix.Mkfifo(filepath.Join(s.temp(), hash+".part"), fileMode); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := s.Partial(hash); !errors.Is(err, syscall.ESPIPE) {
+	if p, err := s.Partial(hash, 1); !errors.Is(err, syscall.ESPIPE) {
 		t.Errorf("Partial = %v, %v; want the failed seek", p, err)
 	}
 }

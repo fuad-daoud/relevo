@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 func nullableString(s *string) any {
@@ -269,80 +268,6 @@ func (t *Tx) AppendEvents(bindingID string, evs []Event) (int, error) {
 	return added, nil
 }
 
-func (t *Tx) UpsertArtifact(a Artifact) error {
-	if !ValidArtifactKind(a.Kind) {
-		return fmt.Errorf("db: upsert artifact: Kind: %w", ErrInvalid)
-	}
-
-	consultID := ""
-	if a.ConsultID != nil {
-		consultID = *a.ConsultID
-	}
-
-	var id string
-	err := t.queryRow(`SELECT id FROM artifact WHERE round_id = ? AND kind = ? AND consult_id = ?`,
-		a.RoundID, a.Kind, consultID).Scan(&id)
-	if err == nil {
-		if _, uerr := t.exec(`UPDATE artifact SET text=?, bytes=?, sha256=?, captured_at=? WHERE id=?`,
-			a.Text, a.Bytes, a.SHA256, formatTime(a.CapturedAt), id); uerr != nil {
-			return fmt.Errorf("db: upsert artifact: update: %w", mapBusy(uerr))
-		}
-		return nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("db: upsert artifact: select: %w", mapBusy(err))
-	}
-
-	id = a.ID
-	if id == "" {
-		id = NewID()
-	}
-	if _, err := t.exec(`INSERT INTO artifact (id, round_id, kind, consult_id, text, bytes, sha256, captured_at)
-		VALUES (?,?,?,?,?,?,?,?)`,
-		id, a.RoundID, a.Kind, consultID, a.Text, a.Bytes, a.SHA256, formatTime(a.CapturedAt)); err != nil {
-		return fmt.Errorf("db: upsert artifact: insert: %w", mapBusy(err))
-	}
-	return nil
-}
-
-// exactText binds text that is not valid UTF-8 as bytes, which the engine stores
-// as they are: a harness can print anything, and a transcript keeps what it did
-// print. As a string it would be repaired on its way in.
-func exactText(s string) any {
-	if utf8.ValidString(s) {
-		return s
-	}
-	return []byte(s)
-}
-
-// AppendTranscript inserts every record not already present, keyed on
-// (owner_kind, owner_id, seq), and returns how many were added.
-func (t *Tx) AppendTranscript(ownerKind, ownerID string, recs []TranscriptRecord) (int, error) {
-	if !ValidOwnerKind(ownerKind) {
-		return 0, fmt.Errorf("db: append transcript: OwnerKind: %w", ErrInvalid)
-	}
-
-	added := 0
-	for _, r := range recs {
-		id := r.ID
-		if id == "" {
-			id = NewID()
-		}
-		res, err := t.exec(`INSERT OR IGNORE INTO transcript (id, owner_kind, owner_id, seq, ts, record_json, rendered)
-			VALUES (?,?,?,?,?,?,?)`,
-			id, ownerKind, ownerID, r.Seq, nullableTime(r.TS), exactText(r.RecordJSON), exactText(r.Rendered))
-		if err != nil {
-			return added, fmt.Errorf("db: append transcript: %w", mapBusy(err))
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return added, fmt.Errorf("db: append transcript: rows affected: %w", err)
-		}
-		added += int(n)
-	}
-	return added, nil
-}
-
 // LinkEvents sets round_id on bindingID's events in seqs whose round_id is
 // still null. The WHERE round_id IS NULL clause makes a second call a no-op
 // rather than overwriting the link.
@@ -424,22 +349,6 @@ func (d *DB) AppendEvents(bindingID string, evs []Event) (int, error) {
 	err := d.Tx(func(t *Tx) error {
 		var err error
 		added, err = t.AppendEvents(bindingID, evs)
-		return err
-	})
-	return added, err
-}
-
-func (d *DB) UpsertArtifact(a Artifact) error {
-	return d.Tx(func(t *Tx) error {
-		return t.UpsertArtifact(a)
-	})
-}
-
-func (d *DB) AppendTranscript(ownerKind, ownerID string, recs []TranscriptRecord) (int, error) {
-	var added int
-	err := d.Tx(func(t *Tx) error {
-		var err error
-		added, err = t.AppendTranscript(ownerKind, ownerID, recs)
 		return err
 	})
 	return added, err

@@ -21,14 +21,16 @@ var privateSchema string
 // Format is the number this binary writes into a new file's user_version.
 const Format = 1
 
-// The names under a state root. Both databases live in one folder so that a
-// finished set of stores can be renamed into place in one step. The leading dot
-// is deliberate: a binding's directory lies beside this folder and is removed
-// with the binding, and no binding can take a name that starts with a dot.
+// The names under a state root. Both databases and the files one of them names
+// live in one folder, so that a finished set of stores can be renamed into place in
+// one step. The leading dot is deliberate: a binding's directory lies beside this
+// folder and is removed with the binding, and no binding can take a name that starts
+// with a dot.
 const (
 	storesFolder = ".stores"
 	sharedFile   = "shared.db"
 	privateFile  = "private.db"
+	filesFolder  = "files"
 	// oldFile is the database relevo 0.27 and older kept beside where the folder
 	// is now.
 	oldFile = "relevo.db"
@@ -41,6 +43,10 @@ func StoresDir(root string) string { return filepath.Join(root, storesFolder) }
 func SharedPath(dir string) string { return filepath.Join(dir, sharedFile) }
 
 func PrivatePath(dir string) string { return filepath.Join(dir, privateFile) }
+
+// FilesDir is the folder in a stores folder that holds what round_file rows name.
+// Nothing here makes it: it begins with the first file saved.
+func FilesDir(dir string) string { return filepath.Join(dir, filesFolder) }
 
 // Options tunes Open. The zero value opens for reading and writing with the
 // package's own waits, for no machine in particular.

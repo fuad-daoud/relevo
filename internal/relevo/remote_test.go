@@ -2527,8 +2527,9 @@ func TestMirrorLogUnchangedLogWritesNothing(t *testing.T) {
 	}
 }
 
-// TestMirrorLogWritesNoRowWhileRunning pins why the mirror is a file: a row
-// would be re-encoded and exported to sync whole on every tick.
+// TestMirrorLogWritesNoRowWhileRunning pins that the mirror is a working copy only:
+// each save stores the whole log again as a new file, which on every tick would cost
+// the whole log and keep every version.
 func TestMirrorLogWritesNoRowWhileRunning(t *testing.T) {
 	t.Parallel()
 
@@ -2571,7 +2572,7 @@ func TestMirrorLogWritesNoRowWhileRunning(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
 	}
-	if _, _, ok, err := d.RoundFileGet(rec.ID, filepath.Base(logPath)); err != nil || ok {
+	if _, ok, err := d.RoundFileGet(rec.ID, filepath.Base(logPath)); err != nil || ok {
 		t.Fatalf("log row while running: ok=%v err=%v, want none", ok, err)
 	}
 }
@@ -5019,7 +5020,7 @@ func TestCatchUpReplacesTheMirrorFileWithARow(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
 	}
-	body, _, ok, err := d.RoundFileGet(rec.ID, filepath.Base(logPath))
+	body, ok, err := st.ArchivedFile(rec.ID, filepath.Base(logPath))
 	if err != nil || !ok {
 		t.Fatalf("log row: ok=%v err=%v", ok, err)
 	}

@@ -296,13 +296,3 @@ func pollUntil(t *testing.T, cond func() bool, msg string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
-
-// putRoundFile stores one round file for recordID.
-func putRoundFile(t *testing.T, d *DB, recordID, name, body string) {
-	t.Helper()
-	if err := d.Tx(func(tx *Tx) error {
-		return tx.RoundFilePut(recordID, name, 0, []byte(body), time.Now(), time.Now())
-	}); err != nil {
-		t.Fatalf("RoundFilePut: %v", err)
-	}
-}

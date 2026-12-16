@@ -13,7 +13,7 @@ import (
 
 // mirrorTables are the tables a pass mirrors a binding into. Its cursor table is not
 // one: a pass may move the place it read to without changing what it read.
-var mirrorTables = []string{"repo", "mastermind", "binding", "round", "event", "artifact", "transcript"}
+var mirrorTables = []string{"repo", "mastermind", "binding", "round", "event", "round_file"}
 
 // TestRepairPassCorrectsStaleRoundRowsOnce pins the repair a re-ingest
 // performs: rows an earlier derivation left behind are re-derived from the

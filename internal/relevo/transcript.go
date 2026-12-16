@@ -283,26 +283,33 @@ func roundSegments(live store.Endpoint, round int, read func(string) ([]byte, bo
 
 // RoundTranscript answers "what did the builder write in round N" for every
 // reader: the round's NNN-builder.log when one exists, otherwise the round's
-// stream rendered per segment, otherwise not found. read reports a miss as
+// stream rendered per segment, otherwise what the history kept of it, the text as
+// it was rendered then before the lines, otherwise not found. read reports a miss as
 // found=false, err=nil; a real read error is returned as is.
 func RoundTranscript(st *store.Store, name string, round int, live store.Endpoint,
 	read func(path string) ([]byte, bool, error)) (text []byte, source string, found bool, err error) {
-	logPath := st.BuilderLogPath(name, round)
-	if data, ok, rerr := read(logPath); rerr != nil {
-		return nil, "", false, rerr
-	} else if ok {
-		return data, filepath.Base(logPath), true, nil
-	}
-	for _, streamPath := range []string{st.RunnerStreamPath(name, round), st.BuilderStreamPath(name, round)} {
-		data, ok, rerr := read(streamPath)
+	for _, kept := range []struct {
+		path     string
+		rendered bool
+	}{
+		{st.BuilderLogPath(name, round), true},
+		{st.RunnerStreamPath(name, round), false},
+		{st.BuilderStreamPath(name, round), false},
+		{st.TranscriptTextPath(name, round), true},
+		{st.TranscriptPath(name, round), false},
+	} {
+		data, ok, rerr := read(kept.path)
 		if rerr != nil {
 			return nil, "", false, rerr
 		}
 		if !ok {
 			continue
 		}
+		if kept.rendered {
+			return data, filepath.Base(kept.path), true, nil
+		}
 		segs := roundSegments(live, round, read, st.BuilderSegmentsPath(name, round))
-		return renderStream(data, segs, live.Kind), filepath.Base(streamPath) + " (rendered)", true, nil
+		return renderStream(data, segs, live.Kind), filepath.Base(kept.path) + " (rendered)", true, nil
 	}
 	return nil, "", false, nil
 }

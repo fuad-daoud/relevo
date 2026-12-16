@@ -27,7 +27,8 @@ func downloadTemp(root, final string, r io.ReadCloser) (string, error) {
 	if err := housekeep.EnsureRealDir(root, dir); err != nil {
 		return "", err
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(final)+".fetch.*")
+	// The dot keeps a fetch under way out of the round's files.
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(final)+".fetch.*")
 	if err != nil {
 		return "", err
 	}

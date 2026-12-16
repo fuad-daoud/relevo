@@ -5,11 +5,12 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestForeignKeysAreOnForEveryPooledConnection pins the per-connection pragma:
 // every connection the pool hands out enforces foreign keys, not only the first,
-// so a delete cascades from binding_record to its round_file rows.
+// so a delete cascades from binding_record to its binding_event rows.
 func TestForeignKeysAreOnForEveryPooledConnection(t *testing.T) {
 	d := openTestDB(t)
 	ctx := context.Background()
@@ -37,17 +38,21 @@ func TestForeignKeysAreOnForEveryPooledConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordPut: %v", err)
 	}
-	putRoundFile(t, d, recordID, "cascade.jsonl", "body\n")
+	if err := d.Tx(func(tx *Tx) error {
+		return tx.EventAppend(recordID, RecordEvent{Seq: 1, TS: time.Now(), Round: 1, JSON: "{}"})
+	}); err != nil {
+		t.Fatalf("EventAppend: %v", err)
+	}
 
 	if _, err := d.sqlDB.ExecContext(ctx, `DELETE FROM binding_record WHERE id = ?`, recordID); err != nil {
 		t.Fatalf("delete binding_record: %v", err)
 	}
 	var n int
-	if err := d.sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM round_file WHERE record_id = ?`, recordID).Scan(&n); err != nil {
-		t.Fatalf("count round_file: %v", err)
+	if err := d.sqlDB.QueryRowContext(ctx, `SELECT count(*) FROM binding_event WHERE record_id = ?`, recordID).Scan(&n); err != nil {
+		t.Fatalf("count binding_event: %v", err)
 	}
 	if n != 0 {
-		t.Errorf("round_file rows = %d, want 0: the foreign-key cascade is off", n)
+		t.Errorf("binding_event rows = %d, want 0: the foreign-key cascade is off", n)
 	}
 }
 

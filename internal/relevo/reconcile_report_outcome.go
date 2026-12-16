@@ -423,8 +423,8 @@ func advanceToNextRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 
 	// A reader round whose artifact directory is over
 	// policy.artifact_max_mb closes as usual -- the summary is written and
-	// the report is queued -- but the binding asks for a human, and nothing
-	// is deleted: sealRounds holds the round back until the cap is raised.
+	// the report is queued, and its files are saved like any other round's --
+	// but the binding asks for a human.
 	//
 	// The entry is filed under closedRound, not the round the binding has
 	// already advanced to: the cause is this round's artifact size, and a

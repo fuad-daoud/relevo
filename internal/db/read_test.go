@@ -310,39 +310,6 @@ func TestRoundsAscending(t *testing.T) {
 	}
 }
 
-func TestArtifactMissingIsFalse(t *testing.T) {
-	s := seedDB(t)
-	_, ok, err := s.d.Artifact("nonexistent-round", ArtifactPrompt)
-	if err != nil {
-		t.Fatalf("Artifact: %v", err)
-	}
-	if ok {
-		t.Error("Artifact found for a nonexistent round, want not found")
-	}
-}
-
-func TestTranscriptPaging(t *testing.T) {
-	d := openTestDB(t)
-	var recs []TranscriptRecord
-	for i := 0; i < 5; i++ {
-		recs = append(recs, TranscriptRecord{Seq: i, RecordJSON: "{}", Rendered: "line"})
-	}
-	if _, err := d.AppendTranscript(OwnerRound, "sess-1", recs); err != nil {
-		t.Fatalf("AppendTranscript: %v", err)
-	}
-
-	got, err := d.Transcript(OwnerRound, "sess-1", 2, 2)
-	if err != nil {
-		t.Fatalf("Transcript: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("got %d records, want 2", len(got))
-	}
-	if got[0].Seq != 2 || got[1].Seq != 3 {
-		t.Errorf("seqs = [%d %d], want [2 3]", got[0].Seq, got[1].Seq)
-	}
-}
-
 func TestEventsRoundZeroIsAll(t *testing.T) {
 	d := openTestDB(t)
 	bindingID, err := d.UpsertBinding(newTestBinding("webshop", time.Now()))

@@ -136,7 +136,7 @@ func ArtifactDirSize(st *store.Store, b store.Binding, round int) (int64, error)
 
 // ArtifactCapExceeded reports whether round's artifact directory is over
 // artifactMaxBytes. A size that cannot be read is logged and treated as under
-// the cap: a read failure must never block a seal or a close.
+// the cap: a read failure must never block a close.
 func ArtifactCapExceeded(st *store.Store, b store.Binding, round int, artifactMaxBytes int64) (bool, int64) {
 	total, err := ArtifactDirSize(st, b, round)
 	if err != nil {
@@ -148,7 +148,7 @@ func ArtifactCapExceeded(st *store.Store, b store.Binding, round int, artifactMa
 
 // ArtifactCapReason is the NEEDS YOU reason for an artifact directory over cap.
 func ArtifactCapReason(total, cap int64) string {
-	return fmt.Sprintf("artifacts over the cap: %s > %d MB; raise policy.artifact_max_mb to seal them",
+	return fmt.Sprintf("artifacts over the cap: %s > %d MB (policy.artifact_max_mb)",
 		FormatMB(total), cap/(1<<20))
 }
 

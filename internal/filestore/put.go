@@ -63,6 +63,8 @@ func (s *Store) Put(r io.Reader) (hash string, size int64, err error) {
 // called again before earlier readers are done with, so no two may share state. A
 // reader that has a Close method is closed as soon as it is read.
 //
+// The caller keeps a Hold from before the call to the commit that names the files.
+//
 // When PutAll returns, the files outlast a power cut, so a row may name them. A
 // process that dies earlier leaves whole files that nothing names, and the same is
 // true after an error: a file is only given its name once its contents are on the

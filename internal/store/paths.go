@@ -231,6 +231,17 @@ func (s *Store) StreamPath(name string, round int) string {
 	return newPath
 }
 
+// TranscriptTextPath and TranscriptPath name what the history kept of a round whose
+// own stream is gone: the rendered text, and the stream's lines. relevo writes
+// neither for a round it runs.
+func (s *Store) TranscriptTextPath(name string, round int) string {
+	return s.roundFile(name, round, "transcript", ".txt")
+}
+
+func (s *Store) TranscriptPath(name string, round int) string {
+	return s.roundFile(name, round, "transcript", ".jsonl")
+}
+
 // BuilderSegmentsPath is the round's []StreamSegment as JSON, written straight
 // into round_file and never to disk.
 func (s *Store) BuilderSegmentsPath(name string, round int) string {
@@ -402,7 +413,7 @@ func (s *Store) consultFile(name string, round int, id, suffix, ext string) stri
 	return filepath.Join(s.Dir(name), fmt.Sprintf("%03d-%s-%s%s", round, id, suffix, ext))
 }
 
-// StoresDir is the folder that holds this root's two databases.
+// StoresDir is the folder that holds this root's two databases and its saved files.
 func (s *Store) StoresDir() string { return db.StoresDir(s.root) }
 
 // MasterMindsDir is the parent of AgyCredsDir: <root>/planners, the name

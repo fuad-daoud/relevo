@@ -135,7 +135,7 @@ func TestArtifactSizeAndCapWording(t *testing.T) {
 	if got := FormatMB(2097152); got != "2" {
 		t.Errorf("FormatMB(2 MiB) = %q, want 2", got)
 	}
-	want := "artifacts over the cap: 2.5 > 2 MB; raise policy.artifact_max_mb to seal them"
+	want := "artifacts over the cap: 2.5 > 2 MB (policy.artifact_max_mb)"
 	if got := ArtifactCapReason(2621440, 2<<20); got != want {
 		t.Errorf("ArtifactCapReason = %q, want %q", got, want)
 	}

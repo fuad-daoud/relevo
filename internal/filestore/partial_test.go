@@ -8,9 +8,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-func partial(t *testing.T, s *Store, hash string) *Partial {
+func partial(t *testing.T, s *Store, hash string, size int) *Partial {
 	t.Helper()
-	p, err := s.Partial(hash)
+	p, err := s.Partial(hash, int64(size))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestPartialResumesAndRefusesWrongContents(t *testing.T) {
 	want := text(100_000, "x")
 	hash := hashOf(want)
 
-	p := partial(t, s, hash)
+	p := partial(t, s, hash, len(want))
 	write(t, p, want[:10_000])
 	write(t, p, want[10_000:40_000])
 	if err := p.Close(); err != nil {
@@ -49,7 +49,7 @@ func TestPartialResumesAndRefusesWrongContents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p = partial(t, s, hash)
+	p = partial(t, s, hash, len(want))
 	if p.Offset() != 40_000 {
 		t.Fatalf("resumed at %d, want 40000", p.Offset())
 	}
@@ -65,7 +65,7 @@ func TestPartialResumesAndRefusesWrongContents(t *testing.T) {
 	}
 	wantNoTemps(t, s)
 
-	p = partial(t, s, hash)
+	p = partial(t, s, hash, len(want))
 	if p.Offset() != 0 {
 		t.Fatalf("started again at %d, want 0", p.Offset())
 	}
@@ -77,12 +77,54 @@ func TestPartialResumesAndRefusesWrongContents(t *testing.T) {
 	wantNoTemps(t, s)
 }
 
+// TestPartialRefusesMoreThanItsSize keeps a sender from filling the disk: a piece
+// past the end is refused whole, and a longer arrival left by an earlier run is not
+// gone on with.
+func TestPartialRefusesMoreThanItsSize(t *testing.T) {
+	s := newStore(t)
+	want := noise(1000, 1)
+	hash := hashOf(want)
+	p := partial(t, s, hash, len(want))
+	write(t, p, want[:600])
+	if n, err := p.Write(want[599:]); n != 0 || !errors.Is(err, ErrWrongContents) {
+		t.Errorf("Write past the size = %d, %v; want ErrWrongContents", n, err)
+	}
+	if info, err := os.Stat(p.file.Name()); err != nil || info.Size() != 600 || p.Offset() != 600 {
+		t.Errorf("at offset %d of %v (%v) after a refused piece, want 600", p.Offset(), info, err)
+	}
+	write(t, p, want[600:])
+	if n, err := p.Write([]byte("x")); n != 0 || !errors.Is(err, ErrWrongContents) {
+		t.Errorf("Write after the end = %d, %v; want ErrWrongContents", n, err)
+	}
+	if err := p.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	wantStored(t, s, want)
+
+	other := noise(500, 2)
+	long := partial(t, s, hashOf(other), len(want))
+	write(t, long, want)
+	if err := long.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p = partial(t, s, hashOf(other), len(other))
+	if p.Offset() != 0 {
+		t.Fatalf("resumed at %d of a file of %d bytes, want 0", p.Offset(), len(other))
+	}
+	write(t, p, other)
+	if err := p.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	wantStored(t, s, other)
+	wantNoTemps(t, s)
+}
+
 func TestFinishReplacesADamagedFile(t *testing.T) {
 	s := newStore(t)
 	want := noise(10_000, 1)
 	hash := put(t, s, want)
 	writeFile(t, s.path(hash, plainExt), make([]byte, len(want)))
-	p := partial(t, s, hash)
+	p := partial(t, s, hash, len(want))
 	write(t, p, want)
 	if err := p.Finish(); err != nil {
 		t.Fatal(err)
@@ -94,14 +136,15 @@ func TestTwoArrivalsOfOneFileDoNotMix(t *testing.T) {
 	s := newStore(t)
 	want := noise(90_000, 1)
 	hash := hashOf(want)
-	a := partial(t, s, hash)
-	b := partial(t, s, hash)
+	a := partial(t, s, hash, len(want))
+	surplus := []byte("more than the file")
+	b := partial(t, s, hash, len(want)+len(surplus)) // its sender named another size
 	write(t, a, want[:30_000])
 	write(t, b, want[:20_000])
 	write(t, a, want[30_000:60_000])
 	write(t, b, want[20_000:])
 	write(t, a, want[60_000:])
-	write(t, b, []byte("more than the file")) // and only b is wrong
+	write(t, b, surplus) // and only b is wrong
 	if err := a.Finish(); err != nil {
 		t.Errorf("first: %v", err)
 	}
@@ -122,13 +165,13 @@ func TestArrivalIsNeverUnpacked(t *testing.T) {
 	}
 	bomb := enc.EncodeAll(huge, nil)
 
-	p := partial(t, s, hashOf(huge))
+	p := partial(t, s, hashOf(huge), len(huge))
 	write(t, p, bomb)
 	if err := p.Finish(); !errors.Is(err, ErrWrongContents) {
 		t.Errorf("Finish = %v for a frame sent as its contents, want ErrWrongContents", err)
 	}
 
-	p = partial(t, s, hashOf(bomb))
+	p = partial(t, s, hashOf(bomb), len(bomb))
 	write(t, p, bomb)
 	if err := p.Finish(); err != nil {
 		t.Fatal(err)
@@ -145,7 +188,7 @@ func TestAFinishThatCannotSaveCanBeTriedAgain(t *testing.T) {
 			s := newStore(t)
 			want := noise(1000, 1)
 			hash := hashOf(want)
-			p := partial(t, s, hash)
+			p := partial(t, s, hash, len(want))
 			write(t, p, want)
 
 			// A file takes the place of a folder that Finish needs.
@@ -172,7 +215,7 @@ func TestAFinishThatCannotSaveCanBeTriedAgain(t *testing.T) {
 				}
 			}
 
-			p = partial(t, s, hash)
+			p = partial(t, s, hash, len(want))
 			if p.Offset() != int64(len(want)) {
 				t.Fatalf("resumed at %d, want %d", p.Offset(), len(want))
 			}
@@ -187,7 +230,7 @@ func TestAFinishThatCannotSaveCanBeTriedAgain(t *testing.T) {
 
 func TestAClosedPartialTakesNothing(t *testing.T) {
 	s := newStore(t)
-	p := partial(t, s, hashOf([]byte("x")))
+	p := partial(t, s, hashOf([]byte("x")), 1)
 	if err := errors.Join(p.Close(), p.Close()); err != nil {
 		t.Errorf("Close: %v", err)
 	}

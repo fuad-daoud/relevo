@@ -191,7 +191,7 @@ func TestNamesComeAfterContents(t *testing.T) {
 	}
 
 	steps = nil
-	p := partial(t, s, hashOf([]byte("c")))
+	p := partial(t, s, hashOf([]byte("c")), 1)
 	write(t, p, []byte("c"))
 	if err := p.Finish(); err != nil {
 		t.Fatal(err)

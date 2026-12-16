@@ -16,7 +16,7 @@ import (
 // push route admitted and never confirmed, whose read-back and horizon expiry
 // patch the entry in place and no other route can take it; a round whose
 // files still wait in the binding directory for a seal that can hinge on the
-// stream going quiet or the artifact cap rising, neither a store write; and
+// stream going quiet, which is no store write; and
 // an open consult or owed halt, which the tick's own binding already names.
 //
 // Active and paused bindings never take the guard: their reconcile reads the

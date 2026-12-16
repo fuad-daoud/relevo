@@ -1,14 +1,15 @@
 package store
 
 import (
+	"bytes"
 	"fmt"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// PutRoundFile writes one round file of a live binding directly as a
-// round_file row, with no file on disk: the artifacts relevo produces without
+// PutRoundFile saves one round file of a live binding directly, with no working
+// copy in its directory: the artifacts relevo produces without
 // ever writing bytes to the binding directory (a drift or diff patch, a
 // consult's findings). It is a Tx method, so the state lock is already held.
 //
@@ -43,8 +44,13 @@ func (t *Tx) PutRoundFile(name string, round int, path string, body []byte) erro
 		return fmt.Errorf("%s: %w", name, ErrNotFound)
 	}
 
-	now := time.Now().UTC()
-	return d.Tx(func(dtx *db.Tx) error {
-		return dtx.RoundFilePut(rec.ID, file, round, body, now, now)
-	})
+	files, err := t.files()
+	if err != nil {
+		return err
+	}
+	hash, size, err := files.Put(bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	return index(d, rec.ID, []db.RoundFile{{Name: file, Round: round, Hash: hash, Bytes: size, MTime: time.Now()}})
 }

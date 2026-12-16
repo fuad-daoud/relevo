@@ -380,7 +380,10 @@ func (s *Store) mergeLiveList(bindings []Binding, recs []db.Record) ([]Binding, 
 // -- the overlay alone absorbs them. The verdict is by
 // content, not by the caller's belief: an equal row is skipped even by a save
 // that would have stamped a new updated_at, which is the whole point.
-func (s *Store) saveLive(b Binding) (bool, error) {
+//
+// A save that closes a round commits the rows of its files with it.
+func (t *Tx) saveLive(b Binding) (bool, error) {
+	s := t.s
 	d, err := s.dbForWrite()
 	if err != nil {
 		return false, err
@@ -410,8 +413,18 @@ func (s *Store) saveLive(b Binding) (bool, error) {
 	if err := s.writeLiveOverlay(id, b); err != nil {
 		return false, err
 	}
-	if _, err := d.RecordPut(prepared); err != nil {
-		return false, fmt.Errorf("save binding %q: %w", b.Name, err)
+	var closing []db.RoundFile
+	if ok {
+		closing = t.closingRows(rec.Round, b)
+	}
+	if err := d.Tx(func(dtx *db.Tx) error {
+		id, err := dtx.RecordPut(prepared)
+		if err != nil {
+			return fmt.Errorf("save binding %q: %w", b.Name, err)
+		}
+		return indexIn(dtx, id, closing)
+	}); err != nil {
+		return false, err
 	}
 	return true, nil
 }
@@ -420,5 +433,5 @@ func (s *Store) saveLive(b Binding) (bool, error) {
 // synced record changed, so a caller that saves on every tick can skip its
 // emit and its count when only machine-local live fields moved.
 func (t *Tx) SaveWithOverlay(b Binding) (bool, error) {
-	return t.s.saveLive(b)
+	return t.saveLive(b)
 }

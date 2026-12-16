@@ -213,3 +213,34 @@ func TestAProbeSeesTheHolderAndNotAnotherProbe(t *testing.T) {
 		t.Fatal("a probe found the lock free while it is held")
 	}
 }
+
+func TestSharedHoldersShutOutOnlyAnExclusiveOne(t *testing.T) {
+	path := lockPath(t)
+	share := func(limit time.Duration) (func(), error) {
+		return AcquireShared(context.Background(), path, limit)
+	}
+	first, err := share(time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := share(time.Second)
+	if err != nil {
+		t.Fatalf("a second shared holder: %v", err)
+	}
+	first()
+	if _, err := Acquire(context.Background(), path, 50*time.Millisecond); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("Acquire = %v beside a shared holder, want ErrTimeout", err)
+	}
+	second()
+
+	release := mustAcquire(t, path, 10*time.Second)
+	if _, err := share(50 * time.Millisecond); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("AcquireShared = %v beside an exclusive holder, want ErrTimeout", err)
+	}
+	time.AfterFunc(50*time.Millisecond, release)
+	third, err := share(10 * time.Second)
+	if err != nil {
+		t.Fatalf("AcquireShared after the holder let go: %v", err)
+	}
+	third()
+}

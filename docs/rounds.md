@@ -7,10 +7,11 @@ prompt, writes the harness's output -- stdout and stderr both -- to
 `~/.local/state/relevo/<name>/NNN-runner.jsonl` beside the round's prompt and
 report, and returns.
 Those are the round's **open-round files**, in the binding's directory under
-the state root. When the round closes, relevo seals them into the database in
-the same transaction that closes the round -- the report text rides in the
-MasterMind's payload -- and removes them, so the directory afterwards holds only
-the files of a round still open.
+the state root. When the round closes, relevo saves them in `.stores/files` and
+names them in the database in the same transaction that closes the round -- the
+report text rides in the MasterMind's payload. The working copies stay in the
+directory until the round after it closes; [The database](database.md) says
+where everything is.
 The daemon renders the stream as it grows -- one line per
 tool call (`● Bash go test ./...`), its result with the first line of what it printed (`  ⎿ ok: ok  github.com/… 0.4s`, `  ⎿ error: …`),
 the builder's text, any denied permission, and the final answer -- so
@@ -335,9 +336,11 @@ which stops the round and drops the binding.
 
 A binding's live state is a record in the database, not a directory of files.
 While a round is open that round's files sit in `$XDG_STATE_HOME/relevo/<name>/`
-(defaulting to `~/.local/state/relevo/<name>/`) -- its prompt, report,
-patch (`NNN-diff.patch`), captured dialog and builder stream -- and when the
-round closes relevo seals them into the database and removes them.
+(defaulting to `~/.local/state/relevo/<name>/`) -- its prompt, report, captured
+dialog and builder stream -- and when the round closes relevo saves them in
+`.stores/files`, with the round's patch (`NNN-diff.patch`), which never is in the
+directory. The working copies go when the round after it closes, or when the
+binding is done.
 
 `unread`/`●new` comes from the binding record's `viewed_at` stamp:
 `relevo show` (`--prompt`, `--diff`, `--log`) each stamps it after a successful

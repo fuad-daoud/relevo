@@ -188,29 +188,6 @@ CREATE TABLE event (
 CREATE INDEX event_binding_round_seq_idx ON event(binding_id, round_id, seq);
 CREATE UNIQUE INDEX event_binding_seq_uidx ON event(binding_id, seq);
 
-CREATE TABLE artifact (
-    id TEXT PRIMARY KEY,
-    round_id TEXT NOT NULL REFERENCES round(id),
-    kind TEXT NOT NULL,
-    consult_id TEXT NOT NULL DEFAULT '',
-    text TEXT NOT NULL,
-    bytes INTEGER NOT NULL,
-    sha256 TEXT NOT NULL,
-    captured_at TEXT NOT NULL
-);
-CREATE UNIQUE INDEX artifact_round_kind_consult_uidx ON artifact(round_id, kind, consult_id);
-
-CREATE TABLE transcript (
-    id TEXT PRIMARY KEY,
-    owner_kind TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    ts TEXT,
-    record_json TEXT NOT NULL,
-    rendered TEXT NOT NULL
-);
-CREATE UNIQUE INDEX transcript_owner_seq_uidx ON transcript(owner_kind, owner_id, seq);
-
 CREATE TABLE ingest_cursor (
     source TEXT PRIMARY KEY,
     byte_offset INTEGER NOT NULL,
@@ -254,17 +231,20 @@ CREATE TABLE binding_event (
     PRIMARY KEY (record_id, seq)
 );
 
+-- One file of a round. Its contents are in the files folder, under hash.
+-- binding_id is a binding_record's id or a binding's: both name bindings whose
+-- files are read here, so no one table can be referred to.
 CREATE TABLE round_file (
-    record_id TEXT NOT NULL REFERENCES binding_record(id) ON DELETE CASCADE,
+    binding_id TEXT NOT NULL,
     name TEXT NOT NULL,
     round INTEGER NOT NULL,
-    body BLOB NOT NULL,
+    hash TEXT NOT NULL,
     bytes INTEGER NOT NULL,
-    sha256 TEXT NOT NULL,
     mtime TEXT NOT NULL,
-    sealed_at TEXT NOT NULL,
-    PRIMARY KEY (record_id, name)
+    PRIMARY KEY (binding_id, name)
 );
+CREATE INDEX round_file_hash ON round_file(hash);
+CREATE INDEX round_file_round ON round_file(binding_id, round);
 
 CREATE TABLE chains (
     id TEXT PRIMARY KEY,

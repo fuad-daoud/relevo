@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -69,7 +68,7 @@ type ShowOptions struct {
 }
 
 // ShowResult is one round's requested section, resolved from a live
-// binding's files or a past binding's database rows.
+// binding's files or a past binding's saved ones.
 type ShowResult struct {
 	Name       string
 	Round      int
@@ -83,8 +82,8 @@ type ShowResult struct {
 	Section   ShowSection
 	// Text is the section's content; "" when Missing.
 	Text string
-	// Missing is true when the round has no such section (the file or the
-	// artifact row is absent) -- not an error.
+	// Missing is true when the round has no file for such a section -- not an
+	// error.
 	Missing bool
 	// Events is filled for Section log: one entry per event, in order.
 	Events []store.LogEntry
@@ -449,27 +448,26 @@ func showArchived(rt Runtime, ab store.ArchivedBinding, opts ShowOptions) (ShowR
 		Section:    opts.Section,
 	}
 
-	// Every section path showSections asks for is the same helper the live
-	// path uses; the record keys its sealed files by basename, so the file
-	// name is filepath.Base of that path.
-	read := func(path string) (string, bool, error) {
-		data, ok, err := rt.Store.ArchivedFile(ab.RecordID, filepath.Base(path))
-		if err != nil {
-			return "", false, err
-		}
-		if !ok {
-			return "", true, nil
-		}
-		return string(data), false, nil
-	}
-	readBytes := func(path string) ([]byte, bool, error) {
-		return rt.Store.ArchivedFile(ab.RecordID, filepath.Base(path))
-	}
-	list := func() ([]string, error) { return rt.Store.ArchivedFiles(ab.RecordID) }
+	read, readBytes, list := savedReaders(rt, ab.RecordID)
 	if err := showSections(rt, ab.Binding.Name, round, ab.Binding.WriterRole(), ab.Binding.Shape, OutputFile(rt, ab.Binding), entries, ab.Binding.Builder, read, readBytes, list, opts, &res); err != nil {
 		return ShowResult{}, err
 	}
 	return res, nil
+}
+
+// savedReaders are what showSections reads through for a binding that is not live.
+// Every section path it asks for is the same helper the live path uses, and the
+// rows are keyed by base name, so the name of a file is filepath.Base of that path.
+func savedReaders(rt Runtime, id string) (read func(path string) (string, bool, error), readBytes func(path string) ([]byte, bool, error), list func() ([]string, error)) {
+	readBytes = func(path string) ([]byte, bool, error) {
+		return rt.Store.ArchivedFile(id, filepath.Base(path))
+	}
+	read = func(path string) (string, bool, error) {
+		data, ok, err := readBytes(path)
+		return string(data), !ok, err
+	}
+	list = func() ([]string, error) { return rt.Store.ArchivedFiles(id) }
+	return read, readBytes, list
 }
 
 // showDB resolves opts against binding's rows in rt.DB, the fallback for a
@@ -499,17 +497,6 @@ func showDB(rt Runtime, binding db.BindingRow, opts ShowOptions) (ShowResult, er
 	}
 
 	switch opts.Section {
-	case ShowPrompt, ShowReport, ShowDiff, ShowDrift:
-		var a db.Artifact
-		var found bool
-		a, found, err = rt.DB.Artifact(target.ID, string(opts.Section))
-		if err == nil {
-			if found {
-				res.Text = a.Text
-			} else {
-				res.Missing = true
-			}
-		}
 	case ShowLog:
 		// internal/ingest links event.round_id to its round once that
 		// round's row exists, so db.Events(bindingID, round) itself scopes
@@ -522,24 +509,19 @@ func showDB(rt Runtime, binding db.BindingRow, opts ShowOptions) (ShowResult, er
 				res.Events = append(res.Events, entry)
 			}
 		}
-	case ShowTranscript:
-		var recs []db.TranscriptRecord
-		recs, err = rt.DB.Transcript(db.OwnerRound, target.ID, 0, 0)
-		if err == nil {
-			lines := make([]string, 0, len(recs))
-			for _, r := range recs {
-				lines = append(lines, r.Rendered)
-			}
-			res.Text = strings.Join(lines, "\n")
-			res.Missing = len(recs) == 0
-		}
-	case ShowGate, ShowFindings, ShowOutput, ShowArtifacts:
-		// A gate log and a consult's findings are round files, not ingest
-		// artifacts, so an archived (database-only) binding has no row to
-		// read them from: report Missing rather than an empty section. The
-		// same holds for the artifact sections: showDB holds no artifact
-		// rows.
+	case ShowOutput, ShowArtifacts:
+		// Both look in the directory of the round's actor by the binding's name,
+		// and this binding has only its id.
 		res.Missing = true
+	default:
+		// The round kept the harness and not the endpoint, which is enough to
+		// render a stream by.
+		var live store.Endpoint
+		if target.Harness != nil {
+			live.Kind = *target.Harness
+		}
+		read, readBytes, list := savedReaders(rt, binding.ID)
+		err = showSections(rt, binding.Name, round, "", store.ShapeWriter, "", nil, live, read, readBytes, list, opts, &res)
 	}
 	if err != nil {
 		return ShowResult{}, err

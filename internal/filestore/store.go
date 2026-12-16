@@ -59,22 +59,24 @@ var storedExts = []string{zstdExt, plainExt}
 
 // Store is one such folder. Any number of processes may use it at once.
 //
-// Nothing here removes a stored file. Between a save and the commit of the row
-// that names it, a file in use looks like an unused one, so removing unused files
-// needs a lock that shuts savers out from their first write to that commit.
+// Between a save and the commit of the row that names it, a file in use looks like
+// an unused one. So a saver keeps a Hold from its first write to that commit, and
+// Collect, the only thing here that removes a stored file, waits for every Hold.
 type Store struct {
 	dir string
 }
 
-// Open makes the folder when it is missing and clears what abandoned saves and
-// arrivals left in it. Nothing else clears that, so a process that runs for days
-// has to call Open again now and then.
+// At is the store in dir for a reader: it makes nothing, so a store nobody has
+// saved to yet is one in which every file is ErrMissing.
+func At(dir string) *Store { return &Store{dir: filepath.Clean(dir)} }
+
+// Open makes the folder when it is missing and sweeps it.
 func Open(dir string) (*Store, error) {
-	s := &Store{dir: filepath.Clean(dir)}
+	s := At(dir)
 	if err := s.makeFolders(); err != nil {
 		return nil, fmt.Errorf("filestore: %w", err)
 	}
-	s.sweep(time.Now())
+	_ = s.Sweep() // a leftover that stays harms nothing, and the next sweep tries again
 	return s, nil
 }
 
@@ -109,19 +111,34 @@ func (s *Store) makeFolders() error {
 	return os.MkdirAll(s.temp(), dirMode)
 }
 
-// sweep is housekeeping, so a file it cannot read or remove waits for the next
-// Open instead of failing this one.
-func (s *Store) sweep(now time.Time) {
-	entries, _ := os.ReadDir(s.temp())
+// Sweep clears what abandoned saves and arrivals left. A process that runs for days
+// has to call it now and then, as Open does it only once. One file that cannot be
+// removed does not keep the others.
+func (s *Store) Sweep() error {
+	now := time.Now()
+	entries, err := os.ReadDir(s.temp())
+	if err != nil {
+		return fmt.Errorf("filestore: sweep: %w", err)
+	}
+	var failed []error
 	for _, e := range entries {
 		age := tempAge
 		if filepath.Ext(e.Name()) == partExt {
 			age = partAge
 		}
-		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > age {
-			_ = os.Remove(filepath.Join(s.temp(), e.Name()))
+		info, err := e.Info()
+		if err == nil && now.Sub(info.ModTime()) > age {
+			err = os.Remove(filepath.Join(s.temp(), e.Name()))
+		}
+		// Another process may be sweeping too, or have just finished its save.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = append(failed, err)
 		}
 	}
+	if err := errors.Join(failed...); err != nil {
+		return fmt.Errorf("filestore: sweep: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) temp() string { return filepath.Join(s.dir, tempDir) }

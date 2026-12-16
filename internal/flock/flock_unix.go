@@ -28,13 +28,18 @@ func try(f *os.File, how int) (bool, error) {
 	}
 }
 
-// lockBlocking waits in the kernel's queue for the exclusive lock on f. A signal
-// the Go runtime sends its own threads can interrupt the call, so it is asked
-// again.
-func lockBlocking(f *os.File) error {
+// lockBlocking waits in the kernel's queue for the exclusive lock on f.
+func lockBlocking(f *os.File) error { return block(f, syscall.LOCK_EX) }
+
+// lockSharedBlocking is lockBlocking for a shared lock.
+func lockSharedBlocking(f *os.File) error { return block(f, syscall.LOCK_SH) }
+
+// block asks again when a signal the Go runtime sends its own threads interrupts
+// the call.
+func block(f *os.File, how int) error {
 	fd := int(f.Fd())
 	for {
-		err := syscall.Flock(fd, syscall.LOCK_EX)
+		err := syscall.Flock(fd, how)
 		if !errors.Is(err, syscall.EINTR) {
 			return err
 		}

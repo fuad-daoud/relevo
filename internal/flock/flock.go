@@ -1,5 +1,5 @@
-// Package flock takes exclusive advisory locks on files: the queues relevo's
-// processes wait in before they write. The kernel holds each lock, so one held
+// Package flock takes advisory locks on files: the queues relevo's processes wait
+// in before they write. The kernel holds each lock, so one held
 // by a killed process is free at once and no stale lock file is ever reaped.
 package flock
 
@@ -18,10 +18,10 @@ var ErrTimeout = errors.New("lock still held")
 // and stop every writer.
 const lockFileMode = 0o600
 
-// observer sees every path Acquire is asked for, on the asking goroutine.
+// observer sees every path a lock is asked for, on the asking goroutine.
 var observer func(path string)
 
-// SetObserver installs fn to see each path Acquire is asked for, on the calling
+// SetObserver installs fn to see each path a lock is asked for, on the calling
 // goroutine and before it waits. It exists for tests, which read the caller's
 // stack to hold the lock order; it must not be set while a lock is being taken.
 func SetObserver(fn func(path string)) { observer = fn }
@@ -38,6 +38,29 @@ func SetObserver(fn func(path string)) { observer = fn }
 // The lock is not reentrant: a holder that asks for the same path again waits
 // for itself. release may be called more than once.
 func Acquire(ctx context.Context, path string, limit time.Duration) (release func(), err error) {
+	return acquire(ctx, path, limit, exclusive)
+}
+
+// AcquireShared is Acquire for a lock any number of holders keep at once, which
+// shuts out only an exclusive holder. The kernel lets a new shared holder in past
+// an exclusive one that waits, so whoever waits for the exclusive lock must be
+// able to come back later.
+func AcquireShared(ctx context.Context, path string, limit time.Duration) (release func(), err error) {
+	return acquire(ctx, path, limit, shared)
+}
+
+// mode is how a lock is held.
+type mode struct {
+	try   func(*os.File) (bool, error)
+	block func(*os.File) error
+}
+
+var (
+	exclusive = mode{try: Try, block: lockBlocking}
+	shared    = mode{try: TryShared, block: lockSharedBlocking}
+)
+
+func acquire(ctx context.Context, path string, limit time.Duration, how mode) (release func(), err error) {
 	if observer != nil {
 		observer(path)
 	}
@@ -48,7 +71,7 @@ func Acquire(ctx context.Context, path string, limit time.Duration) (release fun
 	if err != nil {
 		return nil, fmt.Errorf("open lock file: %w", err)
 	}
-	locked, err := Try(f)
+	locked, err := how.try(f)
 	if err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("lock %s: %w", path, err)
@@ -56,7 +79,7 @@ func Acquire(ctx context.Context, path string, limit time.Duration) (release fun
 	if locked {
 		return releaser(f), nil
 	}
-	return wait(ctx, f, path, limit)
+	return wait(ctx, f, path, limit, how)
 }
 
 // wait queues for f's lock in the kernel until limit or ctx ends the wait.
@@ -64,11 +87,11 @@ func Acquire(ctx context.Context, path string, limit time.Duration) (release fun
 // The channels settle who owns the lock exactly once: got is unbuffered, so the
 // waiting goroutine either hands the lock to a caller that is still listening or
 // finds abandoned closed and lets it go.
-func wait(ctx context.Context, f *os.File, path string, limit time.Duration) (func(), error) {
+func wait(ctx context.Context, f *os.File, path string, limit time.Duration, how mode) (func(), error) {
 	got := make(chan error)
 	abandoned := make(chan struct{})
 	go func() {
-		err := lockBlocking(f)
+		err := how.block(f)
 		select {
 		case got <- err:
 		case <-abandoned:

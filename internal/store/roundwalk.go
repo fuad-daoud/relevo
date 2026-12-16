@@ -96,17 +96,22 @@ func (s *Store) regularDiskFiles(name string) ([]diskRoundFile, error) {
 // the out/ root when it lives under out/, raw otherwise -- the walk already
 // skips the flat home's symlinks.
 func (s *Store) diskFileIsRegular(name, path string) bool {
-	if rel, ok := s.outRelOf(name, path); ok {
+	_, ok, err := s.statDisk(name, path)
+	return err == nil && ok
+}
+
+// statDisk is openDisk's stat: ok is false for what is not a regular file there.
+func (s *Store) statDisk(name, path string) (info fs.FileInfo, ok bool, err error) {
+	if rel, under := s.outRelOf(name, path); under {
 		root, err := s.OutRoot(name)
 		if err != nil {
-			return false
+			return nil, false, err
 		}
 		defer func() { _ = root.Close() }()
-		_, ok, err := rootStatRegularFile(root, rel)
-		return err == nil && ok
+		return rootStatRegularFile(root, rel)
 	}
-	fi, err := os.Lstat(path)
-	return err == nil && fi.Mode().IsRegular()
+	info, err = os.Lstat(path)
+	return info, err == nil && info.Mode().IsRegular(), err
 }
 
 // walkOutDir walks the binding's out/ home through its os.Root: entries are
@@ -269,8 +274,7 @@ func walkArtifactDir(dir, rel string, round int, fn func(diskRoundFile)) error {
 			continue
 		}
 		path := filepath.Join(dir, base)
-		// A nested file's round_file name is "NNN-<actor>/<rel>". Its row goes
-		// in round_file, the record, not in the `artifact` table.
+		// A nested file's round_file name is "NNN-<actor>/<rel>".
 		name := rel + "/" + base
 		if e.Type()&fs.ModeSymlink != 0 {
 			slog.Warn("round walk: skipping symlink", "path", path)

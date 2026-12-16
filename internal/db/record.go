@@ -140,8 +140,8 @@ func (d *DB) RecordRevision(owner, name string) (RecordRevision, bool, error) {
 		`SELECT r.record_json,
 			(SELECT COUNT(*) FROM binding_event e WHERE e.record_id = r.id),
 			(SELECT COALESCE(MAX(e.seq), 0) FROM binding_event e WHERE e.record_id = r.id),
-			(SELECT COUNT(*) FROM round_file f WHERE f.record_id = r.id),
-			(SELECT COALESCE(MAX(f.name), '') FROM round_file f WHERE f.record_id = r.id),
+			(SELECT COUNT(*) FROM round_file f WHERE f.binding_id = r.id),
+			(SELECT COALESCE(MAX(f.name), '') FROM round_file f WHERE f.binding_id = r.id),
 			(SELECT COUNT(*) FROM binding_event e WHERE e.record_id = r.id
 				AND e.direction = 'to_planner' AND e.confirmed = 0
 				AND json_extract(e.entry_json, '$.admitted_at') IS NOT NULL)
@@ -254,13 +254,19 @@ func (t *Tx) RecordArchive(owner, name string, at time.Time) error {
 	return nil
 }
 
-// RecordDelete removes owner's live row for name. Its events and sealed files
-// go with it, through their foreign keys. Archived rows of the same name are
+// RecordDelete removes owner's live row for name. Its events go with it, through
+// their foreign key, and so do the rows of its round files, which have none; the
+// files themselves stay in the files folder. Archived rows of the same name are
 // kept: a later binding must not destroy them.
 func (t *Tx) RecordDelete(owner, name string) error {
-	if _, err := t.exec(`DELETE FROM binding_record WHERE `+machineScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
-		t.machine, owner, name); err != nil {
-		return fmt.Errorf("db: record delete %s/%q: %w", owner, name, mapBusy(err))
+	const live = machineScope + ` AND owner = ? AND name = ? AND archived_at IS NULL`
+	for _, stmt := range []string{
+		`DELETE FROM round_file WHERE binding_id IN (SELECT id FROM binding_record WHERE ` + live + `)`,
+		`DELETE FROM binding_record WHERE ` + live,
+	} {
+		if _, err := t.exec(stmt, t.machine, owner, name); err != nil {
+			return fmt.Errorf("db: record delete %s/%q: %w", owner, name, mapBusy(err))
+		}
 	}
 	return nil
 }

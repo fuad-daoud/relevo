@@ -5,9 +5,8 @@ relevo keeps two SQLite databases in `$XDG_STATE_HOME/relevo/.stores`
 record:
 
 - `shared.db` holds what other machines may see: the configuration sections,
-  every binding with its round log and rounds, chains, gates, and every file a
-  closed round produced (artifact rows, and transcript rows holding a builder
-  round's rendered stream);
+  every binding with its round log and rounds, chains, gates, and the name of
+  every file a closed round produced;
 - `private.db` holds what must not leave this machine: the secrets, a session's
   consent, MasterMind records, the hook log and what a running round looks like
   right now.
@@ -20,7 +19,13 @@ configuration history, which names the secret and never shows it. relevo never
 reads or records the MasterMind's own harness transcript. Nothing else is a source
 of truth, and no verb needs the databases closed.
 
-Every process opens both files itself: the daemon, every verb, the lifecycle
+The files themselves are in `.stores/files`, mode 0700, each once under the
+SHA-256 of its contents and packed with zstd where that makes it smaller. A file
+is never changed there, and it is on the disk before the row that names it, so a
+crash leaves at most a file no row names. A file whose contents no longer fit its
+name is reported and never shown. `zstd -dc` opens a packed one by hand.
+
+Every process opens both databases itself: the daemon, every verb, the lifecycle
 hooks, `mcp`, `wait` and `relevo serve`. They are in WAL mode, so a read
 never waits for a writer. Writers of a file take turns on the empty file beside
 it, `shared.db.lock` or `private.db.lock`, and a write whose turn does not come
@@ -39,21 +44,26 @@ stops with `owner_sandbox_denied`.
 The state root holds only what cannot be a row:
 
 - `.stores/`, with `shared.db` and `private.db`, each with its `-wal`, `-shm` and
-  `.lock`;
+  `.lock`, and `files/`, with its `files.lock`;
 - `installation.json`, this installation's id and label (the machine stamped on
   the shared rows it writes), authoritative;
 - `.daemon.lock` and the per-root `.lock`, the two flocks the daemon and every
   command take;
 - `.worktrees/`, the git worktrees relevo creates;
-- one directory per binding, holding the files of a round that is still open;
+- one directory per binding, holding the files of a round that is still open and,
+  until the round after it closes, the working copies of the one before;
 - on a server, `serve/repos/` (the bare repos), `serve/tmp/` (in-flight request
   bodies) and `serve/bindings/<owner>/` (one directory per owner).
 
 Nothing else is used. A file dropped into `~/.config/relevo` is imported on the
 next command and removed. `relevo doctor`
 prints the `database` row: the folder, the size of both files, their format,
-and the live and archived binding counts.
-`relevo db query` reads `shared.db` ad hoc and cannot reach `private.db`, and `relevo db rename-repo` and
+and the live and archived binding counts. Its `saved files` row reads every file
+of `.stores/files` and counts the damaged ones and those that no round names. A
+round's files are saved in the moment it closes, and what is still written then,
+such as the log of a running gate, as soon as its writer has ended.
+`relevo db query` reads `shared.db` ad hoc and reaches neither `private.db` nor the text of a
+round's files, which `relevo show` prints; and `relevo db rename-repo` and
 `relevo db relabel` repair a renamed remote and finished labels;
 `relevo help --json db` lists the family.
 
