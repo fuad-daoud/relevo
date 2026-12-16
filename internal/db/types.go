@@ -1,5 +1,5 @@
-// Package db is relevo's system of record: a pure-Go sqlite file at
-// <state root>/relevo.db, behind this package alone, which is the only
+// Package db is relevo's system of record: two SQLite files in
+// <state root>/.stores, behind this package alone, which is the only
 // place a driver is imported.
 package db
 

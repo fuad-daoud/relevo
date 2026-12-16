@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/store"
 
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
@@ -297,7 +298,10 @@ func TestDaemonStopReportsAnUnreadableRecord(t *testing.T) {
 	root := stopEnv(t)
 	swapDaemonStopSeams(t)
 	daemonStopRunning = func(string) (bool, error) { return true, nil }
-	if err := os.MkdirAll(filepath.Join(root, "relevo.db"), 0o700); err != nil {
+	if err := os.MkdirAll(db.SharedPath(db.StoresDir(root)), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.MkdirAll(db.PrivatePath(db.StoresDir(root)), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	_, _, err := captureOutput(t, daemonStop)

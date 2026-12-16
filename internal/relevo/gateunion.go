@@ -16,7 +16,7 @@ import (
 // copy expires. Writes land in the serve row alone.
 
 // gateUnionKV is the union ledger surface: primary is the row served writes
-// go to ("serve.ledger"), host is the machine-local row "ledger" they join on
+// go to ("serve.ledger"), host is the host's own row "ledger" they join on
 // reads. now is the runtime's own clock, so the view and its readers agree on
 // liveness.
 type gateUnionKV struct {

@@ -10,7 +10,7 @@ import (
 // The read seam of the two histories: what LoadHistory and LoadLatency read
 // from the history tables.
 //
-// A read combines every origin's rows inside the retention window, because the
+// A read combines every machine's rows inside the retention window, because the
 // file can hold a peer's history beside this machine's and what a display shows
 // is the window across the fleet. It returns the unchanged History and
 // LatencyHistory shapes, so HourCounts, BlockedDurations, Summary, StatsInputs,
@@ -23,8 +23,8 @@ import (
 // scheduling one.
 
 // LoadHistory reads the availability history for display, pruning it to the
-// retention window at d's clock. Every origin's rows inside the window are
-// combined and ordered oldest first. A Deps with no shared file -- a test, or a
+// retention window at d's clock. Every machine's rows inside the window are
+// combined and ordered oldest first. A Deps with no stores -- a test, or a
 // runtime built with no database open -- reads as empty; a read that fails is
 // an error the caller reports, the same rule Gates applies to the ledger.
 func LoadHistory(d Deps) (History, error) {
@@ -42,7 +42,7 @@ func LoadHistory(d Deps) (History, error) {
 	return History{Events: events}.Prune(d.Now()), nil
 }
 
-// LoadLatency reads the latency history for display: every origin's samples
+// LoadLatency reads the latency history for display: every machine's samples
 // inside the retention window, oldest first, under the same rule LoadHistory
 // reads events by.
 func LoadLatency(d Deps) (LatencyHistory, error) {

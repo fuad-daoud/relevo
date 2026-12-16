@@ -18,13 +18,13 @@ import (
 // name. A missing file is written, matching bytes are refreshed, and a file a
 // person edited is kept.
 
-// agentHashMarker is the local kv row of the capture's hash cache for files
+// agentHashKey is the store_meta row of the capture's hash cache for files
 // outside the config root: one absolute harness-file path to the digest, size
 // and modification time last seen on disk.
 //
 // It is only ever a shortcut: an entry that disagrees with the disk costs one
 // read and is replaced.
-const agentHashMarker = "sync.agenthash.v1"
+const agentHashKey = "config.agenthash"
 
 // agentsSource labels the write a capture makes, so a revision reads as what happened.
 const agentsSource = "agent capture"
@@ -62,7 +62,7 @@ func (s *Store) CaptureAgentFiles() (changed bool, err error) {
 		if err != nil {
 			return err
 		}
-		if err := t.KVPut(agentHashMarker, encoded); err != nil {
+		if err := t.MetaPut(agentHashKey, string(encoded)); err != nil {
 			return err
 		}
 		if len(captured.items) == 0 {
@@ -275,7 +275,7 @@ func agentFileUnchanged(path string, current []byte, cache map[string]agentFileV
 // cache rather than an error: the cache is only a shortcut, and a miss costs a
 // read per file rather than a refusal.
 func (s *Store) readAgentHashes() map[string]agentFileValue {
-	raw, ok, err := s.db.KVGet(agentHashMarker)
+	raw, ok, err := s.db.MetaGet(agentHashKey)
 	if err != nil || !ok {
 		return map[string]agentFileValue{}
 	}
@@ -286,16 +286,16 @@ func (s *Store) readAgentHashes() map[string]agentFileValue {
 // apply reads the cache the capture last wrote rather than a second
 // connection's view of it.
 func (s *Store) readAgentHashesIn(t *db.Tx) map[string]agentFileValue {
-	raw, ok, err := t.KVGet(agentHashMarker)
+	raw, ok, err := t.MetaGet(agentHashKey)
 	if err != nil || !ok {
 		return map[string]agentFileValue{}
 	}
 	return decodeAgentHashes(raw)
 }
 
-func decodeAgentHashes(raw []byte) map[string]agentFileValue {
+func decodeAgentHashes(raw string) map[string]agentFileValue {
 	out := map[string]agentFileValue{}
-	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
 		return map[string]agentFileValue{}
 	}
 	return out
@@ -308,14 +308,14 @@ func (s *Store) recordAgentHashes(t *db.Tx, cache map[string]agentFileValue) err
 	if err != nil {
 		return err
 	}
-	existing, ok, err := t.KVGet(agentHashMarker)
+	existing, ok, err := t.MetaGet(agentHashKey)
 	if err != nil {
 		return err
 	}
-	if ok && sameJSON(existing, encoded) {
+	if ok && sameJSON([]byte(existing), encoded) {
 		return nil
 	}
-	return t.KVPut(agentHashMarker, encoded)
+	return t.MetaPut(agentHashKey, string(encoded))
 }
 
 // EditedAgentFile is one harness file on disk that no longer holds what the document

@@ -50,10 +50,10 @@ func TestListMergesBatchedOverlaysByRecordID(t *testing.T) {
 	}
 	// Valid JSON but no overlay shape, so the read warns and treats the row
 	// as overlay-less without touching the others.
-	if err := d.LocalOrSelf().KVPut(liveKey(rec.ID), []byte(`[1,2]`)); err != nil {
+	if err := d.KVPut(liveKey(rec.ID), []byte(`[1,2]`)); err != nil {
 		t.Fatalf("seed malformed overlay: %v", err)
 	}
-	if err := d.LocalOrSelf().KVPut("live0probe", []byte(`{"stream_offset":4242}`)); err != nil {
+	if err := d.KVPut("live0probe", []byte(`{"stream_offset":4242}`)); err != nil {
 		t.Fatalf("seed out-of-range key: %v", err)
 	}
 
@@ -118,7 +118,7 @@ func TestMergeLiveListSkipsEmptyRecordIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DB: %v", err)
 	}
-	if err := d.LocalOrSelf().KVPut("live/", []byte(`{"stream_offset":777}`)); err != nil {
+	if err := d.KVPut("live/", []byte(`{"stream_offset":777}`)); err != nil {
 		t.Fatalf("seed bare live key: %v", err)
 	}
 	got, err := s.mergeLiveList(
@@ -144,11 +144,11 @@ func TestListFailsWhenTheOverlayScanFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DB: %v", err)
 	}
-	// Closing only the machine-local file leaves the shared rows readable but
+	// Closing only the private database leaves the shared rows readable but
 	// the overlay scan dead, which is exactly the fault the batch read must
 	// report instead of hiding.
-	if err := d.Local().Close(); err != nil {
-		t.Fatalf("close the local file: %v", err)
+	if err := d.Private().Close(); err != nil {
+		t.Fatalf("close the private database: %v", err)
 	}
 	_, err = s.List()
 	if err == nil || !strings.Contains(err.Error(), "read live overlays") {

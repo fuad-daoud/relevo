@@ -55,8 +55,8 @@ func TestIsTransient(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "err-newer-schema",
-			err:  ErrNewerSchema,
+			name: "err-newer-format",
+			err:  ErrNewerFormat,
 			want: false,
 		},
 		{

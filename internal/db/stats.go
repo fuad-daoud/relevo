@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -20,7 +21,7 @@ func (d *DB) Stats() (Stats, error) {
 		rowsMap[tbl] = n
 	}
 
-	version, err := d.Version()
+	version, err := formatOf(context.Background(), d.sqlDB)
 	if err != nil {
 		return Stats{}, fmt.Errorf("db: stats: %w", err)
 	}

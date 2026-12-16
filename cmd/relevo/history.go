@@ -125,7 +125,7 @@ func cmdHistory(args []string) error {
 	if err != nil {
 		return err
 	}
-	d, err := openDB(rt.Store.DBPath())
+	d, err := openDB(rt.Store.Root())
 	if err != nil {
 		return fail(codeInternal, "%v", err)
 	}

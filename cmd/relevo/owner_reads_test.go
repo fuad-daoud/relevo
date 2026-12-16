@@ -78,15 +78,13 @@ func seedServeOwnerState(t *testing.T, label string) (*store.Store, string) {
 		t.Fatalf("DefaultRoot: %v", err)
 	}
 	serveRoot := filepath.Join(root, "serve")
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
-	// The enrolled clients are machine-local, so the fixture reads the file the
-	// serve verbs enroll into.
-	clients, err := serve.LoadClients(d.LocalOrSelf())
+	clients, err := serve.LoadClients(d)
 	if err != nil {
 		t.Fatalf("LoadClients: %v", err)
 	}

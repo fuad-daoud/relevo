@@ -40,7 +40,7 @@ func cmdServeClients(args []string) error {
 	}
 	defer func() { _ = d.Close() }()
 
-	clients, err := serve.LoadClients(d.LocalOrSelf())
+	clients, err := serve.LoadClients(d)
 	if err != nil {
 		return fail(codeInternal, "%v", err)
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/release"
@@ -341,7 +342,7 @@ func TestTickIngestsLiveBindings(t *testing.T) {
 
 	rt, _ := sentBinding(t)
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -371,7 +372,7 @@ func TestTickIngestsLiveBindings(t *testing.T) {
 // TestTickWithoutDBIsUnchanged guards the nil-DB path: every call site
 // (here, the ingest hook) must treat Runtime.DB == nil exactly like a
 // machine with no database -- no panic, and nothing written into the ingest
-// mirror. relevo.db itself is the store's own record file, which the
+// mirror. The store keeps its own records in the same file, which the
 // fixture's Bind/Save creates, so the assertion is on the mirror's rows.
 func TestTickWithoutDBIsUnchanged(t *testing.T) {
 	t.Parallel()
@@ -382,12 +383,12 @@ func TestTickWithoutDBIsUnchanged(t *testing.T) {
 		t.Fatalf("Tick: %v", err)
 	}
 
-	assertIngestMirrorEmpty(t, rt.Store.DBPath())
+	assertIngestMirrorEmpty(t, rt.Store.StoresDir())
 }
 
-// assertIngestMirrorEmpty asserts that the database at path holds no ingest
+// assertIngestMirrorEmpty asserts that the stores at path hold no ingest
 // mirror rows: binding, event and round are all empty. A database that does
-// not exist passes too. relevo.db is the store's own record file, and a nil
+// not exist passes too. The store keeps its records in the same file, and a nil
 // Runtime.DB must still ingest nothing into the mirror.
 func assertIngestMirrorEmpty(t *testing.T, path string) {
 	t.Helper()
@@ -398,9 +399,9 @@ func assertIngestMirrorEmpty(t *testing.T, path string) {
 		}
 		t.Fatalf("stat %s: %v", path, err)
 	}
-	d, err := db.Open(path)
+	d, err := db.Open(path, db.Options{})
 	if err != nil {
-		t.Fatalf("db.Open(%s): %v", path, err)
+		t.Fatalf("db.Open(%s, db.Options{}): %v", path, err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
@@ -474,9 +475,6 @@ func TestTickRefreshesOncePastTTL(t *testing.T) {
 				t.Fatalf("open store db: %v", err)
 			}
 			t.Cleanup(func() { _ = mdb.Close() })
-			// The cache is machine-local, so the fixture seeds and reads the
-			// file the pass reads it from.
-			mdb = mdb.LocalOrSelf()
 			if tc.seed {
 				if err := release.Save(mdb, release.Cache{
 					Latest:    "v0.7.0",
@@ -536,9 +534,6 @@ func TestTickSurvivesFetchError(t *testing.T) {
 			t.Fatalf("open store db: %v", merr)
 		}
 		t.Cleanup(func() { _ = mdb.Close() })
-		// The cache is machine-local, so the fixture reads the file the pass
-		// writes.
-		mdb = mdb.LocalOrSelf()
 		if _, ok, err := release.Load(mdb); err != nil || ok {
 			t.Errorf("cache = (_, %v, %v), want no record: a failed fetch saves nothing", ok, err)
 		}
@@ -555,7 +550,6 @@ func TestTickSurvivesFetchError(t *testing.T) {
 			t.Fatalf("open store db: %v", merr)
 		}
 		t.Cleanup(func() { _ = mdb.Close() })
-		mdb = mdb.LocalOrSelf()
 		stale := release.Cache{Latest: "v0.7.0", CheckedAt: now.Add(-2 * release.TTL), Source: "test"}
 		if err := release.Save(mdb, stale); err != nil {
 			t.Fatalf("seed cache: %v", err)
@@ -583,6 +577,7 @@ type panickingRunner struct {
 }
 
 func (p *panickingRunner) Alive(ctx context.Context, h spawn.ProcHandle) (bool, error) {
+	dbtest.TxLint()
 	if h.PID == p.panicPID {
 		panic("alive exploded")
 	}
@@ -715,7 +710,7 @@ func TestRefreshReleaseSuccessClearsTheBackoff(t *testing.T) {
 		t.Fatalf("open store db: %v", merr)
 	}
 	t.Cleanup(func() { _ = mdb.Close() })
-	cached, ok, err := release.Load(mdb.LocalOrSelf())
+	cached, ok, err := release.Load(mdb)
 	if err != nil || !ok {
 		t.Fatalf("release.Load = (ok %v, err %v), want the fetched answer saved", ok, err)
 	}
@@ -726,7 +721,7 @@ func TestRefreshReleaseSuccessClearsTheBackoff(t *testing.T) {
 
 // TestRefreshReleaseOpensTheDatabaseOnce pins the D1 postcondition: across any
 // number of refreshRelease calls on one Daemon, only one connection to the
-// runtime's relevo.db is open: a fresh store.New per call opens a connection
+// runtime's shared database is open: a fresh store.New per call opens a connection
 // and never closes it.
 //
 // Mutation: open a store.New(root).DB() inside refreshRelease again and the
@@ -746,10 +741,10 @@ func TestRefreshReleaseOpensTheDatabaseOnce(t *testing.T) {
 	d := NewDaemon(rt, time.Second)
 	ctx := context.Background()
 
-	// The first call may open and create relevo.db, so the baseline is
+	// The first call may make the stores, so the baseline is
 	// counted after it.
 	d.refreshRelease(ctx)
-	before := countFDsOn(t, rt.Store.DBPath())
+	before := countFDsOn(t, db.SharedPath(rt.Store.StoresDir()))
 
 	for i := 0; i < 20; i++ {
 		if i == 10 {
@@ -760,9 +755,9 @@ func TestRefreshReleaseOpensTheDatabaseOnce(t *testing.T) {
 		d.refreshRelease(ctx)
 	}
 
-	after := countFDsOn(t, rt.Store.DBPath())
+	after := countFDsOn(t, db.SharedPath(rt.Store.StoresDir()))
 	if after-before != 0 {
-		t.Errorf("open fds on relevo.db went from %d to %d across 20 extra refreshRelease calls, want no growth",
+		t.Errorf("open fds on the shared database went from %d to %d across 20 extra refreshRelease calls, want no growth",
 			before, after)
 	}
 }
@@ -959,14 +954,11 @@ func TestPruneMasterMindsForgetsAndStamps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store DB: %v", err)
 	}
-	last, ok, err := mastermindLastPruned(kv.LocalOrSelf())
+	last, ok, err := mastermindLastPruned(kv)
 	if err != nil {
 		t.Fatalf("mastermindLastPruned: %v", err)
 	}
 	if !ok || !last.Equal(now) {
 		t.Errorf("planner.pruned_at = (%v, %v), want (%v, true)", last, ok, now)
-	}
-	if _, ok, err := kv.KVGet(mastermindPrunedAtKey); err != nil || ok {
-		t.Errorf("planner.pruned_at in the shared file = ok %v, err %v; want absent, or the split pass moves it on every start", ok, err)
 	}
 }

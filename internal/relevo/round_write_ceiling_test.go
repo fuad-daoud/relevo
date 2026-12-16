@@ -120,7 +120,7 @@ func runRoundWriteCeiling(t *testing.T, linesPerTick int) roundWriteCount {
 	}
 	c.rev = rev
 	c.mirror()
-	c.writes = dbtest.CountWrites(t, c.s.DBPath())
+	c.writes = dbtest.CountWrites(t, c.s.StoresDir())
 
 	c.openRound()
 	c.mirror()

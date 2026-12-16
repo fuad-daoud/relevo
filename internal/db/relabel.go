@@ -87,7 +87,7 @@ func (t *Tx) Relabel(p RelabelParams) (RelabelCounts, error) {
 type relabelBinding struct {
 	name, createdAt string
 	feature         sql.Null[string]
-	origin          string
+	machine         string
 }
 
 func (t *Tx) planRelabel(p RelabelParams) (relabelPlan, error) {
@@ -117,15 +117,15 @@ func (t *Tx) planRelabel(p RelabelParams) (relabelPlan, error) {
 
 func (t *Tx) relabelLookup(e RelabelEntry) (relabelBinding, string, error) {
 	var b relabelBinding
-	err := t.queryRow(`SELECT name, created_at, feature, origin FROM binding WHERE id = ?`, e.ID).
-		Scan(&b.name, &b.createdAt, &b.feature, &b.origin)
+	err := t.queryRow(`SELECT name, created_at, feature, machine FROM binding WHERE id = ?`, e.ID).
+		Scan(&b.name, &b.createdAt, &b.feature, &b.machine)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return b, fmt.Sprintf("line %d: unknown id %s", e.Line, e.ID), nil
 	case err != nil:
 		return b, "", fmt.Errorf("db: relabel: read binding %s: %w", e.ID, mapBusy(err))
-	case b.origin != t.origin && b.origin != "":
-		return b, fmt.Sprintf("line %d: id %s belongs to origin %s", e.Line, e.ID, b.origin), nil
+	case b.machine != t.machine:
+		return b, fmt.Sprintf("line %d: id %s belongs to machine %s", e.Line, e.ID, b.machine), nil
 	}
 	return b, "", nil
 }
@@ -157,7 +157,7 @@ func (t *Tx) classifyRelabel(plan *relabelPlan, p RelabelParams, e RelabelEntry,
 // binding's created_at; names are reused across time, so the name alone never
 // decides. A record with no usable created_at matches nothing.
 func (t *Tx) relabelRecords(b relabelBinding, feature string) ([]relabelRecord, error) {
-	rows, err := t.queryIDValues(`SELECT id, record_json FROM binding_record WHERE `+originScope+` AND name = ?`, t.origin, b.name)
+	rows, err := t.queryIDValues(`SELECT id, record_json FROM binding_record WHERE `+machineScope+` AND name = ?`, t.machine, b.name)
 	if err != nil {
 		return nil, err
 	}
@@ -205,14 +205,14 @@ func setRecordFeature(raw []byte, feature string) (out []byte, changed bool) {
 
 func (t *Tx) applyRelabel(plan relabelPlan) error {
 	for _, w := range plan.labels {
-		if _, err := t.exec(`UPDATE binding SET origin = CASE WHEN origin = '' THEN ? ELSE origin END, writer = ?, feature = ? WHERE id = ? AND `+writerScope+``,
-			t.origin, t.origin, w.feature, w.id, t.origin); err != nil {
+		if _, err := t.exec(`UPDATE binding SET feature = ? WHERE id = ? AND `+machineScope,
+			w.feature, w.id, t.machine); err != nil {
 			return fmt.Errorf("db: relabel: update binding %s: %w", w.id, mapBusy(err))
 		}
 	}
 	for _, r := range plan.records {
-		if _, err := t.exec(`UPDATE binding_record SET origin = CASE WHEN origin = '' THEN ? ELSE origin END, writer = ?, record_json = ? WHERE id = ? AND `+writerScope+``,
-			t.origin, t.origin, r.json, r.id, t.origin); err != nil {
+		if _, err := t.exec(`UPDATE binding_record SET record_json = ? WHERE id = ? AND `+machineScope,
+			r.json, r.id, t.machine); err != nil {
 			return fmt.Errorf("db: relabel: update record %s: %w", r.id, mapBusy(err))
 		}
 	}

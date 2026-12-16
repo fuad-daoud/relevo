@@ -407,9 +407,9 @@ func printShow(rt relevo.Runtime, opts relevo.ShowOptions, markViewed, allowDB b
 		if !allowDB {
 			return fmt.Errorf("%s: %w", name, store.ErrNotFound)
 		}
-		d, dbErr := openDB(rt.Store.DBPath())
+		d, dbErr := openDB(rt.Store.Root())
 		if dbErr != nil {
-			return fmt.Errorf("open %s: %w", rt.Store.DBPath(), dbErr)
+			return fmt.Errorf("open %s: %w", rt.Store.StoresDir(), dbErr)
 		}
 		defer func() { _ = d.Close() }()
 		rt.DB = d

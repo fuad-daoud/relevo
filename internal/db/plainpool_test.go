@@ -21,8 +21,8 @@ const cdcTable = "turso" + "_cdc"
 // scratch database comes up with no capture table, and its writes go through the
 // pool.
 func TestOpenHasNoCapturePool(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d := directOpen(t, path, Options{Origin: "inst-a"})
+	path := filepath.Join(t.TempDir(), "stores")
+	d := directOpen(t, path, Options{Machine: "inst-a"})
 
 	var marked int
 	if err := d.sqlDB.QueryRow(
@@ -40,7 +40,7 @@ func TestOpenHasNoCapturePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordPut: %v", err)
 	}
-	insertPlainRoundFile(t, d, recordID, "plain.jsonl", "body\n")
+	putRoundFile(t, d, recordID, "plain.jsonl", "body\n")
 	var rows int
 	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM round_file WHERE record_id = ?`, recordID).Scan(&rows); err != nil {
 		t.Fatalf("count round_file: %v", err)

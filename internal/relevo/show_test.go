@@ -65,7 +65,7 @@ func copyShowFixture(t *testing.T) string {
 func seedShowDB(t *testing.T) *db.DB {
 	t.Helper()
 	dir := copyShowFixture(t)
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -181,7 +181,7 @@ func seedShowArchiveDB(t *testing.T) *db.DB {
 		t.Fatalf("ListArchived = %+v, %v, want exactly one record", archived, err)
 	}
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestShowDBSkipsOpenRoundForNewestCompleted(t *testing.T) {
 		t.Fatalf("write 002-plan.md: %v", err)
 	}
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -705,7 +705,7 @@ func TestShowArchivedWinsOverTheMirror(t *testing.T) {
 		t.Fatalf("ListArchived = %+v, %v, want exactly one record", archived, err)
 	}
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

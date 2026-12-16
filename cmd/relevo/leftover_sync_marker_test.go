@@ -7,16 +7,16 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// TestALeftoverSyncMarkerChangesNothing covers a machine whose local file still
+// TestALeftoverSyncMarkerChangesNothing covers a machine whose private database still
 // says cloud sync is on. Nothing reads that mark: the machine's verbs answer, a
 // gate is recorded, and an idle daemon leaves like any other.
 func TestALeftoverSyncMarkerChangesNothing(t *testing.T) {
 	root := verbHome(t)
-	d, err := openDBDirect(machineDBPath())
+	d, err := openDBDirect(machineRoot())
 	if err != nil {
 		t.Fatalf("openDBDirect: %v", err)
 	}
-	if err := d.Local().KVPut("sync.enabled", []byte("true")); err != nil {
+	if err := d.KVPut("sync.enabled", []byte("true")); err != nil {
 		t.Fatalf("KVPut: %v", err)
 	}
 	if err := d.Close(); err != nil {

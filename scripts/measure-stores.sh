@@ -11,7 +11,7 @@
 #            older binary binds
 #
 # It runs inside a sandbox (scripts/relevo-sandbox.sh shell <name>) and refuses
-# anywhere else: a binary under test migrates the database it opens. Each binary
+# anywhere else: a binary under test writes to the database it opens. Each binary
 # gets its own copy of the sandbox's state, so neither sees what the other wrote.
 #
 # A sandbox moves relevo's roots, not the absolute paths stored in a database. On
@@ -86,7 +86,7 @@ time_verb() {
 	shift 2
 	_times="$_state/times"
 	: >"$_times"
-	# The first run migrates the copy and fills the page cache, so it is not timed.
+	# The first run settles the copy and fills the page cache, so it is not timed.
 	relevo_in "$_state" "$@" >"$_state/out" 2>&1 || die "$* failed: $(tail -n 3 "$_state/out")"
 	_i=0
 	while [ "$_i" -lt "$runs" ]; do

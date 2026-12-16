@@ -20,6 +20,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
@@ -37,7 +38,7 @@ const testAudience = "host:test"
 
 func testServeDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("open test machine db: %v", err)
 	}
@@ -134,6 +135,7 @@ func newScriptRunner() *scriptRunner {
 }
 
 func (r *scriptRunner) Start(ctx context.Context, spec spawn.ProcSpec) (spawn.ProcHandle, error) {
+	dbtest.TxLint()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.startErr != nil {
@@ -152,6 +154,7 @@ func (r *scriptRunner) Start(ctx context.Context, spec spawn.ProcSpec) (spawn.Pr
 }
 
 func (r *scriptRunner) Alive(ctx context.Context, h spawn.ProcHandle) (bool, error) {
+	dbtest.TxLint()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.aliveHandles = append(r.aliveHandles, h)
@@ -159,6 +162,7 @@ func (r *scriptRunner) Alive(ctx context.Context, h spawn.ProcHandle) (bool, err
 }
 
 func (r *scriptRunner) ExitCode(ctx context.Context, h spawn.ProcHandle, logPath string) (code int, ok bool) {
+	dbtest.TxLint()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	alive, tracked := r.alive[h.PID]
@@ -172,6 +176,7 @@ func (r *scriptRunner) ExitCode(ctx context.Context, h spawn.ProcHandle, logPath
 }
 
 func (r *scriptRunner) Kill(ctx context.Context, h spawn.ProcHandle, _ string) error {
+	dbtest.TxLint()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.alive[h.PID] = false
@@ -179,6 +184,7 @@ func (r *scriptRunner) Kill(ctx context.Context, h spawn.ProcHandle, _ string) e
 }
 
 func (r *scriptRunner) Rusage(ctx context.Context, h spawn.ProcHandle, streamPath string) (spawn.ProcRusage, bool) {
+	dbtest.TxLint()
 	return spawn.ProcRusage{}, false
 }
 

@@ -5,7 +5,6 @@ package main
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,18 +21,17 @@ import (
 // transaction is committed, and no other process can write in between.
 func TestReexecKeepsTheLockAndDrainsTheWrites(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "relevo.db")
 	st := store.New(root)
 	lock, err := st.AcquireDaemonLock()
 	if err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	t.Cleanup(func() { _ = lock.Close() })
-	d, err := openDBDirect(path)
+	d, err := openDBDirect(root)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	other, err := openDBDirectWith(path, db.Options{BeginRetry: 50 * time.Millisecond})
+	other, err := store.OpenStores(root, 50*time.Millisecond)
 	if err != nil {
 		t.Fatalf("open as another process: %v", err)
 	}
@@ -42,7 +40,7 @@ func TestReexecKeepsTheLockAndDrainsTheWrites(t *testing.T) {
 	inside := make(chan struct{})
 	committed := make(chan error, 1)
 	go func() {
-		committed <- d.Tx(func(tx *db.Tx) error {
+		committed <- d.Private().Tx(func(tx *db.Tx) error {
 			close(inside)
 			time.Sleep(100 * time.Millisecond)
 			return tx.KVPut("last", []byte(`1`))
@@ -111,7 +109,7 @@ func TestReexecGoesOnPastAStuckWriter(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 	t.Cleanup(func() { _ = lock.Close() })
-	d, err := openDBDirect(filepath.Join(root, "relevo.db"))
+	d, err := openDBDirect(root)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

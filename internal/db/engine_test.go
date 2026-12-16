@@ -57,15 +57,17 @@ func TestEveryConnectionHasItsPragmas(t *testing.T) {
 func databaseHashes(t *testing.T, path string) map[string][sha256.Size]byte {
 	t.Helper()
 	hashes := make(map[string][sha256.Size]byte)
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		body, err := os.ReadFile(path + suffix)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+	for _, file := range bothFiles(path) {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			body, err := os.ReadFile(file + suffix)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("read %s: %v", file+suffix, err)
+			}
+			hashes[filepath.Base(file)+suffix] = sha256.Sum256(body)
 		}
-		if err != nil {
-			t.Fatalf("read %s: %v", path+suffix, err)
-		}
-		hashes[suffix] = sha256.Sum256(body)
 	}
 	return hashes
 }
@@ -84,7 +86,7 @@ func databaseHashes(t *testing.T, path string) map[string][sha256.Size]byte {
 // closed, a read-only open creates an empty -wal and a -shm, which stay after it
 // closes, and the database itself is still unchanged.
 func TestReadOnlyOpenNeverWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
+	path := filepath.Join(t.TempDir(), "stores")
 	d := directOpen(t, path, Options{})
 	if err := d.KVPut("probe", []byte(`"only in the log"`)); err != nil {
 		t.Fatalf("KVPut: %v", err)
@@ -92,14 +94,17 @@ func TestReadOnlyOpenNeverWrites(t *testing.T) {
 	if _, _, err := d.KVGet("probe"); err != nil {
 		t.Fatalf("KVGet through the writer: %v", err)
 	}
+	if _, _, err := d.MetaGet("probe"); err != nil {
+		t.Fatalf("MetaGet through the writer: %v", err)
+	}
 	before := databaseHashes(t, path)
-	if len(before) != 3 {
-		t.Fatalf("%d files beside the live handle, want the database, its -wal and its -shm", len(before))
+	if len(before) != 6 {
+		t.Fatalf("%d files beside the live handle, want each database, its -wal and its -shm", len(before))
 	}
 
-	ro, err := OpenReadOnly(path)
+	ro, err := Open(path, Options{ReadOnly: true})
 	if err != nil {
-		t.Fatalf("OpenReadOnly: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	if got, ok, err := ro.KVGet("probe"); err != nil || !ok || string(got) != `"only in the log"` {
 		t.Errorf("KVGet through the read-only handle = %q, %t, %v; want the row the log holds", got, ok, err)
@@ -112,9 +117,9 @@ func TestReadOnlyOpenNeverWrites(t *testing.T) {
 	}
 
 	after := databaseHashes(t, path)
-	for suffix, hash := range before {
-		if after[suffix] != hash {
-			t.Errorf("relevo.db%s changed under a read-only handle", suffix)
+	for name, hash := range before {
+		if after[name] != hash {
+			t.Errorf("%s changed under a read-only handle", name)
 		}
 	}
 }
@@ -123,11 +128,11 @@ func TestReadOnlyOpenNeverWrites(t *testing.T) {
 // are decided on against real driver errors, which carry the extended code.
 func TestTheDriverNamesBusyAndConstraintErrors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "codes.db")
-	d := directOpen(t, path, Options{BusyTimeout: 30 * time.Millisecond})
+	d := directOpen(t, path, Options{Busy: 30 * time.Millisecond})
 	ctx := context.Background()
 
-	// Version 1 is already present, so this violates the primary key.
-	_, err := d.sqlDB.ExecContext(ctx, `INSERT INTO schema_version (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z')`)
+	// The second row of one key violates the primary key.
+	_, err := d.sqlDB.ExecContext(ctx, `INSERT INTO store_meta (key, value) VALUES ('k', '1'), ('k', '2')`)
 	if code, ok := errCode(err); !ok || code&0xff != sqliteConstraint {
 		t.Errorf("errCode(%v) = %d, %t; want a constraint code", err, code, ok)
 	}

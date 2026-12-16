@@ -66,7 +66,7 @@ This is an ops step, not code.
 ## Merging
 
 - Before merging main into a branch, check
-  `git ls-tree origin/main internal/db/migrations/`. Expect semantic
+  `git diff HEAD...origin/main -- internal/db/schema/`. Expect semantic
   conflicts where main changed a signature the branch also touched. Resolve a
   `go.sum` conflict with `LC_ALL=C sort`.
 - Main moves constantly because several sessions merge. Loop

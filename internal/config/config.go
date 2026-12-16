@@ -108,16 +108,9 @@ type Store struct {
 	rerender AgentRerenderer
 }
 
-// Open binds a config store to d's machine-local file, or to d itself on a handle
-// that carries none: sections and secrets live in the local file, so binding here
-// keeps a shared handle from reading its config out of the shared file. The machine
-// fields move runs here so the first opener reaches it; a failure is left to the
-// caller's own write, since a store that could not write cannot have moved anything.
-func Open(d *db.DB) *Store {
-	s := &Store{db: d.LocalOrSelf(), now: time.Now}
-	_, _ = s.EnsureLocalLayer()
-	return s
-}
+// Open binds a config store to d: its sections and their history are in the shared
+// database and the secrets in the private one.
+func Open(d *db.DB) *Store { return &Store{db: d, now: time.Now} }
 
 // Load reads every section and both secrets. An unparsable stored body is an error:
 // it cannot happen after a validated Put.

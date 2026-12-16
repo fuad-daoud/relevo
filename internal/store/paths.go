@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/db"
 )
 
 // Dir is the state directory for one binding.
@@ -400,7 +402,8 @@ func (s *Store) consultFile(name string, round int, id, suffix, ext string) stri
 	return filepath.Join(s.Dir(name), fmt.Sprintf("%03d-%s-%s%s", round, id, suffix, ext))
 }
 
-func (s *Store) DBPath() string { return filepath.Join(s.root, "relevo.db") }
+// StoresDir is the folder that holds this root's two databases.
+func (s *Store) StoresDir() string { return db.StoresDir(s.root) }
 
 // MasterMindsDir is the parent of AgyCredsDir: <root>/planners, the name
 // mastermind records used before they became kv rows, kept because the agy

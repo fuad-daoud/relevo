@@ -23,7 +23,7 @@ func mustLoadAndBody(t *testing.T, s *Store) {
 
 func localKeyCount(t *testing.T, s *Store) int {
 	t.Helper()
-	keys, err := s.db.LocalOrSelf().ConfigLocalKeys("")
+	keys, err := s.db.ConfigLocalKeys("")
 	if err != nil {
 		t.Fatalf("ConfigLocalKeys: %v", err)
 	}

@@ -8,12 +8,11 @@ import (
 )
 
 // ConfigWriteStamp is the stamp recorded when key was last written on this
-// machine; ok is false when no write here has stamped it. It binds the
-// machine-local file, where the table lives.
+// machine; ok is false when no write here has stamped it.
 func (d *DB) ConfigWriteStamp(key string) (stamp string, ok bool, err error) {
-	err = d.LocalOrSelf().sqlDB.QueryRowContext(context.Background(),
+	err = d.sqlDB.QueryRowContext(context.Background(),
 		`SELECT stamp FROM config_write_stamp WHERE key = ?`, key).Scan(&stamp)
-	if errors.Is(err, sql.ErrNoRows) || isMissingTable(err) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
@@ -34,7 +33,7 @@ func (t *Tx) ConfigWriteStampPut(key, stamp string) error {
 // ConfigWriteStamp is DB.ConfigWriteStamp read inside the caller's transaction.
 func (t *Tx) ConfigWriteStamp(key string) (stamp string, ok bool, err error) {
 	err = t.queryRow(`SELECT stamp FROM config_write_stamp WHERE key = ?`, key).Scan(&stamp)
-	if errors.Is(err, sql.ErrNoRows) || isMissingTable(err) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {

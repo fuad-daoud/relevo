@@ -1,6 +1,6 @@
 # Remote builders: the server
 
-`relevo serve` runs a remote-builder server: an HTTPS listener over enrolled clients and an autonomous daemon loop that runs headless builders on the server host without a local MasterMind or GUI. It reaches the one machine database -- enrolled clients, the server's TLS key and certificate, its gates and every served binding are records in relevo.db -- by opening it itself, like every other process. `--state` only says where the server keeps its bare repos, its temp files and its worktrees. `relevo serve` never starts the local daemon: the service unit pulls it in and starts after it (`Wants=relevo.service`, `After=relevo.service`), for the host's own bindings.
+`relevo serve` runs a remote-builder server: an HTTPS listener over enrolled clients and an autonomous daemon loop that runs headless builders on the server host without a local MasterMind or GUI. It reaches the one machine database -- enrolled clients, the server's TLS key and certificate, its gates and every served binding are records in the databases under the state root -- by opening it itself, like every other process. `--state` only says where the server keeps its bare repos, its temp files and its worktrees. `relevo serve` never starts the local daemon: the service unit pulls it in and starts after it (`Wants=relevo.service`, `After=relevo.service`), for the host's own bindings.
 
 On a fresh server host, the first run looks like:
 1. `relevo serve init --host <hostname>` generates a server private key and self-signed certificate, printing the SHA-256 fingerprint that clients pin.
@@ -49,7 +49,7 @@ state the same way it polls a local builder.
 
 Set up once per machine:
 1. `relevo config server key` generates this client's ed25519 keypair (stored
-   in relevo.db) and prints two lines: the client's id, and an enrollment line
+   in `private.db`) and prints two lines: the client's id, and an enrollment line
    (`ed25519 <base64> <user>@<host>`) to hand the server admin.
 2. The admin runs `relevo serve enroll --label <you> --key "<enrollment
    line>"` on the server, and shares back that server's certificate

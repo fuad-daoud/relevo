@@ -26,7 +26,7 @@ func servedShapeRuntime(t *testing.T, rt Runtime) Runtime {
 // gateHostLocal writes a live rate-limit gate on subject into the machine's
 // unprefixed ledger row -- exactly what `relevo gate <token>` leaves on the
 // server host (cmd/relevo/gate.go: gateUnavailable -> availability.Unavailable
-// -> saveLedger on the machine-local file).
+// -> saveLedger on the machine's own stores).
 func gateHostLocal(t *testing.T, local db.KV, subject string) {
 	t.Helper()
 	err := availability.SaveLedger(local, availability.Ledger{Entries: []availability.Entry{

@@ -3,7 +3,7 @@ package main
 var registryDBVerbs = []verbEntry{
 	{
 		Name:    "db",
-		Summary: "read relevo.db without opening it as a writer (query), repair a renamed remote (rename-repo), or set feature labels on finished bindings (relabel)",
+		Summary: "read the shared database without opening it as a writer (query), repair a renamed remote (rename-repo), or set feature labels on finished bindings (relabel)",
 		Args:    "query|rename-repo|relabel",
 		Flags:   []string{"--adopt-cwd", "--binding", "--dry-run", "--feature", "--file", "--from", "--json", "--limit", "--max-bytes", "--overwrite", "--timeout", "--to"},
 		Exit:    []int{0, 1, 2},
@@ -11,7 +11,7 @@ var registryDBVerbs = []verbEntry{
 	},
 	{
 		Name:    "db query",
-		Summary: "run one read-only SQL statement against relevo.db",
+		Summary: "run one read-only SQL statement against the shared database",
 		Args:    "<SQL> [--json] [--limit N] [--timeout D] [--max-bytes N]",
 		Flags:   []string{"--json", "--limit", "--max-bytes", "--timeout"},
 		Output:  "json:{columns,rows}",

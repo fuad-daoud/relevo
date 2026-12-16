@@ -3,7 +3,6 @@ package dbtest
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +10,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// Writes records every row changed in every table of a machine database, from the
+// Writes records every row changed in every table of both databases, from the
 // call to CountWrites on. It records through triggers, so it sees the writes of every
 // connection, and an update that leaves a row with the values it already had.
 type Writes struct {
@@ -19,18 +18,15 @@ type Writes struct {
 	tables []string
 }
 
-// CountWrites starts recording the writes to the database at path, and to the
-// machine-local file beside it when there is one.
-func CountWrites(t testing.TB, path string) *Writes {
+// CountWrites starts recording the writes to both databases of the stores folder
+// at dir.
+func CountWrites(t testing.TB, dir string) *Writes {
 	t.Helper()
-	w := &Writes{files: []*sql.DB{RawOpen(t, path)}}
-	if local := db.SplitPath(path); exists(local) {
-		w.files = append(w.files, RawOpen(t, local))
-	}
+	w := &Writes{files: []*sql.DB{RawOpen(t, db.SharedPath(dir)), RawOpen(t, db.PrivatePath(dir))}}
 	for _, raw := range w.files {
 		tables := texts(t, raw, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
 		if len(tables) == 0 {
-			t.Fatalf("%s has no table to watch", path)
+			t.Fatalf("a database in %s has no table to watch", dir)
 		}
 		w.tables = append(w.tables, tables...)
 		mustExec(t, raw, `CREATE TABLE test_change (change TEXT NOT NULL)`)
@@ -77,11 +73,6 @@ func (w *Writes) Reset(t testing.TB) {
 	for _, raw := range w.files {
 		mustExec(t, raw, `DELETE FROM test_change`)
 	}
-}
-
-func exists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 func mustExec(t testing.TB, raw *sql.DB, stmt string) {

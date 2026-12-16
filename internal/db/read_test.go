@@ -389,7 +389,7 @@ func TestStatsCounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if want := embeddedVersion(t); stats.Version != want {
+	if want := Format; stats.Version != want {
 		t.Errorf("Version = %d, want %d", stats.Version, want)
 	}
 	if stats.Rows["binding"] != 3 {

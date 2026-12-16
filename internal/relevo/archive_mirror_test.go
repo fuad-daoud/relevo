@@ -16,9 +16,9 @@ func TestMirrorArchivedFeedsOnce(t *testing.T) {
 	t.Parallel()
 
 	rt := newRuntime(t)
-	d, err := db.OpenSplit(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "01ORIGIN"})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01ORIGIN"})
 	if err != nil {
-		t.Fatalf("db.OpenSplit: %v", err)
+		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	rt.DB = d
@@ -49,7 +49,7 @@ func TestMirrorArchivedFeedsOnce(t *testing.T) {
 		t.Error("the mirror binding has no ArchivedAt, want the archive stamp")
 	}
 	key := "ingested.archive." + archived[0].RecordID
-	if _, ok, err := d.Local().KVGet(key); err != nil || !ok {
+	if _, ok, err := d.KVGet(key); err != nil || !ok {
 		t.Errorf("kv %s = ok %v, err %v; want it set", key, ok, err)
 	}
 
@@ -67,9 +67,6 @@ func TestMirrorArchivedFeedsOnce(t *testing.T) {
 			t.Errorf("a second pass changed Rows[%s]: before %d, after %d", tbl, n, after.Rows[tbl])
 		}
 	}
-	if keys, err := d.KVKeys(""); err != nil || len(keys) != 0 {
-		t.Errorf("the mirror left kv keys %v in the shared file, err %v; want none", keys, err)
-	}
 }
 
 // TestMirrorArchivedReingestsALegacyMark pins the one-time repair: a record
@@ -81,9 +78,9 @@ func TestMirrorArchivedReingestsALegacyMark(t *testing.T) {
 	t.Parallel()
 
 	rt := newRuntime(t)
-	d, err := db.OpenSplit(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "01ORIGIN"})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01ORIGIN"})
 	if err != nil {
-		t.Fatalf("db.OpenSplit: %v", err)
+		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	rt.DB = d
@@ -126,7 +123,7 @@ func TestMirrorArchivedReingestsALegacyMark(t *testing.T) {
 
 	// Setup for the repair: the mark holds a non-current value, and the
 	// row names a candidate the log contradicts.
-	if err := d.Local().KVPut("ingested.archive."+recordID, []byte("true")); err != nil {
+	if err := d.KVPut("ingested.archive."+recordID, []byte("true")); err != nil {
 		t.Fatalf("KVPut legacy mark: %v", err)
 	}
 	stale := rounds[0]
@@ -147,7 +144,7 @@ func TestMirrorArchivedReingestsALegacyMark(t *testing.T) {
 	if rounds[0].Candidate == nil || *rounds[0].Candidate != cand {
 		t.Errorf("round Candidate = %v, want the pick's %s again", rounds[0].Candidate, cand)
 	}
-	if got, ok, err := d.Local().KVGet("ingested.archive." + recordID); err != nil || !ok || string(got) != strconv.Quote(archiveMarkVersion) {
+	if got, ok, err := d.KVGet("ingested.archive." + recordID); err != nil || !ok || string(got) != strconv.Quote(archiveMarkVersion) {
 		t.Errorf("mark = %q, ok=%v, err=%v; want the current value", got, ok, err)
 	}
 

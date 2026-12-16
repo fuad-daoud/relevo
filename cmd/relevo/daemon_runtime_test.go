@@ -4,12 +4,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
@@ -47,7 +50,7 @@ func daemonHelperEnv(t *testing.T) string {
 
 // TestDaemonRuntimeOpensTheDatabaseOnce pins the daemon's one handle: the
 // runtime's store borrows the handle the daemon opened, so the daemon
-// process holds exactly one descriptor on relevo.db and rt.DB is that handle.
+// process holds exactly one descriptor on shared.db and rt.DB is that handle.
 func TestDaemonRuntimeOpensTheDatabaseOnce(t *testing.T) {
 	if _, err := os.Stat("/proc/self/fd"); err != nil {
 		t.Skip("no /proc: the daemon's descriptors cannot be inspected")
@@ -55,9 +58,6 @@ func TestDaemonRuntimeOpensTheDatabaseOnce(t *testing.T) {
 	daemonHelperEnv(t)
 
 	report := runDaemonHelperChild(t)
-	if report.Newer {
-		t.Fatalf("the child opened a newer schema: %+v", report)
-	}
 	if !report.RTDBSet {
 		t.Error("rt.DB is nil: the daemon's own ingest is not on its one handle")
 	}
@@ -68,59 +68,39 @@ func TestDaemonRuntimeOpensTheDatabaseOnce(t *testing.T) {
 		t.Error("rt.Store.DB() is not the handle the daemon opened: a second handle was opened")
 	}
 	if report.DBFDs != 1 {
-		t.Errorf("the daemon process holds %d descriptors on relevo.db, want exactly 1", report.DBFDs)
+		t.Errorf("the daemon process holds %d descriptors on shared.db, want exactly 1", report.DBFDs)
 	}
 }
 
-// TestDaemonRunsOnANewerSchema pins that a database a newer relevo wrote builds
-// the daemon runtime with no error, and that the daemon's own ingest is paused
-// (rt.DB nil).
-func TestDaemonRunsOnANewerSchema(t *testing.T) {
-	root := daemonHelperEnv(t)
-	seedNewerSchema(t, filepath.Join(root, "relevo", "relevo.db"))
-
-	report := runDaemonHelperChild(t)
-	if !report.Newer {
-		t.Fatalf("the child did not see a newer schema: %+v", report)
+// TestNothingStartsOnANewerFormat pins that neither the daemon nor a verb starts on
+// a database a newer relevo made, that each says so, and that neither leaves a
+// trace: a daemon that took its lock first would keep the newer one out.
+func TestNothingStartsOnANewerFormat(t *testing.T) {
+	root := filepath.Join(daemonHelperEnv(t), "relevo")
+	d, err := openDBDirect(root)
+	if err != nil {
+		t.Fatalf("open: %v", err)
 	}
-	if report.RTDBSet {
-		t.Error("rt.DB is set on a newer schema: the daemon's own ingest must be paused")
-	}
-	if !report.StoreIsOwner {
-		t.Error("the daemon's store does not read the newer database through its one handle")
-	}
-	if _, err := os.Stat("/proc/self/fd"); err == nil && report.DBFDs != 1 {
-		t.Errorf("the daemon process holds %d descriptors on relevo.db, want exactly 1", report.DBFDs)
-	}
-}
-
-// TestAVerbRefusesANewerSchema pins that a verb names the newer database instead
-// of reading it with statements that may not fit.
-func TestAVerbRefusesANewerSchema(t *testing.T) {
-	root := daemonHelperEnv(t)
-	seedNewerSchema(t, filepath.Join(root, "relevo", "relevo.db"))
-	_, _, err := captureOutput(t, func() error { return run([]string{"unbind", "--name", "x"}) })
-	if err == nil || !strings.Contains(err.Error(), "newer") {
-		t.Errorf("a verb on a newer schema = %v, want a refusal that names it", err)
-	}
-}
-
-// seedNewerSchema writes a schema_version row above every embedded migration:
-// the file an older relevo must never write.
-func seedNewerSchema(t *testing.T, path string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	sqlDB := dbtest.RawOpen(t, path)
-
-	if _, err := sqlDB.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)`); err != nil {
-		t.Fatalf("create schema_version: %v", err)
-	}
-	if _, err := sqlDB.Exec(`INSERT INTO schema_version (version, applied_at) VALUES (999, '2026-01-01T00:00:00.000Z')`); err != nil {
-		t.Fatalf("insert version 999: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
+	if err := d.Close(); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+	raw := dbtest.RawOpen(t, db.SharedPath(db.StoresDir(root)))
+	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", db.Format+1)); err != nil {
+		t.Fatalf("raise the format: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	if _, err := openDaemonHandles(""); !errors.Is(err, db.ErrNewerFormat) {
+		t.Errorf("the daemon = %v, want ErrNewerFormat", err)
+	}
+	if fileExists(filepath.Join(root, ".daemon.lock")) {
+		t.Error("the refused start made the daemon's lock file")
+	}
+	for _, args := range [][]string{{"unbind", "--name", "x"}, {"db", "query", "SELECT 1"}} {
+		if _, _, err := captureOutput(t, func() error { return run(args) }); err == nil || !strings.Contains(err.Error(), "newer relevo") {
+			t.Errorf("%v = %v, want a refusal that names the newer relevo", args, err)
+		}
 	}
 }

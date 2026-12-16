@@ -47,7 +47,7 @@ func (c parkConnector) Driver() driver.Driver                        { return c.
 // while it is parked.
 func TestCloseCountsTheHandleUntilThePoolCloses(t *testing.T) {
 	d := directOpenTestDB(t)
-	path := d.path
+	path := d.Dir()
 	if err := d.sqlDB.Close(); err != nil {
 		t.Fatalf("close the real pool: %v", err)
 	}

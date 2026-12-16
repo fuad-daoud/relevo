@@ -53,10 +53,6 @@ func (d *Daemon) refreshRelease(ctx context.Context) {
 		return
 	}
 
-	// The release cache is this machine's last answer, so it lives in the
-	// local file.
-	mdb = mdb.LocalOrSelf()
-
 	cached, ok, err := release.Load(mdb)
 	if err != nil {
 		slog.Debug("release check: read cache", "err", err)
@@ -250,8 +246,8 @@ type archiveBackend interface {
 }
 
 // liveArchiveBackend is the production archiveBackend: the runtime's own
-// store and database, with marks in the machine-local file, where the split
-// pass would otherwise move them on every start.
+// store and database. A mark is a private kv row: it says what this machine has
+// already read.
 type liveArchiveBackend struct {
 	st     *store.Store
 	marks  db.KV
@@ -262,7 +258,7 @@ type liveArchiveBackend struct {
 func liveBackend(rt Runtime) *liveArchiveBackend {
 	return &liveArchiveBackend{
 		st:     rt.Store,
-		marks:  rt.DB.LocalOrSelf(),
+		marks:  rt.DB,
 		mirror: rt.DB,
 		deps:   IngestDeps(rt),
 	}

@@ -173,13 +173,13 @@ type Runtime struct {
 	// gateunion.go.
 	Gates db.KV
 
-	// GatesDB is the machine-local file Gates is bound to, as a handle that can
-	// open a transaction, so a gate's write stamp is recorded in the transaction
-	// of the ledger write that caused it. Nil whenever Gates is not that file,
-	// and then a gate write is stamped nowhere.
+	// GatesDB is Gates as a handle that can open a transaction, so a gate's write
+	// stamp is recorded in the transaction of the ledger write that caused it. Nil
+	// whenever Gates is not this machine's own ledger, and then a gate write is
+	// stamped nowhere.
 	GatesDB *db.DB
 
-	// GatesLocal is the host's machine-local ledger row "ledger", set only on
+	// GatesLocal is the host's own ledger row "ledger", set only on
 	// the server's runtimes beside a Gates bound to the `serve.`-prefixed row.
 	// When it is set, AvailabilityDeps binds Deps.Gates to the union of the
 	// two rows, so both steer served picks and switches exactly as they steer
@@ -197,15 +197,13 @@ type Runtime struct {
 	// must treat nil the same as a machine with no db.
 	DB *db.DB
 
-	// History is the shared file the availability_event and latency_sample rows
-	// are read from and written into, when one is open. It is the shared file,
-	// not the machine-local one Gates and Latency bind, because that is where the
-	// history rows are.
+	// History is where the availability_event and latency_sample rows are read and
+	// written, when a database is open.
 	//
 	// It is separate from DB because the two answer different questions: History
 	// is needed by every surface that renders a gate or a latency figure, so a
 	// runtime with no DB still has one. historyDB resolves the pair for
-	// AvailabilityDeps, so a caller that sets either alone still gets the file.
+	// AvailabilityDeps, so a caller that sets either alone still gets the rows.
 	History *db.DB
 
 	// Config is the database-backed config store newRuntime imports into and
@@ -388,10 +386,7 @@ func IngestDeps(rt Runtime) ingest.Deps {
 // registry is passed as the lazy builder rt.RoleRegistry, so availability
 // never builds it eagerly.
 //
-// History is historyDB(rt), the shared file, while Gates is rt.Gates, the
-// machine-local kv view the ledger lives in: the two history tables and the
-// ledger are in different files, so they are not the same handle. A served
-// runtime sets GatesLocal beside a prefixed Gates, and Gates then binds to
+// A served runtime sets GatesLocal beside a prefixed Gates, and Gates then binds to
 // their union (gateunion.go): the server-wide row and the host's own, one gate
 // per subject, every write landing in its own row.
 func AvailabilityDeps(rt Runtime) availability.Deps {
@@ -417,7 +412,7 @@ func AvailabilityDeps(rt Runtime) availability.Deps {
 	}
 }
 
-// historyDB is the shared file the two history tables are reached through:
+// historyDB is the handle the two history tables are reached through:
 // History where a runtime sets one, else DB; a runtime that sets neither is
 // a machine with no database and reads empty.
 func historyDB(rt Runtime) *db.DB {

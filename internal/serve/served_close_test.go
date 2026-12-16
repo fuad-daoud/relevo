@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/spawn"
@@ -37,6 +38,7 @@ type stubGit struct {
 }
 
 func (g *stubGit) RefSHA(ctx context.Context, dir, ref string) (string, bool, error) {
+	dbtest.TxLint()
 	g.calls++
 	if g.refSHAErr != nil {
 		return "", false, g.refSHAErr
@@ -49,6 +51,7 @@ func (g *stubGit) RefSHA(ctx context.Context, dir, ref string) (string, bool, er
 }
 
 func (g *stubGit) Dirty(ctx context.Context, dir string) (bool, error) {
+	dbtest.TxLint()
 	g.calls++
 	if g.dirtyErr != nil {
 		return false, g.dirtyErr
@@ -57,6 +60,7 @@ func (g *stubGit) Dirty(ctx context.Context, dir string) (bool, error) {
 }
 
 func (g *stubGit) SnapshotTree(ctx context.Context, dir string) (string, error) {
+	dbtest.TxLint()
 	g.calls++
 	g.snapshotCalls++
 	if g.snapshotErr != nil {
@@ -66,6 +70,7 @@ func (g *stubGit) SnapshotTree(ctx context.Context, dir string) (string, error) 
 }
 
 func (g *stubGit) CommitTree(ctx context.Context, dir, tree, parent, message string) (string, error) {
+	dbtest.TxLint()
 	g.calls++
 	g.commitCalls++
 	if g.commitErr != nil {
@@ -78,6 +83,7 @@ func (g *stubGit) CommitTree(ctx context.Context, dir, tree, parent, message str
 }
 
 func (g *stubGit) UpdateRef(ctx context.Context, dir, ref, newSHA, oldSHA string) error {
+	dbtest.TxLint()
 	g.calls++
 	g.updateCalls++
 	return g.updateErr

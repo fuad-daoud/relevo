@@ -40,7 +40,7 @@ func appendInfraRows(rep *Report, rt relevo.Runtime, env Env, deps Deps, stateRo
 	// every local process sits in; one call, placed directly after the
 	// daemon row.
 	rep.Checks = deps.InsertRestartRow(rep.Checks, deps.RestartCheck(rt))
-	// One `database` row carries the migrated state: every open migrates.
+	// One `database` row covers both files: they are made and opened together.
 	rep.Checks = InsertGlobalCheck(rep.Checks, databaseCheck(rt.Store))
 	if machineDB := serveMachineDB(rt); machineDB != nil {
 		if rounds, bindings, err := machineDB.OpenRoundsOnFinishedBindings(); err == nil {

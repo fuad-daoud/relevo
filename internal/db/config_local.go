@@ -15,9 +15,8 @@ import (
 // so the fields naming things here -- an account's config dir and home, the
 // policy's serve settings -- never reach another machine.
 //
-// The rows live in the machine-local file, so every caller reaches them through
-// a handle bound by LocalOrSelf: a store built over a shared handle must not be
-// able to read or write this machine's overrides out of the shared file.
+// The rows sit beside the sections they patch, so that the merged config and its
+// version change in one transaction.
 
 // ConfigLocalGet returns the patch stored for key; ok is false when the key has
 // no local override.
@@ -32,7 +31,7 @@ func (t *Tx) ConfigLocalGet(key string) ([]byte, bool, error) {
 func configLocalGet(ctx context.Context, q queryer, key string) ([]byte, bool, error) {
 	var patch string
 	err := q.QueryRowContext(ctx, `SELECT patch FROM config_local WHERE key = ?`, key).Scan(&patch)
-	if errors.Is(err, sql.ErrNoRows) || isMissingTable(err) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
@@ -53,9 +52,6 @@ func (t *Tx) ConfigLocalKeys(prefix string) ([]string, error) {
 
 func configLocalKeys(ctx context.Context, q queryer, prefix string) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT key FROM config_local ORDER BY key`)
-	if isMissingTable(err) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("db: config local keys %s: %w", prefix, mapBusy(err))
 	}

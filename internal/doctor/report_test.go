@@ -849,10 +849,8 @@ func TestDoctorChecksCustomWriterDefinition(t *testing.T) {
 	}
 }
 
-// TestDatabaseCheckRow pins the `database` row: the path, the file size,
-// the schema version, the binding_record live/archived counts, and the route
-// the row was reached by. Every open migrates, so the row carries the migrated
-// state directly.
+// TestDatabaseCheckRow pins the one `database` row of both files: their folder,
+// their size together, the format, and the live and archived binding counts.
 func TestDatabaseCheckRow(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "relevo")
 	st := store.New(root)
@@ -874,7 +872,7 @@ func TestDatabaseCheckRow(t *testing.T) {
 	if c.Severity != SevOK {
 		t.Errorf("severity = %v, want ok", c.Severity)
 	}
-	for _, want := range []string{st.DBPath(), "schema v", "1 live, 1 archived"} {
+	for _, want := range []string{st.StoresDir(), "format ", "1 live, 1 archived"} {
 		if !strings.Contains(c.Detail, want) {
 			t.Errorf("detail = %q, want it to contain %q", c.Detail, want)
 		}

@@ -10,9 +10,9 @@ import (
 // TestReadTxIsOneSnapshotAndWaitsForNoWriter reads around another writer's commit
 // while a third process holds the turn to write.
 func TestReadTxIsOneSnapshotAndWaitsForNoWriter(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d := directOpen(t, path, Options{BeginRetry: shortWait})
-	other := directOpen(t, path, Options{BeginRetry: 30 * time.Second})
+	path := filepath.Join(t.TempDir(), "stores")
+	d := directOpen(t, path, Options{Busy: shortWait})
+	other := directOpen(t, path, Options{Busy: 30 * time.Second})
 	put := func(body string) error {
 		return other.Tx(func(tx *Tx) error {
 			if err := tx.ConfigLocalPut("policy", []byte(body), time.Now()); err != nil {
@@ -75,13 +75,7 @@ func TestReadTxGivesItsConnectionBack(t *testing.T) {
 	requirePooledConnBegins(t, d)
 }
 
-func TestReadTxRefusesWhatItCannotRead(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	seedNewerSchema(t, path)
-	newer := directOpen(t, path, Options{})
-	if err := newer.ReadTx(func(*ReadTx) error { return nil }); !errors.Is(err, ErrNewerSchema) {
-		t.Errorf("ReadTx on a newer schema = %v, want ErrNewerSchema", err)
-	}
+func TestReadTxReportsADatabaseItCannotRead(t *testing.T) {
 	closed := directOpenTestDB(t)
 	if err := closed.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

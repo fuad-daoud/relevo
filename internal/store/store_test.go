@@ -18,7 +18,7 @@ import (
 // TestSharedStoresScopeByOwner pins that owner-scoped stores never see each other's rows.
 func TestSharedStoresScopeByOwner(t *testing.T) {
 	root := t.TempDir()
-	d, err := db.Open(filepath.Join(root, "relevo.db"))
+	d, err := db.Open(db.StoresDir(root), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -65,8 +65,8 @@ func TestSharedStoresScopeByOwner(t *testing.T) {
 	}
 
 	// A shared store opens no handle of its own.
-	if _, err := os.Stat(filepath.Join(root, "bindings", "a", "relevo.db")); !os.IsNotExist(err) {
-		t.Errorf("shared store A created a relevo.db under its root: %v", err)
+	if _, err := os.Stat(storeA.StoresDir()); !os.IsNotExist(err) {
+		t.Errorf("shared store A created stores under its root: %v", err)
 	}
 }
 
@@ -319,7 +319,7 @@ func TestMarkViewedWritesNoRecord(t *testing.T) {
 	if err := s.Save(newBinding("api", "/repo/a")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	writes := dbtest.CountWrites(t, s.DBPath())
+	writes := dbtest.CountWrites(t, s.StoresDir())
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	for i := 0; i < 5; i++ {
 		at := base.Add(time.Duration(i) * time.Minute)
@@ -378,7 +378,7 @@ func TestViewedMissingAndSeedBranches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DB: %v", err)
 	}
-	if keys, err := d.LocalOrSelf().KVKeys("live/"); err != nil {
+	if keys, err := d.KVKeys("live/"); err != nil {
 		t.Fatalf("KVKeys: %v", err)
 	} else if len(keys) != 0 {
 		t.Errorf("missing-name stamp wrote overlay keys %v, want none", keys)

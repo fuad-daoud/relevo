@@ -11,8 +11,8 @@ import (
 // RecordList returns one row per live record of owner's, name-ordered.
 func (d *DB) RecordList(owner string) ([]Record, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT `+recordCols+` FROM binding_record WHERE `+writerScope+` AND owner = ? AND archived_at IS NULL ORDER BY name ASC`,
-		d.origin, owner)
+		`SELECT `+recordCols+` FROM binding_record WHERE `+machineScope+` AND owner = ? AND archived_at IS NULL ORDER BY name ASC`,
+		d.machine, owner)
 	if err != nil {
 		return nil, fmt.Errorf("db: record list: %w", mapBusy(err))
 	}
@@ -29,9 +29,9 @@ func (d *DB) RecordList(owner string) ([]Record, error) {
 // writes MasterMindID under.
 func (d *DB) RecordListForMasterMind(owner, mastermindID string) ([]Record, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT `+recordCols+` FROM binding_record WHERE `+writerScope+` AND owner = ? AND archived_at IS NULL
+		`SELECT `+recordCols+` FROM binding_record WHERE `+machineScope+` AND owner = ? AND archived_at IS NULL
 			AND json_extract(record_json, '$.planner_id') = ? ORDER BY name ASC`,
-		d.origin, owner, mastermindID)
+		d.machine, owner, mastermindID)
 	if err != nil {
 		return nil, fmt.Errorf("db: record list for mastermind: %w", mapBusy(err))
 	}
@@ -48,9 +48,9 @@ func (d *DB) RecordListForMasterMind(owner, mastermindID string) ([]Record, erro
 // under.
 func (d *DB) RecordListWithCheckRun(owner string) ([]Record, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT `+recordCols+` FROM binding_record WHERE `+writerScope+` AND owner = ? AND archived_at IS NULL
+		`SELECT `+recordCols+` FROM binding_record WHERE `+machineScope+` AND owner = ? AND archived_at IS NULL
 			AND json_extract(record_json, '$.check_run') IS NOT NULL ORDER BY name ASC`,
-		d.origin, owner)
+		d.machine, owner)
 	if err != nil {
 		return nil, fmt.Errorf("db: record list with check run: %w", mapBusy(err))
 	}
@@ -66,8 +66,8 @@ func (d *DB) RecordListWithCheckRun(owner string) ([]Record, error) {
 // hide.
 func (d *DB) RecordListArchived(owner string) ([]Record, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT `+recordCols+` FROM binding_record WHERE `+writerScope+` AND owner = ? AND archived_at IS NOT NULL
-			ORDER BY archived_at ASC, name ASC`, d.origin, owner)
+		`SELECT `+recordCols+` FROM binding_record WHERE `+machineScope+` AND owner = ? AND archived_at IS NOT NULL
+			ORDER BY archived_at ASC, name ASC`, d.machine, owner)
 	if err != nil {
 		return nil, fmt.Errorf("db: record list archived: %w", mapBusy(err))
 	}
@@ -94,8 +94,8 @@ type ArchivedRef struct {
 // apart by the caller's seen set, not by the query.
 func (d *DB) RecordListArchivedSince(owner string, since time.Time) ([]ArchivedRef, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT id, name, archived_at FROM binding_record WHERE `+writerScope+` AND owner = ? AND archived_at IS NOT NULL AND archived_at >= ?
-			ORDER BY archived_at ASC, name ASC`, d.origin, owner, formatTime(since))
+		`SELECT id, name, archived_at FROM binding_record WHERE `+machineScope+` AND owner = ? AND archived_at IS NOT NULL AND archived_at >= ?
+			ORDER BY archived_at ASC, name ASC`, d.machine, owner, formatTime(since))
 	if err != nil {
 		return nil, fmt.Errorf("db: record list archived since: %w", mapBusy(err))
 	}
@@ -131,7 +131,7 @@ type ForeignRecord struct {
 // ForeignRecord finds owner's live record of name without asking who writes it.
 // found is false when this file holds no such record.
 func (d *DB) ForeignRecord(owner, name string) (r ForeignRecord, found bool, err error) {
-	err = d.sqlDB.QueryRowContext(context.Background(), `SELECT id, origin, writer FROM binding_record
+	err = d.sqlDB.QueryRowContext(context.Background(), `SELECT id, origin, machine FROM binding_record
 		WHERE owner = ? AND name = ? AND archived_at IS NULL ORDER BY created_at DESC LIMIT 1`,
 		owner, name).Scan(&r.ID, &r.Creator, &r.Writer)
 	if errors.Is(err, sql.ErrNoRows) {

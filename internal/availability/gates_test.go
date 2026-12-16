@@ -42,10 +42,8 @@ func kvRowBytes(t *testing.T, d Deps, key string) []byte {
 	return raw
 }
 
-// historyRowIDs is the identity of every availability_event row the shared file
-// holds, for an assertion that a refused call recorded nothing. The rows are
-// the history now, so this is the "the availability row is untouched" check the
-// retired kv document answered.
+// historyRowIDs is the identity of every availability_event row the history
+// holds, for an assertion that a refused call recorded nothing.
 func historyRowIDs(t *testing.T, d Deps) []string {
 	t.Helper()
 	rows, err := d.History.AvailabilityEvents(0)
@@ -843,13 +841,13 @@ func TestHistoryFailureDoesNotFailTheLedger(t *testing.T) {
 
 	d := testDeps(t)
 
-	// A shared file whose history INSERT fails while the ledger write succeeds:
+	// A history whose INSERT fails while the ledger write succeeds:
 	// the ledger write is the one that matters and must still land. The file is
 	// closed, which is the failure a broken handle produces and the one
 	// recordEvent prints and drops.
 	broken := d.History
 	if err := broken.Close(); err != nil {
-		t.Fatalf("close the shared file: %v", err)
+		t.Fatalf("close the history: %v", err)
 	}
 
 	if _, err := Unavailable(d, testClaudeRef, time.Time{}, "reason"); err != nil {

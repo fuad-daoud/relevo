@@ -44,7 +44,7 @@ func (e *WrittenElsewhereError) Is(target error) bool { return target == ErrWrit
 // one of those.
 func (s *Store) writtenElsewhere(d *db.DB, name string) (foreign *WrittenElsewhereError, err error) {
 	rec, found, err := d.ForeignRecord(s.owner, name)
-	if err != nil || !found || rec.Creator != d.Origin() {
+	if err != nil || !found || rec.Creator != d.Machine() {
 		return nil, err
 	}
 	out := &WrittenElsewhereError{Name: name, Writer: rec.Writer, RecordID: rec.ID}

@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -40,7 +39,7 @@ func TestAddRemoteRecordsLink(t *testing.T) {
 	if fr.createBindingReq.ClientBindingID == "" {
 		t.Fatal("CreateBindingRequest.ClientBindingID is empty, want the pre-minted record id")
 	}
-	inst, err := installation.Load(filepath.Dir(st.DBPath()))
+	inst, err := installation.Load(st.Root())
 	if err != nil {
 		t.Fatalf("installation.Load: %v", err)
 	}

@@ -25,7 +25,7 @@ func renameParams() RenameRepoParams {
 
 func renameDB(t *testing.T) *DB {
 	t.Helper()
-	return directOpen(t, filepath.Join(t.TempDir(), "relevo.db"), Options{Origin: renameOrigin})
+	return directOpen(t, filepath.Join(t.TempDir(), "stores"), Options{Machine: renameOrigin})
 }
 
 type renameFixture struct {
@@ -35,7 +35,7 @@ type renameFixture struct {
 }
 
 // seedRenameFixture holds two repo rows, one per URL, with bindings on the old
-// row, one of them written before the origin column existed.
+// row.
 func seedRenameFixture(t *testing.T) renameFixture {
 	t.Helper()
 	d := renameDB(t)
@@ -48,7 +48,6 @@ func seedRenameFixture(t *testing.T) renameFixture {
 		b.Ticket = ptr(ticket)
 		f.repointed = append(f.repointed, upsertBinding(t, d, b))
 	}
-	execRaw(t, d, `UPDATE binding SET origin = '' WHERE name = 'b0'`)
 	return f
 }
 
@@ -79,7 +78,7 @@ func queryStrings(t *testing.T, d *DB, query string, args ...any) []string {
 
 func insertChain(t *testing.T, d *DB, name, origin, ticket string) {
 	t.Helper()
-	execRaw(t, d, `INSERT INTO chains (id, origin, name, status, phase, step, plan, plans, plan_paths, builder, ticket, created_at, updated_at)
+	execRaw(t, d, `INSERT INTO chains (id, machine, name, status, phase, step, plan, plans, plan_paths, builder, ticket, created_at, updated_at)
 		VALUES (?, ?, ?, 'running', 'p', 's', 1, 1, '[]', 'b', ?, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')`,
 		NewID(), origin, name, ticket)
 }
@@ -98,7 +97,7 @@ func TestRenameRepoMergesAndRepointsBindings(t *testing.T) {
 	}
 	for _, id := range f.repointed {
 		var repo, origin string
-		if err := f.d.sqlDB.QueryRow(`SELECT repo_id, origin FROM binding WHERE id = ?`, id).Scan(&repo, &origin); err != nil {
+		if err := f.d.sqlDB.QueryRow(`SELECT repo_id, machine FROM binding WHERE id = ?`, id).Scan(&repo, &origin); err != nil {
 			t.Fatalf("read binding: %v", err)
 		}
 		if repo != f.toID || origin != renameOrigin {
@@ -337,8 +336,8 @@ func TestRenameRepoRefusesWhenNeitherRowExists(t *testing.T) {
 
 func TestRenameRepoLeavesOtherOriginRows(t *testing.T) {
 	f := seedRenameFixture(t)
-	execRaw(t, f.d, `INSERT INTO repo (id, origin, origin_url, first_seen) VALUES ('OTHERREPO', 'OTHER', ?, '2026-10-01T00:00:00Z')`, oldRepoURL)
-	execRaw(t, f.d, `INSERT INTO binding (id, origin, name, repo_id, ticket, cwd, builder_mode, created_at, ingest_source)
+	execRaw(t, f.d, `INSERT INTO repo (id, machine, origin_url, first_seen) VALUES ('OTHERREPO', 'OTHER', ?, '2026-10-01T00:00:00Z')`, oldRepoURL)
+	execRaw(t, f.d, `INSERT INTO binding (id, machine, name, repo_id, ticket, cwd, builder_mode, created_at, ingest_source)
 		VALUES ('OTHERBIND', 'OTHER', 'ob', 'OTHERREPO', 'o/old_repo#1', '/p/oldname', 'headless', '2026-10-01T00:00:00Z', 'live')`)
 	insertChain(t, f.d, "oc", "OTHER", "o/old_repo#2")
 	putOtherRecord(t, f.d)
@@ -356,14 +355,14 @@ func TestRenameRepoLeavesOtherOriginRows(t *testing.T) {
 func putOtherRecord(t *testing.T, d *DB) {
 	t.Helper()
 	putRecord(t, d, "other", recordBefore)
-	execRaw(t, d, `UPDATE binding_record SET origin = 'OTHER' WHERE name = 'other'`)
+	execRaw(t, d, `UPDATE binding_record SET machine = 'OTHER' WHERE name = 'other'`)
 }
 
 func dumpWhere(t *testing.T, d *DB, origin string) string {
 	t.Helper()
 	var parts []string
 	for _, tbl := range []string{"repo", "binding", "chains", "binding_record"} {
-		parts = append(parts, dumpTable(t, d, tbl, "origin = '"+origin+"'"))
+		parts = append(parts, dumpTable(t, d, tbl, "machine = '"+origin+"'"))
 	}
 	return strings.Join(parts, "\n")
 }
@@ -440,22 +439,5 @@ func TestRenameRepoDryRunWritesNothing(t *testing.T) {
 	applied.DryRun = true
 	if applied != c {
 		t.Errorf("apply counts = %+v, dry-run counts = %+v", applied, c)
-	}
-}
-
-// A row written before the origin column existed carries none, and the pass that
-// rewrites it stamps it with this machine.
-func TestRenameRepoStampsWhatItRewrites(t *testing.T) {
-	f := seedRenameFixture(t)
-	insertChain(t, f.d, "c1", "", "o/old_repo#11")
-	putRecord(t, f.d, "r1", recordBefore)
-	execRaw(t, f.d, `UPDATE binding_record SET origin = ''`)
-	if _, err := f.d.RenameRepo(renameParams()); err != nil {
-		t.Fatalf("RenameRepo: %v", err)
-	}
-	for _, tbl := range []string{"binding", "chains", "binding_record"} {
-		if got := queryStrings(t, f.d, `SELECT DISTINCT origin FROM `+tbl); len(got) != 1 || got[0] != renameOrigin {
-			t.Errorf("%s origins = %q, want every row stamped %q", tbl, got, renameOrigin)
-		}
 	}
 }

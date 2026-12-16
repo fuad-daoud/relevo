@@ -37,7 +37,7 @@ func TestForeignKeysAreOnForEveryPooledConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordPut: %v", err)
 	}
-	insertPlainRoundFile(t, d, recordID, "cascade.jsonl", "body\n")
+	putRoundFile(t, d, recordID, "cascade.jsonl", "body\n")
 
 	if _, err := d.sqlDB.ExecContext(ctx, `DELETE FROM binding_record WHERE id = ?`, recordID); err != nil {
 		t.Fatalf("delete binding_record: %v", err)
@@ -54,8 +54,8 @@ func TestForeignKeysAreOnForEveryPooledConnection(t *testing.T) {
 // TestReadOnlyHandleRefusesWritesOnEveryConnection pins that a read-only handle
 // refuses a write on each pooled connection, not only the first.
 func TestReadOnlyHandleRefusesWritesOnEveryConnection(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := Open(path, Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -63,9 +63,9 @@ func TestReadOnlyHandleRefusesWritesOnEveryConnection(t *testing.T) {
 		t.Fatalf("close the writable handle: %v", err)
 	}
 
-	ro, err := OpenReadOnly(path)
+	ro, err := Open(path, Options{ReadOnly: true})
 	if err != nil {
-		t.Fatalf("OpenReadOnly: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = ro.Close() })
 
@@ -80,7 +80,7 @@ func TestReadOnlyHandleRefusesWritesOnEveryConnection(t *testing.T) {
 		t.Cleanup(func() { _ = c.Close() })
 	}
 	for i, c := range conns {
-		if _, err := c.ExecContext(ctx, `INSERT INTO schema_version (version, applied_at) VALUES (99999, '2026-01-01T00:00:00.000Z')`); err == nil {
+		if _, err := c.ExecContext(ctx, `INSERT INTO store_meta (key, value) VALUES ('k', 'v')`); err == nil {
 			t.Errorf("connection %d accepted a write, want a refusal", i)
 		}
 	}
@@ -90,12 +90,12 @@ func TestReadOnlyHandleRefusesWritesOnEveryConnection(t *testing.T) {
 func handlesOn(path string) int {
 	openHandles.Lock()
 	defer openHandles.Unlock()
-	return openHandles.paths[canonicalPath(path)]
+	return openHandles.paths[canonicalPath(SharedPath(path))]
 }
 
 // TestTwoHandlesOnOnePathAreCounted pins the per-path handle count.
 func TestTwoHandlesOnOnePathAreCounted(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
+	path := filepath.Join(t.TempDir(), "stores")
 	d1 := directOpen(t, path, Options{})
 	d2 := directOpen(t, path, Options{})
 

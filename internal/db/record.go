@@ -47,16 +47,9 @@ type RecordEvent struct {
 
 const recordCols = `id, owner, name, state, round, cwd, record_json, created_at, updated_at, viewed_at, archived_at, link_origin, link_id`
 
-// originScope is the WHERE fragment every scoped record query carries, with the
-// handle's own origin as its one placeholder: a row is in scope when this
-// installation wrote it, or when its origin is empty. Only one installation
-// opens a machine database, so an empty-origin row is this installation's own.
-const originScope = `origin IN (?, '')`
-
-// writerScope is the WHERE fragment every scoped binding_record query carries,
-// with the handle's own origin as its one placeholder: a row is in scope when this
-// installation is the writer, or when its writer is empty.
-const writerScope = `writer IN (?, '')`
+// machineScope is the WHERE fragment every scoped query carries, with the
+// handle's own machine as its one placeholder: the rows that machine writes.
+const machineScope = `machine = ?`
 
 // nullIfEmpty stores an optional TEXT column: an empty string becomes NULL.
 func nullIfEmpty(s string) any {
@@ -96,18 +89,17 @@ func scanRecord(s rowScanner) (Record, error) {
 	return r, nil
 }
 
-// RecordGet returns owner's live row for name within this handle's origin, and
-// whether it was found. The live row is keyed by (origin, owner, name): one
-// machine database holds every owner's bindings, and a shared one every
-// installation's.
+// RecordGet returns owner's live row for name of this handle's machine, and
+// whether it was found. The live row is keyed by (machine, owner, name): one
+// database holds every owner's bindings, and may hold another machine's.
 func (d *DB) RecordGet(owner, name string) (Record, bool, error) {
-	return getRecord(context.Background(), d.sqlDB, d.origin, owner, name)
+	return getRecord(context.Background(), d.sqlDB, d.machine, owner, name)
 }
 
-func getRecord(ctx context.Context, q queryer, origin, owner, name string) (Record, bool, error) {
+func getRecord(ctx context.Context, q queryer, machine, owner, name string) (Record, bool, error) {
 	r, err := scanRecord(q.QueryRowContext(ctx,
-		`SELECT `+recordCols+` FROM binding_record WHERE `+writerScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
-		origin, owner, name))
+		`SELECT `+recordCols+` FROM binding_record WHERE `+machineScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
+		machine, owner, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, false, nil
 	}
@@ -153,8 +145,8 @@ func (d *DB) RecordRevision(owner, name string) (RecordRevision, bool, error) {
 			(SELECT COUNT(*) FROM binding_event e WHERE e.record_id = r.id
 				AND e.direction = 'to_planner' AND e.confirmed = 0
 				AND json_extract(e.entry_json, '$.admitted_at') IS NOT NULL)
-		 FROM binding_record r WHERE `+writerScope+` AND r.owner = ? AND r.name = ? AND r.archived_at IS NULL`,
-		d.origin, owner, name).Scan(&r.JSON, &r.EventCount, &r.EventMaxSeq, &r.FileCount, &r.FileMaxName, &r.AdmitsOpen)
+		 FROM binding_record r WHERE `+machineScope+` AND r.owner = ? AND r.name = ? AND r.archived_at IS NULL`,
+		d.machine, owner, name).Scan(&r.JSON, &r.EventCount, &r.EventMaxSeq, &r.FileCount, &r.FileMaxName, &r.AdmitsOpen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RecordRevision{}, false, nil
 	}
@@ -194,8 +186,8 @@ func (d *DB) RecordCounts() (live, archived int, err error) {
 func (d *DB) RecordGetArchivedByName(owner, name string) (Record, bool, error) {
 	r, err := scanRecord(d.sqlDB.QueryRowContext(context.Background(),
 		`SELECT `+recordCols+` FROM binding_record
-			WHERE `+writerScope+` AND owner = ? AND name = ? AND archived_at IS NOT NULL
-			ORDER BY archived_at DESC, rowid DESC LIMIT 1`, d.origin, owner, name))
+			WHERE `+machineScope+` AND owner = ? AND name = ? AND archived_at IS NOT NULL
+			ORDER BY archived_at DESC, rowid DESC LIMIT 1`, d.machine, owner, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, false, nil
 	}
@@ -214,23 +206,15 @@ func (t *Tx) RecordPut(r Record) (string, error) {
 		updatedAt = time.Now()
 	}
 
-	var id, storedWriter string
-	err := t.queryRow(`SELECT id, writer FROM binding_record WHERE `+writerScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
-		t.origin, r.Owner, r.Name).Scan(&id, &storedWriter)
+	var id string
+	err := t.queryRow(`SELECT id FROM binding_record WHERE `+machineScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
+		t.machine, r.Owner, r.Name).Scan(&id)
 	switch {
 	case err == nil:
-		var uerr error
-		if storedWriter == "" || storedWriter == t.origin {
-			_, uerr = t.exec(`UPDATE binding_record SET writer = ?, owner = ?, state = ?, round = ?, cwd = ?, record_json = ?, updated_at = ?, link_origin = ?, link_id = ? WHERE id = ?`,
-				t.origin, r.Owner, r.State, r.Round, r.CWD, r.JSON, formatTime(updatedAt),
-				nullIfEmpty(r.LinkOrigin), nullIfEmpty(r.LinkID), id)
-		} else {
-			_, uerr = t.exec(`UPDATE binding_record SET owner = ?, state = ?, round = ?, cwd = ?, record_json = ?, updated_at = ?, link_origin = ?, link_id = ? WHERE id = ?`,
-				r.Owner, r.State, r.Round, r.CWD, r.JSON, formatTime(updatedAt),
-				nullIfEmpty(r.LinkOrigin), nullIfEmpty(r.LinkID), id)
-		}
-		if uerr != nil {
-			return "", fmt.Errorf("db: record put %q: update: %w", r.Name, mapBusy(uerr))
+		if _, err := t.exec(`UPDATE binding_record SET state = ?, round = ?, cwd = ?, record_json = ?, updated_at = ?, link_origin = ?, link_id = ? WHERE id = ?`,
+			r.State, r.Round, r.CWD, r.JSON, formatTime(updatedAt),
+			nullIfEmpty(r.LinkOrigin), nullIfEmpty(r.LinkID), id); err != nil {
+			return "", fmt.Errorf("db: record put %q: update: %w", r.Name, mapBusy(err))
 		}
 		return id, nil
 	case errors.Is(err, sql.ErrNoRows):
@@ -250,10 +234,10 @@ func (t *Tx) insertRecord(r Record, updatedAt time.Time) (string, error) {
 		createdAt = updatedAt
 	}
 	if _, err := t.exec(`INSERT INTO binding_record
-			(id, owner, name, state, round, cwd, record_json, created_at, updated_at, viewed_at, archived_at, origin, writer, link_origin, link_id)
+			(id, owner, name, state, round, cwd, record_json, created_at, updated_at, viewed_at, archived_at, origin, machine, link_origin, link_id)
 		VALUES (?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)`,
 		id, r.Owner, r.Name, r.State, r.Round, r.CWD, r.JSON,
-		formatTime(createdAt), formatTime(updatedAt), nullableTime(r.ViewedAt), t.origin, t.origin,
+		formatTime(createdAt), formatTime(updatedAt), nullableTime(r.ViewedAt), t.machine, t.machine,
 		nullIfEmpty(r.LinkOrigin), nullIfEmpty(r.LinkID)); err != nil {
 		return "", fmt.Errorf("db: record put %q: insert: %w", r.Name, mapBusy(err))
 	}
@@ -263,8 +247,8 @@ func (t *Tx) insertRecord(r Record, updatedAt time.Time) (string, error) {
 // RecordArchive takes owner's live row for name out of RecordGet and
 // RecordList. No live row is a no-op.
 func (t *Tx) RecordArchive(owner, name string, at time.Time) error {
-	if _, err := t.exec(`UPDATE binding_record SET archived_at = ? WHERE `+writerScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
-		formatTime(at), t.origin, owner, name); err != nil {
+	if _, err := t.exec(`UPDATE binding_record SET archived_at = ? WHERE `+machineScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
+		formatTime(at), t.machine, owner, name); err != nil {
 		return fmt.Errorf("db: record archive %s/%q: %w", owner, name, mapBusy(err))
 	}
 	return nil
@@ -274,8 +258,8 @@ func (t *Tx) RecordArchive(owner, name string, at time.Time) error {
 // go with it, through their foreign keys. Archived rows of the same name are
 // kept: a later binding must not destroy them.
 func (t *Tx) RecordDelete(owner, name string) error {
-	if _, err := t.exec(`DELETE FROM binding_record WHERE `+writerScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
-		t.origin, owner, name); err != nil {
+	if _, err := t.exec(`DELETE FROM binding_record WHERE `+machineScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
+		t.machine, owner, name); err != nil {
 		return fmt.Errorf("db: record delete %s/%q: %w", owner, name, mapBusy(err))
 	}
 	return nil

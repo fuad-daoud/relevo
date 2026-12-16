@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -369,7 +368,7 @@ func chainServerBindingIDs(rt Runtime, plan chainServerPlan) (chainServerIDs, er
 	if !plan.origin {
 		return chainServerIDs{}, nil
 	}
-	inst, err := installation.Load(filepath.Dir(rt.Store.DBPath()))
+	inst, err := installation.Load(rt.Store.Root())
 	if err != nil {
 		return chainServerIDs{}, err
 	}

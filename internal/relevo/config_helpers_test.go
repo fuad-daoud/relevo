@@ -13,7 +13,7 @@ import (
 // tests that write real revisions.
 func auditStore(t *testing.T) *config.Store {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

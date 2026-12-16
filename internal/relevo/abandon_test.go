@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
@@ -24,6 +25,7 @@ type recordingExec struct {
 var _ usage.Exec = (*recordingExec)(nil)
 
 func (f *recordingExec) Run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, append([]string{bin}, args...))
 	if f.err != nil {
 		return nil, f.err

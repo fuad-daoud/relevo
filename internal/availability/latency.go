@@ -38,13 +38,6 @@ type Summary struct {
 	TTFTP50MS int64
 }
 
-// latencyKey is the retired kv row the latency document lived in. Nothing
-// writes or reads it; MigrateHistoryDocuments deletes it once the samples it
-// holds have moved into latency_sample, and names it here so the migration and
-// the deletion cannot spell it differently. The json tags above are its shape,
-// kept for that decode alone.
-const latencyKey = "latency"
-
 // Prune keeps every sample no older than LatencyRetainWindow, in order, without
 // mutating the receiver.
 func (h LatencyHistory) Prune(now time.Time) LatencyHistory {

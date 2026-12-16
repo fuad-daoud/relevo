@@ -1281,7 +1281,7 @@ func runCeilingRoundWithMirror(t *testing.T, ctx context.Context, rt relevo.Runt
 
 	// Round start: the window opens at the send, so the pinned count
 	// enumerates every shared row a running round may still write.
-	writes := dbtest.CountWrites(t, rt.Store.DBPath())
+	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
 
 	plan := writePlan(t, "ceiling.md", "# Ceiling round\n\nOne line of work.\n")
 	if _, err := relevo.Send(ctx, rt, name, plan, relevo.SendOptions{}); err != nil {

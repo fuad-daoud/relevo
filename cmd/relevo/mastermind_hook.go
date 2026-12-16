@@ -13,6 +13,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/relevo"
+	"github.com/fuad-daoud/relevo/internal/store"
 )
 
 // mastermindEffective is the answer that governs the calling session: its own
@@ -134,7 +135,7 @@ func mastermindInitRun(nameFlag, hookKind string, in mastermind.HookInput) ([]by
 	// One bounded handle serves every database touch below. An open error
 	// fails the run, and the wrapper answers the failure note: there is no
 	// nil handle for the reads to dereference.
-	d, closeDB, err := mastermindOpenHook(rt.Store.DBPath())
+	d, closeDB, err := mastermindOpenHook(rt.Store.Root())
 	if err != nil {
 		return nil, err
 	}
@@ -295,15 +296,15 @@ type mastermindNoticeResult struct {
 // is the unbounded tail the deadline cuts: reads waiting out busy_timeout per
 // statement and a registration retrying a busy begin for thirty seconds.
 func mastermindHookRegistry(d *db.DB, rt relevo.Runtime) *mastermind.DBRegistry {
-	return &mastermind.DBRegistry{KV: db.TxKV{DB: d.LocalOrSelf()}, Now: rt.Now}
+	return &mastermind.DBRegistry{KV: db.TxKV{DB: d}, Now: rt.Now}
 }
 
 // mastermindOpenHook opens the machine database for the notice hook with short
 // busy waits, so work the hook's deadline abandons still fails fast on a lock
 // instead of lingering the defaults. An error answers empty upstream, never a nil
 // handle.
-func mastermindOpenHook(path string) (*db.DB, func(), error) {
-	d, err := openDBDirectWith(path, db.Options{BusyTimeout: mastermindHookBusyTimeout, BeginRetry: mastermindHookBeginRetry})
+func mastermindOpenHook(root string) (*db.DB, func(), error) {
+	d, err := store.OpenStores(root, mastermindHookBusy)
 	if err != nil {
 		return nil, func() {}, err
 	}
@@ -322,7 +323,7 @@ func mastermindNoticeRun(hookKind string, in mastermind.HookInput) ([]byte, erro
 
 	// One bounded handle serves every database touch below, and an open error
 	// answers empty: there is no nil handle for the reads to dereference.
-	d, closeDB, err := mastermindOpenHook(rt.Store.DBPath())
+	d, closeDB, err := mastermindOpenHook(rt.Store.Root())
 	if err != nil {
 		return nil, err
 	}

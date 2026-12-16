@@ -2,19 +2,17 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 )
 
 // fillingDB opens a database with one empty probe table.
 func fillingDB(t *testing.T) *DB {
 	t.Helper()
-	d := directOpen(t, filepath.Join(t.TempDir(), "relevo.db"), Options{})
+	d := directOpen(t, filepath.Join(t.TempDir(), "stores"), Options{})
 	if _, err := d.sqlDB.Exec(`CREATE TABLE probe (body BLOB)`); err != nil {
 		t.Fatalf("create probe: %v", err)
 	}
@@ -233,32 +231,5 @@ func TestGuardFollowsEveryTransactionEdge(t *testing.T) {
 	var rows int
 	if err := conn.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM probe`).Scan(&rows); err != nil || rows != 2 {
 		t.Fatalf("probe holds %d rows, %v, want 2", rows, err)
-	}
-}
-
-// TestMigrationGivesUpAfterTheEngineEndsIt covers the writers that hold their
-// own connection instead of a Tx.
-func TestMigrationGivesUpAfterTheEngineEndsIt(t *testing.T) {
-	d := fillingDB(t)
-	conn, err := d.sqlDB.Conn(t.Context())
-	if err != nil {
-		t.Fatalf("Conn: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
-	if err := beginImmediate(t.Context(), conn); err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	first := fillUp(&Tx{conn: conn, ctx: t.Context()})
-	if _, err := conn.ExecContext(t.Context(), `INSERT INTO schema_version (version, applied_at) VALUES (9999, '')`); !errors.Is(err, first) {
-		t.Errorf("recording the version = %v, want the first error %v", err, first)
-	}
-	_ = rollback(t.Context(), conn)
-
-	fsys := fstest.MapFS{"migrations/9999_x.sql": {Data: []byte(
-		`PRAGMA max_page_count = 1; INSERT INTO probe (body) VALUES (zeroblob(1000000));`)}}
-	requireFullAlone(t, applyOneMigration(d.sqlDB, fsys, "9999_x.sql", 9999))
-	var version sql.Null[int]
-	if err := d.sqlDB.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version.V == 9999 {
-		t.Errorf("schema version = %v, %v, want the failed migration absent", version.V, err)
 	}
 }

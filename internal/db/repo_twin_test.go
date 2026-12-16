@@ -38,7 +38,7 @@ type repoRow struct {
 func readRepoRow(t *testing.T, d *DB, id string) repoRow {
 	t.Helper()
 	var row repoRow
-	err := d.sqlDB.QueryRow(`SELECT id, origin, origin_url, common_dir FROM repo WHERE id = ?`, id).
+	err := d.sqlDB.QueryRow(`SELECT id, machine, origin_url, common_dir FROM repo WHERE id = ?`, id).
 		Scan(&row.id, &row.origin, &row.originURL, &row.dir)
 	if err != nil {
 		t.Fatalf("read repo row %s: %v", id, err)
@@ -164,48 +164,6 @@ func TestUpsertRepoTakesAStampedRow(t *testing.T) {
 	}
 }
 
-// TestUpsertRepoStampsAnUnstampedRow is the origin half of the same rule.
-//
-// The lookup scope reaches a row this origin has not stamped, which is what a
-// row written before the origin column existed looks like. Resolving it must not
-// insert a second row beside it, and resolving it must leave it stamped: a row
-// this origin has adopted but not stamped would fail the origin gate on the next
-// pass.
-func TestUpsertRepoStampsAnUnstampedRow(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := OpenWith(path, Options{Origin: "01AAAAAAAAAAAAAAAAAAAAAAAA"})
-	if err != nil {
-		t.Fatalf("OpenWith: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	var unstamped string
-	if _, err := d.sqlDB.Exec(
-		`INSERT INTO repo (id, origin, origin_url, common_dir, first_seen) VALUES (?, '', NULL, ?, ?)`,
-		NewID(), repoDir, formatTime(repoSeenAt)); err != nil {
-		t.Fatalf("seed the unstamped repo row: %v", err)
-	}
-	if err := d.sqlDB.QueryRow(`SELECT id FROM repo WHERE origin = '' AND common_dir = ?`, repoDir).
-		Scan(&unstamped); err != nil {
-		t.Fatalf("read the unstamped id: %v", err)
-	}
-
-	id, err := d.UpsertRepo(Repo{OriginURL: ptr(repoURL), CommonDir: ptr(repoDir), FirstSeen: repoSeenAt})
-	if err != nil {
-		t.Fatalf("UpsertRepo: %v", err)
-	}
-	if id != unstamped {
-		t.Errorf("UpsertRepo id = %s, want the unstamped row %s", id, unstamped)
-	}
-	row := readRepoRow(t, d, unstamped)
-	if row.origin == "" {
-		t.Errorf("origin is still '', want this handle's origin: the row was adopted but not stamped")
-	}
-	if row.originURL.V != repoURL {
-		t.Errorf("origin_url = %q, want %q", row.originURL.V, repoURL)
-	}
-}
-
 // TestUpsertRepoPrefersTheRowHoldingTheURL pins the one case this leaves
 // unresolved, so that it is a decision and not an accident.
 //
@@ -265,8 +223,8 @@ func TestUpsertRepoRefusesARecordWithNoKey(t *testing.T) {
 // under a second origin is a second row, and a lookup in either origin finds
 // only its own.
 func TestUpsertRepoSeparatesOrigins(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	first, other := openTwoOrigins(t, path)
+	path := filepath.Join(t.TempDir(), "stores")
+	first, other := openTwoMachines(t, path)
 	firstID := repoDirOnly(t, first, repoDir)
 
 	second, err := other.UpsertRepo(Repo{OriginURL: ptr(repoURL), CommonDir: ptr(repoDir), FirstSeen: repoSeenAt})

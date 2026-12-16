@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -42,12 +43,8 @@ func seedGivenAway(t *testing.T, root, name string) {
 	if err := st.WithLock(func(tx *store.Tx) error { _, err := tx.SealRound(name, 1); return err }); err != nil {
 		t.Fatalf("SealRound: %v", err)
 	}
-	raw, err := db.OpenRaw(st.DBPath())
-	if err != nil {
-		t.Fatalf("OpenRaw: %v", err)
-	}
-	defer func() { _ = raw.Close() }()
-	if _, err := raw.Exec(`UPDATE binding_record SET writer = 'workshop-id' WHERE name = ?`, name); err != nil {
+	raw := dbtest.RawOpen(t, db.SharedPath(st.StoresDir()))
+	if _, err := raw.Exec(`UPDATE binding_record SET machine = 'workshop-id' WHERE name = ?`, name); err != nil {
 		t.Fatalf("give %s away: %v", name, err)
 	}
 }

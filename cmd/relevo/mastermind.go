@@ -34,14 +34,11 @@ const mastermindPriorIDTimeout = 2 * time.Second
 // keeps the prompt wait far below Claude's 30 s hook cutoff.
 var mastermindNoticeTimeout = time.Second
 
-// mastermindHookBusyTimeout and mastermindHookBeginRetry are the short busy
-// waits the notice hook's own handle opens with, so work the deadline abandons
-// fails fast on a lock instead of lingering the defaults. Brief contention
-// still succeeds; a sustained lock answers busy at once.
-const (
-	mastermindHookBusyTimeout = 50 * time.Millisecond
-	mastermindHookBeginRetry  = 100 * time.Millisecond
-)
+// mastermindHookBusy is the short wait for a lock the notice hook's own handle
+// opens with, so work the deadline abandons fails fast instead of lingering the
+// defaults. Brief contention still succeeds; a sustained lock answers busy at
+// once.
+const mastermindHookBusy = 100 * time.Millisecond
 
 // mastermindFlagSet exists so the registry's parity test finds exactly one
 // installer per verb.
@@ -96,14 +93,13 @@ func cmdMasterMind(args []string) error {
 	}
 }
 
-// mastermindRegistry is the registry over the store root's machine-local file:
-// records are this machine's own, so they bind the local file.
+// mastermindRegistry is the registry over the runtime's own store.
 func mastermindRegistry(rt relevo.Runtime) (*mastermind.DBRegistry, error) {
 	d, err := rt.Store.DB()
 	if err != nil {
 		return nil, err
 	}
-	return &mastermind.DBRegistry{KV: db.TxKV{DB: d.LocalOrSelf()}, Now: rt.Now}, nil
+	return &mastermind.DBRegistry{KV: db.TxKV{DB: d}, Now: rt.Now}, nil
 }
 
 type mastermindInitFlagValues struct {
@@ -167,7 +163,7 @@ func cmdMasterMindInitRun(args []string) error {
 	in.Kind, in.SessionID = caller.Kind, caller.SessionID
 	in.Agent, in.HostPID, in.HostStartedAt = caller.Agent, caller.HostPID, caller.HostStartedAt
 
-	d, closeDB := mastermindOpenTimed(rt.Store.DBPath())
+	d, closeDB := mastermindOpenTimed(rt.Store.Root())
 	defer closeDB()
 	in.PriorID = mastermindPriorIDFunc(d)
 

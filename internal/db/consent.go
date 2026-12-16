@@ -38,21 +38,18 @@ func (c Consent) Valid() error {
 // RepoConsent reads ref's answer: ConsentUnset for a repo relevo has never
 // seen, for one that has not answered, or for a ref naming neither key.
 func (d *DB) RepoConsent(ref Repo) (Consent, error) {
-	return repoConsent(context.Background(), d.sqlDB, d.origin, ref)
+	return repoConsent(context.Background(), d.sqlDB, d.machine, ref)
 }
 
-// repoConsent reads ref's answer from the rows of one installation. The scope
-// is this origin's: only the row this installation wrote is this machine's
-// answer, and reading a peer's row would answer for a repository a person
-// never asked this machine about. originScope is the scope every other repo
-// read uses, so an unstamped row this machine wrote still answers here,
-// awaiting its backfill.
-func repoConsent(ctx context.Context, q queryer, origin string, ref Repo) (Consent, error) {
+// repoConsent reads ref's answer from the rows of one machine: only the row this
+// installation wrote is this machine's answer, and reading a peer's row would
+// answer for a repository a person never asked this machine about.
+func repoConsent(ctx context.Context, q queryer, machine string, ref Repo) (Consent, error) {
 	for _, k := range repoKeys(ref) {
 		var raw sql.Null[string]
 		err := q.QueryRowContext(ctx,
-			`SELECT mastermind_consent FROM repo WHERE `+originScope+` AND `+k.col+` = ?`,
-			origin, k.val).Scan(&raw)
+			`SELECT mastermind_consent FROM repo WHERE `+machineScope+` AND `+k.col+` = ?`,
+			machine, k.val).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -88,30 +85,25 @@ func repoKeys(ref Repo) []repoKey {
 // the next session in the repository asks again.
 //
 // It is a person's edit of the answer, so it records the write stamp that lets a
-// newer answer win over an older one from another machine. The row and the stamp
-// cannot share a transaction: the row is in the shared file, the stamp in the
-// machine-local one. The row is written first, because the reverse order would
-// spend a stamp, which says this machine last wrote the key, on an answer that
-// never landed.
+// newer answer win over an older one from another machine, in the transaction
+// that writes the answer.
 func (d *DB) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) {
 	var id string
 	err := d.Tx(func(t *Tx) error {
 		var err error
-		id, err = t.SetRepoConsent(ref, c, now)
-		return err
+		if id, err = t.SetRepoConsent(ref, c, now); err != nil {
+			return err
+		}
+		// A repository with no remote URL has nothing to stamp: a peer can be asked
+		// about a URL both machines can name, not about a checkout only this machine
+		// has.
+		if ref.OriginURL == nil || *ref.OriginURL == "" {
+			return nil
+		}
+		return t.stampRepoConsent(*ref.OriginURL)
 	})
 	if err != nil {
 		return "", err
-	}
-	// A repository with no remote URL has nothing to stamp: a peer can be asked
-	// about a URL both machines can name, not about a checkout only this machine
-	// has.
-	if ref.OriginURL != nil && *ref.OriginURL != "" {
-		if err := d.LocalOrSelf().Tx(func(t *Tx) error {
-			return t.stampRepoConsent(*ref.OriginURL)
-		}); err != nil {
-			return id, err
-		}
 	}
 	return id, nil
 }
@@ -152,7 +144,7 @@ func (t *Tx) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) 
 // all. The repository's answer is not consulted here: the row is this
 // machine's, and it says nothing about a session of the same id elsewhere.
 func (d *DB) SessionConsent(kind, sessionID string) (Consent, error) {
-	return sessionConsent(context.Background(), d.LocalOrSelf().sqlDB, kind, sessionID)
+	return sessionConsent(context.Background(), d.Private().sqlDB, kind, sessionID)
 }
 
 func sessionConsent(ctx context.Context, q queryer, kind, sessionID string) (Consent, error) {
@@ -183,7 +175,7 @@ func (d *DB) SetSessionConsent(kind, sessionID string, c Consent, now time.Time)
 	if kind == "" || sessionID == "" {
 		return fmt.Errorf("db: session consent: a session needs both a kind and an id: %w", ErrInvalid)
 	}
-	return d.LocalOrSelf().Tx(func(t *Tx) error {
+	return d.Private().Tx(func(t *Tx) error {
 		return t.setSessionConsent(kind, sessionID, c, now)
 	})
 }
@@ -218,7 +210,7 @@ func (t *Tx) setSessionConsent(kind, sessionID string, c Consent, now time.Time)
 // when no baseline was ever written. The baseline is this machine's and lives
 // with the consent beside it.
 func (d *DB) SessionTold(kind, sessionID string) (told string, ok bool, err error) {
-	return sessionTold(context.Background(), d.LocalOrSelf().sqlDB, kind, sessionID)
+	return sessionTold(context.Background(), d.Private().sqlDB, kind, sessionID)
 }
 
 func sessionTold(ctx context.Context, q queryer, kind, sessionID string) (string, bool, error) {
@@ -241,12 +233,11 @@ func sessionTold(ctx context.Context, q queryer, kind, sessionID string) (string
 // creating the row when relevo has not seen the session. An empty told clears
 // the baseline, so the next read reports "never told".
 func (d *DB) SetSessionTold(kind, sessionID, told string, now time.Time) error {
-	d = d.LocalOrSelf()
 	var val, at any
 	if told != "" {
 		val, at = told, formatTime(now)
 	}
-	return d.Tx(func(t *Tx) error {
+	return d.Private().Tx(func(t *Tx) error {
 		res, err := t.exec(
 			`UPDATE session_consent SET told = ?, told_at = ? WHERE harness_kind = ? AND session_id = ?`,
 			val, at, kind, sessionID)
@@ -273,7 +264,7 @@ func (d *DB) SetSessionTold(kind, sessionID, told string, now time.Time) error {
 // one write, so reset returns the session to the repository's answer and the
 // next status read becomes a fresh baseline.
 func (d *DB) ClearSessionConsent(kind, sessionID string) error {
-	return d.LocalOrSelf().Tx(func(t *Tx) error {
+	return d.Private().Tx(func(t *Tx) error {
 		if _, err := t.exec(
 			`UPDATE session_consent SET answer = NULL, answer_at = NULL, told = NULL, told_at = NULL WHERE harness_kind = ? AND session_id = ?`,
 			kind, sessionID); err != nil {

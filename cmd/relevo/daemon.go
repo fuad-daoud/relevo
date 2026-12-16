@@ -87,7 +87,7 @@ func daemonStopOrUsage(positional []string, check, preflight bool) (bool, error)
 
 // runDaemonPeek runs the read-only peek: --preflight validates the runtime
 // and prints, --check probes whether a daemon runs. Neither writes and
-// neither opens a database, which would migrate it. True means the peek
+// neither opens a database, which would make one. True means the peek
 // answered and the daemon must not start.
 func runDaemonPeek(preflight, check bool) (bool, error) {
 	if !preflight && !check {
@@ -106,7 +106,7 @@ func runDaemonPeek(preflight, check bool) (bool, error) {
 		// newRuntimePeek took no lock and opened no DB: a candidate
 		// binary's --preflight runs against the live database, so this
 		// returns before the DB open below.
-		fmt.Printf("ok %s %s\n", buildVersion(), upgrade.SplitCapability)
+		fmt.Printf("ok %s %s\n", buildVersion(), upgrade.StoresCapability)
 		return true, nil
 	}
 
@@ -192,8 +192,8 @@ func openDaemonHandles(pprofSocket string) (*daemonHandles, error) {
 	}
 
 	// The lock is the first effect of a daemon start: a daemon that loses it
-	// exits "already running" before it opens, migrates or mints anything, so
-	// a losing start leaves no relevo.db, -wal, -shm or installation.json.
+	// exits "already running" before it opens or makes anything, so
+	// a losing start leaves no stores and no installation.json.
 	// `relevo serve`'s state root is its own and stays out of scope.
 	lock, err := takeDaemonLock(store.New(root))
 	if err != nil {
@@ -201,13 +201,13 @@ func openDaemonHandles(pprofSocket string) (*daemonHandles, error) {
 	}
 	h.lock = lock
 	// The profiling socket is opt-in and never fatal, and is bound before the
-	// database opens so a stuck migration can still be profiled. A re-exec
+	// database opens so a stuck open can still be profiled. A re-exec
 	// skips the deferred cleanup; the next image removes the socket it finds.
 	h.pprofCleanup = serveDaemonPprof(pprofSocket)
 
 	// The daemon's one handle: opened here under the lock and shared with
 	// everything in the daemon.
-	d, err := openDBDirect(filepath.Join(root, "relevo.db"))
+	d, err := openDBDirect(root)
 	if err != nil {
 		if h.pprofCleanup != nil {
 			h.pprofCleanup()
@@ -251,9 +251,7 @@ func serveDaemonPprof(socket string) func() {
 // runs its startup: the re-exec identity, the config watcher, the start's own
 // writes and the daemon record.
 func initDaemonRuntime(h *daemonHandles) error {
-	// newRuntimeOn is the one constructor, called under the lock: it opens and
-	// migrates relevo.db and builds the runtime over the shared handle.
-	// Nothing before this point touches the database.
+	// newRuntimeOn is the one constructor, called under the lock.
 	rt, err := newRuntimeOn(h.root, h.d)
 	if err != nil {
 		return err
@@ -297,10 +295,6 @@ func initDaemonRuntime(h *daemonHandles) error {
 		configSource = h.rt.Config.As("import", "imported "+h.configDirPath)
 	}
 	h.watcher = relevo.NewConfigWatcher(configSource, h.configDirPath, os.Getenv)
-
-	// The one handle is already open and shared; this decides only whether the
-	// daemon's own ingest may write it.
-	daemonRuntimeHandle(&h.rt, h.d)
 
 	daemonStartupWrites(&h.rt)
 
@@ -385,15 +379,12 @@ func serveDaemon(h *daemonHandles, interval, autoExitAfter time.Duration) error 
 
 	// The watcher and its hook are the daemon's whole upgrade decision:
 	// debounce the new identity over two ticks, preflight it, then re-exec or
-	// refuse. The split guard refuses a candidate that cannot read the local
-	// split, which would flap the visible config across re-execs. The split
-	// marker cannot appear later in this process's life, so reading it once
-	// here is current for every later tick.
+	// refuse.
 	up := &upgrade.Watcher{
 		Path:      h.exe,
 		Started:   h.exeID,
 		Stat:      upgrade.ExeIdentity,
-		Preflight: upgrade.SplitGuardPreflight(h.rt.DB != nil && h.rt.DB.SplitDone()),
+		Preflight: upgrade.Preflight,
 	}
 	hook := makeDaemonHook(h, up)
 
@@ -424,19 +415,6 @@ func serveDaemon(h *daemonHandles, interval, autoExitAfter time.Duration) error 
 	// A clean shutdown removes the record; the re-exec path above must not.
 	_ = h.rt.Store.RemoveDaemonInfo()
 	return err
-}
-
-// daemonRuntimeHandle decides whether the daemon's own ingest may write d: a
-// schema a newer relevo wrote is never migrated or written here, so rt.DB
-// stays nil and every ingest call site treats it as a machine with no
-// database. rt is a pointer because Runtime is copied by value elsewhere.
-func daemonRuntimeHandle(rt *relevo.Runtime, d *db.DB) {
-	if d.Newer() {
-		have, know := d.SchemaVersions()
-		slog.Warn(fmt.Sprintf("relevo.db schema v%d is newer than this relevo (v%d); ingest paused until relevo is upgraded", have, know))
-		return
-	}
-	rt.DB = d
 }
 
 // Both nil is "no refusal"; one nil is a change.

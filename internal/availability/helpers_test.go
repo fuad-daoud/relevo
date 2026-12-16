@@ -57,7 +57,7 @@ func candidateSet(t *testing.T, body string) *candidate.Set {
 // testGates returns a Gates handle over a real temp database.
 func testGates(t *testing.T) db.KV {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -65,22 +65,21 @@ func testGates(t *testing.T) db.KV {
 	return d
 }
 
-// testShared is the shared file a Deps writes its history rows into and reads
-// them back from. It is a second file beside the gates one on purpose, because
-// it is a second file in production: the rows are in the shared file while the
-// ledger lives in the machine-local one.
-func testShared(t *testing.T) *db.DB {
+// testHistory is what a Deps writes its history rows into and reads them back
+// from. It is not the stores of testGates, so a row that went through the wrong
+// field of the Deps is missing.
+func testHistory(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.OpenWith(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "m1"})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "m1"})
 	if err != nil {
-		t.Fatalf("db.OpenWith: %v", err)
+		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d
 }
 
 // testDeps builds the Deps the moved tests run against: a temp store, the test
-// candidate set, a real gates database, a real shared file and a fixed clock.
+// candidate set, a real gates database, a real history and a fixed clock.
 func testDeps(t *testing.T) Deps {
 	t.Helper()
 	set := candidateSet(t, testCandidatesJSON)
@@ -92,7 +91,7 @@ func testDeps(t *testing.T) Deps {
 		Store:        storetest.New(t),
 		Candidates:   set,
 		Gates:        testGates(t),
-		History:      testShared(t),
+		History:      testHistory(t),
 		Now:          func() time.Time { return baseTime },
 		RoleRegistry: func() *roles.Registry { return reg },
 	}
@@ -110,7 +109,7 @@ func testDepsWith(t *testing.T, set *candidate.Set) Deps {
 		Store:        storetest.New(t),
 		Candidates:   set,
 		Gates:        testGates(t),
-		History:      testShared(t),
+		History:      testHistory(t),
 		Now:          func() time.Time { return baseTime },
 		RoleRegistry: func() *roles.Registry { return reg },
 	}

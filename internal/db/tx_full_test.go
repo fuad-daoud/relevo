@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 )
 
 // requireFullAlone fails the test unless err is the full database's own error,
@@ -21,7 +20,7 @@ func requireFullAlone(t *testing.T, err error) {
 }
 
 func TestTxOnAFullDatabaseReportsOnlyTheFullError(t *testing.T) {
-	d := directOpen(t, filepath.Join(t.TempDir(), "relevo.db"), Options{})
+	d := directOpen(t, filepath.Join(t.TempDir(), "stores"), Options{})
 	if _, err := d.sqlDB.Exec(`CREATE TABLE probe (body BLOB)`); err != nil {
 		t.Fatalf("create probe: %v", err)
 	}
@@ -50,26 +49,10 @@ func TestTxOnAFullDatabaseReportsOnlyTheFullError(t *testing.T) {
 	requirePooledConnBegins(t, d)
 }
 
-func TestMigrationOnAFullDatabaseReportsOnlyTheFullError(t *testing.T) {
-	d := directOpen(t, filepath.Join(t.TempDir(), "relevo.db"), Options{})
-	if _, err := d.sqlDB.Exec(`CREATE TABLE probe (body BLOB)`); err != nil {
-		t.Fatalf("create probe: %v", err)
-	}
-
-	fsys := fstest.MapFS{"migrations/9999_x.sql": {Data: []byte(
-		`PRAGMA max_page_count = 1; INSERT INTO probe (body) VALUES (zeroblob(1000000));`)}}
-	err := applyOneMigration(d.sqlDB, fsys, "9999_x.sql", 9999)
-	requireFullAlone(t, err)
-	if !strings.Contains(err.Error(), "apply migration 9999_x.sql") {
-		t.Errorf("error = %v, want it to name the migration", err)
-	}
-	requirePooledConnBegins(t, d)
-}
-
 // TestRollbackReportsAConnectionItCannotUse pins that only the reply for an
 // already ended transaction is ignored.
 func TestRollbackReportsAConnectionItCannotUse(t *testing.T) {
-	d := directOpen(t, filepath.Join(t.TempDir(), "relevo.db"), Options{})
+	d := directOpen(t, filepath.Join(t.TempDir(), "stores"), Options{})
 	conn, err := d.sqlDB.Conn(t.Context())
 	if err != nil {
 		t.Fatalf("Conn: %v", err)

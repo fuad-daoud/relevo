@@ -13,9 +13,9 @@ trap '[ -z "$holder" ] || kill "$holder" 2>/dev/null || :; rm -rf "$work" 2>/dev
 fail=0
 
 sb="$work/sb"
-mkdir -p "$sb/state/relevo"
+mkdir -p "$sb/state/relevo/.stores"
 : >"$sb/sandbox"
-echo data >"$sb/state/relevo/relevo.db"
+echo data >"$sb/state/relevo/.stores/shared.db"
 
 # measure runs the script as a sandbox shell would, and captures output and
 # status.
@@ -76,7 +76,7 @@ daemon)
 	echo "$$" >>"$STUB_LOG.pid"
 	exec flock -F "$root/.daemon.lock" sleep 60
 	;;
-status) echo "$* $(cat "$root/relevo.db")" >>"$STUB_LOG" ;;
+status) echo "$* $(cat "$root/.stores/shared.db")" >>"$STUB_LOG" ;;
 esac
 STUB
 printf '#!/bin/sh\necho no such luck\nexit 1\n' >"$work/dead"

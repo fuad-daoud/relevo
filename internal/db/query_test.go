@@ -88,8 +88,8 @@ func TestQueryReadOnlyLeavesAWritingPragmaWithoutEffect(t *testing.T) {
 	if err := d.sqlDB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatalf("read user_version: %v", err)
 	}
-	if version != 0 {
-		t.Errorf("user_version = %d after a rolled-back write, want 0", version)
+	if version != Format {
+		t.Errorf("user_version = %d after a rolled-back write, want %d", version, Format)
 	}
 }
 
@@ -108,8 +108,8 @@ func TestQueryReadOnlyRefusesAPragmaAssignment(t *testing.T) {
 	if err := d.sqlDB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatalf("read user_version: %v", err)
 	}
-	if version != 0 {
-		t.Errorf("user_version = %d after a refused assignment, want 0", version)
+	if version != Format {
+		t.Errorf("user_version = %d after a refused assignment, want %d", version, Format)
 	}
 }
 
@@ -179,7 +179,7 @@ func TestQueryReadOnlyEndsWithItsContext(t *testing.T) {
 			}
 		})
 	}
-	if _, err := d.Version(); err != nil {
+	if _, err := d.Stats(); err != nil {
 		t.Errorf("read after the ended statements: %v", err)
 	}
 }

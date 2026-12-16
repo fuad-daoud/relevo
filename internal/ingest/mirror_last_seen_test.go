@@ -19,13 +19,13 @@ import (
 // still records its single insert.
 func TestIngestMirrorLeavesLastSeenAlone(t *testing.T) {
 	dir := copyFixture(t)
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := db.Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := db.Open(path, db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	sqlDB, err := db.OpenRaw(path)
+	sqlDB, err := db.OpenRaw(db.SharedPath(path))
 	if err != nil {
 		t.Fatalf("db.OpenRaw: %v", err)
 	}

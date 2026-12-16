@@ -225,8 +225,9 @@ func (r *ingestRun) appendEvents(tx *db.Tx, bindingID string, log logRead) ([]st
 		}
 		r.stats.Events += added
 	}
-	saved := log.cursor
-	r.saved = &saved
+	if err := tx.SaveCursor(log.cursor); err != nil {
+		return nil, fmt.Errorf("save log cursor: %w", err)
+	}
 	return all, nil
 }
 

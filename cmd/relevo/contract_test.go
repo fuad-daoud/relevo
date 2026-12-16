@@ -387,7 +387,7 @@ func TestContractShow(t *testing.T) {
 func strPtr(s string) *string { return &s }
 func intPtr(i int) *int       { return &i }
 
-// seedHistoryFixture opens relevo.db directly (the way
+// seedHistoryFixture opens the stores directly (the way
 // cmd/relevo/history_test.go's TestHistoryPlainListsRounds does) and writes
 // two bindings' rounds with fixed timestamps, so ordering ("newest first",
 // "--limit 1") is deterministic before normalize erases the actual clock
@@ -398,11 +398,11 @@ func seedHistoryFixture(t *testing.T) {
 	stateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
 
-	dbPath := filepath.Join(stateHome, "relevo", "relevo.db")
+	dbPath := db.StoresDir(filepath.Join(stateHome, "relevo"))
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	d, err := db.Open(dbPath)
+	d, err := db.Open(dbPath, db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

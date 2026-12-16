@@ -96,7 +96,17 @@ func readConfigSections(configDir string) ([]pendingSection, error) {
 	return sections, nil
 }
 
+// commitImport stores the files read. The client key goes first and by itself,
+// because it is in the other database; its file is still there until afterImport,
+// so an import that stops between the two is run again whole by the next verb.
 func (s *Store) commitImport(p pendingImport, now time.Time) error {
+	var extra []Change
+	if p.haveClientKey {
+		if err := s.storeSecret(SecretClientKey, p.clientKey); err != nil {
+			return err
+		}
+		extra = append(extra, secretChange(SecretClientKey, "set"))
+	}
 	return s.db.Tx(func(t *db.Tx) error {
 		before, err := readSnapshot(t)
 		if err != nil {
@@ -110,24 +120,8 @@ func (s *Store) commitImport(p pendingImport, now time.Time) error {
 				return err
 			}
 		}
-		extra, err := s.commitSecrets(t, p, now)
-		if err != nil {
-			return err
-		}
 		return s.record(t, before, extra)
 	})
-}
-
-// commitSecrets stores the secret file the import carried, and returns the
-// changes to record alongside the sections.
-func (s *Store) commitSecrets(t *db.Tx, p pendingImport, now time.Time) ([]Change, error) {
-	if !p.haveClientKey {
-		return nil, nil
-	}
-	if err := t.SecretPut(SecretClientKey, p.clientKey, now); err != nil {
-		return nil, err
-	}
-	return []Change{{Path: "secret." + SecretClientKey, Op: "set"}}, nil
 }
 
 func (s *Store) afterImport(configDir string, p pendingImport, clientKeyPath string) (ImportResult, error) {

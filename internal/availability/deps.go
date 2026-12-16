@@ -22,17 +22,16 @@ type Deps struct {
 	// accounts, where a gate is a bare group and nothing here changes.
 	Accounts account.Set
 	Gates    db.KV
-	// History is the shared file the availability_event and latency_sample rows
-	// are written into, read from and pruned from. It is the shared file, not the
-	// one Gates binds. Nil means this machine keeps no shared file, so it records
-	// no history rows and reads an empty history.
+	// History is where the availability_event and latency_sample rows are written,
+	// read and pruned. Nil means this machine keeps no stores, so it records no
+	// history rows and reads an empty history.
 	History      *db.DB
 	Now          func() time.Time
 	Roles        harness.RoleChecker
 	RoleRegistry func() *roles.Registry
-	// Local is the machine-local file a gate's write stamp is recorded in. Nil
-	// when the ledger is not bound to that file: the serve-wide ledger is not
-	// this machine's own, so a write there is stamped nowhere.
+	// Local is what a gate's write stamp is recorded in, with the ledger and in its
+	// transaction. Nil when Gates is not this machine's own ledger: the serve-wide
+	// one is not, so a write there is stamped nowhere.
 	Local *db.DB
 	// InFlight counts the rounds live on each candidate token, leaving out the
 	// binding named by except. Nil means no count is available, so every

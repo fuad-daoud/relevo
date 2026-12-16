@@ -54,7 +54,7 @@ func (c *countingKV) KVDelete(key string) error { return c.inner.KVDelete(key) }
 // one prompt entry in its log, so no row reads an empty log.
 func bulkRuntime(t *testing.T, names ...string) (Runtime, *countingKV) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

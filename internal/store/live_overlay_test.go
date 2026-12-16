@@ -191,7 +191,7 @@ func TestOverlayTickWritesNoRecord(t *testing.T) {
 	if err := s.Save(liveBinding()); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	writes := dbtest.CountWrites(t, s.DBPath())
+	writes := dbtest.CountWrites(t, s.StoresDir())
 
 	for i, off := range []int64{1000, 2000, 3000, 4000, 5000} {
 		cursorTick(t, s, off)
@@ -240,7 +240,7 @@ func TestConnectionFlipsWriteNoRecord(t *testing.T) {
 	if err := s.Save(newBinding("api", "/repo/a")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	writes := dbtest.CountWrites(t, s.DBPath())
+	writes := dbtest.CountWrites(t, s.StoresDir())
 	since := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 	for _, step := range []struct {
@@ -387,7 +387,7 @@ func TestOverlayWithoutConnectionFieldsKeepsTheSyncedOnes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if err := d.LocalOrSelf().KVPut(liveKey(rec.ID), older); err != nil {
+	if err := d.KVPut(liveKey(rec.ID), older); err != nil {
 		t.Fatalf("KVPut: %v", err)
 	}
 
@@ -417,7 +417,7 @@ func TestServePollStampWritesNoRecord(t *testing.T) {
 	if err := s.Save(b); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	writes := dbtest.CountWrites(t, s.DBPath())
+	writes := dbtest.CountWrites(t, s.StoresDir())
 	seen := time.Date(2026, 11, 8, 20, 23, 5, 0, time.UTC)
 	for i := range 3 {
 		at := seen.Add(time.Duration(i) * time.Hour)
@@ -496,14 +496,14 @@ func TestOverlayDeletedOnRemoveAndRebind(t *testing.T) {
 		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
 	}
 	oldKey := liveKey(rec.ID)
-	if _, ok, _ := d.LocalOrSelf().KVGet(oldKey); !ok {
+	if _, ok, _ := d.KVGet(oldKey); !ok {
 		t.Fatalf("overlay key missing after the initial save")
 	}
 
 	if err := s.Delete("api"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, ok, _ := d.LocalOrSelf().KVGet(oldKey); ok {
+	if _, ok, _ := d.KVGet(oldKey); ok {
 		t.Errorf("delete left the overlay key behind")
 	}
 
@@ -538,7 +538,7 @@ func TestOverlayDeletedOnArchive(t *testing.T) {
 	if _, err := s.Archive("api"); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
-	if _, ok, _ := d.LocalOrSelf().KVGet(liveKey(rec.ID)); ok {
+	if _, ok, _ := d.KVGet(liveKey(rec.ID)); ok {
 		t.Errorf("archive left the overlay key behind")
 	}
 }
@@ -566,7 +566,7 @@ func seedPreOverlayRow(t *testing.T, s *Store, b Binding) db.Record {
 	if _, err := d.RecordPut(old); err != nil {
 		t.Fatalf("RecordPut legacy row: %v", err)
 	}
-	if err := d.LocalOrSelf().KVDelete(liveKey(rec.ID)); err != nil {
+	if err := d.KVDelete(liveKey(rec.ID)); err != nil {
 		t.Fatalf("KVDelete: %v", err)
 	}
 	return rec
@@ -583,7 +583,7 @@ func TestOverlaySeedsFromSyncedRow(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 	rec := seedPreOverlayRow(t, s, b)
-	writes := dbtest.CountWrites(t, s.DBPath())
+	writes := dbtest.CountWrites(t, s.StoresDir())
 
 	seeded, err := s.Load("api")
 	if err != nil {
@@ -661,8 +661,8 @@ func TestSaveWithLogKeepsOverlayCurrent(t *testing.T) {
 	}
 }
 
-// TestLiveKeyScopedPerStoreRoot documents the key's home: a machine-local kv
-// row under a namespace the export never reads.
+// TestLiveKeyScopedPerStoreRoot documents the key's home: a kv row of the private
+// database.
 func TestLiveKeyScopedPerStoreRoot(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(liveBinding()); err != nil {
@@ -672,19 +672,14 @@ func TestLiveKeyScopedPerStoreRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DB: %v", err)
 	}
-	keys, err := d.LocalOrSelf().KVKeys("live/")
+	keys, err := d.KVKeys("live/")
 	if err != nil {
 		t.Fatalf("KVKeys: %v", err)
 	}
 	if len(keys) != 1 || !strings.HasPrefix(keys[0], "live/") {
 		t.Fatalf("overlay keys on the local surface: %v", keys)
 	}
-	// The shared file carries none of it: its kv table holds no live key.
-	sharedKeys, err := d.KVKeys("live/")
-	if err != nil {
-		t.Fatalf("shared KVKeys: %v", err)
-	}
-	if len(sharedKeys) != 0 {
-		t.Errorf("live overlay row found on the shared handle: %v", sharedKeys)
+	if shared := dbtest.RawOpen(t, db.SharedPath(d.Dir())).QueryRow(`SELECT 1 FROM kv`).Err(); shared == nil {
+		t.Error("the shared database has a kv table, so a live row could be in it")
 	}
 }

@@ -43,16 +43,10 @@ func (t *Tx) ChainMemberDelete(chainID, binding string) error {
 }
 
 // ChainMembers returns chain id's member rows in the order the chain created
-// them. A database that predates the table reads as empty.
+// them.
 func (d *DB) ChainMembers(id string) ([]ChainMemberRow, error) {
-	if !d.hasChainCustom() {
-		return nil, nil
-	}
 	rows, err := d.sqlDB.QueryContext(context.Background(),
 		`SELECT `+chainMemberCols+` FROM chain_member WHERE chain_id = ? ORDER BY seq ASC`, id)
-	if isMissingTable(err) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("db: chain members %s: %w", id, mapBusy(err))
 	}

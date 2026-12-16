@@ -16,6 +16,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/bugreport"
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/sanitize"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -87,9 +88,9 @@ func collectReadOnly(t *testing.T, root string) {
 	}
 	// The plan's read half: the read-only store must see the machine's
 	// bindings. It does, because the handle carries the installation's id as
-	// its origin, which is what every binding row is scoped to.
+	// its machine, which is what every binding row is scoped to.
 	if len(bindings) == 0 {
-		t.Errorf("the read-only store listed no binding: the handle must carry the installation's origin for origin-scoped rows to match")
+		t.Errorf("the read-only store listed no binding: the handle must carry the installation's id for this machine's rows to match")
 	}
 	for _, b := range bindings {
 		if _, err := rt.Store.ReadLog(b.Name); err != nil {
@@ -145,12 +146,12 @@ func TestReadOnlyRuntimeWritesNothing(t *testing.T) {
 	}
 
 	collectReadOnly(t, root)
-	before := dbFactsOf(t, seed.DBPath())
+	before := dbFactsOf(t, db.SharedPath(seed.StoresDir()))
 	beforeFiles := filesUnder(t, root)
 
 	collectReadOnly(t, root)
 
-	if after := dbFactsOf(t, seed.DBPath()); after != before {
+	if after := dbFactsOf(t, db.SharedPath(seed.StoresDir())); after != before {
 		t.Errorf("database changed: %+v before, %+v after", before, after)
 	}
 	for p := range filesUnder(t, root) {
@@ -162,10 +163,9 @@ func TestReadOnlyRuntimeWritesNothing(t *testing.T) {
 
 // TestBugreportNeverCaptures pins the peek rule for the read-only verb: with a
 // capturable agy environment present and no machine database on the root, a
-// `bugreport --stdout` run leaves no database behind. captureAgyEnv opens -- and
-// can migrate -- the database the moment there is something to capture, so the
-// absence of relevo.db (and its sidecars and the installation file) is the proof
-// the verb skipped capture.
+// `bugreport --stdout` run leaves no database behind. captureAgyEnv makes the
+// stores the moment there is something to capture, so the absence of their folder
+// and of the installation file is the proof the verb skipped capture.
 func TestBugreportNeverCaptures(t *testing.T) {
 	docsEnv(t)
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "0f0e0d0c-0b0a-4998-8877-665544332211")
@@ -177,7 +177,7 @@ func TestBugreportNeverCaptures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultRoot: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "relevo.db")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(db.StoresDir(root)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("fixture root already carries a database: %v", err)
 	}
 
@@ -185,9 +185,9 @@ func TestBugreportNeverCaptures(t *testing.T) {
 		t.Fatalf("bugreport --stdout: %v (stderr: %s)", err, stderr)
 	}
 
-	for _, name := range []string{"relevo.db", "relevo.db-wal", "relevo.db-shm", "installation.json"} {
-		if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s exists after bugreport: stat error = %v, want not-exist", name, err)
+	for _, path := range []string{db.StoresDir(root), filepath.Join(root, "installation.json")} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s exists after bugreport: stat error = %v, want not-exist", path, err)
 		}
 	}
 }

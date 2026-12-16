@@ -10,23 +10,34 @@ import (
 
 // openReadOnlyDB is the read-only opener of the peek verbs; it is a var so a test
 // can make the open fail.
-var openReadOnlyDB = func(path string, o db.Options) (*db.DB, error) {
-	return db.OpenReadOnlySplit(path, o)
+var openReadOnlyDB = func(root, machine string) (*db.DB, error) {
+	return db.Open(db.StoresDir(root), db.Options{Machine: machine, ReadOnly: true})
 }
 
-// loadConfigReadOnly reads config without creating, migrating or writing
-// anything.
+// storesExist reports whether root has stores to read. Only a finished start of
+// relevo leaves both files.
+func storesExist(root string) bool {
+	dir := db.StoresDir(root)
+	return fileExists(db.SharedPath(dir)) && fileExists(db.PrivatePath(dir))
+}
+
+// loadConfigReadOnly reads config without creating or writing anything. It
+// refuses a root that has yet to be converted: its caller would otherwise start
+// from an empty config, or take the daemon's lock in it.
 func loadConfigReadOnly(root, dir string) (config.Loaded, error) {
-	path := filepath.Join(root, "relevo.db")
-	if configFilesPresent(dir) || !fileExists(path) {
+	if err := db.CheckConverted(db.StoresDir(root)); err != nil {
+		return config.Loaded{}, err
+	}
+	if configFilesPresent(dir) || !storesExist(root) {
 		return config.LoadFiles(dir)
 	}
-	return loadConfigFromFile(path)
+	return loadConfigFromStores(root)
 }
 
-// loadConfigFromFile opens path read-only and loads the config through it.
-func loadConfigFromFile(path string) (config.Loaded, error) {
-	d, err := openReadOnlyDB(path, db.Options{})
+// loadConfigFromStores opens root's stores read-only and loads the config
+// through them.
+func loadConfigFromStores(root string) (config.Loaded, error) {
+	d, err := openReadOnlyDB(root, "")
 	if err != nil {
 		return config.Loaded{}, err
 	}

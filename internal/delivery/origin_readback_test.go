@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -47,6 +48,7 @@ type likeSession struct {
 }
 
 func (f *likeSession) Run(_ context.Context, bin string, args ...string) ([]byte, error) {
+	dbtest.TxLint()
 	last := ""
 	if len(args) > 0 {
 		last = args[len(args)-1]

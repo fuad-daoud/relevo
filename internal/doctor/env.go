@@ -134,7 +134,7 @@ func (e *realEnv) LoadManifest() (map[string]string, error) {
 	if d == nil {
 		return map[string]string{}, nil
 	}
-	return harness.ReadManifest(d.LocalOrSelf())
+	return harness.ReadManifest(d)
 }
 
 func (e *realEnv) BinaryVersion(ctx context.Context, path string) (string, error) {
@@ -178,7 +178,7 @@ func (e *realEnv) ReleaseState() (string, string, bool, release.Kind) {
 	if err != nil || d == nil {
 		return e.self.Version, "", false, kind
 	}
-	cached, ok, err := release.Load(d.LocalOrSelf())
+	cached, ok, err := release.Load(d)
 	if err != nil {
 		return e.self.Version, "", false, kind
 	}

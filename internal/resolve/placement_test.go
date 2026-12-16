@@ -63,7 +63,7 @@ func (f *fakeResolveRemote) Actor(_ context.Context, server, actor, pinned strin
 // does.
 func resolveTestGateKV(t *testing.T) db.KV {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

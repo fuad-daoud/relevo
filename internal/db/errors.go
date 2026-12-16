@@ -17,9 +17,14 @@ var ErrNotFound = errors.New("not found")
 // offending field or key name.
 var ErrInvalid = errors.New("invalid")
 
-// ErrNewerSchema reports a database whose schema is newer than this relevo's
-// embedded migrations. Open leaves such a database untouched.
-var ErrNewerSchema = errors.New("schema is newer than this relevo")
+// ErrNewerFormat reports a database a newer relevo made or changed. It is left
+// untouched, so an older relevo cannot downgrade it.
+var ErrNewerFormat = errors.New("the database is from a newer relevo; upgrade this one")
+
+// ErrConvertFirst reports a state root that holds the database of an older
+// relevo and no stores yet. Starting empty beside it would look like every
+// binding and setting is gone.
+var ErrConvertFirst = errors.New("this data is from an older relevo and must be converted first")
 
 // ErrNotWritable reports a database this process may not write: a read-only
 // file system, or a directory or file whose permissions refuse it, which is what
@@ -65,7 +70,7 @@ func IsTransient(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNewerSchema) {
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNewerFormat) {
 		return false
 	}
 	if errors.Is(err, ErrBusy) {

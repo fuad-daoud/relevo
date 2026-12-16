@@ -164,15 +164,15 @@ func TestARowThatFailsEndsTheTransaction(t *testing.T) {
 // than that, so a second one is a write past its limit.
 func TestTheQueueAndTheBeginShareOneLimit(t *testing.T) {
 	const limit = 2 * time.Second
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d := directOpen(t, path, Options{BeginRetry: limit})
+	path := filepath.Join(t.TempDir(), "stores")
+	d := directOpen(t, path, Options{Busy: limit})
 	begins := 0
 	setBeginHook(t, func(context.Context, *sql.Conn) error {
 		begins++
 		time.Sleep(limit - limit/8)
 		return errSimulatedBusy
 	})
-	release := holdTurn(t, path)
+	release := holdTurn(t, SharedPath(path))
 	time.AfterFunc(limit/4, release)
 	if err := d.Tx(func(*Tx) error { return nil }); !errors.Is(err, ErrBusy) {
 		t.Fatalf("Tx = %v, want ErrBusy", err)

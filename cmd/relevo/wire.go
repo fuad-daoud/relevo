@@ -12,13 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/release"
@@ -90,7 +88,7 @@ func captureAgyEnv() {
 // would.
 func newDeliverers(st *store.Store) map[string]delivery.MasterMindDeliverer {
 	deliverers := map[string]delivery.MasterMindDeliverer{}
-	// DBIfExists, not DB: a root with no relevo.db yet -- `daemon
+	// DBIfExists, not DB: a root with no stores yet -- `daemon
 	// --preflight` and `--check` run against one -- must not get a database
 	// conjured into it just because a deliverer was wired.
 	if d, derr := st.DBIfExists(); derr == nil && d != nil {
@@ -115,28 +113,24 @@ func newDeliverers(st *store.Store) map[string]delivery.MasterMindDeliverer {
 // <userConfigRoot>/relevo is imported into it first and removed.
 // aliases.json is never read.
 //
-// The handle serves the store too, so a verb opens each file once. A database a
-// newer relevo wrote keeps a store of its own, which refuses it on first use.
+// The handle serves the store too, so a verb opens each file once.
 func newRuntime() (relevo.Runtime, error) {
 	root, err := tmpdir.DefaultRoot()
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
 
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
-	if d.Newer() {
-		return newRuntimeWith(root, d, store.New(root))
-	}
-	return newRuntimeWith(root, d, store.NewShared(root, "", d))
+	return newRuntimeWith(root, d)
 }
 
 // newRuntimeOn constructs the daemon's runtime over the one handle it
 // opened: the runtime's store borrows d, so the file is opened exactly once.
 func newRuntimeOn(root string, d *db.DB) (relevo.Runtime, error) {
-	rt, err := newRuntimeWith(root, d, store.NewShared(root, "", d))
+	rt, err := newRuntimeWith(root, d)
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
@@ -146,41 +140,35 @@ func newRuntimeOn(root string, d *db.DB) (relevo.Runtime, error) {
 	if err := relevo.ConvertLegacyChains(rt); err != nil {
 		slog.Warn("chains not converted to workflows", "err", err)
 	}
+	// The daemon's own ingest writes through the same handle.
+	rt.DB = d
 	return rt, nil
 }
 
-// newRuntimeWith is the one body both constructors share: the config store reads,
-// imports and migrates through d, and buildRuntime wires the runtime over st.
-func newRuntimeWith(root string, d *db.DB, st *store.Store) (relevo.Runtime, error) {
+// newRuntimeWith is the one body both constructors share: the config store reads
+// and imports through d, and the runtime's store borrows it.
+func newRuntimeWith(root string, d *db.DB) (relevo.Runtime, error) {
 	cs := config.Open(d)
 
 	configDir, err := userConfigRoot()
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
-	if !d.Newer() {
-		dir := filepath.Join(configDir, "relevo")
-		if _, err := cs.As("import", "imported "+dir).ImportFiles(dir, time.Now().UTC()); err != nil {
-			return relevo.Runtime{}, err
-		}
-	} else {
-		// A schema a newer relevo wrote is never written by this binary.
-		slog.Warn("relevo.db schema is newer; config import skipped")
+	dir := filepath.Join(configDir, "relevo")
+	if _, err := cs.As("import", "imported "+dir).ImportFiles(dir, time.Now().UTC()); err != nil {
+		return relevo.Runtime{}, err
 	}
-
-	if !d.Newer() {
-		// Names are derived in memory by candidate.Parse either way, so a
-		// failure here is a warning, never a refusal to start.
-		if _, err := cs.EnsureCandidateNames(); err != nil {
-			slog.Warn("candidate names not written to config", "err", err)
-		}
-		// One-time migration of a pre-actors config to actors plus agents; an
-		// error is a warning too, and the old config keeps working.
-		if migrated, err := cs.MigrateToActors(); err != nil {
-			slog.Warn("config: roles not migrated to actors", "err", err)
-		} else if migrated {
-			slog.Info("config: roles migrated to actors (relevo config log)")
-		}
+	// Names are derived in memory by candidate.Parse either way, so a
+	// failure here is a warning, never a refusal to start.
+	if _, err := cs.EnsureCandidateNames(); err != nil {
+		slog.Warn("candidate names not written to config", "err", err)
+	}
+	// One-time migration of a pre-actors config to actors plus agents; an
+	// error is a warning too, and the old config keeps working.
+	if migrated, err := cs.MigrateToActors(); err != nil {
+		slog.Warn("config: roles not migrated to actors", "err", err)
+	} else if migrated {
+		slog.Info("config: roles migrated to actors (relevo config log)")
 	}
 
 	L, err := cs.Load()
@@ -188,7 +176,7 @@ func newRuntimeWith(root string, d *db.DB, st *store.Store) (relevo.Runtime, err
 		return relevo.Runtime{}, err
 	}
 
-	rt, err := buildRuntime(root, L, st, true)
+	rt, err := buildRuntime(root, L, store.NewShared(root, "", d), true)
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
@@ -197,38 +185,20 @@ func newRuntimeWith(root string, d *db.DB, st *store.Store) (relevo.Runtime, err
 	return rt, nil
 }
 
-// openDB opens path for a verb, and starts the daemon when path is the machine
-// database and nothing serves it.
-func openDB(path string) (*db.DB, error) {
-	d, err := openDBDirect(path)
+// openDB opens the stores under root for a verb, and starts the daemon when root
+// is the machine's own and nothing serves it.
+func openDB(root string) (*db.DB, error) {
+	d, err := openDBDirect(root)
 	if err != nil {
 		return nil, err
 	}
-	ensureDaemonFor(path)
+	ensureDaemonFor(root)
 	return d, nil
 }
 
-// openDBDirect opens path itself, ensuring its directory exists and minting the
-// installation file beside it. The machine-local file beside the shared
-// database is opened with it and runs the same migrations, so the split is a
-// placement decision rather than a schema fork.
-func openDBDirect(path string) (*db.DB, error) {
-	return openDBDirectWith(path, db.Options{})
-}
-
-// openDBDirectWith opens path like openDBDirect, with the busy waits tunable so
-// a caller that must fail fast does not wait out the defaults. The origin is
-// always the installation beside the path, never the caller's.
-func openDBDirectWith(path string, o db.Options) (*db.DB, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create %s: %w", filepath.Dir(path), db.NotWritable(err))
-	}
-	inst, err := installation.Load(filepath.Dir(path))
-	if err != nil {
-		return nil, db.NotWritable(err)
-	}
-	o.Origin = inst.ID
-	return db.OpenSplit(path, o)
+// openDBDirect opens the stores under root and starts no daemon.
+func openDBDirect(root string) (*db.DB, error) {
+	return store.OpenStores(root, 0)
 }
 
 // newRuntimePeek constructs the runtime `relevo daemon --preflight` and
@@ -264,9 +234,8 @@ type runtimeStores struct {
 }
 
 // openRuntimeStores opens the store's database for the gate, availability and
-// latency records. The history tables stay on the shared handle while the
-// machine's own records bind the machine-local file. When openGates is false
-// it returns zero stores: preflight and check open no database at all.
+// latency records. When openGates is false it returns zero stores: preflight and
+// check open no database at all.
 func openRuntimeStores(st *store.Store, openGates bool) (runtimeStores, error) {
 	var s runtimeStores
 	if !openGates {
@@ -276,28 +245,12 @@ func openRuntimeStores(st *store.Store, openGates bool) (runtimeStores, error) {
 	if err != nil {
 		return s, err
 	}
-	// These are this machine's own records, so they bind the machine-local
-	// file: the binding happens once here, so a later surface cannot reach
-	// the shared file by accident.
-	local := d.LocalOrSelf()
-	s.gates = local
+	s.gates = d
 	// Stamping a gate needs the handle that can open a transaction, rather than
 	// the bare kv surface the ledger reads and writes through.
-	s.gatesDB = local
-	s.claims = &delivery.KVClaims{KV: db.TxKV{DB: local}}
-	s.waits = &delivery.KVWaitClaims{KV: db.TxKV{DB: local}}
-	// The one-time move of the two history documents into their tables runs
-	// here, before anything reads either history, so one pass covers every
-	// reader. A failure warns and leaves the documents in place for the next
-	// start to retry.
-	if moved, merr := availability.MigrateHistoryDocuments(local, d, d.Origin()); merr != nil {
-		slog.Warn("availability history documents not migrated", "err", merr)
-	} else if moved.Events+moved.Samples > 0 {
-		slog.Info("availability history documents moved into their tables",
-			"events", moved.Events, "samples", moved.Samples)
-	}
-	// The two history tables live in the shared file, so this is the handle
-	// every gate and latency display reads them through.
+	s.gatesDB = d
+	s.claims = &delivery.KVClaims{KV: db.TxKV{DB: d}}
+	s.waits = &delivery.KVWaitClaims{KV: db.TxKV{DB: d}}
 	s.history = d
 	return s, nil
 }

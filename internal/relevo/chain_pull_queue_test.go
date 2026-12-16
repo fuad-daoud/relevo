@@ -63,7 +63,7 @@ func mirrorQueueEvents(t *testing.T, d *db.DB, name string) []db.Event {
 // test reads what history/status/site would read.
 func mirrorTheChain(t *testing.T, rt Runtime, name string) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

@@ -166,16 +166,16 @@ func newIdleWorld(t *testing.T) *idleWorld {
 	w.fr = &fakeRemote{getBindingResp: remote.BindingView{
 		State: string(store.StateActive), Round: 1, RoundState: remote.RoundIdle,
 	}}
-	// Every handle is the machine's own file, so no write goes past the counter.
-	rt.DB, rt.History, rt.Gates, rt.Remote = mdb, mdb, mdb.LocalOrSelf(), w.fr
-	minds := &mastermind.DBRegistry{KV: db.TxKV{DB: mdb.LocalOrSelf()}, Now: func() time.Time { return w.now }}
+	// Every handle is the runtime's own, so no write goes past the counter.
+	rt.DB, rt.History, rt.Gates, rt.Remote = mdb, mdb, mdb, w.fr
+	minds := &mastermind.DBRegistry{KV: db.TxKV{DB: mdb}, Now: func() time.Time { return w.now }}
 	if _, err := minds.Create(mastermind.Record{ID: testMasterMindID, Name: testMasterMindName, HarnessKind: "claude", SessionID: "sess", CWD: "/repo"}); err != nil {
 		t.Fatalf("create the mastermind: %v", err)
 	}
 	rt.MasterMinds = minds
 	rt.Now = func() time.Time { return w.now }
 	w.d = NewDaemon(rt, time.Second)
-	w.writes = dbtest.CountWrites(t, st.DBPath())
+	w.writes = dbtest.CountWrites(t, st.StoresDir())
 	return w
 }
 

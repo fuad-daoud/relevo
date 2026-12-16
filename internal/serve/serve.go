@@ -158,8 +158,7 @@ func New(cfg Config) (*Server, error) {
 	if removed, err := sweepTmp(tmpDir, time.Hour, cfg.Now()); err != nil {
 		slog.Warn("temp sweep failed", "dir", tmpDir, "removed", removed, "err", err)
 	}
-	local := cfg.DB.LocalOrSelf()
-	clients, err := LoadClients(local)
+	clients, err := LoadClients(cfg.DB)
 	if err != nil {
 		return nil, err
 	}
@@ -173,8 +172,8 @@ func New(cfg Config) (*Server, error) {
 		nonces:     nonces,
 		transport:  transport,
 		audiences:  append([]string(nil), cfg.Audiences...),
-		gates:      db.PrefixKV{KV: local, Prefix: "serve."},
-		gatesLocal: local,
+		gates:      db.PrefixKV{KV: cfg.DB, Prefix: "serve."},
+		gatesLocal: cfg.DB,
 		stores:     map[string]*store.Store{},
 		liveCache:  newLiveCache(),
 	}, nil

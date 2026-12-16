@@ -17,7 +17,7 @@ var testNow = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
 func testDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestNewIDMintsMm(t *testing.T) {
 }
 
 // TestValidIDAcceptsLegacyPlAndULID pins every id shape: the `mm_` ids NewID
-// mints, the historical `pl_` shape still in a real relevo.db, and a legacy
+// mints, the historical `pl_` shape still in a real database, and a legacy
 // ULID.
 func TestValidIDAcceptsLegacyPlAndULID(t *testing.T) {
 	valid := []string{

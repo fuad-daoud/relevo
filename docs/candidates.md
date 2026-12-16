@@ -2,7 +2,7 @@
 
 A candidate is one way to run an actor, named by the token `harness/provider/model`. `harness` and `provider` are single segments; `model` is the rest, so `opencode/openrouter/z-ai/glm-5.3-flash` is one token. **relevo ships no candidates**: which model you are entitled to run is a fact about your accounts, not about relevo.
 
-Candidates are the `candidates` section of relevo.db, a JSON array you read
+Candidates are the `candidates` section of the configuration, a JSON array you read
 and write with `relevo config`: show it with `relevo config get candidates`, set
 the whole array with `relevo config set candidates '[…]'`, or edit the document
 with `relevo config edit`. The array is:
@@ -114,7 +114,7 @@ covers, or spreads fresh rounds across the pool. Read it with
 
 ### Policy
 
-The `policy` section of relevo.db holds the tuning knobs shared by every
+The `policy` section of the configuration holds the tuning knobs shared by every
 binding and the permission ceiling. Read it with `relevo config get policy`
 and change it with `relevo config set policy.<key> <json>` or `relevo config
 edit`:
@@ -272,7 +272,7 @@ adds the scope with `relevo config edit`. The scope is actor config, so a served
 binding is judged by the server's own `actors` section, the same rule that
 applies to its shape and definitions.
 
-Agents and actors are the `agents` and `actors` sections of relevo.db; read
+Agents and actors are the `agents` and `actors` sections of the configuration; read
 them with `relevo config get agents` and `relevo config get actors`, and change
 them with `relevo config edit`. Both blocks below are copied from a real
 `relevo config export`:

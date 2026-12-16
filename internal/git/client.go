@@ -52,6 +52,14 @@ func gitEnv(parent, extra []string) []string {
 	return append(env, extra...)
 }
 
+// observer runs before every git child, on the calling goroutine.
+var observer func()
+
+// SetObserver installs fn to run before every git child, on the calling goroutine.
+// It exists for tests, which read the caller's stack to hold git out of database
+// transactions; it must not be set while a client is in use.
+func SetObserver(fn func()) { observer = fn }
+
 // command is the one exec.Cmd assembler for every git child the client starts.
 // It is pure -- no child is started -- so the environment a git
 // call carries can be pinned without running git.
@@ -63,6 +71,9 @@ func (c *Client) command(ctx context.Context, dir string, env []string, args ...
 }
 
 func (c *Client) run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	if observer != nil {
+		observer()
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 

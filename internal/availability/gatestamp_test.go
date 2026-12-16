@@ -3,20 +3,22 @@ package availability
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/hlc"
 )
 
-// localGates is a runtime whose ledger is a real machine-local file, which is the
-// only place a gate write is stamped.
+// localGates is a runtime whose ledger is this machine's own, which is the only
+// one a gate write is stamped in.
 func localGates(t *testing.T) (Deps, *db.DB) {
 	t.Helper()
-	local, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	local, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -78,6 +80,40 @@ func TestAPersonsGateEditIsStamped(t *testing.T) {
 	}
 }
 
+// TestAGateEditAndItsStampAreOneWrite pins that a gate edit whose stamp cannot be
+// written leaves the ledger as it was: a limit or a clear kept without its stamp
+// could lose to an older edit from another machine.
+func TestAGateEditAndItsStampAreOneWrite(t *testing.T) {
+	t.Parallel()
+	d, local := localGates(t)
+	if _, err := Unavailable(d, "test", baseTime.Add(time.Hour), "first"); err != nil {
+		t.Fatalf("Unavailable: %v", err)
+	}
+	before, err := LoadLedger(local)
+	if err != nil || len(before.Entries) != 1 {
+		t.Fatalf("LoadLedger = %+v, %v, want the first limit", before, err)
+	}
+	raw := dbtest.RawOpen(t, db.SharedPath(local.Dir()))
+	if _, err := raw.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON config_write_stamp BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatalf("add the trigger: %v", err)
+	}
+
+	for _, edit := range []struct {
+		name string
+		do   func() error
+	}{
+		{"limit", func() error { _, err := Unavailable(d, "test", baseTime.Add(2*time.Hour), "second"); return err }},
+		{"clear", func() error { _, _, err := Available(d, "test", ClearedByMasterMind); return err }},
+	} {
+		if err := edit.do(); err == nil || !strings.Contains(err.Error(), "refused") {
+			t.Errorf("%s = %v, want the refused stamp", edit.name, err)
+		}
+		if after, err := LoadLedger(local); err != nil || !reflect.DeepEqual(after, before) {
+			t.Errorf("after a %s with no stamp the ledger is %+v, %v, want %+v", edit.name, after, err, before)
+		}
+	}
+}
+
 // TestASpawnFailureIsUnstamped pins that a write which is not a person's edit of a
 // gate changes the ledger and no stamp: a spawn failure says only that this machine
 // could not start a candidate.
@@ -99,9 +135,9 @@ func TestASpawnFailureIsUnstamped(t *testing.T) {
 	}
 }
 
-// TestALedgerThatIsNotTheLocalFileIsUnstamped pins that a gate written to another
+// TestALedgerThatIsNotThisMachinesIsUnstamped pins that a gate written to another
 // ledger, the way a server records its own, leaves this machine's stamps alone.
-func TestALedgerThatIsNotTheLocalFileIsUnstamped(t *testing.T) {
+func TestALedgerThatIsNotThisMachinesIsUnstamped(t *testing.T) {
 	t.Parallel()
 	d, local := localGates(t)
 	d.Gates = testDeps(t).Gates

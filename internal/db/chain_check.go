@@ -48,15 +48,11 @@ func (t *Tx) ChainCheckPut(c ChainCheckRow) error {
 	return nil
 }
 
-// ChainCheckGet returns chain id's check run, and whether it was found. A
-// database that predates the table reports nothing.
+// ChainCheckGet returns chain id's check run, and whether it was found.
 func (d *DB) ChainCheckGet(id string, run int) (ChainCheckRow, bool, error) {
-	if !d.hasChainCustom() {
-		return ChainCheckRow{}, false, nil
-	}
 	c, err := scanChainCheck(d.sqlDB.QueryRowContext(context.Background(),
 		`SELECT `+chainCheckCols+` FROM chain_check WHERE chain_id = ? AND run = ?`, id, run))
-	if errors.Is(err, sql.ErrNoRows) || isMissingTable(err) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return ChainCheckRow{}, false, nil
 	}
 	if err != nil {
@@ -67,22 +63,15 @@ func (d *DB) ChainCheckGet(id string, run int) (ChainCheckRow, bool, error) {
 
 // ChainCheckOpen returns every check row still running for owner's chains: a
 // row with no result and a recorded process. Settled rows and rows whose
-// process was never recorded are not running. A database that predates the
-// check table reads as none.
+// process was never recorded are not running.
 func (d *DB) ChainCheckOpen(owner string) ([]ChainCheckRow, error) {
-	if !d.hasChainCustom() {
-		return nil, nil
-	}
 	rows, err := d.sqlDB.QueryContext(context.Background(),
 		`SELECT cc.chain_id, cc.run, cc.step, cc.visit, cc.command, cc.pid,
 			cc.started_at, cc.attempt, cc.result, cc.exit_code, cc.duration_ms,
 			cc.log, cc.note, cc.created_at
 		FROM chain_check cc JOIN chains ch ON ch.id = cc.chain_id
-		WHERE ch.origin IN (?, '') AND ch.owner = ? AND cc.result = '' AND cc.pid != 0`,
-		d.origin, owner)
-	if isMissingTable(err) {
-		return nil, nil
-	}
+		WHERE ch.machine = ? AND ch.owner = ? AND cc.result = '' AND cc.pid != 0`,
+		d.machine, owner)
 	if err != nil {
 		return nil, fmt.Errorf("db: chain check open %s: %w", owner, mapBusy(err))
 	}
@@ -98,9 +87,6 @@ func (d *DB) ChainCheckOpen(owner string) ([]ChainCheckRow, error) {
 func (t *Tx) ChainCheckNextRun(id string) (int, error) {
 	var next int
 	if err := t.queryRow(`SELECT COALESCE(MAX(run), 0) + 1 FROM chain_check WHERE chain_id = ?`, id).Scan(&next); err != nil {
-		if isMissingTable(err) {
-			return 1, nil
-		}
 		return 0, fmt.Errorf("db: chain check next run %s: %w", id, mapBusy(err))
 	}
 	return next, nil

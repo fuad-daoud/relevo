@@ -5,232 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
-
-func TestOpenCreatesAndMigrates(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-
-	d, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	v, err := d.Version()
-	if err != nil {
-		t.Fatalf("Version: %v", err)
-	}
-	if want := embeddedVersion(t); v != want {
-		t.Errorf("Version() = %d, want %d", v, want)
-	}
-
-	var mode string
-	if err := d.sqlDB.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
-		t.Fatalf("PRAGMA journal_mode: %v", err)
-	}
-	if mode != "wal" {
-		t.Errorf("journal_mode = %q, want %q", mode, "wal")
-	}
-}
-
-func TestOpenIsIdempotent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-
-	d1, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open (1st): %v", err)
-	}
-	_ = d1.Close()
-
-	d2, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open (2nd): %v", err)
-	}
-	t.Cleanup(func() { _ = d2.Close() })
-
-	v, err := d2.Version()
-	if err != nil {
-		t.Fatalf("Version: %v", err)
-	}
-	if want := embeddedVersion(t); v != want {
-		t.Errorf("Version() = %d, want %d", v, want)
-	}
-
-	var count int
-	if err := d2.sqlDB.QueryRow(`SELECT COUNT(*) FROM schema_version`).Scan(&count); err != nil {
-		t.Fatalf("count schema_version: %v", err)
-	}
-	if want := embeddedVersion(t); count != want {
-		t.Errorf("schema_version has %d rows, want %d", count, want)
-	}
-}
-
-// TestOpenCurrentSchemaWhileAnotherProcessWrites pins that Open on a database
-// whose schema is already current takes no write lock: it must return
-// quickly even while another connection holds BEGIN IMMEDIATE.
-func TestOpenCurrentSchemaWhileAnotherProcessWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-
-	d, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open (1st): %v", err)
-	}
-	_ = d.Close()
-
-	oldTimeout := busyTimeoutMS
-	busyTimeoutMS = 200
-	t.Cleanup(func() { busyTimeoutMS = oldTimeout })
-
-	writer, err := OpenRaw(path)
-	if err != nil {
-		t.Fatalf("OpenRaw writer: %v", err)
-	}
-	t.Cleanup(func() { _ = writer.Close() })
-
-	ctx := context.Background()
-	conn, err := writer.Conn(ctx)
-	if err != nil {
-		t.Fatalf("writer.Conn: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		t.Fatalf("BEGIN IMMEDIATE: %v", err)
-	}
-	t.Cleanup(func() { _, _ = conn.ExecContext(ctx, "ROLLBACK") })
-
-	d2, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open (2nd) while another connection holds the write lock: %v", err)
-	}
-	defer func() { _ = d2.Close() }()
-	if d2.Newer() {
-		t.Error("Newer() = true, want false")
-	}
-}
-
-// TestOpenLeavesANewerSchemaAlone pins that a newer schema is not migrated.
-func TestOpenLeavesANewerSchemaAlone(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	before := seedNewerSchema(t, path)
-
-	d, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if !d.Newer() {
-		t.Fatal("Newer() = false, want true for a schema above this relevo's migrations")
-	}
-	have, know := d.SchemaVersions()
-	if want := embeddedVersion(t); have != 99 || know != want {
-		t.Errorf("SchemaVersions() = (%d, %d), want (99, %d)", have, know, want)
-	}
-
-	var after int
-	if err := d.sqlDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table'`).Scan(&after); err != nil {
-		t.Fatalf("count tables: %v", err)
-	}
-	if after != before {
-		t.Errorf("table count = %d, want %d: a newer schema must not be migrated", after, before)
-	}
-}
-
-func TestCheckMigrateRefusesANewerSchema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	seedNewerSchema(t, path)
-
-	d, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if err := d.CheckMigrate(); err == nil {
-		t.Fatal("CheckMigrate() = nil, want an error on a newer schema")
-	} else if !errors.Is(err, ErrNewerSchema) {
-		t.Errorf("CheckMigrate() error = %v, want errors.Is(..., ErrNewerSchema)", err)
-	}
-
-	fresh, err := Open(filepath.Join(t.TempDir(), "fresh.db"))
-	if err != nil {
-		t.Fatalf("Open fresh: %v", err)
-	}
-	t.Cleanup(func() { _ = fresh.Close() })
-	if err := fresh.CheckMigrate(); err != nil {
-		t.Errorf("CheckMigrate() on a fresh schema = %v, want nil", err)
-	}
-}
-
-// TestConcurrentOpenAppliesEachMigrationOnce pins the migration guard: the
-// in-transaction re-check is what makes one row per migration hold.
-func TestConcurrentOpenAppliesEachMigrationOnce(t *testing.T) {
-	// A file seeded from the template arrives migrated, so the guard this pins
-	// would never run: every Open here migrates for real.
-	swapFreshTemplate(t, "")
-	for i := 0; i < 20; i++ {
-		path := filepath.Join(t.TempDir(), "relevo.db")
-
-		var wg sync.WaitGroup
-		errs := make([]error, 2)
-		for j := range errs {
-			wg.Add(1)
-			go func(j int) {
-				defer wg.Done()
-				d, err := Open(path)
-				if err != nil {
-					errs[j] = err
-					return
-				}
-				_ = d.Close()
-			}(j)
-		}
-		wg.Wait()
-
-		for j, err := range errs {
-			if err != nil {
-				t.Fatalf("iteration %d: Open %d: %v", i, j, err)
-			}
-		}
-
-		sqlDB, err := OpenRaw(path)
-		if err != nil {
-			t.Fatalf("iteration %d: OpenRaw: %v", i, err)
-		}
-		rows, err := sqlDB.Query(`SELECT version FROM schema_version`)
-		if err != nil {
-			_ = sqlDB.Close()
-			t.Fatalf("iteration %d: query schema_version: %v", i, err)
-		}
-		versions := map[int]int{}
-		for rows.Next() {
-			var v int
-			if err := rows.Scan(&v); err != nil {
-				_ = rows.Close()
-				_ = sqlDB.Close()
-				t.Fatalf("iteration %d: scan version: %v", i, err)
-			}
-			versions[v]++
-		}
-		_ = rows.Close()
-		_ = sqlDB.Close()
-
-		if want := embeddedVersion(t); len(versions) != want {
-			t.Fatalf("iteration %d: schema_version rows = %v, want one row per migration (%d)", i, versions, want)
-		}
-		for v := 1; v <= embeddedVersion(t); v++ {
-			if versions[v] != 1 {
-				t.Fatalf("iteration %d: version %d appears %d times, want exactly one", i, v, versions[v])
-			}
-		}
-	}
-}
 
 // TestHandlesOnOneFreshPathWriteTogether opens a fresh path twice in one
 // process, as two stores of one root do, and writes through both at once. Neither open may fail while the other creates the
@@ -244,7 +24,7 @@ func TestHandlesOnOneFreshPathWriteTogether(t *testing.T) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			handles := openFreshPair(t, filepath.Join(t.TempDir(), "relevo.db"))
+			handles := openFreshPair(t, filepath.Join(t.TempDir(), "stores"))
 			if _, err := handles[0].sqlDB.Exec(`CREATE TABLE pair_probe (n INTEGER)`); err != nil {
 				t.Fatalf("iteration %d: create pair_probe: %v", i, err)
 			}
@@ -279,7 +59,7 @@ func openFreshPair(t *testing.T, path string) []*DB {
 		go func(j int) {
 			defer wg.Done()
 			<-start
-			d, err := Open(path)
+			d, err := Open(path, Options{})
 			if err != nil {
 				errs[j] = err
 				return
@@ -341,79 +121,10 @@ func assertProbeIntact(t *testing.T, iteration int, d *DB) {
 	}
 }
 
-// TestTxRefusesANewerSchema pins that a newer schema is not written by a Tx.
-func TestTxRefusesANewerSchema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	seedNewerSchema(t, path)
-
-	d, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	err = d.Tx(func(tx *Tx) error { return nil })
-	if !errors.Is(err, ErrNewerSchema) {
-		t.Fatalf("Tx on a newer schema = %v, want errors.Is(..., ErrNewerSchema)", err)
-	}
-}
-
-// TestTxRefusesASchemaThatMovedOn pins the same for a file another process
-// migrated after this handle opened it: each process opens the files itself, so a
-// verb of a newer relevo does that under a daemon that still runs the old one.
-func TestTxRefusesASchemaThatMovedOn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d := directOpen(t, path, Options{})
-	if err := d.KVPut("before", []byte(`1`)); err != nil {
-		t.Fatalf("KVPut: %v", err)
-	}
-	raw, err := OpenRaw(path)
-	if err != nil {
-		t.Fatalf("OpenRaw: %v", err)
-	}
-	t.Cleanup(func() { _ = raw.Close() })
-	if _, err := raw.Exec(`INSERT INTO schema_version (version, applied_at) VALUES (9999, '')`); err != nil {
-		t.Fatalf("migrate as a newer relevo: %v", err)
-	}
-
-	ran := false
-	err = d.Tx(func(tx *Tx) error {
-		ran = true
-		return tx.KVPut("after", []byte(`1`))
-	})
-	if !errors.Is(err, ErrNewerSchema) || !strings.Contains(err.Error(), "9999") {
-		t.Errorf("Tx after the file moved on = %v, want ErrNewerSchema naming version 9999", err)
-	}
-	if ran {
-		t.Error("fn ran on a schema this binary does not know")
-	}
-	if _, ok, err := d.KVGet("after"); err != nil || ok {
-		t.Errorf("the refused write reads back %v, %v, want it absent", ok, err)
-	}
-	if _, ok, err := d.KVGet("before"); err != nil || !ok {
-		t.Errorf("a read after the file moved on = %v, %v, want it answered", ok, err)
-	}
-	requirePooledConnBegins(t, d)
-	requireTurnFree(t, path)
-}
-
-// TestTxReportsASchemaItCannotRead pins that a version that cannot be read is not
-// taken for one this binary knows.
-func TestTxReportsASchemaItCannotRead(t *testing.T) {
-	d := directOpenTestDB(t)
-	if _, err := d.sqlDB.Exec(`DROP TABLE schema_version`); err != nil {
-		t.Fatalf("drop schema_version: %v", err)
-	}
-	if err := d.KVPut("k", []byte(`1`)); err == nil || !strings.Contains(err.Error(), "schema version") {
-		t.Errorf("write with no schema version = %v, want it refused", err)
-	}
-	requirePooledConnBegins(t, d)
-}
-
 func TestTxRollsBackOnError(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
+	path := filepath.Join(t.TempDir(), "stores")
 
-	d, err := Open(path)
+	d, err := Open(path, Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -477,15 +188,15 @@ func TestTxRetriesABusyBegin(t *testing.T) {
 	busyTimeoutMS, beginRetryFor = 20, 3*time.Second
 	t.Cleanup(func() { busyTimeoutMS, beginRetryFor = oldTimeout, oldRetry })
 
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := Open(path, Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
 	// The slot is held until the first BEGIN has been seen to fail busy.
-	release := holdWriteSlot(t, path)
+	release := holdWriteSlot(t, SharedPath(path))
 	var busyOnce sync.Once
 	sawBusy := false
 	setBeginHook(t, func(ctx context.Context, conn *sql.Conn) error {
@@ -518,13 +229,13 @@ func TestTxGivesUpOnABusyBeginAfterTheDeadline(t *testing.T) {
 	busyTimeoutMS, beginRetryFor = 20, 200*time.Millisecond
 	t.Cleanup(func() { busyTimeoutMS, beginRetryFor = oldTimeout, oldRetry })
 
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := Open(path, Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	holdWriteSlot(t, path)
+	holdWriteSlot(t, SharedPath(path))
 
 	ran := false
 	err = d.Tx(func(*Tx) error {
@@ -542,17 +253,16 @@ func TestTxGivesUpOnABusyBeginAfterTheDeadline(t *testing.T) {
 	}
 }
 
-// TestOpenWithShortBusyFailsFast pins that OpenWith's BeginRetry bounds a busy
-// Tx, so a caller that must fail fast does not wait out the default window.
+// TestOpenWithShortBusyFailsFast pins that Options.Busy bounds a busy Tx, so a caller that must fail fast does not wait out the default window.
 func TestOpenWithShortBusyFailsFast(t *testing.T) {
 	restore := beginRetryFor
 	beginRetryFor = 60 * time.Second
 	t.Cleanup(func() { beginRetryFor = restore })
 
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := OpenWith(path, Options{BusyTimeout: 20 * time.Millisecond, BeginRetry: time.Millisecond})
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := Open(path, Options{Busy: 20 * time.Millisecond})
 	if err != nil {
-		t.Fatalf("OpenWith: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
@@ -575,7 +285,7 @@ func TestOpenWithShortBusyFailsFast(t *testing.T) {
 		t.Fatalf("second Tx = %v, want errors.Is(..., ErrBusy)", err)
 	}
 	if elapsed >= 30*time.Second {
-		t.Errorf("second Tx took %s, want under 30s: BeginRetry must bound the wait", elapsed)
+		t.Errorf("second Tx took %s, want under 30s: Busy must bound the wait", elapsed)
 	}
 
 	close(release)
@@ -584,112 +294,7 @@ func TestOpenWithShortBusyFailsFast(t *testing.T) {
 	}
 }
 
-// recordCreateMode replaces the createFile seam with one that records the mode
-// the file is created with, before the post-hoc chmod can mask it. The returned
-// func reports the last recorded mode. The test that calls it must not call
-// t.Parallel, or a sibling could create a file through the same seam.
-func recordCreateMode(t *testing.T) func() os.FileMode {
-	t.Helper()
-	orig := createFile
-	var mode os.FileMode
-	createFile = func(path string) error {
-		if err := orig(path); err != nil {
-			return err
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		mode = info.Mode().Perm()
-		return nil
-	}
-	t.Cleanup(func() { createFile = orig })
-	return func() os.FileMode { return mode }
-}
-
-// TestOpenCreatesPrivateFiles pins the creation window: the database is created
-// owner-only before sqlite sees it, so it and the -wal and -shm siblings sqlite
-// derives from its mode are never world-readable, even for the instant before
-// the post-hoc chmod. The creation mode is read through the seam because that
-// chmod runs immediately after.
-func TestOpenCreatesPrivateFiles(t *testing.T) {
-	// A seeded file arrives by copy, so the creation this pins would not run.
-	swapFreshTemplate(t, "")
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	recorded := recordCreateMode(t)
-
-	d, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if got := recorded(); got != 0o600 {
-		t.Errorf("database created with mode %o, want 600", got)
-	}
-	for _, p := range []string{path, path + "-wal", path + "-shm"} {
-		info, err := os.Stat(p)
-		if errors.Is(err, os.ErrNotExist) {
-			// A file that is not there has no mode.
-			continue
-		}
-		if err != nil {
-			t.Fatalf("stat %s: %v", filepath.Base(p), err)
-		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Errorf("%s mode = %o, want 600", filepath.Base(p), perm)
-		}
-	}
-	if _, err := os.Stat(path + "-wal"); err != nil {
-		t.Errorf("the -wal sibling is absent: %v", err)
-	}
-}
-
-// TestOpenPathWithHashOrQuestionUsesThatFile pins that a path containing a `#`
-// or a `?` is escaped inside the `file:` DSN, so Open and OpenReadOnly touch that
-// exact file and never the truncated prefix a bare path would resolve to.
-func TestOpenPathWithHashOrQuestionUsesThatFile(t *testing.T) {
-	cases := []struct{ name, rel string }{
-		{"hash", "a#b/relevo.db"},
-		{"question", "a?b/relevo.db"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, filepath.FromSlash(tc.rel))
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatalf("mkdir parent: %v", err)
-			}
-			truncated := filepath.Join(dir, "a")
-
-			d, err := Open(path)
-			if err != nil {
-				t.Fatalf("Open(%s): %v", path, err)
-			}
-			t.Cleanup(func() { _ = d.Close() })
-
-			if _, err := os.Stat(truncated); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("truncated prefix %s exists after Open, want absent (stat err = %v)", truncated, err)
-			}
-
-			ro, err := OpenReadOnly(path)
-			if err != nil {
-				t.Fatalf("OpenReadOnly(%s): %v", path, err)
-			}
-			t.Cleanup(func() { _ = ro.Close() })
-
-			have, know := ro.SchemaVersions()
-			if have != know || have <= 0 {
-				t.Errorf("OpenReadOnly SchemaVersions() = (%d, %d), want have == know > 0", have, know)
-			}
-			if _, err := os.Stat(truncated); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("truncated prefix %s exists after OpenReadOnly, want absent (stat err = %v)", truncated, err)
-			}
-		})
-	}
-}
-
-// TestRoundAccountRoundTrips pins schema v17: the login a round drew from
+// TestRoundAccountRoundTrips pins the login a round drew from: it
 // survives the write and read, and a round recorded with no account reads nil.
 func TestRoundAccountRoundTrips(t *testing.T) {
 	d := openTestDB(t)
@@ -767,10 +372,10 @@ type concurrentRead struct {
 // reached BEGIN IMMEDIATE would serialise eight readers on the write lock and
 // fail the test rather than quietly waiting out the contention it created.
 func TestConcurrentReadsShareOneDB(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := OpenWith(path, Options{BusyTimeout: 100 * time.Millisecond, BeginRetry: time.Millisecond})
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := Open(path, Options{Busy: 100 * time.Millisecond})
 	if err != nil {
-		t.Fatalf("OpenWith: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 

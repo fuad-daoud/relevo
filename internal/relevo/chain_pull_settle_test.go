@@ -57,7 +57,7 @@ func TestChainPullStoppedViewSettlesBehindMembers(t *testing.T) {
 	fr.roundFileFunc = chainPullRoundFilesFail("shop", chainPullFiles())
 	rt := chainPullRuntime(t, fr)
 	seedServerChain(t, rt, "shop")
-	writes := dbtest.CountWrites(t, rt.Store.DBPath())
+	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
 
 	pullRounds(t, rt, "shop")
 
@@ -117,7 +117,7 @@ func TestChainPullSaveIfChangedDropsNothingButTheStamp(t *testing.T) {
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	writes := dbtest.CountWrites(t, rt.Store.DBPath())
+	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
 	count := func() int {
 		return writesPerTable(t, writes)["binding_record"]
 	}
@@ -241,7 +241,7 @@ func TestChainPullHaltedStaysRunningBehindMembers(t *testing.T) {
 	fr.roundFileFunc = chainPullRoundFilesFail("shop", chainPullFiles())
 	rt := chainPullRuntime(t, fr)
 	seedServerChain(t, rt, "shop")
-	writes := dbtest.CountWrites(t, rt.Store.DBPath())
+	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
 
 	pullRounds(t, rt, "shop")
 
@@ -294,7 +294,7 @@ func TestChainPullOfAnUnchangedWorkflowViewWritesNothing(t *testing.T) {
 	fr.getChainResp = view
 	pullRounds(t, rt, "shop")
 
-	writes := dbtest.CountWrites(t, rt.Store.DBPath())
+	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
 	before := writesPerTable(t, writes)
 	pullRounds(t, rt, "shop")
 	pullRounds(t, rt, "shop")

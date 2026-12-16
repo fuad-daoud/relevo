@@ -49,25 +49,16 @@ func seedReadVerbStore(t *testing.T) (*store.Store, relevo.Runtime, []store.LogE
 	return s, relevo.Runtime{Store: s, Now: time.Now}, log
 }
 
-// assertIngestMirrorEmpty asserts that the database at path holds no ingest
-// mirror rows: binding, event and round are all empty. A database that does
-// not exist passes too, since these verbs must not create one. relevo.db is
-// the store's own record file, which the fixture's Save creates, and these
-// read verbs must still write nothing into the ingest mirror.
-func assertIngestMirrorEmpty(t *testing.T, path string) {
+// assertIngestMirrorEmpty asserts that s holds no ingest mirror rows: binding,
+// event and round are all empty. The store keeps its own records in the same
+// file, and these read verbs must still write nothing into the mirror.
+func assertIngestMirrorEmpty(t *testing.T, s *store.Store) {
 	t.Helper()
 
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		t.Fatalf("stat %s: %v", path, err)
-	}
-	d, err := openDB(path)
+	d, err := s.DB()
 	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
+		t.Fatalf("open the stores: %v", err)
 	}
-	defer func() { _ = d.Close() }()
 
 	stats, err := d.Stats()
 	if err != nil {
@@ -118,7 +109,7 @@ func TestPrintLogAndPrintShowWriteNothing(t *testing.T) {
 	if _, ok := s.ViewedAt("api"); ok {
 		t.Error("printShow with markViewed=false must not stamp .viewed")
 	}
-	assertIngestMirrorEmpty(t, s.DBPath())
+	assertIngestMirrorEmpty(t, s)
 
 	// Control: markViewed=true does stamp, so the assertion above is not
 	// passing for want of a sidecar either way.
@@ -134,7 +125,7 @@ func TestPrintLogAndPrintShowWriteNothing(t *testing.T) {
 
 // TestPrintShowAllowDBFalseRefusesAnUnknownName pins the other half of
 // allowDB=false: a binding that is not live is store.ErrNotFound, not a
-// database read that would create relevo.db as a side effect.
+// read of the history.
 func TestPrintShowAllowDBFalseRefusesAnUnknownName(t *testing.T) {
 	s, rt, _ := seedReadVerbStore(t)
 
@@ -142,5 +133,5 @@ func TestPrintShowAllowDBFalseRefusesAnUnknownName(t *testing.T) {
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("printShow(allowDB=false) on an unknown name = %v, want store.ErrNotFound", err)
 	}
-	assertIngestMirrorEmpty(t, s.DBPath())
+	assertIngestMirrorEmpty(t, s)
 }

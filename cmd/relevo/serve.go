@@ -106,7 +106,7 @@ func openMachineDB() (*db.DB, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		return nil, "", err
 	}
@@ -218,7 +218,7 @@ func cmdServe(args []string) error {
 func serveTierRuntime(candidates *candidate.Set, pol policy.Policy, reg *roles.Registry, root string, d *db.DB) relevo.Runtime {
 	var gates db.KV
 	if d != nil {
-		gates = db.PrefixKV{KV: d.LocalOrSelf(), Prefix: "serve."}
+		gates = db.PrefixKV{KV: d, Prefix: "serve."}
 	}
 	return relevo.Runtime{
 		Candidates:    candidates,
@@ -274,25 +274,21 @@ func loadConfig(d *db.DB) (config.Loaded, error) {
 	if err != nil {
 		return config.Loaded{}, err
 	}
-	if !d.Newer() {
-		dir := filepath.Join(configDir, "relevo")
-		if _, err := cs.As("import", "imported "+dir).ImportFiles(dir, time.Now().UTC()); err != nil {
-			return config.Loaded{}, err
-		}
-		// Names are derived in memory by candidate.Parse either way, so a failure
-		// here warns, never refuses.
-		if _, err := cs.EnsureCandidateNames(); err != nil {
-			slog.Warn("candidate names not written to config", "err", err)
-		}
-		// A pre-actors config becomes actors plus agents; the old config keeps
-		// working, so an error warns.
-		if migrated, err := cs.MigrateToActors(); err != nil {
-			slog.Warn("config: roles not migrated to actors", "err", err)
-		} else if migrated {
-			slog.Info("config: roles migrated to actors (relevo config log)")
-		}
-	} else {
-		slog.Warn("relevo.db schema is newer; config import skipped")
+	dir := filepath.Join(configDir, "relevo")
+	if _, err := cs.As("import", "imported "+dir).ImportFiles(dir, time.Now().UTC()); err != nil {
+		return config.Loaded{}, err
+	}
+	// Names are derived in memory by candidate.Parse either way, so a failure
+	// here warns, never refuses.
+	if _, err := cs.EnsureCandidateNames(); err != nil {
+		slog.Warn("candidate names not written to config", "err", err)
+	}
+	// A pre-actors config becomes actors plus agents; the old config keeps
+	// working, so an error warns.
+	if migrated, err := cs.MigrateToActors(); err != nil {
+		slog.Warn("config: roles not migrated to actors", "err", err)
+	} else if migrated {
+		slog.Info("config: roles migrated to actors (relevo config log)")
 	}
 	return cs.Load()
 }

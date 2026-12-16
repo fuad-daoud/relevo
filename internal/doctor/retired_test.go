@@ -36,7 +36,7 @@ func TestRetiredHooksRow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+			d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 			if err != nil {
 				t.Fatalf("db.Open: %v", err)
 			}

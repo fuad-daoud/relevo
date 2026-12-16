@@ -29,9 +29,6 @@ func (s *Store) Doc() *SharedDoc { return &SharedDoc{store: s} }
 // this machine: merging it here would put this machine's directories into every
 // item.
 func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
-	if err := d.store.localLayerReady(); err != nil {
-		return nil, err
-	}
 	shared, err := d.store.Current()
 	if err != nil {
 		return nil, err

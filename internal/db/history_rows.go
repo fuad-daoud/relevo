@@ -9,11 +9,7 @@ import (
 // a row is never updated and is deleted only by age.
 //
 // The insert is a plain INSERT rather than an upsert, because a row here is
-// written once and never rewritten. Plain INSERT does not tolerate a second
-// write of an id already present, and the one-time migration needs that: it
-// derives its ids from the documents it reads, so a retry writes the rows it
-// already wrote. It gets its own entry points with OR IGNORE, rather than the
-// live writers being relaxed for it.
+// written once and never rewritten.
 
 // HistoryWindow is how long a row of the availability or latency history is
 // kept. It lives here, beside the prune that enforces it, so both histories and
@@ -26,7 +22,8 @@ const HistoryWindow = 30 * 24 * time.Hour
 const (
 	historyAtColumn = "at_ms"
 	// AvailabilityEventTable and LatencySampleTable are the two append-only
-	// shared tables.
+	// tables. The events are in the shared database; the samples say how far this
+	// machine is from a provider, so they are in the private one.
 	AvailabilityEventTable = "availability_event"
 	LatencySampleTable     = "latency_sample"
 )
@@ -72,78 +69,31 @@ type LatencySample struct {
 	Err     string
 }
 
-// historyConflict is the clause that decides what a second write of an id
-// already in the table does: historyStrict reports it as the caller's bug, and
-// historyMigrated leaves the row alone so a retried pass finds the rows it
-// already wrote.
-//
-// The value is concatenated into the statement, so it is a constant of this
-// file and never a caller's argument.
-type historyConflict string
-
-const (
-	historyStrict   historyConflict = "INSERT"
-	historyMigrated historyConflict = "INSERT OR IGNORE"
-)
-
-// InsertAvailabilityEvent writes one availability observation stamped under
-// origin. A second write of the same id is refused.
-func (d *DB) InsertAvailabilityEvent(origin string, e AvailabilityEvent) error {
-	return d.Tx(func(tx *Tx) error { return tx.insertAvailabilityEvent(origin, e) })
-}
-
-func (t *Tx) insertAvailabilityEvent(origin string, e AvailabilityEvent) error {
-	return t.insertAvailabilityEventConflict(origin, e, historyStrict)
-}
-
-// InsertMigratedAvailabilityEvent writes one availability observation and
-// tolerates the row already being there: a retried pass offers the ids the
-// crashed pass already wrote, and OR IGNORE turns that collision into "leave the
-// row alone" instead of a failed retry.
-func (d *DB) InsertMigratedAvailabilityEvent(origin string, e AvailabilityEvent) error {
-	return d.Tx(func(tx *Tx) error {
-		return tx.insertAvailabilityEventConflict(origin, e, historyMigrated)
+// InsertAvailabilityEvent writes one availability observation of machine. A
+// second write of the same id is refused.
+func (d *DB) InsertAvailabilityEvent(machine string, e AvailabilityEvent) error {
+	return d.Tx(func(t *Tx) error {
+		if _, err := t.exec(`INSERT INTO availability_event
+			(id, at_ms, kind, provider, account, token, source, binding, note, since_ms, machine)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, e.ID, e.AtMS, e.Kind, e.Provider, e.Account, e.Token,
+			e.Source, e.Binding, e.Note, e.SinceMS, machine); err != nil {
+			return fmt.Errorf("db: insert availability_event %s: %w", e.ID, err)
+		}
+		return nil
 	})
 }
 
-func (t *Tx) insertAvailabilityEventConflict(origin string, e AvailabilityEvent, on historyConflict) error {
-	query := string(on) + ` INTO availability_event
-		(id, at_ms, kind, provider, account, token, source, binding, note, since_ms, origin)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	if _, err := t.exec(query, e.ID, e.AtMS, e.Kind, e.Provider, e.Account, e.Token,
-		e.Source, e.Binding, e.Note, e.SinceMS, origin); err != nil {
-		return fmt.Errorf("db: insert availability_event %s: %w", e.ID, err)
-	}
-	return nil
-}
-
-// InsertLatencySample writes one probe result stamped under origin. A second
-// write of the same id is refused.
-func (d *DB) InsertLatencySample(origin string, s LatencySample) error {
-	return d.Tx(func(tx *Tx) error { return tx.insertLatencySample(origin, s) })
-}
-
-func (t *Tx) insertLatencySample(origin string, s LatencySample) error {
-	return t.insertLatencySampleConflict(origin, s, historyStrict)
-}
-
-// InsertMigratedLatencySample writes one probe result as its own row and
-// tolerates the row already being there, under the same rule
-// InsertMigratedAvailabilityEvent writes an event twice.
-func (d *DB) InsertMigratedLatencySample(origin string, s LatencySample) error {
-	return d.Tx(func(tx *Tx) error {
-		return tx.insertLatencySampleConflict(origin, s, historyMigrated)
+// InsertLatencySample writes one probe result of machine. A second write of the
+// same id is refused.
+func (d *DB) InsertLatencySample(machine string, s LatencySample) error {
+	return d.Private().Tx(func(t *Tx) error {
+		if _, err := t.exec(`INSERT INTO latency_sample
+			(id, at_ms, token, host, ttft_ms, total_ms, err, machine)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, s.ID, s.AtMS, s.Token, s.Host, s.TTFTMS, s.TotalMS, s.Err, machine); err != nil {
+			return fmt.Errorf("db: insert latency_sample %s: %w", s.ID, err)
+		}
+		return nil
 	})
-}
-
-func (t *Tx) insertLatencySampleConflict(origin string, s LatencySample, on historyConflict) error {
-	query := string(on) + ` INTO latency_sample
-		(id, at_ms, token, host, ttft_ms, total_ms, err, origin)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	if _, err := t.exec(query, s.ID, s.AtMS, s.Token, s.Host, s.TTFTMS, s.TotalMS, s.Err, origin); err != nil {
-		return fmt.Errorf("db: insert latency_sample %s: %w", s.ID, err)
-	}
-	return nil
 }
 
 // HistoryPruned is how many rows a retention pass removed from each table.
@@ -153,25 +103,32 @@ type HistoryPruned struct {
 }
 
 // PruneHistory deletes every row of both history tables older than cutoffMS,
-// for every origin rather than this machine's own: the file can hold a peer's
+// for every machine rather than this one alone: the file can hold a peer's
 // history, and a peer's row ages out here on the same clock as this machine's.
 //
-// Both statements run in one transaction so a machine is never left with one
-// table pruned and the other not.
+// The tables are in different databases, so this is two transactions. What a
+// failure between them leaves is old rows in one table, which the next pass
+// deletes: the cutoff only moves forward. The counts say what was deleted, also
+// beside an error.
 func (d *DB) PruneHistory(cutoffMS int64) (HistoryPruned, error) {
 	var out HistoryPruned
-	err := d.Tx(func(tx *Tx) error {
-		var err error
-		if out.Events, err = tx.pruneHistoryTable(AvailabilityEventTable, cutoffMS); err != nil {
-			return err
-		}
-		out.Samples, err = tx.pruneHistoryTable(LatencySampleTable, cutoffMS)
+	var err error
+	if out.Events, err = d.pruneHistoryTable(AvailabilityEventTable, cutoffMS); err != nil {
+		return out, err
+	}
+	out.Samples, err = d.Private().pruneHistoryTable(LatencySampleTable, cutoffMS)
+	return out, err
+}
+
+func (d *DB) pruneHistoryTable(tbl string, cutoffMS int64) (n int64, err error) {
+	err = d.Tx(func(t *Tx) error {
+		n, err = t.pruneHistoryTable(tbl, cutoffMS)
 		return err
 	})
 	if err != nil {
-		return HistoryPruned{}, err
+		return 0, err
 	}
-	return out, nil
+	return n, nil
 }
 
 func (t *Tx) pruneHistoryTable(tbl string, cutoffMS int64) (int64, error) {

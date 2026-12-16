@@ -61,7 +61,7 @@ func TestKVScanLiveReadsTheNamespaceInOneStatement(t *testing.T) {
 				}
 			}
 
-			counting := &countingQueryer{inner: d.sqlDB}
+			counting := &countingQueryer{inner: d.Private().sqlDB}
 			got, err := kvScanLive(context.Background(), counting)
 			if err != nil {
 				t.Fatalf("kvScanLive: %v", err)
@@ -75,7 +75,7 @@ func TestKVScanLiveReadsTheNamespaceInOneStatement(t *testing.T) {
 			}
 
 			// The Tx surface reads the same namespace.
-			if err := d.Tx(func(tx *Tx) error {
+			if err := d.Private().Tx(func(tx *Tx) error {
 				txGot, err := tx.KVScanLive()
 				if err != nil {
 					return err
@@ -93,19 +93,6 @@ func TestKVScanLiveReadsTheNamespaceInOneStatement(t *testing.T) {
 				t.Errorf("*DB KVScanLive = %q (err %v), want %q", dbGot, err, want)
 			}
 		})
-	}
-}
-
-// TestKVScanLiveOnSchemaWithoutKVTable pins the old-database read: a schema
-// predating the kv table scans as empty rather than erroring.
-func TestKVScanLiveOnSchemaWithoutKVTable(t *testing.T) {
-	d := openSchema(t, "001_initial.sql")
-	got, err := d.KVScanLive()
-	if err != nil {
-		t.Fatalf("KVScanLive on schema 1: %v", err)
-	}
-	if len(got) != 0 {
-		t.Errorf("KVScanLive on schema 1 = %q, want empty", got)
 	}
 }
 

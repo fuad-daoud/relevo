@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 )
 
@@ -36,7 +34,7 @@ func setBeginHook(t *testing.T, h func(context.Context, *sql.Conn) error) {
 
 func openBusyTestDB(t *testing.T) *DB {
 	t.Helper()
-	d, err := Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := Open(filepath.Join(t.TempDir(), "stores"), Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -105,19 +103,6 @@ func TestTxGivesUpOnABusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	}
 	if ran {
 		t.Error("fn ran, but no BEGIN succeeded")
-	}
-	setBeginHook(t, nil)
-	requirePooledConnBegins(t, d)
-}
-
-func TestMigrationBusyBeginLeavesTheConnectionUsable(t *testing.T) {
-	d := openBusyTestDB(t)
-	setBeginHook(t, busyInsideATransaction)
-
-	fsys := fstest.MapFS{"migrations/9999_x.sql": {Data: []byte("SELECT 1;")}}
-	err := applyOneMigration(d.sqlDB, fsys, "9999_x.sql", 9999)
-	if err == nil || !strings.Contains(err.Error(), "begin migration") {
-		t.Fatalf("applyOneMigration = %v, want a begin migration error", err)
 	}
 	setBeginHook(t, nil)
 	requirePooledConnBegins(t, d)

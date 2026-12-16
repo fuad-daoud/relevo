@@ -1,15 +1,13 @@
 package db
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
 	"testing"
-	"testing/fstest"
 	"time"
 )
 
@@ -18,7 +16,7 @@ var errFake = errors.New("fake failure")
 
 func openTestDB(t *testing.T) *DB {
 	t.Helper()
-	d, err := Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := Open(filepath.Join(t.TempDir(), "stores"), Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -29,9 +27,9 @@ func openTestDB(t *testing.T) *DB {
 // directOpen opens path with o and closes it when the test ends.
 func directOpen(t *testing.T, path string, o Options) *DB {
 	t.Helper()
-	d, err := OpenWith(path, o)
+	d, err := Open(path, o)
 	if err != nil {
-		t.Fatalf("OpenWith: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d
@@ -40,77 +38,23 @@ func directOpen(t *testing.T, path string, o Options) *DB {
 // directOpenTestDB is directOpen on a fresh temp path with the default options.
 func directOpenTestDB(t *testing.T) *DB {
 	t.Helper()
-	return directOpen(t, filepath.Join(t.TempDir(), "relevo.db"), Options{})
+	return directOpen(t, filepath.Join(t.TempDir(), "stores"), Options{})
 }
 
 func ptr[T any](v T) *T { return &v }
 
-// embeddedVersion is the highest migration this binary embeds.
-func embeddedVersion(t *testing.T) int {
+// setFormat writes n into the format of the file at path, as another relevo's
+// Open would have.
+func setFormat(t *testing.T, path string, n int) {
 	t.Helper()
-	v, err := maxEmbedded(migrationFiles)
-	if err != nil {
-		t.Fatalf("maxEmbedded: %v", err)
-	}
-	return v
-}
-
-// seedNewerSchema writes a schema_version row above every embedded migration.
-func seedNewerSchema(t *testing.T, path string) int {
-	t.Helper()
-	sqlDB, err := OpenRaw(path)
+	raw, err := OpenRaw(path)
 	if err != nil {
 		t.Fatalf("OpenRaw: %v", err)
 	}
-	defer func() { _ = sqlDB.Close() }()
-
-	if _, err := sqlDB.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)`); err != nil {
-		t.Fatalf("create schema_version: %v", err)
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, n)); err != nil {
+		t.Fatalf("set format %d: %v", n, err)
 	}
-	if _, err := sqlDB.Exec(`INSERT INTO schema_version (version, applied_at) VALUES (99, '2026-01-01T00:00:00.000Z')`); err != nil {
-		t.Fatalf("insert version 99: %v", err)
-	}
-
-	var tables int
-	if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table'`).Scan(&tables); err != nil {
-		t.Fatalf("count tables: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	return tables
-}
-
-// openSchema opens a read-only database migrated only through the named migrations.
-func openSchema(t *testing.T, names ...string) *DB {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	fsys := fstest.MapFS{}
-	for _, name := range names {
-		data, err := migrationFiles.ReadFile("migrations/" + name)
-		if err != nil {
-			t.Fatalf("read migration %s: %v", name, err)
-		}
-		fsys["migrations/"+name] = &fstest.MapFile{Data: data}
-	}
-
-	sqlDB, err := OpenRaw(path)
-	if err != nil {
-		t.Fatalf("OpenRaw: %v", err)
-	}
-	if err := applyMigrations(sqlDB, fsys); err != nil {
-		t.Fatalf("applyMigrations: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-
-	d, err := OpenReadOnly(path)
-	if err != nil {
-		t.Fatalf("OpenReadOnly: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	return d
 }
 
 func newTestBinding(name string, createdAt time.Time) Binding {
@@ -353,15 +297,12 @@ func pollUntil(t *testing.T, cond func() bool, msg string) {
 	}
 }
 
-// insertPlainRoundFile writes a row holding its value as a pre-codec database
-// did: the codec column keeps its default 0.
-func insertPlainRoundFile(t *testing.T, d *DB, recordID, name, body string) {
+// putRoundFile stores one round file for recordID.
+func putRoundFile(t *testing.T, d *DB, recordID, name, body string) {
 	t.Helper()
-	now := time.Now().UTC()
-	sum := sha256.Sum256([]byte(body))
-	if _, err := d.sqlDB.Exec(`INSERT INTO round_file (record_id, name, round, body, body_codec, bytes, sha256, mtime, sealed_at)
-		VALUES (?,?,?,?,0,?,?,?,?)`,
-		recordID, name, 1, []byte(body), len(body), hex.EncodeToString(sum[:]), formatMTime(now), formatTime(now)); err != nil {
-		t.Fatalf("insert round_file %s: %v", name, err)
+	if err := d.Tx(func(tx *Tx) error {
+		return tx.RoundFilePut(recordID, name, 0, []byte(body), time.Now(), time.Now())
+	}); err != nil {
+		t.Fatalf("RoundFilePut: %v", err)
 	}
 }

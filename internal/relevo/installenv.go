@@ -22,9 +22,7 @@ func AgentInstallEnv() (harness.InstallEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The role manifest names this machine's role files, so it lives in the
-	// machine-local file.
-	return harness.OSInstallEnvKV(d.LocalOrSelf()), nil
+	return harness.OSInstallEnvKV(d), nil
 }
 
 // MachineConfig opens the config store of the same machine database

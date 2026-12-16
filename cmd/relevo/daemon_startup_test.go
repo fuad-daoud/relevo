@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/pem"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 func startupRuntime(t *testing.T) (*relevo.Runtime, *db.DB) {
 	t.Helper()
 	root := t.TempDir()
-	d, err := openDBDirect(filepath.Join(root, "relevo.db"))
+	d, err := openDBDirect(root)
 	if err != nil {
 		t.Fatalf("openDBDirect: %v", err)
 	}
@@ -28,20 +27,32 @@ func startupRuntime(t *testing.T) (*relevo.Runtime, *db.DB) {
 	return &relevo.Runtime{DB: d, Store: store.NewShared(root, "", d), Config: config.Open(d)}, d
 }
 
+// Making the files already writes this machine's row, so the row is stored under
+// an old label first: only the start's own write can bring it up to date.
 func TestDaemonStartupNamesThisInstallation(t *testing.T) {
 	rt, d := startupRuntime(t)
-	daemonStartupWrites(rt)
-
-	inst, err := installation.Load(filepath.Dir(rt.Store.DBPath()))
+	inst, err := installation.Load(rt.Store.Root())
 	if err != nil {
 		t.Fatalf("installation.Load: %v", err)
 	}
+	earlier := time.Now().Add(-time.Hour)
+	if err := d.Tx(func(tx *db.Tx) error {
+		return tx.InstallationTouch(inst.ID, "old-name", earlier)
+	}); err != nil {
+		t.Fatalf("InstallationTouch: %v", err)
+	}
+
+	daemonStartupWrites(rt)
+
 	list, err := d.InstallationList()
 	if err != nil {
 		t.Fatalf("InstallationList: %v", err)
 	}
-	if len(list) != 1 || list[0].ID != inst.ID {
-		t.Fatalf("installation rows = %+v, want the one of %s", list, inst.ID)
+	if len(list) != 1 || list[0].ID != inst.ID || list[0].Label != inst.Label {
+		t.Fatalf("installation rows = %+v, want the one of %s labelled %q", list, inst.ID, inst.Label)
+	}
+	if !list[0].LastSeen.After(earlier) {
+		t.Errorf("last seen = %s, want the time of this start", list[0].LastSeen)
 	}
 }
 
@@ -70,21 +81,5 @@ func TestDaemonStartupRelabelsAStaleClientKey(t *testing.T) {
 	}
 	if !bytes.Equal(got, current) {
 		t.Errorf("the stored key kept its stale label:\n%s", got)
-	}
-}
-
-// TestDaemonStartupWritesNothingWithoutAHandle pins the runtime of a database a
-// newer relevo wrote: it has no handle, and a start must not reach for one.
-func TestDaemonStartupWritesNothingWithoutAHandle(t *testing.T) {
-	rt, d := startupRuntime(t)
-	rt.DB = nil
-	daemonStartupWrites(rt)
-
-	list, err := d.InstallationList()
-	if err != nil {
-		t.Fatalf("InstallationList: %v", err)
-	}
-	if len(list) != 0 {
-		t.Errorf("installation rows = %+v, want none", list)
 	}
 }

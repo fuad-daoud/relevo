@@ -56,7 +56,7 @@ Commands:
   doctor    preflight check: plugin, daemon, harness binaries, roles
   bugreport assemble a local, redacted bug-report bundle and print the gh line
   db        query '<SQL>' [--json]
-            read relevo.db with one read-only SQL statement
+            read the shared database with one read-only SQL statement
   chain     start a chain: build, review and correct across an ordered list of plans
               --plan F (repeatable) --feature L | --no-feature [--security[=false]] [--base R]
   update    replace this release binary with the latest release, checksum-verified [--check] [--to vX.Y.Z] [--release]
@@ -196,8 +196,11 @@ func prepareRun(args []string) ([]string, error) {
 
 	// Every verb captures the calling agy session's credentials, since
 	// whichever runs after an agy restart refreshes them. The peek verbs must
-	// not: the capture opens and can migrate the database.
+	// not: the capture writes to the database.
 	verbArgs = args
+	if err := refuseUnconverted(args); err != nil {
+		return nil, err
+	}
 	if !isPeekArgs(args) {
 		captureAgyEnv()
 	}

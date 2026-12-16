@@ -19,12 +19,12 @@ import (
 // scheduling.
 
 // historyPickRuntime is a runtime over the three-ref candidate set with a real
-// shared file behind it, which is where a peer's history rows land.
+// database behind it, which is where a peer's history rows land.
 func historyPickRuntime(t *testing.T, origin string) (Runtime, *db.DB) {
 	t.Helper()
-	shared, err := db.OpenWith(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: origin})
+	shared, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: origin})
 	if err != nil {
-		t.Fatalf("open the shared file: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = shared.Close() })
 
@@ -59,7 +59,7 @@ func seedPeerHistory(t *testing.T, shared *db.DB, peer string, token string) {
 
 // TestPeerHistoryNeverGatesAPick pins that a peer's outage and a peer's
 // slow sample are present, and this machine's pick is the one it would have made
-// with an empty shared file. The peer-origin rows do reach a display read -- the
+// with no history at all. The peer-origin rows do reach a display read -- the
 // assertion below proves they are readable, so the test cannot pass by the rows
 // having failed to arrive -- and they still change nothing a pick reads.
 func TestPeerHistoryNeverGatesAPick(t *testing.T) {

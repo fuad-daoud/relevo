@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -353,7 +352,7 @@ func resolveRemoteCandidateFeatures(ctx context.Context, rt Runtime, opts AddOpt
 	// as its row's link; the fields are empty otherwise and the wire omits
 	// them, so a server without the feature sees a request it understands.
 	if slices.Contains(who.Features, remote.FeatureOrigin) {
-		inst, err := installation.Load(filepath.Dir(rt.Store.DBPath()))
+		inst, err := installation.Load(rt.Store.Root())
 		if err != nil {
 			return remoteAddFeatures{}, err
 		}

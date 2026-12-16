@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,22 +23,19 @@ import (
 )
 
 // mastermindRegistryAt is a registry over the database the state root holds, for
-// a test that inspects what a verb wrote without building a runtime. It opens
-// the split pair and binds the local file, the way the production registry
-// does: a registry over the shared handle would seed rows where no reader looks
-// for them.
+// a test that inspects what a verb wrote without building a runtime.
 func mastermindRegistryAt(t *testing.T, state string) *mastermind.DBRegistry {
 	t.Helper()
 	dir := filepath.Join(state, "relevo")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("MkdirAll %s: %v", dir, err)
 	}
-	d, err := db.OpenSplit(filepath.Join(dir, "relevo.db"), db.Options{})
+	d, err := db.Open(db.StoresDir(dir), db.Options{})
 	if err != nil {
-		t.Fatalf("open relevo.db: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	return &mastermind.DBRegistry{KV: db.TxKV{DB: d.LocalOrSelf()}}
+	return &mastermind.DBRegistry{KV: db.TxKV{DB: d}}
 }
 
 // mastermindConsentRepo makes a git repository, stores an answer for it in the
@@ -96,9 +94,9 @@ func openConsentMachineDB(t *testing.T, state string) *db.DB {
 	if err != nil {
 		t.Fatalf("installation.Load: %v", err)
 	}
-	d, err := db.OpenSplit(filepath.Join(root, "relevo.db"), db.Options{Origin: inst.ID})
+	d, err := db.Open(db.StoresDir(root), db.Options{Machine: inst.ID})
 	if err != nil {
-		t.Fatalf("open relevo.db: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d
@@ -137,9 +135,9 @@ func mastermindSessionConsent(t *testing.T, state, kind, session string, c db.Co
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("MkdirAll %s: %v", dir, err)
 	}
-	d, err := db.OpenSplit(filepath.Join(dir, "relevo.db"), db.Options{})
+	d, err := db.Open(db.StoresDir(dir), db.Options{})
 	if err != nil {
-		t.Fatalf("open relevo.db: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	if err := d.SetSessionConsent(kind, session, c, time.Now()); err != nil {
@@ -150,9 +148,9 @@ func mastermindSessionConsent(t *testing.T, state, kind, session string, c db.Co
 // mastermindSessionConsentAt reads a session's own answer back.
 func mastermindSessionConsentAt(t *testing.T, state, kind, session string) db.Consent {
 	t.Helper()
-	d, err := db.OpenSplit(filepath.Join(state, "relevo", "relevo.db"), db.Options{})
+	d, err := db.Open(db.StoresDir(filepath.Join(state, "relevo")), db.Options{})
 	if err != nil {
-		t.Fatalf("open relevo.db: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	c, err := d.SessionConsent(kind, session)
@@ -165,9 +163,9 @@ func mastermindSessionConsentAt(t *testing.T, state, kind, session string) db.Co
 // mastermindSessionToldAt reads the status token a session was last told.
 func mastermindSessionToldAt(t *testing.T, state, kind, session string) (string, bool) {
 	t.Helper()
-	d, err := db.OpenSplit(filepath.Join(state, "relevo", "relevo.db"), db.Options{})
+	d, err := db.Open(db.StoresDir(filepath.Join(state, "relevo")), db.Options{})
 	if err != nil {
-		t.Fatalf("open relevo.db: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	told, ok, err := d.SessionTold(kind, session)
@@ -522,78 +520,99 @@ func TestMasterMindInitHookWritesToldBaseline(t *testing.T) {
 	}
 }
 
-// TestMasterMindInitHookLockedDatabaseStillAnswersEmptyFast is the init hook's
-// budget: a fresh session forces the registration write, so with the local
-// write lock held the hook must answer the empty object and exit 0 instead of
-// waiting out the database.
-func TestMasterMindInitHookLockedDatabaseStillAnswersEmptyFast(t *testing.T) {
-	// A manual state directory, not TempDir: the worker the deadline
-	// abandons keeps its handles into cleanup, and a retrying removal
-	// outlasts its last checkpoint instead of racing it.
-	state, err := os.MkdirTemp("", "init-lock-*")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() {
-		for i := 0; i < 100; i++ {
-			if rerr := os.RemoveAll(state); rerr == nil {
-				return
+// TestMasterMindInitHookAnswersWhileAnotherProcessWrites is the init hook's
+// budget: with a write lock held it exits 0 and lets the session start instead of
+// waiting out the database. Its own writes give up after a short wait and leave
+// the failure note; a wait inside the runtime it builds, where a dropped config
+// file is imported, ends at the deadline with the empty object.
+func TestMasterMindInitHookAnswersWhileAnotherProcessWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		file   func(d *db.DB) *db.DB
+		config bool
+		within time.Duration
+		answer func(out string) bool
+	}{
+		{"its registration", (*db.DB).Private, false, mastermindInitTimeout,
+			func(out string) bool { return strings.Contains(out, "relevo mastermind init failed") }},
+		// Fifteen seconds cleanly separates the five-second deadline from the
+		// thirty seconds a write waits by default.
+		{"a config import", func(d *db.DB) *db.DB { return d }, true, 15 * time.Second,
+			func(out string) bool { return out == "{}" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A manual state directory, not TempDir: the worker the deadline
+			// abandons keeps its handles into cleanup, and a retrying removal
+			// outlasts its last checkpoint instead of racing it.
+			state, err := os.MkdirTemp("", "init-lock-*")
+			if err != nil {
+				t.Fatalf("MkdirTemp: %v", err)
 			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		t.Errorf("RemoveAll %s keeps failing after the hook returned", state)
-	})
-	t.Setenv("XDG_STATE_HOME", state)
-	t.Setenv("CLAUDE_ENV_FILE", "")
-	repo := mastermindConsentRepo(t, state, db.ConsentYes)
+			t.Cleanup(func() {
+				for i := 0; i < 100; i++ {
+					if rerr := os.RemoveAll(state); rerr == nil {
+						return
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+				t.Errorf("RemoveAll %s keeps failing after the hook returned", state)
+			})
+			t.Setenv("XDG_STATE_HOME", state)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(state, "config"))
+			t.Setenv("CLAUDE_ENV_FILE", "")
+			repo := mastermindConsentRepo(t, state, db.ConsentYes)
+			if tc.config {
+				dir := filepath.Join(state, "config", "relevo")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "policy.json"), []byte(`{"max_switches":3}`), 0o600); err != nil {
+					t.Fatalf("drop a config file: %v", err)
+				}
+			}
 
-	// Hold the local write lock every hook write needs, with a blocking
-	// Tx the way the database's own short-busy test holds it. A fresh
-	// session forces the registration write, so without a deadline the
-	// hook waits out the unbounded failure instead of answering.
-	local := openConsentMachineDB(t, state).LocalOrSelf()
-	holding := make(chan struct{})
-	release := make(chan struct{})
-	holderDone := make(chan error, 1)
+			release := holdWriteTurn(t, tc.file(openConsentMachineDB(t, state)))
+			payload := fmt.Sprintf(`{"hook_event_name":"SessionStart","session_id":"sess-locked-init","cwd":%q}`, repo)
+			start := time.Now()
+			stdout, _, err := runWithStdin(t, payload, "mastermind", "init", "--hook", "claude")
+			elapsed := time.Since(start)
+			t.Logf("locked init answered in %v", elapsed)
+			release()
+			hookWorkers.Wait()
+			if err != nil {
+				t.Fatalf("init = %v, want exit 0", err)
+			}
+			if got := strings.TrimSpace(string(stdout)); !tc.answer(got) {
+				t.Errorf("init stdout = %q", got)
+			}
+			if elapsed >= tc.within {
+				t.Errorf("init took %v with the database locked, want less than %v", elapsed, tc.within)
+			}
+		})
+	}
+}
+
+// holdWriteTurn keeps a transaction open in d's file until release, which also
+// runs when the test ends early.
+func holdWriteTurn(t *testing.T, d *db.DB) (release func()) {
+	t.Helper()
+	holding, done, over := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		holderDone <- local.Tx(func(*db.Tx) error {
+		over <- d.Tx(func(*db.Tx) error {
 			close(holding)
-			<-release
+			<-done
 			return nil
 		})
 	}()
 	<-holding
-	// The holder is released below; a fatal before that still frees it.
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
+	release = sync.OnceFunc(func() {
+		close(done)
+		if err := <-over; err != nil {
+			t.Errorf("the holding transaction: %v", err)
 		}
-	}()
-
-	payload := fmt.Sprintf(`{"hook_event_name":"SessionStart","session_id":"sess-locked-init","cwd":%q}`, repo)
-	start := time.Now()
-	stdout, _, err := runWithStdin(t, payload, "mastermind", "init", "--hook", "claude")
-	elapsed := time.Since(start)
-	t.Logf("locked init answered in %v", elapsed)
-	close(release)
-	if cerr := <-holderDone; cerr != nil {
-		t.Fatalf("holder Tx: %v", cerr)
-	}
-	hookWorkers.Wait()
-	if err != nil {
-		t.Fatalf("init = %v, want exit 0", err)
-	}
-	if got := strings.TrimSpace(string(stdout)); got != "{}" {
-		t.Errorf("init stdout = %q, want {}", got)
-	}
-	// Fifteen seconds cleanly separates the five-second deadline from the
-	// unbounded failure it cuts: busy waits per statement plus a 30 s
-	// begin retry.
-	if elapsed >= 15*time.Second {
-		t.Errorf("init took %v with the database locked, want the deadline near %v", elapsed, mastermindInitTimeout)
-	}
+	})
+	t.Cleanup(release)
+	return release
 }
 
 // TestMasterMindInitHookBrokenDatabaseAnswersTheFailureNote pins the open
@@ -608,8 +627,8 @@ func TestMasterMindInitHookBrokenDatabaseAnswersTheFailureNote(t *testing.T) {
 	// Break the open the runtime does first: a directory where each
 	// database file belongs. The hook still exits 0 with the note
 	// envelope and the error on stderr.
-	for _, p := range []string{"relevo.db", "relevo-local.db"} {
-		p = filepath.Join(state, "relevo", p)
+	for _, p := range []string{"shared.db", "private.db"} {
+		p = filepath.Join(db.StoresDir(filepath.Join(state, "relevo")), p)
 		if err := os.Remove(p); err != nil {
 			t.Fatalf("Remove %s: %v", p, err)
 		}
@@ -1428,11 +1447,11 @@ func TestMasterMindNoticeHook(t *testing.T) {
 		t.Setenv("CLAUDE_ENV_FILE", "")
 		repo := mastermindConsentRepo(t, state, db.ConsentYes)
 
-		// Hold the local write lock every hook write needs, with a blocking
+		// Hold the write lock every hook write needs, with a blocking
 		// Tx the way the database's own short-busy test holds it. A fresh
 		// session forces the registration write, so without a deadline the
 		// hook waits out the 30-second retry window instead of answering.
-		local := openConsentMachineDB(t, state).LocalOrSelf()
+		local := openConsentMachineDB(t, state).Private()
 		holding := make(chan struct{})
 		release := make(chan struct{})
 		holderDone := make(chan error, 1)
@@ -1485,8 +1504,8 @@ func TestMasterMindNoticeHook(t *testing.T) {
 		// Break the open the runtime does first: a directory where each
 		// database file belongs. The hook still exits 0 with the empty
 		// object and the error on stderr.
-		for _, p := range []string{"relevo.db", "relevo-local.db"} {
-			p = filepath.Join(state, "relevo", p)
+		for _, p := range []string{"shared.db", "private.db"} {
+			p = filepath.Join(db.StoresDir(filepath.Join(state, "relevo")), p)
 			if err := os.Remove(p); err != nil {
 				t.Fatalf("Remove %s: %v", p, err)
 			}
@@ -1516,7 +1535,7 @@ func TestMasterMindHookOpenFailsFast(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", state)
 	mastermindConsentRepo(t, state, db.ConsentYes)
 
-	local := openConsentMachineDB(t, state).LocalOrSelf()
+	local := openConsentMachineDB(t, state).Private()
 	holding := make(chan struct{})
 	release := make(chan struct{})
 	holderDone := make(chan error, 1)
@@ -1529,7 +1548,7 @@ func TestMasterMindHookOpenFailsFast(t *testing.T) {
 	}()
 	<-holding
 
-	d, closeDB, err := mastermindOpenHook(filepath.Join(state, "relevo", "relevo.db"))
+	d, closeDB, err := mastermindOpenHook(filepath.Join(state, "relevo"))
 	if err != nil {
 		close(release)
 		<-holderDone
@@ -1537,9 +1556,9 @@ func TestMasterMindHookOpenFailsFast(t *testing.T) {
 	}
 	defer closeDB()
 	start := time.Now()
-	// The hook writes the local file, never the shared one, so the write the
-	// test bounds runs there too.
-	err = d.LocalOrSelf().Tx(func(*db.Tx) error { return nil })
+	// The hook writes the private database, so the write the test bounds runs
+	// there too.
+	err = d.Private().Tx(func(*db.Tx) error { return nil })
 	elapsed := time.Since(start)
 	t.Logf("hook Tx under lock failed in %v", elapsed)
 	close(release)
@@ -1563,7 +1582,7 @@ func TestMasterMindHookRegistryBindsTheHookHandle(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", state)
 	repo := mastermindConsentRepo(t, state, db.ConsentYes)
 
-	d, closeDB, err := mastermindOpenHook(filepath.Join(state, "relevo", "relevo.db"))
+	d, closeDB, err := mastermindOpenHook(filepath.Join(state, "relevo"))
 	if err != nil {
 		t.Fatalf("mastermindOpenHook: %v", err)
 	}

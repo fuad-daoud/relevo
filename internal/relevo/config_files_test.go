@@ -67,7 +67,7 @@ func (m *filesMachine) apply(t *testing.T, from *filesMachine, key string) {
 		t.Fatalf("no item %q to apply", key)
 	}
 	m.use(t)
-	if err := m.d.LocalOrSelf().Tx(func(tx *db.Tx) error {
+	if err := m.d.Tx(func(tx *db.Tx) error {
 		refusal, err := m.cfg.Doc().ApplyIn(tx, key, value, "other")
 		if refusal != nil {
 			t.Errorf("ApplyIn(%s) refused: %v", key, refusal)

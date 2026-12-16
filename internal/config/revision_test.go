@@ -229,8 +229,8 @@ func TestSecretRevisionHasNoValue(t *testing.T) {
 func TestRevisionInsertFailureRollsBackWrite(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := db.Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := db.Open(path, db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -246,7 +246,7 @@ func TestRevisionInsertFailureRollsBackWrite(t *testing.T) {
 
 	// Drop the revision table through a separate connection, so the write's
 	// insert fails and the whole transaction must roll back.
-	raw := dbtest.RawOpen(t, path)
+	raw := dbtest.RawOpen(t, db.SharedPath(path))
 	if _, err := raw.Exec(`DROP TABLE config_revision`); err != nil {
 		_ = raw.Close()
 		t.Fatalf("drop config_revision: %v", err)

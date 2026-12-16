@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
@@ -29,12 +30,7 @@ func historyEvent(t *testing.T, d *db.DB, origin string, atMS int64) {
 // historyCount is how many availability_event rows the file holds.
 func historyCount(t *testing.T, d *db.DB) int {
 	t.Helper()
-	raw, err := db.OpenRawReadOnly(d.Path())
-	if err != nil {
-		t.Fatalf("open the file for reading: %v", err)
-	}
-	defer func() { _ = raw.Close() }()
-
+	raw := dbtest.RawOpen(t, db.SharedPath(d.Dir()))
 	var n int
 	if err := raw.QueryRow(`SELECT count(*) FROM availability_event`).Scan(&n); err != nil {
 		t.Fatalf("count availability_event: %v", err)
@@ -42,13 +38,13 @@ func historyCount(t *testing.T, d *db.DB) int {
 	return n
 }
 
-// historyDaemonFile is a machine's shared file with one aged row and one live
+// historyDaemonFile is a machine's database with one aged row and one live
 // row, and a Runtime over it at a fixed clock.
 func historyDaemonFile(t *testing.T) (Runtime, *db.DB, time.Time) {
 	t.Helper()
-	d, err := db.OpenWith(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "m1"})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "m1"})
 	if err != nil {
-		t.Fatalf("open the shared file: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
@@ -86,7 +82,7 @@ func TestDaemonPrunesAgedHistoryRows(t *testing.T) {
 	if n := historyCount(t, d); n != 1 {
 		t.Fatalf("availability_event holds %d rows, want the one row inside the window", n)
 	}
-	last, ok, err := historyLastPruned(d.LocalOrSelf())
+	last, ok, err := historyLastPruned(d)
 	if err != nil || !ok || !last.Equal(now) {
 		t.Fatalf("historyLastPruned = (%v, %t, %v), want (%v, true)", last, ok, err, now)
 	}
@@ -103,9 +99,9 @@ func TestDaemonPrunesAgedHistoryRows(t *testing.T) {
 	}
 }
 
-// A Runtime with no shared file prunes nothing and records no marker, rather
+// A Runtime with no database prunes nothing and records no marker, rather
 // than failing a tick.
-func TestDaemonPruneWithoutASharedFileIsQuiet(t *testing.T) {
+func TestDaemonPruneWithoutADatabaseIsQuiet(t *testing.T) {
 	t.Parallel()
 	NewDaemon(Runtime{Now: time.Now}, time.Second).pruneHistory()
 }

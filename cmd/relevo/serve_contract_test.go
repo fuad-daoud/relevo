@@ -57,13 +57,13 @@ func wireAssertGolden(t *testing.T, name string, got []byte) {
 func seedSecondOwner(t *testing.T, root, label string) (*store.Store, remote.ClientID) {
 	t.Helper()
 	serveRoot := filepath.Join(root, "serve")
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
 	defer func() { _ = d.Close() }()
 
-	clients, err := serve.LoadClients(d.LocalOrSelf())
+	clients, err := serve.LoadClients(d)
 	if err != nil {
 		t.Fatalf("LoadClients: %v", err)
 	}
@@ -90,13 +90,13 @@ func TestServeContractStatusJSON(t *testing.T) {
 	_, root := seedServeOwnerState(t, "alice")
 	_, bobID := seedSecondOwner(t, root, "bob")
 
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
 	defer func() { _ = d.Close() }()
 
-	clients, err := serve.LoadClients(d.LocalOrSelf())
+	clients, err := serve.LoadClients(d)
 	if err != nil {
 		t.Fatalf("LoadClients: %v", err)
 	}

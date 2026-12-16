@@ -17,7 +17,7 @@ import (
 // clockDB opens the database at path, closed when the test ends.
 func clockDB(t *testing.T, path string) *db.DB {
 	t.Helper()
-	d, err := db.Open(path)
+	d, err := db.Open(path, db.Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestTwoProcessesNeverShareAStamp(t *testing.T) {
 		"the saved position is ahead of every clock":  24 * time.Hour,
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "relevo.db")
+			path := filepath.Join(t.TempDir(), "stores")
 			d := clockDB(t, path)
 			saved, err := nextStamp(d, time.Now().Add(ahead))
 			if err != nil {
@@ -110,7 +110,7 @@ func TestTwoProcessesNeverShareAStamp(t *testing.T) {
 // TestARolledBackEditGivesItsStampBack pins that the position moves with the
 // transaction: one whose write was undone leaves no gap and spends nothing.
 func TestARolledBackEditGivesItsStampBack(t *testing.T) {
-	d := clockDB(t, filepath.Join(t.TempDir(), "relevo.db"))
+	d := clockDB(t, filepath.Join(t.TempDir(), "stores"))
 	now := time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)
 	first, err := nextStamp(d, now)
 	if err != nil {
@@ -130,38 +130,46 @@ func TestARolledBackEditGivesItsStampBack(t *testing.T) {
 	}
 }
 
+// putPosition stores text as the saved position.
+func putPosition(t *testing.T, d *db.DB, text string) {
+	t.Helper()
+	if err := d.Tx(func(tx *db.Tx) error { return tx.MetaPut("clock", text) }); err != nil {
+		t.Fatalf("MetaPut: %v", err)
+	}
+}
+
 // TestClockRefusesAPositionItCannotRead pins that a stored position of another
 // shape stops the edit. Taken for none, it would issue every used stamp again.
 func TestClockRefusesAPositionItCannotRead(t *testing.T) {
-	for stored, want := range map[string]error{
-		`7`:             db.ErrInvalid,
-		`{"stamp":"7"}`: db.ErrInvalid,
-		`"soon"`:        hlc.ErrInvalid,
-		`""`:            hlc.ErrInvalid,
-	} {
+	for _, stored := range []string{`{"stamp":"7"}`, `"7"`, `soon`, ``} {
 		t.Run(stored, func(t *testing.T) {
-			d := clockDB(t, filepath.Join(t.TempDir(), "relevo.db"))
-			if err := d.KVPut("sync.hybrid_clock.v1", []byte(stored)); err != nil {
-				t.Fatalf("KVPut: %v", err)
-			}
-			if stamp, err := nextStamp(d, time.Now()); !errors.Is(err, want) {
-				t.Errorf("stamp = %d, %v, want %v", stamp, err, want)
+			d := clockDB(t, filepath.Join(t.TempDir(), "stores"))
+			putPosition(t, d, stored)
+			if stamp, err := nextStamp(d, time.Now()); !errors.Is(err, hlc.ErrInvalid) {
+				t.Errorf("stamp = %d, %v, want %v", stamp, err, hlc.ErrInvalid)
 			}
 		})
 	}
 }
 
 // TestClockContinuesFromAStoredPosition pins the row and the text the position
-// is kept in: a file written before this build goes on above its own stamps.
+// is kept in: a store goes on above every stamp it ever gave out.
 func TestClockContinuesFromAStoredPosition(t *testing.T) {
-	d := clockDB(t, filepath.Join(t.TempDir(), "relevo.db"))
-	if err := d.KVPut("sync.hybrid_clock.v1", []byte(`"9000000000000000000"`)); err != nil {
-		t.Fatalf("KVPut: %v", err)
-	}
+	d := clockDB(t, filepath.Join(t.TempDir(), "stores"))
+	putPosition(t, d, "9000000000000000000")
 	if stamp, err := nextStamp(d, time.Now()); err != nil || stamp != 9000000000000000001 {
 		t.Errorf("stamp = %d, %v, want 9000000000000000001", stamp, err)
 	}
-	if raw, ok, err := d.KVGet("sync.hybrid_clock.v1"); err != nil || !ok || string(raw) != `"9000000000000000001"` {
-		t.Errorf("stored position = %s, %v, %v", raw, ok, err)
+	if text, ok, err := d.MetaGet("clock"); err != nil || !ok || text != "9000000000000000001" {
+		t.Errorf("stored position = %q, %v, %v", text, ok, err)
+	}
+}
+
+// TestTheClockIsOnlyInTheSharedFile pins that a private transaction cannot keep
+// a second position: two would issue one stamp twice.
+func TestTheClockIsOnlyInTheSharedFile(t *testing.T) {
+	d := clockDB(t, filepath.Join(t.TempDir(), "stores"))
+	if stamp, err := nextStamp(d.Private(), time.Now()); err == nil {
+		t.Errorf("a private transaction was given stamp %d, want an error", stamp)
 	}
 }

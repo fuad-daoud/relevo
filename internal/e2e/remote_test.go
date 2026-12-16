@@ -71,7 +71,7 @@ func newServerWithContext(t *testing.T, ctx context.Context, cancel context.Canc
 	root := filepath.Join(t.TempDir(), "serve")
 	now := time.Now()
 
-	machineDB, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	machineDB, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("open machine db: %v", err)
 	}

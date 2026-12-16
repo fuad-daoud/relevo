@@ -16,7 +16,7 @@ import (
 // binding every two seconds.
 func TestIngestLiveBindingsSkipsUnchanged(t *testing.T) {
 	rt := newRuntime(t)
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -81,11 +81,11 @@ func TestIngestLiveBindingsSkipsUnchanged(t *testing.T) {
 }
 
 // archiveTickRuntime is the rig for the archive-mirror tests: a runtime over
-// a temp store and a temp shared file, with the daemon reading both.
+// a temp store and temp databases, with the daemon reading both.
 func archiveTickRuntime(t *testing.T) (Runtime, *db.DB, *Daemon) {
 	t.Helper()
 	rt := newRuntime(t)
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

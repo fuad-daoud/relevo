@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
@@ -46,6 +47,7 @@ type fakeEnvExec struct {
 }
 
 func (f *fakeEnvExec) Run(_ context.Context, extraEnv []string, bin string, args ...string) ([]byte, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.bins = append(f.bins, bin)
 	f.args = append(f.args, append([]string(nil), args...))

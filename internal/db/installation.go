@@ -20,9 +20,9 @@ type Installation struct {
 
 // InstallationList returns every installation that has written into this
 // shared database, label-ordered and id-ordered within one label. It reads the
-// directory and no row, and it is deliberately unscoped by origin: the point
+// directory and no row, and it is deliberately unscoped by machine: the point
 // of the table is to name the *other* installations too, so scoping it to the
-// reader's own origin would hide every row that makes it worth reading.
+// reader's own machine would hide every row that makes it worth reading.
 func (d *DB) InstallationList() ([]Installation, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
 		`SELECT id, label, first_seen, last_seen FROM installation ORDER BY label ASC, id ASC`)

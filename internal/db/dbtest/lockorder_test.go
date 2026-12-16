@@ -8,12 +8,12 @@ import (
 	"github.com/fuad-daoud/relevo/internal/flock"
 )
 
-// TestCheckLockOrderNamesABreach pins what dbtest.Main acts on: a breach that
+// TestAStoreLockInsideATransactionIsABreach pins what dbtest.Main acts on: a breach that
 // stays in the record fails the binary, and one LockOrderBreaches took does not.
-func TestCheckLockOrderNamesABreach(t *testing.T) {
+func TestAStoreLockInsideATransactionIsABreach(t *testing.T) {
 	watchLockOrder()
 	t.Cleanup(func() { flock.SetObserver(nil) })
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -34,13 +34,13 @@ func TestCheckLockOrderNamesABreach(t *testing.T) {
 	if got := LockOrderBreaches(breach); len(got) != 1 {
 		t.Errorf("LockOrderBreaches = %d stacks, want 1", len(got))
 	}
-	if code := checkLockOrder(); code != 0 {
-		t.Errorf("checkLockOrder with an empty record = %d, want 0", code)
+	if code := lockOrder.check(); code != 0 {
+		t.Errorf("check with an empty record = %d, want 0", code)
 	}
 
 	breach()
-	if code := checkLockOrder(); code != 1 {
-		t.Errorf("checkLockOrder with a breach = %d, want 1", code)
+	if code := lockOrder.check(); code != 1 {
+		t.Errorf("check with a breach = %d, want 1", code)
 	}
 	lockOrder.breaches = nil
 }

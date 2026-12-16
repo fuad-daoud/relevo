@@ -85,7 +85,7 @@ func TestSecretRoundTrip(t *testing.T) {
 	}
 
 	value := []byte{0x00, 0xff, 0x10}
-	if err := d.Tx(func(tx *Tx) error { return tx.SecretPut("client.key", value, now) }); err != nil {
+	if err := d.Private().Tx(func(tx *Tx) error { return tx.SecretPut("client.key", value, now) }); err != nil {
 		t.Fatalf("SecretPut: %v", err)
 	}
 	got, ok, err := d.SecretGet("client.key")
@@ -96,7 +96,7 @@ func TestSecretRoundTrip(t *testing.T) {
 		t.Errorf("SecretGet = %v, want %v", got, value)
 	}
 
-	if err := d.Tx(func(tx *Tx) error { return tx.SecretPut("vendor.key", []byte("k"), now) }); err != nil {
+	if err := d.Private().Tx(func(tx *Tx) error { return tx.SecretPut("vendor.key", []byte("k"), now) }); err != nil {
 		t.Fatalf("SecretPut vendor.key: %v", err)
 	}
 	names, err := d.SecretNames()
@@ -107,7 +107,7 @@ func TestSecretRoundTrip(t *testing.T) {
 		t.Errorf("SecretNames = %v, want [client.key vendor.key]", names)
 	}
 
-	if err := d.Tx(func(tx *Tx) error { return tx.SecretDelete("client.key") }); err != nil {
+	if err := d.Private().Tx(func(tx *Tx) error { return tx.SecretDelete("client.key") }); err != nil {
 		t.Fatalf("SecretDelete: %v", err)
 	}
 	if _, ok, err := d.SecretGet("client.key"); err != nil || ok {
@@ -137,29 +137,27 @@ func TestConfigImportRecord(t *testing.T) {
 
 func TestOpenReadOnlyMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent.db")
-	_, err := OpenReadOnly(path)
+	_, err := Open(path, Options{ReadOnly: true})
 	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("OpenReadOnly missing file err = %v, want wrapping os.ErrNotExist", err)
+		t.Fatalf("Open missing file err = %v, want wrapping os.ErrNotExist", err)
 	}
 }
 
-func TestOpenChmodsDBFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatalf("write placeholder: %v", err)
+func TestOpenChmodsBothFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, path := range bothFiles(dir) {
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatalf("write placeholder: %v", err)
+		}
 	}
-
-	d, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %#o, want 0600", info.Mode().Perm())
+	directOpen(t, dir, Options{})
+	for _, path := range bothFiles(dir) {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %#o, want 0600", filepath.Base(path), info.Mode().Perm())
+		}
 	}
 }

@@ -262,7 +262,7 @@ relevo doctor
 ```
 It refuses to overwrite the candidates, policy or actors section without
 `--force`, and `--no-agents` skips the definitions. The configuration lives
-in relevo.db under the state root, not in a file; a file you drop into
+in a database under the state root, not in a file; a file you drop into
 `~/.config/relevo` is imported on the next command and removed. With claude
 as the only harness on `PATH`, the builder is written with no candidates,
 and init prints the command to add one. **Edit the model names it wrote** to

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
@@ -238,7 +237,7 @@ func chainRemoteCreateBinding(ctx context.Context, rt Runtime, opts ChainOptions
 	clientInstallation := ""
 	clientBindingID := ""
 	if slices.Contains(who.Features, remote.FeatureOrigin) {
-		inst, ierr := installation.Load(filepath.Dir(rt.Store.DBPath()))
+		inst, ierr := installation.Load(rt.Store.Root())
 		if ierr != nil {
 			return remote.BindingView{}, "", ierr
 		}

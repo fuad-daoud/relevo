@@ -17,9 +17,7 @@ import (
 // wait past any limit; the kernel's queue on this file is what keeps the wait
 // short.
 //
-// The path is canonical so two spellings of one file share one queue. relevo
-// 0.27 and older hold a lock on this same file for as long as they have the
-// database open, so beside a daemon that old a write waits and is then refused.
+// The path is canonical so two spellings of one file share one queue.
 func writeLockPath(path string) string { return canonicalPath(path) + ".lock" }
 
 // canonicalPath is the absolute path with every symlink resolved. A path that
@@ -62,7 +60,7 @@ func takeWriteTurn(ctx context.Context, lockPath string, limit time.Duration) (f
 	return release, nil
 }
 
-// HoldWrites takes the turn to write in both of this handle's files and keeps it
+// HoldWrites takes the turn to write in both databases and keeps it
 // until release, waiting at most limit for the transactions already open. A
 // daemon holds it while it replaces itself, so no write of its own is cut in
 // half and other processes wait instead of finding the files busy.
@@ -72,15 +70,15 @@ func (d *DB) HoldWrites(limit time.Duration) (release func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if d.local == nil {
+	if d.private == nil {
 		return shared, nil
 	}
-	local, err := d.local.writeTurn(context.Background(), limit-time.Since(start))
+	private, err := d.private.writeTurn(context.Background(), limit-time.Since(start))
 	if err != nil {
 		shared()
 		return nil, err
 	}
-	return func() { local(); shared() }, nil
+	return func() { private(); shared() }, nil
 }
 
 // checkWritable refuses a path this process could not write, before SQLite

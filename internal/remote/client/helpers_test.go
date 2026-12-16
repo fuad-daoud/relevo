@@ -176,7 +176,7 @@ func removeOwnerTmpLink(t *testing.T, srv *serve.Server, serverRoot string, id r
 
 func openTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	machineDB, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	machineDB, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("open machine db: %v", err)
 	}

@@ -417,6 +417,32 @@ func TestAppendTranscriptIgnoresKnownSeq(t *testing.T) {
 	}
 }
 
+// A harness can print bytes that are not valid UTF-8. A string holding them is
+// repaired on its way into the engine, and a transcript must not be.
+func TestAppendTranscriptKeepsInvalidUTF8ByteForByte(t *testing.T) {
+	d := openTestDB(t)
+	const recordJSON, rendered = "a\xff\xfeb", "c\xffd"
+	if _, err := d.AppendTranscript(OwnerRound, "sess-1", []TranscriptRecord{
+		{Seq: 0, RecordJSON: recordJSON, Rendered: rendered},
+	}); err != nil {
+		t.Fatalf("AppendTranscript: %v", err)
+	}
+
+	got, err := d.Transcript(OwnerRound, "sess-1", 0, 1)
+	if err != nil {
+		t.Fatalf("Transcript: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d records, want 1", len(got))
+	}
+	if got[0].RecordJSON != recordJSON {
+		t.Errorf("RecordJSON = %q, want %q", got[0].RecordJSON, recordJSON)
+	}
+	if got[0].Rendered != rendered {
+		t.Errorf("Rendered = %q, want %q", got[0].Rendered, rendered)
+	}
+}
+
 func TestSaveCursorReplaces(t *testing.T) {
 	d := openTestDB(t)
 

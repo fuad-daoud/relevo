@@ -14,13 +14,13 @@ import (
 // a real append point rather than through the helper, so what is pinned is the
 // wiring the production paths take.
 
-// withHistory binds a shared file to d's Deps, so a case can read the rows back
+// withHistory binds its own stores to d's Deps, so a case can read the rows back
 // by hand the way a peer would find them.
 func withHistory(t *testing.T, d Deps) (Deps, *db.DB) {
 	t.Helper()
-	shared, err := db.OpenWith(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "m1"})
+	shared, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "m1"})
 	if err != nil {
-		t.Fatalf("open the shared file: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = shared.Close() })
 	d.History = shared
@@ -30,17 +30,17 @@ func withHistory(t *testing.T, d Deps) (Deps, *db.DB) {
 // itoa is a millisecond timestamp as the assertions below want it written.
 func itoa(ms int64) string { return strconv.FormatInt(ms, 10) }
 
-// eventRows reads every availability_event row as "kind provider origin at_ms",
+// eventRows reads every availability_event row as "kind provider machine at_ms",
 // so a case says what was written rather than only how many rows.
 func eventRows(t *testing.T, d *db.DB) []string {
 	t.Helper()
-	raw, err := db.OpenRawReadOnly(d.Path())
+	raw, err := db.OpenRaw(db.SharedPath(d.Dir()))
 	if err != nil {
 		t.Fatalf("open the file for reading: %v", err)
 	}
 	defer func() { _ = raw.Close() }()
 
-	rows, err := raw.Query(`SELECT kind, provider, origin, at_ms FROM availability_event ORDER BY at_ms, id`)
+	rows, err := raw.Query(`SELECT kind, provider, machine, at_ms FROM availability_event ORDER BY at_ms, id`)
 	if err != nil {
 		t.Fatalf("read availability_event: %v", err)
 	}
@@ -48,12 +48,12 @@ func eventRows(t *testing.T, d *db.DB) []string {
 
 	var out []string
 	for rows.Next() {
-		var kind, provider, origin string
+		var kind, provider, machine string
 		var atMS int64
-		if err := rows.Scan(&kind, &provider, &origin, &atMS); err != nil {
+		if err := rows.Scan(&kind, &provider, &machine, &atMS); err != nil {
 			t.Fatalf("read availability_event: %v", err)
 		}
-		out = append(out, kind+" "+provider+" "+origin+" "+itoa(atMS))
+		out = append(out, kind+" "+provider+" "+machine+" "+itoa(atMS))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read availability_event: %v", err)
@@ -61,16 +61,16 @@ func eventRows(t *testing.T, d *db.DB) []string {
 	return out
 }
 
-// sampleRows reads every latency_sample row as "token origin at_ms".
+// sampleRows reads every latency_sample row as "token machine at_ms".
 func sampleRows(t *testing.T, d *db.DB) []string {
 	t.Helper()
-	raw, err := db.OpenRawReadOnly(d.Path())
+	raw, err := db.OpenRaw(db.PrivatePath(d.Dir()))
 	if err != nil {
 		t.Fatalf("open the file for reading: %v", err)
 	}
 	defer func() { _ = raw.Close() }()
 
-	rows, err := raw.Query(`SELECT token, origin, at_ms FROM latency_sample ORDER BY at_ms, id`)
+	rows, err := raw.Query(`SELECT token, machine, at_ms FROM latency_sample ORDER BY at_ms, id`)
 	if err != nil {
 		t.Fatalf("read latency_sample: %v", err)
 	}
@@ -78,12 +78,12 @@ func sampleRows(t *testing.T, d *db.DB) []string {
 
 	var out []string
 	for rows.Next() {
-		var token, origin string
+		var token, machine string
 		var atMS int64
-		if err := rows.Scan(&token, &origin, &atMS); err != nil {
+		if err := rows.Scan(&token, &machine, &atMS); err != nil {
 			t.Fatalf("read latency_sample: %v", err)
 		}
-		out = append(out, token+" "+origin+" "+itoa(atMS))
+		out = append(out, token+" "+machine+" "+itoa(atMS))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read latency_sample: %v", err)
@@ -155,7 +155,7 @@ func TestProbeRecordsOneSampleRow(t *testing.T) {
 }
 
 // The retention pass removes the rows outside the window and leaves the rest,
-// for every origin rather than this machine's own.
+// for every machine rather than this machine's own.
 func TestPruneHistoryDeletesAgedRows(t *testing.T) {
 	t.Parallel()
 	d, shared := withHistory(t, testDeps(t))
@@ -189,8 +189,8 @@ func TestPruneHistoryDeletesAgedRows(t *testing.T) {
 	if pruned.Events != 1 || pruned.Samples != 1 {
 		t.Fatalf("pruned = %+v, want one row of each table and no more", pruned)
 	}
-	// The peer-origin rows went too: a machine holds what a peer sent it and
-	// shows a window, so its own origin is not the only one it ages out.
+	// The other machine's rows went too: this one holds what it was sent and shows
+	// a window, so its own rows are not the only ones it ages out.
 	if got := eventRows(t, shared); len(got) != 1 {
 		t.Fatalf("availability_event rows after the prune = %v, want only the live row", got)
 	}
@@ -199,7 +199,7 @@ func TestPruneHistoryDeletesAgedRows(t *testing.T) {
 	}
 }
 
-// A Deps with no shared file records nothing and prunes nothing: a machine with
+// A Deps with no stores records nothing and prunes nothing: a machine with
 // no database keeps no history at all.
 func TestHistoryRowsAreOptional(t *testing.T) {
 	t.Parallel()
@@ -211,13 +211,13 @@ func TestHistoryRowsAreOptional(t *testing.T) {
 	}
 	recordLatency(d, ProbeResult{Sample: Sample{At: baseTime, Token: testClaudeRef}, Name: "claude"})
 	if h := readHistory(t, d); len(h.Events) != 0 {
-		t.Fatalf("got %d history events, want none from a machine with no shared file", len(h.Events))
+		t.Fatalf("got %d history events, want none from a machine with no stores", len(h.Events))
 	}
 	if h, err := LoadLatency(d); err != nil || len(h.Samples) != 0 {
-		t.Fatalf("latency history = %+v (%v), want none from a machine with no shared file", h, err)
+		t.Fatalf("latency history = %+v (%v), want none from a machine with no stores", h, err)
 	}
 	pruned, err := PruneHistory(d)
 	if err != nil || pruned != (db.HistoryPruned{}) {
-		t.Fatalf("PruneHistory with no shared file = (%+v, %v), want nothing and no error", pruned, err)
+		t.Fatalf("PruneHistory with no stores = (%+v, %v), want nothing and no error", pruned, err)
 	}
 }

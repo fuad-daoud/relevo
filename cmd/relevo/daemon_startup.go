@@ -2,7 +2,6 @@ package main
 
 import (
 	"log/slog"
-	"path/filepath"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -13,13 +12,9 @@ import (
 // daemonStartupWrites brings two rows up to date on every start: the one other
 // machines read to label this installation, and a client key stored under a
 // stale PEM label. Neither failure stops the daemon, and the next start tries
-// again. A runtime whose database a newer relevo wrote has no handle and writes
-// nothing.
+// again.
 func daemonStartupWrites(rt *relevo.Runtime) {
-	if rt.DB == nil {
-		return
-	}
-	inst, err := installation.Load(filepath.Dir(rt.Store.DBPath()))
+	inst, err := installation.Load(rt.Store.Root())
 	if err != nil {
 		slog.Warn("relevo daemon: installation file unavailable", "err", err)
 	} else if err := rt.DB.Tx(func(t *db.Tx) error {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
@@ -392,7 +391,7 @@ func isTerminal(f *os.File) bool {
 // isPeekArgs reports the read-only verbs, which never start the daemon: the
 // daemon's --check/--preflight probes, bugreport and db query, which open the
 // files read-only themselves. A peek verb also skips captureAgyEnv, which would
-// open -- and can migrate -- the very database the verb promises not to touch.
+// write to the very database the verb promises not to touch.
 func isPeekArgs(args []string) bool {
 	if len(args) == 0 {
 		return false
@@ -427,14 +426,14 @@ func hasArg(args []string, names ...string) bool {
 	return false
 }
 
-// machineDBPath is <state root>/relevo.db, the database every verb and the daemon
-// open, or "" when there is no state root.
-func machineDBPath() string {
+// machineRoot is the state root whose stores every verb and the daemon open, or
+// "" when there is none.
+func machineRoot() string {
 	root, err := tmpdir.DefaultRoot()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(root, "relevo.db")
+	return root
 }
 
 // sandboxBannerVerb returns the sandbox name to print above a command's

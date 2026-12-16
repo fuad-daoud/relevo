@@ -2,10 +2,11 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/fuad-daoud/relevo/internal/config"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/fuad-daoud/relevo/internal/config"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
@@ -38,7 +39,7 @@ func seedSyncedRevisions(t *testing.T) {
 		t.Fatalf("DB: %v", err)
 	}
 	doc := config.Open(d).Doc()
-	if err := d.LocalOrSelf().Tx(func(tx *db.Tx) error {
+	if err := d.Tx(func(tx *db.Tx) error {
 		refusal, err := doc.ApplyIn(tx, "servers/zen", json.RawMessage(syncZenB), "laptop")
 		if err != nil || refusal != nil {
 			t.Fatalf("ApplyIn: refusal %v, err %v", refusal, err)
@@ -161,7 +162,7 @@ func TestConfigLogRendersAHostilePeerLabelInert(t *testing.T) {
 	}
 	doc := config.Open(d).Doc()
 	const label = "evil\x1b[2J\nforged line"
-	if err := d.LocalOrSelf().Tx(func(tx *db.Tx) error {
+	if err := d.Tx(func(tx *db.Tx) error {
 		return doc.SupersedeIn(tx, "servers/zen", json.RawMessage(syncZenA), label, "why\x1b[31m\nforged message")
 	}); err != nil {
 		t.Fatalf("SupersedeIn: %v", err)

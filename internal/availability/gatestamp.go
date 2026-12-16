@@ -48,8 +48,8 @@ func mutateLedgerLocked(d Deps, subjects []string, fn func(Ledger) Ledger) error
 // records their write stamps in the same transaction, so a stamp is never spent on
 // a ledger the machine did not keep.
 //
-// The stamps land only when the ledger is the machine-local file itself. A ledger
-// bound to anything else -- the serve-wide ledger under its own prefix, a test
+// The stamps land only when the ledger is this machine's own. A ledger bound to
+// anything else -- the serve-wide ledger under its own prefix, a test
 // double -- is not this machine's own, so there is no stamp to record for it.
 func saveLedger(d Deps, l Ledger, subjects []string) error {
 	if len(subjects) == 0 || d.Local == nil || db.KV(d.Local) != d.Gates {

@@ -54,24 +54,24 @@ func newRuntimeReadOnly() (relevo.Runtime, config.Loaded, error) {
 	}
 
 	// Read the installation without minting one: a read verb must not write.
-	// An absent file leaves the origin empty, the safe no-rows default.
+	// An absent file leaves the machine empty, the safe no-rows default.
 	var d *db.DB
-	if fileExists(filepath.Join(root, "relevo.db")) {
+	if storesExist(root) {
 		inst, ok, err := installation.Read(root)
 		if err != nil {
 			return relevo.Runtime{}, config.Loaded{}, err
 		}
-		origin := ""
+		machine := ""
 		if ok {
-			origin = inst.ID
+			machine = inst.ID
 		}
-		d, err = openReadOnlyDB(filepath.Join(root, "relevo.db"), db.Options{Origin: origin})
+		d, err = openReadOnlyDB(root, machine)
 		if err != nil {
 			return relevo.Runtime{}, config.Loaded{}, err
 		}
 	}
 	// The shared store hands the read-only handle to every record read, so an
-	// origin-scoped row matches. With no database the runtime returns before a
+	// machine-scoped row matches. With no database the runtime returns before a
 	// config store is built over a nil handle.
 	st := store.NewShared(root, "", d)
 	rt, err := buildRuntime(root, L, st, false)

@@ -15,24 +15,22 @@ import (
 	"github.com/fuad-daoud/relevo/internal/refusal"
 )
 
-// TestHistoryPlainListsRounds pins the bug this round fixes: `relevo history`
-// without -q printed "no rounds" however many rows relevo.db held, because
-// Filter left the parsed query's By as the zero value and cmdHistory read ""
-// as a regroup axis.
+// TestHistoryPlainListsRounds pins that `relevo history` without -q lists the
+// rounds: the parsed query's By is the zero value then, and "" is no regroup axis.
 //
 // It runs the real subcommand, which is allowed only because cmdHistory
 // spawns no harness and makes no network call: it builds a runtime, opens
-// relevo.db and prints. XDG_STATE_HOME moves to a temp dir, so TestMain's root
+// the stores and prints. XDG_STATE_HOME moves to a temp dir, so TestMain's root
 // and the user's state are never touched.
 func TestHistoryPlainListsRounds(t *testing.T) {
 	stateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
 
-	dbPath := filepath.Join(stateHome, "relevo", "relevo.db")
+	dbPath := db.StoresDir(filepath.Join(stateHome, "relevo"))
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	d, err := db.Open(dbPath)
+	d, err := db.Open(dbPath, db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

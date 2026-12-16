@@ -83,12 +83,12 @@ type Store struct {
 
 	// shared is the machine-database handle a NewShared store borrows: the
 	// caller owns its lifetime, and the store never closes it. Nil for a New
-	// store, which opens <root>/relevo.db lazily.
+	// store, which opens <root>/.stores lazily.
 	shared *db.DB
 
 	mu sync.Mutex
 
-	// The database at <root>/relevo.db holds the bindings, their logs and the
+	// The stores at <root>/.stores hold the bindings, their logs and the
 	// small kv records. It opens lazily on the first data-method call: path
 	// helpers and WithLock alone never open it, and a shared store borrows
 	// shared above.

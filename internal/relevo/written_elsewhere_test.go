@@ -9,27 +9,20 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
 const otherMachine = "other-machine-id"
 
-// setRoots changes both roots of name, its record and its history mirror, the way a
-// binding that changed hands is stored.
-func setRoots(t *testing.T, path, name string, sets ...string) {
+// setRow changes name's row in table, the way a binding that changed hands is
+// stored.
+func setRow(t *testing.T, d *db.DB, table, name, set string) {
 	t.Helper()
-	raw, err := db.OpenRaw(path)
-	if err != nil {
-		t.Fatalf("OpenRaw: %v", err)
-	}
-	defer func() { _ = raw.Close() }()
-	for _, set := range sets {
-		for _, table := range []string{"binding_record", "binding"} {
-			if _, err := raw.Exec(`UPDATE `+table+` SET `+set+` WHERE name = ?`, name); err != nil {
-				t.Fatalf("%s of %s: %v", set, table, err)
-			}
-		}
+	raw := dbtest.RawOpen(t, db.SharedPath(d.Dir()))
+	if _, err := raw.Exec(`UPDATE `+table+` SET `+set+` WHERE name = ?`, name); err != nil {
+		t.Fatalf("%s of %s: %v", set, table, err)
 	}
 }
 
@@ -45,13 +38,15 @@ func giveAway(t *testing.T, d *db.DB, name string) {
 	}); err != nil {
 		t.Fatalf("give %s away: %v", name, err)
 	}
-	setRoots(t, d.Path(), name, `writer = '`+otherMachine+`'`)
+	for _, table := range []string{"binding_record", "binding"} {
+		setRow(t, d, table, name, `machine = '`+otherMachine+`'`)
+	}
 }
 
 // receive makes name a binding another machine created and gave to this one.
-func receive(t *testing.T, path, name string) {
+func receive(t *testing.T, d *db.DB, name string) {
 	t.Helper()
-	setRoots(t, path, name, `writer = origin`, `origin = '`+otherMachine+`'`)
+	setRow(t, d, "binding_record", name, `origin = '`+otherMachine+`'`)
 }
 
 // newHandedRuntime is a machine with one binding, webshop, one closed round and
@@ -95,15 +90,11 @@ func newHandedRuntime(t *testing.T, change func(t *testing.T, d *db.DB)) Runtime
 // handedRow is the stored state a close of a given-away binding must not touch.
 func handedRow(t *testing.T, rt Runtime) []string {
 	t.Helper()
-	raw, err := db.OpenRaw(rt.Store.DBPath())
-	if err != nil {
-		t.Fatalf("OpenRaw: %v", err)
-	}
-	defer func() { _ = raw.Close() }()
+	raw := dbtest.RawOpen(t, db.SharedPath(rt.Store.StoresDir()))
 	var out []string
 	for _, query := range []string{
-		`SELECT id || writer || origin || state || record_json || coalesce(archived_at, '-') FROM binding_record`,
-		`SELECT id || writer || origin || coalesce(archived_at, '-') FROM binding`,
+		`SELECT id || machine || origin || state || record_json || coalesce(archived_at, '-') FROM binding_record`,
+		`SELECT id || machine || coalesce(archived_at, '-') FROM binding`,
 		`SELECT record_id || seq || entry_json FROM binding_event ORDER BY seq`,
 		`SELECT record_id || name FROM round_file ORDER BY name`,
 	} {
@@ -209,7 +200,7 @@ func TestAReadersRoundWrittenElsewhereStillReads(t *testing.T) {
 func TestAReceivedBindingIsAnOrdinaryOne(t *testing.T) {
 	ctx := context.Background()
 	fresh := func(t *testing.T) Runtime {
-		return newHandedRuntime(t, func(t *testing.T, d *db.DB) { receive(t, d.Path(), "webshop") })
+		return newHandedRuntime(t, func(t *testing.T, d *db.DB) { receive(t, d, "webshop") })
 	}
 	rt := fresh(t)
 	rep, err := Status(ctx, rt)
@@ -247,7 +238,7 @@ func TestAnotherMachinesBindingLeavesItsNameFree(t *testing.T) {
 	ctx := context.Background()
 	rt := newHandedRuntime(t, func(t *testing.T, d *db.DB) {
 		giveAway(t, d, "webshop")
-		setRoots(t, d.Path(), "webshop", `origin = writer`)
+		setRow(t, d, "binding_record", "webshop", `origin = machine`)
 	})
 	if rep, err := Status(ctx, rt); err != nil || len(rep.Bindings) != 0 {
 		t.Fatalf("Status = %+v, %v, want nothing listed", rep, err)

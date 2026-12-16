@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
 // The repo keys the fixture's bind.json carries. They are read from the binding
@@ -28,8 +29,8 @@ func strPtr(s string) *string { return &s }
 // repo rows a run left behind.
 func openRepoDB(t *testing.T) (string, *db.DB) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := db.Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := db.Open(path, db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -39,11 +40,7 @@ func openRepoDB(t *testing.T) (string, *db.DB) {
 
 func countWhere(t *testing.T, path, query string, args ...any) int {
 	t.Helper()
-	raw, err := db.OpenRawReadOnly(path)
-	if err != nil {
-		t.Fatalf("db.OpenRawReadOnly: %v", err)
-	}
-	defer func() { _ = raw.Close() }()
+	raw := dbtest.RawOpen(t, db.SharedPath(path))
 	var n int
 	if err := raw.QueryRow(query, args...).Scan(&n); err != nil {
 		t.Fatalf("count (%s): %v", query, err)
@@ -51,8 +48,8 @@ func countWhere(t *testing.T, path, query string, args ...any) int {
 	return n
 }
 
-// seedDirOnlyRepo is the state the origin backfill leaves behind: one repo row
-// for the checkout, holding the common dir and no origin URL. It is the row the
+// seedDirOnlyRepo is one repo row for the checkout, holding the common dir and no
+// origin URL, as a checkout gets before it has a remote. It is the row the
 // upsert has to find: a bind.json naming this checkout carries both keys while
 // the row carries one, and a lookup that read only the key the row lacks would
 // end every later ingest of such a binding in a unique violation instead of a
@@ -66,31 +63,9 @@ func seedDirOnlyRepo(t *testing.T, d *db.DB) string {
 	return id
 }
 
-// seedUnstampedDirOnlyRepo is the same row before the backfill stamped it.
-func seedUnstampedDirOnlyRepo(t *testing.T, path string) {
-	t.Helper()
-	raw, err := db.OpenRaw(path)
-	if err != nil {
-		t.Fatalf("db.OpenRaw: %v", err)
-	}
-	defer func() { _ = raw.Close() }()
-	if _, err := raw.Exec(
-		`INSERT INTO repo (id, origin, origin_url, common_dir, first_seen) VALUES (?, '', NULL, ?, ?)`,
-		db.NewID(), fixtureRepoDir, ingestSeenAt.Format(time.RFC3339)); err != nil {
-		t.Fatalf("seed the unstamped repo row: %v", err)
-	}
-}
-
-// TestIngestLandsOnTheRowHoldingTheDir is the journal line, whole.
-//
-// While the upsert resolved on one of repo's two keys and the insert carried
-// both, this exact fixture ended in
-//
-//	ingest binding=site-* err="ingest upsert repo: db: upsert repo: insert:
-//	constraint failed: UNIQUE constraint failed: repo.(origin, common_dir)"
-//
-// on every tick. The assertion is that ingest now completes, and that the binding
-// it writes points at the row that was already there.
+// TestIngestLandsOnTheRowHoldingTheDir pins that an upsert which carries both of
+// repo's keys finds a row that holds only one of them. Looking up by the other key
+// alone would insert a twin and end every tick in a unique violation.
 func TestIngestLandsOnTheRowHoldingTheDir(t *testing.T) {
 	path, d := openRepoDB(t)
 	live := seedDirOnlyRepo(t, d)
@@ -162,36 +137,10 @@ func TestIngestTakesTheKeysFromBindJSON(t *testing.T) {
 	}
 }
 
-// TestIngestStampsTheRowItAdopted keeps the origin half visible at the ingest
-// seam: a row the lookup found under no origin is stamped when ingest fills it,
-// so the origin backfill has nothing left to settle for it on the next pass.
-func TestIngestStampsTheRowItAdopted(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := db.OpenWith(path, db.Options{Origin: "01AAAAAAAAAAAAAAAAAAAAAAAA"})
-	if err != nil {
-		t.Fatalf("db.OpenWith: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	seedUnstampedDirOnlyRepo(t, path)
-
-	dir := copyFixture(t)
-	if _, err := Ingest(context.Background(), DirSource(dir), d, Deps{}); err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
-
-	if n := countWhere(t, path,
-		`SELECT count(*) FROM repo WHERE origin = '' AND common_dir = ?`, fixtureRepoDir); n != 0 {
-		t.Errorf("unstamped rows for the dir = %d, want 0", n)
-	}
-	if n := countWhere(t, path, `SELECT count(*) FROM repo`); n != 1 {
-		t.Errorf("repo rows = %d, want 1", n)
-	}
-}
-
-// TestIngestInsertsWhenTheOriginHasNoRowForTheCheckout is the ordinary path, and
-// the reason the resolution cannot be only a fallback: a checkout this origin has
-// never recorded still has to become a row.
-func TestIngestInsertsWhenTheOriginHasNoRowForTheCheckout(t *testing.T) {
+// TestIngestInsertsWhenNoRowHoldsTheCheckout is the ordinary path, and the reason
+// the resolution cannot be only a fallback: a checkout this machine has never
+// recorded still has to become a row.
+func TestIngestInsertsWhenNoRowHoldsTheCheckout(t *testing.T) {
 	path, d := openRepoDB(t)
 
 	dir := copyFixture(t)

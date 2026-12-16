@@ -199,8 +199,8 @@ func (t *Tx) planTickets(p RenameRepoParams, pl *renamePlan) error {
 		name string
 		dst  *[]idValue
 	}{{"binding", &pl.bindingTickets}, {"chains", &pl.chainTickets}} {
-		rows, err := t.queryIDValues(`SELECT id, ticket FROM `+table.name+` WHERE `+originScope+
-			` AND substr(ticket, 1, length(?)) = ?`, t.origin, oldPrefix, oldPrefix)
+		rows, err := t.queryIDValues(`SELECT id, ticket FROM `+table.name+` WHERE `+machineScope+
+			` AND substr(ticket, 1, length(?)) = ?`, t.machine, oldPrefix, oldPrefix)
 		if err != nil {
 			return err
 		}
@@ -213,7 +213,7 @@ func (t *Tx) planTickets(p RenameRepoParams, pl *renamePlan) error {
 
 func (t *Tx) planRecords(p RenameRepoParams, pl *renamePlan) error {
 	oldPrefix, newPrefix, _ := ticketPrefixes(p)
-	rows, err := t.queryIDValues(`SELECT id, record_json FROM binding_record WHERE `+originScope, t.origin)
+	rows, err := t.queryIDValues(`SELECT id, record_json FROM binding_record WHERE `+machineScope, t.machine)
 	if err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func (t *Tx) planAdopt(p RenameRepoParams, pl *renamePlan) error {
 	if len(p.AdoptCWD) == 0 {
 		return nil
 	}
-	rows, err := t.queryIDValues(`SELECT id, cwd FROM binding WHERE `+originScope+` AND repo_id IS NULL`, t.origin)
+	rows, err := t.queryIDValues(`SELECT id, cwd FROM binding WHERE `+machineScope+` AND repo_id IS NULL`, t.machine)
 	if err != nil {
 		return err
 	}
@@ -285,17 +285,17 @@ func (t *Tx) execRename(what, query string, args ...any) error {
 func (t *Tx) applyRepoSide(p RenameRepoParams, pl renamePlan) error {
 	switch {
 	case pl.fromID != "" && pl.toID == "":
-		return t.execRename("rename the repo row", `UPDATE repo SET origin = ?, origin_url = ? WHERE id = ?`,
-			t.origin, p.ToURL, pl.fromID)
+		return t.execRename("rename the repo row", `UPDATE repo SET origin_url = ? WHERE id = ?`,
+			p.ToURL, pl.fromID)
 	case pl.fromID != "":
-		if err := t.execRename("repoint bindings", `UPDATE binding SET origin = CASE WHEN origin = '' THEN ? ELSE origin END, writer = ?, repo_id = ? WHERE repo_id = ? AND `+writerScope+``,
-			t.origin, t.origin, pl.toID, pl.fromID, t.origin); err != nil {
+		if err := t.execRename("repoint bindings", `UPDATE binding SET repo_id = ? WHERE repo_id = ? AND `+machineScope,
+			pl.toID, pl.fromID, t.machine); err != nil {
 			return err
 		}
 	}
 	if pl.carry != nil {
-		return t.execRename("carry consent", `UPDATE repo SET origin = ?, mastermind_consent = ?, consent_at = ? WHERE id = ?`,
-			t.origin, pl.carry.consent, pl.carry.at, pl.toID)
+		return t.execRename("carry consent", `UPDATE repo SET mastermind_consent = ?, consent_at = ? WHERE id = ?`,
+			pl.carry.consent, pl.carry.at, pl.toID)
 	}
 	return nil
 }
@@ -310,14 +310,8 @@ func (t *Tx) applyRewrites(pl renamePlan) error {
 		{"binding_record", "record_json", pl.records},
 	} {
 		for _, r := range w.rows {
-			var err error
-			if w.table == "binding" || w.table == "binding_record" {
-				err = t.execRename("rewrite "+w.table, `UPDATE `+w.table+` SET origin = CASE WHEN origin = '' THEN ? ELSE origin END, writer = ?, `+w.col+` = ? WHERE id = ? AND `+writerScope+``,
-					t.origin, t.origin, r.value, r.id, t.origin)
-			} else {
-				err = t.execRename("rewrite "+w.table, `UPDATE `+w.table+` SET origin = ?, `+w.col+` = ? WHERE id = ?`,
-					t.origin, r.value, r.id)
-			}
+			err := t.execRename("rewrite "+w.table, `UPDATE `+w.table+` SET `+w.col+` = ? WHERE id = ? AND `+machineScope,
+				r.value, r.id, t.machine)
 			if err != nil {
 				return err
 			}
@@ -328,8 +322,8 @@ func (t *Tx) applyRewrites(pl renamePlan) error {
 
 func (t *Tx) applyAdopt(pl renamePlan) error {
 	for _, id := range pl.adopt {
-		if err := t.execRename("adopt a binding", `UPDATE binding SET origin = CASE WHEN origin = '' THEN ? ELSE origin END, writer = ?, repo_id = ? WHERE id = ? AND `+writerScope+``,
-			t.origin, t.origin, pl.targetID, id, t.origin); err != nil {
+		if err := t.execRename("adopt a binding", `UPDATE binding SET repo_id = ? WHERE id = ? AND `+machineScope,
+			pl.targetID, id, t.machine); err != nil {
 			return err
 		}
 	}

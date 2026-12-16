@@ -38,7 +38,7 @@ func relabelOne(id, feature string) RelabelParams {
 
 func bindingFeature(t *testing.T, d *DB, id string) (feature, origin string) {
 	t.Helper()
-	got := queryStrings(t, d, `SELECT COALESCE(feature, '<null>') || '|' || origin FROM binding WHERE id = ?`, id)
+	got := queryStrings(t, d, `SELECT COALESCE(feature, '<null>') || '|' || machine FROM binding WHERE id = ?`, id)
 	if len(got) != 1 {
 		t.Fatalf("binding %s rows = %v", id, got)
 	}
@@ -48,7 +48,7 @@ func bindingFeature(t *testing.T, d *DB, id string) (feature, origin string) {
 
 func recordJSONOf(t *testing.T, d *DB, id string) (json, origin string) {
 	t.Helper()
-	got := queryStrings(t, d, `SELECT record_json || char(1) || origin FROM binding_record WHERE id = ?`, id)
+	got := queryStrings(t, d, `SELECT record_json || char(1) || machine FROM binding_record WHERE id = ?`, id)
 	if len(got) != 1 {
 		t.Fatalf("record %s rows = %v", id, got)
 	}
@@ -59,8 +59,6 @@ func recordJSONOf(t *testing.T, d *DB, id string) (json, origin string) {
 func TestRelabelFillsNullFeature(t *testing.T) {
 	d := renameDB(t)
 	bid, rid := seedRelabel(t, d, "b1", relabelCreated, "", recordJSONFor("b1", relabelCreated, ""))
-	execRaw(t, d, `UPDATE binding SET origin = '' WHERE id = ?`, bid)
-	execRaw(t, d, `UPDATE binding_record SET origin = '' WHERE id = ?`, rid)
 	c, err := d.Relabel(relabelOne(bid, "alpha"))
 	if err != nil {
 		t.Fatalf("Relabel: %v", err)
@@ -160,7 +158,7 @@ func TestRelabelRefusesUnknownIDWritesNothing(t *testing.T) {
 func TestRelabelRefusesOtherOriginID(t *testing.T) {
 	d := renameDB(t)
 	bid, _ := seedRelabel(t, d, "b1", relabelCreated, "", recordJSONFor("b1", relabelCreated, ""))
-	execRaw(t, d, `UPDATE binding SET origin = '01OTHER' WHERE id = ?`, bid)
+	execRaw(t, d, `UPDATE binding SET machine = '01OTHER' WHERE id = ?`, bid)
 	before := dumpDB(t, d)
 	_, err := d.Relabel(relabelOne(bid, "x"))
 	if !errors.Is(err, ErrRelabelRefused) || !strings.Contains(err.Error(), "01OTHER") {

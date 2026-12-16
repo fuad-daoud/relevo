@@ -15,8 +15,8 @@ import (
 // still does: the daemon re-ingests a binding whenever its revision moves, and
 // every row it rewrites costs the disk for nothing.
 func TestUpsertOfAnUnchangedRowWritesNothing(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := db.Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := db.Open(path, db.Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

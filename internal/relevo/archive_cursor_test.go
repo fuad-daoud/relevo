@@ -129,7 +129,7 @@ func TestMirrorRetriesFailedIngest(t *testing.T) {
 	if _, found, _ := d.Binding("webshop"); found {
 		t.Fatalf("mirror holds webshop after a failed ingest, want nothing yet")
 	}
-	if _, ok, _ := d.LocalOrSelf().KVGet("ingested.archive." + archived[0].RecordID); ok {
+	if _, ok, _ := d.KVGet("ingested.archive." + archived[0].RecordID); ok {
 		t.Fatalf("the mark is set after a failed ingest, want it unset")
 	}
 

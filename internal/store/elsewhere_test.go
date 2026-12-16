@@ -73,7 +73,7 @@ func TestAFailedForeignReadIsNotAMissingBinding(t *testing.T) {
 	}
 
 	// Of the reads of a record by name, only the foreign one asks who created it.
-	raw, err := db.OpenRaw(s.DBPath())
+	raw, err := db.OpenRaw(db.SharedPath(s.StoresDir()))
 	if err != nil {
 		t.Fatalf("OpenRaw: %v", err)
 	}

@@ -14,12 +14,8 @@ type ReadTx struct {
 }
 
 // ReadTx runs fn over one snapshot. It never waits for a writer, so a verb that
-// only reads answers while another process holds its turn to write. A handle
-// opened on a schema newer than this binary is refused, as Tx refuses it.
+// only reads answers while another process holds its turn to write.
 func (d *DB) ReadTx(fn func(*ReadTx) error) error {
-	if d.newer {
-		return fmt.Errorf("db: read: schema version %d is newer than this relevo (knows %d): %w", d.have, d.know, ErrNewerSchema)
-	}
 	ctx := context.Background()
 	conn, err := d.sqlDB.Conn(ctx)
 	if err != nil {

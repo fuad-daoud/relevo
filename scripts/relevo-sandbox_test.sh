@@ -617,6 +617,15 @@ if printf '%s' "$stub_out" | grep -qF 'config init --no-agents'; then
 	fail=1
 fi
 
+# The stores alone, with no older database beside them, seed the sandbox too.
+mkdir -p "$root/stores-state/relevo/.stores"
+: > "$root/stores-state/relevo/.stores/shared.db"
+stores_out=$(RELEVO_SANDBOX_ROOT="$root" HOME="$home" XDG_STATE_HOME="$root/stores-state" XDG_CONFIG_HOME="$root/xdg-config" XDG_DATA_HOME="$root/xdg-data" PATH="$root/stubbin:$PATH" sh "$script" create stubbed --dry-run 2>&1)
+if ! printf '%s' "$stores_out" | grep -qF 'config set candidates [{"stub":1}]'; then
+	echo "FAIL: a host with stores does not seed the sandbox: $stores_out"
+	fail=1
+fi
+
 # A seed step can start a daemon that outlives create and runs the next rounds,
 # so it must run under every export env.sh writes, with the sandbox's bin ahead
 # of the caller's PATH; a step without them lets that daemon's harnesses

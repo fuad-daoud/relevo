@@ -20,10 +20,6 @@ func ServeChecks(env Env, d *db.DB, serveRoot string, now time.Time, refused err
 	if d == nil {
 		return nil
 	}
-	// Every row below is this machine's, so the checks bind the machine-local
-	// file: read off the shared handle they would report a machine that
-	// serves nothing.
-	d = d.LocalOrSelf()
 	if _, ok, err := d.SecretGet("serve.tls.key"); err != nil || !ok {
 		return nil
 	}

@@ -231,7 +231,7 @@ func (s *Store) readLiveOverlay(recordID string) (liveOverlay, bool, error) {
 	if err != nil || d == nil {
 		return liveOverlay{}, false, err
 	}
-	raw, ok, err := d.LocalOrSelf().KVGet(liveKey(recordID))
+	raw, ok, err := d.KVGet(liveKey(recordID))
 	if err != nil {
 		return liveOverlay{}, false, fmt.Errorf("read live overlay %q: %w", recordID, err)
 	}
@@ -261,7 +261,7 @@ func (s *Store) writeLiveOverlay(recordID string, b Binding) error {
 	if err != nil {
 		return err
 	}
-	local := d.LocalOrSelf()
+	local := d.Private()
 	key := liveKey(recordID)
 	raw, ok, err := local.KVGet(key)
 	if err != nil {
@@ -295,7 +295,7 @@ func (s *Store) writeViewedOverlay(recordID string, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	local := d.LocalOrSelf()
+	local := d.Private()
 	key := liveKey(recordID)
 	var ov liveOverlay
 	if raw, ok, err := local.KVGet(key); err != nil {
@@ -325,7 +325,7 @@ func (s *Store) deleteLiveOverlay(recordID string) error {
 	if err != nil {
 		return err
 	}
-	return d.LocalOrSelf().KVDelete(liveKey(recordID))
+	return d.KVDelete(liveKey(recordID))
 }
 
 // mergeLiveInto restores one binding's live fields for the read paths. An
@@ -350,7 +350,7 @@ func (s *Store) mergeLiveList(bindings []Binding, recs []db.Record) ([]Binding, 
 	if d == nil {
 		return bindings, nil
 	}
-	overlays, err := d.LocalOrSelf().KVScanLive()
+	overlays, err := d.KVScanLive()
 	if err != nil {
 		return nil, fmt.Errorf("read live overlays: %w", err)
 	}

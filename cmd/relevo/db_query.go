@@ -133,7 +133,7 @@ func cmdDBQuery(args []string) error {
 	}
 
 	// Release the file before the rows go out: a stalled stdout must not keep
-	// relevo.db open through the print.
+	// the database open through the print.
 	_ = d.Close()
 	closed = true
 
@@ -250,19 +250,20 @@ func classifyDBQuery(err error) error {
 	return failWrap(codeRefused, err, "%v", err)
 }
 
-// openDBQuery opens relevo.db and the machine-local file beside it read-only. It
-// creates nothing and starts no daemon.
+// openDBQuery opens the stores read-only. It creates nothing and starts no daemon.
+// The statement runs on the shared database alone, and nothing attaches the
+// private one to it: that file holds the credentials.
 func openDBQuery() (*db.DB, error) {
-	path := machineDBPath()
-	if path == "" {
+	root := machineRoot()
+	if root == "" {
 		return nil, fail(codeRefused, "no state root: set XDG_STATE_HOME or HOME")
 	}
-	if !fileExists(path) {
-		return nil, fail(codeRefused, "no relevo.db at %s", path)
+	if !storesExist(root) {
+		return nil, fail(codeRefused, "no relevo data at %s", db.StoresDir(root))
 	}
-	d, err := openReadOnlyDB(path, db.Options{})
+	d, err := openReadOnlyDB(root, "")
 	if err != nil {
-		return nil, failWrap(codeInternal, err, "open %s", path)
+		return nil, failWrap(codeInternal, err, "open %s", db.StoresDir(root))
 	}
 	return d, nil
 }
@@ -287,7 +288,7 @@ func writeDBQueryJSON(w io.Writer, columns []string, rows [][]any) error {
 }
 
 // writeDBQueryTable prints one tabwriter row per record, the header first. Every
-// cell is sanitised: a value or a column name in relevo.db is untrusted text,
+// cell is sanitised: a value or a column name in the database is untrusted text,
 // and a raw ESC would let it manipulate the terminal. --json stays the machine
 // form and is not sanitised.
 func writeDBQueryTable(w io.Writer, columns []string, rows [][]any) error {

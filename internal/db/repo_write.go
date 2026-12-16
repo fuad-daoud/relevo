@@ -13,12 +13,11 @@ import (
 )
 
 // UpsertRepo inserts or updates r by its natural key within this handle's
-// origin: its origin URL or its common dir, and a record carrying both
-// resolves to whichever of the two this origin already holds a row under. A
+// machine: its origin URL or its common dir, and a record carrying both
+// resolves to whichever of the two this machine already holds a row under. A
 // hit fills the column the row does not carry and no other row holds.
 //
-// `repo` carries two independent partial unique indexes -- migration 014's
-// repo_origin_origin_url_uidx and repo_origin_common_dir_uidx -- so a row
+// `repo` carries two independent partial unique indexes, so a row
 // holding only one of the two is in exactly one index and not the other.
 // Resolving by the preferred column alone cannot see a row that holds only
 // the other one, and the insert that follows supplies both columns and is
@@ -26,7 +25,7 @@ import (
 //
 // So the resolution falls back: origin_url first, because a URL is the more
 // stable of the two, then common_dir, then the insert. The fallback is what
-// makes insert-then-update converge on one row per origin per dir whichever
+// makes insert-then-update converge on one row per machine per dir whichever
 // column the row happens to carry and whichever order the columns arrive in.
 func (t *Tx) UpsertRepo(r Repo) (string, error) {
 	switch {
@@ -83,15 +82,12 @@ func (t *Tx) upsertRepoBy(r Repo) (string, error) {
 	}
 }
 
-// findRepoBy is the row this origin's origin_url or common_dir index holds for
-// one key, or the empty id when the index holds none. The scope is
-// originScope's rather than this origin alone: fillRepo stamps the origin
-// alongside every column it writes, so a row this scope sees and this origin
-// does not is a row that is about to become this origin's.
+// findRepoBy is the row this machine's origin_url or common_dir index holds for
+// one key, or the empty id when the index holds none.
 func (t *Tx) findRepoBy(col, val string) (string, error) {
 	var id string
-	err := t.queryRow(`SELECT id FROM repo WHERE `+originScope+` AND `+col+` = ?`,
-		t.origin, val).Scan(&id)
+	err := t.queryRow(`SELECT id FROM repo WHERE `+machineScope+` AND `+col+` = ?`,
+		t.machine, val).Scan(&id)
 	switch {
 	case err == nil:
 		return id, nil
@@ -103,13 +99,10 @@ func (t *Tx) findRepoBy(col, val string) (string, error) {
 }
 
 // fillRepo is the update half. It writes onto id every column of r that the row
-// does not carry and that no other row of this origin holds, and returns id
+// does not carry and that no other row of this machine holds, and returns id
 // either way. A column another row holds is left alone: writing it would move
 // the key off the row that holds it, and moving a key is a repoint the repoint
-// pass settles, not one this call makes twice by colliding with it. The origin
-// is stamped alongside a column rather than on its own: stamping a row whose
-// keys another row already holds is the collision the backfill's twin rule
-// settles, so a row that needs only a stamp is left for that pass.
+// pass settles, not one this call makes twice by colliding with it.
 func (t *Tx) fillRepo(id, urlRow, dirRow string, r Repo) (string, error) {
 	var originURL, commonDir sql.Null[string]
 	if err := t.queryRow(`SELECT origin_url, common_dir FROM repo WHERE id = ?`, id).
@@ -118,12 +111,12 @@ func (t *Tx) fillRepo(id, urlRow, dirRow string, r Repo) (string, error) {
 	}
 	free := func(held string) bool { return held == "" || held == id }
 	if !originURL.Valid && r.OriginURL != nil && free(urlRow) {
-		if _, err := t.exec(`UPDATE repo SET origin = ?, origin_url = ? WHERE id = ?`, t.origin, *r.OriginURL, id); err != nil {
+		if _, err := t.exec(`UPDATE repo SET origin_url = ? WHERE id = ?`, *r.OriginURL, id); err != nil {
 			return "", fmt.Errorf("db: upsert repo: fill origin_url: %w", mapBusy(err))
 		}
 	}
 	if !commonDir.Valid && r.CommonDir != nil && free(dirRow) {
-		if _, err := t.exec(`UPDATE repo SET origin = ?, common_dir = ? WHERE id = ?`, t.origin, *r.CommonDir, id); err != nil {
+		if _, err := t.exec(`UPDATE repo SET common_dir = ? WHERE id = ?`, *r.CommonDir, id); err != nil {
 			return "", fmt.Errorf("db: upsert repo: fill common_dir: %w", mapBusy(err))
 		}
 	}
@@ -132,7 +125,7 @@ func (t *Tx) fillRepo(id, urlRow, dirRow string, r Repo) (string, error) {
 
 // followRename moves the row id holds to url when the row already carries a
 // different origin URL: the checkout is the same and its remote was renamed.
-// The caller has established that no row of this origin holds url, so the
+// The caller has established that no row of this machine holds url, so the
 // unique index cannot refuse the write. A row with no URL is left to fillRepo.
 func (t *Tx) followRename(id, url string) error {
 	var held sql.Null[string]
@@ -142,13 +135,13 @@ func (t *Tx) followRename(id, url string) error {
 	if !held.Valid || held.V == url {
 		return nil
 	}
-	if _, err := t.exec(`UPDATE repo SET origin = ?, origin_url = ? WHERE id = ?`, t.origin, url, id); err != nil {
+	if _, err := t.exec(`UPDATE repo SET origin_url = ? WHERE id = ?`, url, id); err != nil {
 		return fmt.Errorf("db: upsert repo: follow the renamed remote: %w", mapBusy(err))
 	}
 	return nil
 }
 
-// insertRepo is the record whose two keys this origin holds neither of. The
+// insertRepo is the record whose two keys this machine holds neither of. The
 // values that go in are r's, unnormalised here: the lookup used the same
 // string, so a normalisation the caller did not apply would only move the
 // collision.
@@ -158,8 +151,8 @@ func (t *Tx) insertRepo(r Repo) (string, error) {
 	if firstSeen.IsZero() {
 		firstSeen = time.Now()
 	}
-	if _, err := t.exec(`INSERT INTO repo (id, origin, origin_url, common_dir, first_seen) VALUES (?, ?, ?, ?, ?)`,
-		id, t.origin, nullableString(r.OriginURL), nullableString(r.CommonDir), formatTime(firstSeen)); err != nil {
+	if _, err := t.exec(`INSERT INTO repo (id, machine, origin_url, common_dir, first_seen) VALUES (?, ?, ?, ?, ?)`,
+		id, t.machine, nullableString(r.OriginURL), nullableString(r.CommonDir), formatTime(firstSeen)); err != nil {
 		return "", fmt.Errorf("db: upsert repo: insert: %w", mapBusy(err))
 	}
 	return id, nil

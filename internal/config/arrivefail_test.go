@@ -142,8 +142,8 @@ func TestAFailingStoreIsNeverARefusal(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			path := filepath.Join(t.TempDir(), "relevo.db")
-			d, err := db.Open(path)
+			path := filepath.Join(t.TempDir(), "stores")
+			d, err := db.Open(path, db.Options{})
 			if err != nil {
 				t.Fatalf("db.Open: %v", err)
 			}
@@ -151,7 +151,7 @@ func TestAFailingStoreIsNeverARefusal(t *testing.T) {
 			s := Open(d)
 			seedDocConfig(t, s)
 
-			raw := dbtest.RawOpen(t, path)
+			raw := dbtest.RawOpen(t, db.SharedPath(path))
 			_, err = raw.Exec(breakage)
 			_ = raw.Close()
 			if err != nil {

@@ -15,46 +15,38 @@ import (
 type Tx struct {
 	conn *sql.Conn
 	ctx  context.Context
-	// origin is the opening DB's installation id; a Tx always scopes and
+	// machine is the opening DB's installation id; a Tx always scopes and
 	// stamps like the handle it came from.
-	origin string
-	// have is the schema version the opening handle saw, so a transaction
-	// writes only the columns a database at that version carries.
-	have int
+	machine string
 }
 
-// Tx runs fn inside one BEGIN IMMEDIATE transaction: commit on a nil return,
-// rollback otherwise. A busy BEGIN IMMEDIATE is retried until the DB's retry
-// window has elapsed since the first attempt; COMMIT is not retried. A
-// database whose schema is newer than this binary is never written, also when
-// another process migrated it while this one had it open.
+// Tx runs fn inside one BEGIN IMMEDIATE transaction on this handle's file:
+// commit on a nil return, rollback otherwise. A busy BEGIN IMMEDIATE is retried
+// until the DB's retry window has elapsed since the first attempt; COMMIT is not
+// retried.
+//
+// A file whose format is newer than this binary is never written. A binary that
+// was replaced keeps running, and its successor may have moved the format on
+// since the open; inside the transaction nobody can any more.
 func (d *DB) Tx(fn func(*Tx) error) error {
-	if d.newer {
-		return newerSchemaError(d.have, d.know)
-	}
 	return d.tx(context.Background(), fn)
 }
 
-func newerSchemaError(have, know int) error {
-	return fmt.Errorf("db: tx: schema version %d is newer than this relevo (knows %d); refusing to write: %w", have, know, ErrNewerSchema)
+func (d *DB) tx(ctx context.Context, fn func(*Tx) error) error {
+	return d.locked(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		have, err := formatOf(ctx, conn)
+		if err != nil {
+			return fmt.Errorf("db: tx: format: %w", err)
+		}
+		if err := d.checkFormat(have); err != nil {
+			return err
+		}
+		return fn(&Tx{conn: conn, ctx: ctx, machine: d.machine})
+	})
 }
 
-// checkSchema refuses the open transaction when the schema is past what this
-// binary knows. A binary that was replaced keeps running, and its successor may
-// have migrated the file since it was opened; inside the transaction nobody can
-// migrate it any more.
-func (d *DB) checkSchema(ctx context.Context, conn *sql.Conn) error {
-	var have sql.Null[int]
-	if err := conn.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&have); err != nil {
-		return fmt.Errorf("db: tx: schema version: %w", mapBusy(err))
-	}
-	if have.V > d.know {
-		return newerSchemaError(have.V, d.know)
-	}
-	return nil
-}
-
-func (d *DB) tx(ctx context.Context, fn func(*Tx) error) (err error) {
+// locked runs fn on one connection inside a write transaction.
+func (d *DB) locked(ctx context.Context, fn func(context.Context, *sql.Conn) error) (err error) {
 	// A write borrows a pooled connection and gives it back, like a read. There
 	// is no dedicated write path: BEGIN IMMEDIATE is what orders the writers.
 	conn, err := d.sqlDB.Conn(ctx)
@@ -93,11 +85,7 @@ func (d *DB) tx(ctx context.Context, fn func(*Tx) error) (err error) {
 			_ = rollback(ctx, conn) // the panic is the error to report
 		}
 	}()
-	err = d.checkSchema(ctx, conn)
-	if err == nil {
-		err = fn(&Tx{conn: conn, ctx: ctx, origin: d.origin, have: d.have})
-	}
-	err = finishTx(ctx, conn, err)
+	err = finishTx(ctx, conn, fn(ctx, conn))
 	finished = true
 	return err
 }

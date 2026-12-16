@@ -17,7 +17,7 @@ import (
 )
 
 // FileName is the installation file's name under the state root, beside
-// relevo.db.
+// the stores.
 const FileName = "installation.json"
 
 // fileMode is the installation file's mode. The id names this machine on

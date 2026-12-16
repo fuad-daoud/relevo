@@ -13,7 +13,7 @@ the MasterMind's call.
 | CLI | every `relevo` verb; parses flags and maps errors to exit codes | `cmd/relevo` |
 | Engine | bind, send, round life, status, chains: the handoff policy | `internal/relevo` |
 | Daemon | ticks every binding: reconciles finished rounds, delivers reports, ingests history, upgrades itself | `internal/relevo` (the tick), started by `cmd/relevo` |
-| Database | `relevo.db` and the machine-local file beside it; every process opens both itself, and writers queue on a lock file | `internal/db`, `internal/flock` |
+| Database | `.stores/shared.db` and `.stores/private.db`; every process opens both itself, and writers queue on a lock file | `internal/db`, `internal/flock` |
 | Runners | the harness processes (Claude Code, OpenCode, Muse and others) a round starts | `internal/harness`, `internal/spawn`, `internal/proc` |
 | Remote server and client | run builders on another machine over HTTPS and git bundles | `internal/serve`, `internal/remote`, `internal/remote/client`, `internal/uplink` |
 
@@ -37,9 +37,9 @@ The packages fall into five bands, bottom to top:
 | Surfaces | `doctor`, `setup`, `uplink`, `serve`, `mcp`, `cmd/relevo` | What a human, a harness or another machine talks to: the health checks, the setup wizard, the remote server, the MCP server and the CLI. |
 
 All package paths except `cmd/relevo` are under `internal/`. Three packages
-serve tests only: `db/dbtest` (a migrated template database per test binary),
-`store/storetest` (stores the test closes when it ends) and `e2e` (end-to-end
-rounds against a fake harness).
+serve tests only: `db/dbtest` (a count of the rows a test writes, and a check
+that a test binary closes its databases), `store/storetest` (stores the test
+closes when it ends) and `e2e` (end-to-end rounds against a fake harness).
 
 ## The import rule
 

@@ -18,6 +18,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/capture"
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/installation"
@@ -148,11 +149,13 @@ type fakeRemote struct {
 }
 
 func (f *fakeRemote) WhoAmI(ctx context.Context, server string) (remote.WhoAmI, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "WhoAmI:"+server)
 	return f.whoAmIResp, f.whoAmIErr
 }
 
 func (f *fakeRemote) Candidates(ctx context.Context, server string) (remote.CandidatesResponse, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "Candidates:"+server)
 	return f.candidatesResp, f.candidatesErr
 }
@@ -162,6 +165,7 @@ func (f *fakeRemote) Candidates(ctx context.Context, server string) (remote.Cand
 // case says otherwise. The same server-keyed error map lets a case make one
 // placement unreachable while another answers.
 func (f *fakeRemote) Actor(ctx context.Context, server, actor, candidate string) (remote.ActorView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "Actor:"+server+":"+actor+":"+candidate)
 	if err, ok := f.actorErr[server]; ok {
 		return remote.ActorView{}, err
@@ -173,6 +177,7 @@ func (f *fakeRemote) Actor(ctx context.Context, server, actor, candidate string)
 }
 
 func (f *fakeRemote) CreateBinding(ctx context.Context, server string, req remote.CreateBindingRequest) (remote.BindingView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "CreateBinding:"+server+":"+req.Name)
 	f.createBindingReq = req
 	if f.onCreateBinding != nil {
@@ -182,6 +187,7 @@ func (f *fakeRemote) CreateBinding(ctx context.Context, server string, req remot
 }
 
 func (f *fakeRemote) GetBinding(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	call := "GetBinding:" + server + ":" + name
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -195,6 +201,7 @@ func (f *fakeRemote) GetBinding(ctx context.Context, server, name string) (remot
 }
 
 func (f *fakeRemote) StartRound(ctx context.Context, server, name string, round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("StartRound:%s:%s:%d", server, name, round)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -211,6 +218,7 @@ func (f *fakeRemote) StartRound(ctx context.Context, server, name string, round 
 }
 
 func (f *fakeRemote) RoundFile(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundFile:%s:%s:%d:%s", server, name, round, kind)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -223,6 +231,7 @@ func (f *fakeRemote) RoundFile(ctx context.Context, server, name string, round i
 }
 
 func (f *fakeRemote) RoundFileFrom(ctx context.Context, server, name string, round int, kind string, from int64) (io.ReadCloser, remote.FileRange, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundFileFrom:%s:%s:%d:%s:%d", server, name, round, kind, from)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -239,6 +248,7 @@ func (f *fakeRemote) RoundFileFrom(ctx context.Context, server, name string, rou
 }
 
 func (f *fakeRemote) RoundArtifacts(ctx context.Context, server, name string, round int) (remote.ArtifactList, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundArtifacts:%s:%s:%d", server, name, round)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -251,6 +261,7 @@ func (f *fakeRemote) RoundArtifacts(ctx context.Context, server, name string, ro
 }
 
 func (f *fakeRemote) RoundArtifact(ctx context.Context, server, name string, round int, rel string) (io.ReadCloser, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundArtifact:%s:%s:%d:%s", server, name, round, rel)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -263,6 +274,7 @@ func (f *fakeRemote) RoundArtifact(ctx context.Context, server, name string, rou
 }
 
 func (f *fakeRemote) RoundBundle(ctx context.Context, server, name string, round int, since string) (io.ReadCloser, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundBundle:%s:%s:%d:%s", server, name, round, since)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -275,6 +287,7 @@ func (f *fakeRemote) RoundBundle(ctx context.Context, server, name string, round
 }
 
 func (f *fakeRemote) Ack(ctx context.Context, server, name string, round int) (remote.BindingView, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("Ack:%s:%s:%d", server, name, round)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -284,6 +297,7 @@ func (f *fakeRemote) Ack(ctx context.Context, server, name string, round int) (r
 }
 
 func (f *fakeRemote) Unavailable(ctx context.Context, server, name, token, reason string, until time.Time) error {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Unavailable:%s:%s:%s", server, name, token))
 	if f.unavailableErrFor != nil {
 		return f.unavailableErrFor(server, name, token)
@@ -292,6 +306,7 @@ func (f *fakeRemote) Unavailable(ctx context.Context, server, name, token, reaso
 }
 
 func (f *fakeRemote) Available(ctx context.Context, server, subject string) (remote.AvailableResponse, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Available:%s:%s", server, subject))
 	if f.availableErrFor != nil {
 		return remote.AvailableResponse{}, f.availableErrFor(server, subject)
@@ -300,11 +315,13 @@ func (f *fakeRemote) Available(ctx context.Context, server, subject string) (rem
 }
 
 func (f *fakeRemote) Done(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Done:%s:%s", server, name))
 	return f.doneResp, f.doneErr
 }
 
 func (f *fakeRemote) Unbind(ctx context.Context, server, name string, force bool) (remote.UnbindResponse, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Unbind:%s:%s", server, name))
 	f.unbindForce = append(f.unbindForce, force)
 	if f.onUnbind != nil {
@@ -314,16 +331,19 @@ func (f *fakeRemote) Unbind(ctx context.Context, server, name string, force bool
 }
 
 func (f *fakeRemote) Resume(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Resume:%s:%s", server, name))
 	return f.resumeResp, f.resumeErr
 }
 
 func (f *fakeRemote) Stop(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Stop:%s:%s", server, name))
 	return f.stopResp, f.stopErr
 }
 
 func (f *fakeRemote) CreateChain(ctx context.Context, server string, req remote.CreateChainRequest, bundle io.Reader) (remote.ChainView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "CreateChain:"+server+":"+req.Name)
 	f.createChainReq = req
 	if bundle != nil {
@@ -337,33 +357,39 @@ func (f *fakeRemote) CreateChain(ctx context.Context, server string, req remote.
 }
 
 func (f *fakeRemote) GetChain(ctx context.Context, server, name string) (remote.ChainView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "GetChain:"+server+":"+name)
 	return f.getChainResp, f.getChainErr
 }
 
 func (f *fakeRemote) ChainStop(ctx context.Context, server, name string) (remote.ChainStopResponse, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "ChainStop:"+server+":"+name)
 	return f.chainStopResp, f.chainStopErr
 }
 
 func (f *fakeRemote) ChainResume(ctx context.Context, server, name string, req remote.ChainResumeRequest) (remote.ChainView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "ChainResume:"+server+":"+name)
 	f.chainResumeReq = req
 	return f.chainResumeResp, f.chainResumeErr
 }
 
 func (f *fakeRemote) ChainDone(ctx context.Context, server, name string) (remote.ChainView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "ChainDone:"+server+":"+name)
 	return f.chainDoneResp, f.chainDoneErr
 }
 
 func (f *fakeRemote) CreateCheck(ctx context.Context, server, name string, req remote.CreateCheckRequest) (remote.CheckView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "CreateCheck:"+server+":"+name+":"+req.ID)
 	f.createCheckReq = req
 	return f.createCheckResp, f.createCheckErr
 }
 
 func (f *fakeRemote) GetCheck(ctx context.Context, server, name, id string) (remote.CheckView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "GetCheck:"+server+":"+name+":"+id)
 	if len(f.getCheckIDs) > 0 {
 		if view, ok := f.getCheckIDs[id]; ok {
@@ -375,6 +401,7 @@ func (f *fakeRemote) GetCheck(ctx context.Context, server, name, id string) (rem
 }
 
 func (f *fakeRemote) SetGate(ctx context.Context, server, name string, req remote.SetGateRequest) error {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "SetGate:"+server+":"+name)
 	f.setGateReq = req
 	return f.setGateErr
@@ -1879,19 +1906,18 @@ func TestSendDryRunRemoteContactsNoServer(t *testing.T) {
 // remoteBinding is a minimal active remote binding, round 1, mastermind
 // pointed at mastermindAgent()'s pane so deliverAndSettle's FindAgent succeeds
 // and does not turn the binding orphaned.
-// openStoreDB opens the store's own database with the installation origin the
-// store writes through, so a test can read the rows the store wrote. A handle
-// opened without that origin sees only the rows written before the origin
-// column existed.
+// openStoreDB opens the store's own database as the machine the store writes
+// for, so a test can read the rows the store wrote. A handle opened for no
+// machine sees none of them.
 func openStoreDB(t *testing.T, st *store.Store) *db.DB {
 	t.Helper()
-	inst, err := installation.Load(filepath.Dir(st.DBPath()))
+	inst, err := installation.Load(st.Root())
 	if err != nil {
 		t.Fatalf("installation.Load: %v", err)
 	}
-	d, err := db.OpenWith(st.DBPath(), db.Options{Origin: inst.ID})
+	d, err := db.Open(st.StoresDir(), db.Options{Machine: inst.ID})
 	if err != nil {
-		t.Fatalf("db.OpenWith(%s): %v", st.DBPath(), err)
+		t.Fatalf("db.Open(%s): %v", st.StoresDir(), err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d

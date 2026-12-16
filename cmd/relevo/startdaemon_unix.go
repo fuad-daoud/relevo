@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
@@ -264,14 +263,13 @@ func recordIsLive(info store.DaemonInfo) bool {
 	return info.StartedAt.IsZero() || !time.Unix(started, 0).After(info.StartedAt.Add(daemonStartSlack))
 }
 
-// readDaemonRecord reads the daemon's record read-only, so a stop neither
-// migrates the database nor waits for a writer.
+// readDaemonRecord reads the daemon's record read-only, so a stop neither makes
+// the stores nor waits for a writer.
 func readDaemonRecord(root string) (store.DaemonInfo, bool, error) {
-	path := filepath.Join(root, "relevo.db")
-	if !fileExists(path) {
+	if !storesExist(root) {
 		return store.DaemonInfo{}, false, nil
 	}
-	d, err := openReadOnlyDB(path, db.Options{})
+	d, err := openReadOnlyDB(root, "")
 	if err != nil {
 		return store.DaemonInfo{}, false, err
 	}

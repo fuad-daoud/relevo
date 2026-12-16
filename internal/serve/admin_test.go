@@ -14,6 +14,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -26,18 +27,27 @@ import (
 type aliveRunner struct{}
 
 func (aliveRunner) Start(context.Context, spawn.ProcSpec) (spawn.ProcHandle, error) {
+	dbtest.TxLint()
 	return spawn.ProcHandle{}, nil
 }
 
-func (aliveRunner) Alive(context.Context, spawn.ProcHandle) (bool, error) { return true, nil }
+func (aliveRunner) Alive(context.Context, spawn.ProcHandle) (bool, error) {
+	dbtest.TxLint()
+	return true, nil
+}
 
 func (aliveRunner) ExitCode(context.Context, spawn.ProcHandle, string) (int, bool) {
+	dbtest.TxLint()
 	return 0, false
 }
 
-func (aliveRunner) Kill(context.Context, spawn.ProcHandle, string) error { return nil }
+func (aliveRunner) Kill(context.Context, spawn.ProcHandle, string) error {
+	dbtest.TxLint()
+	return nil
+}
 
 func (aliveRunner) Rusage(context.Context, spawn.ProcHandle, string) (spawn.ProcRusage, bool) {
+	dbtest.TxLint()
 	return spawn.ProcRusage{}, false
 }
 
@@ -569,8 +579,8 @@ func TestAdminAvailableRecordsServerClear(t *testing.T) {
 		t.Errorf("removed = %d, want 1", removed)
 	}
 
-	// The rows are the history now, and they live in the server's shared file
-	// rather than the serve-prefixed kv the ledger is a row of.
+	// The rows are the history, and they live in a table of their own rather than
+	// in the serve-prefixed row the ledger is.
 	h, err := availability.LoadHistory(relevo.AvailabilityDeps(ledgerRuntime(s)))
 	if err != nil {
 		t.Fatalf("history.LoadHistory: %v", err)

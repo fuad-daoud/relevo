@@ -485,8 +485,8 @@ func (s *Store) putAgentHash(t *testing.T, cache map[string]agentFileValue) {
 	if err != nil {
 		t.Fatalf("marshal cache: %v", err)
 	}
-	if err := s.db.KVPut(agentHashMarker, encoded); err != nil {
-		t.Fatalf("KVPut %s: %v", agentHashMarker, err)
+	if err := s.db.Tx(func(tx *db.Tx) error { return tx.MetaPut(agentHashKey, string(encoded)) }); err != nil {
+		t.Fatalf("MetaPut %s: %v", agentHashKey, err)
 	}
 }
 

@@ -89,7 +89,7 @@ This is the guide to relevo, the tool that hands work between you and a runner.
   running -- wait again or intervene).
 - `relevo show <n> [--round N] --prompt|--report|--output|--diff|--transcript`
   reads a round; a reader's artifact is `<label>.md`, printed with `--output`.
-- `relevo db query '<SQL>' [--json]` reads relevo.db with one read-only
+- `relevo db query '<SQL>' [--json]` reads shared.db with one read-only
   statement (SELECT, WITH or a read-only PRAGMA), whether or not the daemon
   runs; a statement still running after 10 seconds is stopped.
 - Never `git stash` in a relevo worktree: every worktree of one repository

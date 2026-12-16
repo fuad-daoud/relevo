@@ -170,7 +170,7 @@ type InitInput struct {
 	HostStartedAt int64
 	// Now stamps created_at and seen_at.
 	Now time.Time
-	// PriorID reuses a database row's id for (kind, session) when relevo.db
+	// PriorID reuses a database row's id for (kind, session) when the database
 	// already has one; a false return mints a fresh id.
 	PriorID func(kind, session string) (string, bool)
 }

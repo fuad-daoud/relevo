@@ -23,7 +23,7 @@ func rootWithClientsRow(t *testing.T, d *db.DB) string {
 
 func rootWithTLSKey(t *testing.T, d *db.DB) string {
 	t.Helper()
-	if err := d.Tx(func(tx *db.Tx) error {
+	if err := d.Private().Tx(func(tx *db.Tx) error {
 		return tx.SecretPut(tlsKeySecret, []byte("key"), time.Now().UTC())
 	}); err != nil {
 		t.Fatal(err)

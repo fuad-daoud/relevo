@@ -18,9 +18,9 @@ import (
 // cadence as the mastermind prune, since both are retention rather than work.
 const historyPruneInterval = time.Hour
 
-// historyPrunedAtKey is the kv row the last history prune is recorded in, on
-// the machine-local file: when this machine last swept is a fact about this
-// machine, not a row anything else holds.
+// historyPrunedAtKey is the private kv row the last history prune is recorded in:
+// when this machine last swept is a fact about this machine, not a row anything
+// else holds.
 const historyPrunedAtKey = "history.pruned_at"
 
 type historyPrunedAt struct {
@@ -38,8 +38,8 @@ func historyPruneDue(last time.Time, ok bool, now time.Time) bool {
 }
 
 // pruneHistory deletes every availability event and latency sample older than
-// the retention window, for every origin, at most once an hour. A Runtime with
-// no shared file prunes nothing; a prune that fails leaves the marker where it
+// the retention window, for every machine, at most once an hour. A Runtime with
+// no stores prunes nothing; a prune that fails leaves the marker where it
 // was, so the next tick tries again rather than waiting out the hour.
 func (d *Daemon) pruneHistory() {
 	rt := d.rt
@@ -52,7 +52,7 @@ func (d *Daemon) pruneHistory() {
 		now = rt.Now
 	}
 
-	kv := rt.DB.LocalOrSelf()
+	kv := rt.DB
 	last, ok, err := historyLastPruned(kv)
 	if err != nil {
 		slog.Warn("history prune: read last run", "err", err)
@@ -76,7 +76,7 @@ func (d *Daemon) pruneHistory() {
 }
 
 // historyLastPruned reads history.pruned_at, reporting ok false when the row is
-// absent (never pruned) or the database predates the kv table.
+// absent (never pruned).
 func historyLastPruned(kv db.KV) (last time.Time, ok bool, err error) {
 	raw, ok, err := kv.KVGet(historyPrunedAtKey)
 	if err != nil || !ok {

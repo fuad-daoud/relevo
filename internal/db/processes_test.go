@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,6 +35,9 @@ const (
 	// childStamps issues childTxs stamps, one transaction each, and prints them
 	// in the order it got them.
 	childStamps = "stamps"
+	// childOpens opens the folder as a machine of its own, reads a table of each
+	// file and leaves.
+	childOpens = "opens"
 
 	childTxs   = 200
 	counterKey = "counter"
@@ -48,7 +52,11 @@ func runChild(mode string) int {
 	if mode == childCounts {
 		firstBusy = db.RefuseToWaitAtBegin()
 	}
-	d, err := db.Open(os.Getenv(childPathEnv))
+	o := db.Options{}
+	if mode == childOpens {
+		o.Machine = "machine-" + strconv.Itoa(os.Getpid())
+	}
+	d, err := db.Open(os.Getenv(childPathEnv), o)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "child open:", err)
 		return 1
@@ -72,6 +80,13 @@ func runChild(mode string) int {
 			fmt.Fprintln(os.Stderr, "child stamp:", err)
 			return 1
 		}
+	case childOpens:
+		_, listErr := d.InstallationList()
+		_, _, secretErr := d.SecretGet("none")
+		if err := errors.Join(listErr, secretErr); err != nil {
+			fmt.Fprintln(os.Stderr, "child read:", err)
+			return 1
+		}
 	case childPairs:
 		for n := 1; ; n++ {
 			if err := putPair(d, n); err != nil {
@@ -89,7 +104,7 @@ func countUp(d *db.DB, n int) (time.Duration, error) {
 	var longest time.Duration
 	for range n {
 		start := time.Now()
-		err := d.Tx(func(tx *db.Tx) error {
+		err := d.Private().Tx(func(tx *db.Tx) error {
 			have, _, err := readInt(tx, counterKey)
 			if err != nil {
 				return err
@@ -106,7 +121,7 @@ func countUp(d *db.DB, n int) (time.Duration, error) {
 
 func putPair(d *db.DB, n int) error {
 	value := []byte(strconv.Itoa(n))
-	return d.Tx(func(tx *db.Tx) error {
+	return d.Private().Tx(func(tx *db.Tx) error {
 		if err := tx.KVPut(pairKeyA, value); err != nil {
 			return err
 		}
@@ -177,13 +192,56 @@ func startChild(t *testing.T, mode, path string) *child {
 	return c
 }
 
+// TestAFreshFolderIsMadeOnce pins that processes which all find no folder make it
+// exactly once. The one that makes the shared database writes its own name into
+// it, so a second creation is a second name, or an error where it meets the tables
+// that are there. Each of them can use both files the moment its open returns.
+func TestAFreshFolderIsMadeOnce(t *testing.T) {
+	const processes, rounds = 8, 5
+	for range rounds {
+		path := filepath.Join(t.TempDir(), "stores")
+		children := make([]*child, processes)
+		for i := range children {
+			children[i] = startChild(t, childOpens, path)
+		}
+		for _, c := range children {
+			_ = c.start.Close()
+		}
+		for i, c := range children {
+			if err := c.wait(); err != nil {
+				t.Errorf("process %d: %v: %s", i, err, c.errOut)
+			}
+		}
+		d, err := db.Open(path, db.Options{})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		made, err := d.InstallationList()
+		if err != nil || len(made) != 1 {
+			t.Errorf("the folder was made by %v, %v, want one process", made, err)
+		}
+		if err := d.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+		left, err := os.ReadDir(path)
+		if err != nil {
+			t.Fatalf("read the folder: %v", err)
+		}
+		for _, e := range left {
+			if !strings.HasPrefix(e.Name(), "shared.db") && !strings.HasPrefix(e.Name(), "private.db") {
+				t.Errorf("the folder holds %s, want the two databases and their files", e.Name())
+			}
+		}
+	}
+}
+
 // TestEightProcessesWriteAtOnce pins the write queue across processes: eight of
 // them open one file that does not exist yet and each commit two hundred times
 // to one row. Nothing is lost, nobody is refused and nobody starves, and SQLite's
 // own write lock is always free for the one whose turn it is.
 func TestEightProcessesWriteAtOnce(t *testing.T) {
 	const processes = 8
-	path := filepath.Join(t.TempDir(), "relevo.db")
+	path := filepath.Join(t.TempDir(), "stores")
 	children := make([]*child, processes)
 	for i := range children {
 		children[i] = startChild(t, childCounts, path)
@@ -200,7 +258,7 @@ func TestEightProcessesWriteAtOnce(t *testing.T) {
 		return
 	}
 
-	d, err := db.Open(path)
+	d, err := db.Open(path, db.Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -227,8 +285,8 @@ func TestEightProcessesWriteAtOnce(t *testing.T) {
 // together, while it writes and again after it was killed somewhere inside a
 // transaction: the two never differ.
 func TestReaderSeesNoHalfTransaction(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := db.Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := db.Open(path, db.Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -264,7 +322,7 @@ func TestReaderSeesNoHalfTransaction(t *testing.T) {
 func requireWholePair(t *testing.T, d *db.DB) string {
 	t.Helper()
 	var values []string
-	err := d.QueryReadOnly(t.Context(), `SELECT value_json FROM kv WHERE key IN ('`+pairKeyA+`', '`+pairKeyB+`')`,
+	err := d.Private().QueryReadOnly(t.Context(), `SELECT value_json FROM kv WHERE key IN ('`+pairKeyA+`', '`+pairKeyB+`')`,
 		func(_ []string, row []any) error {
 			values = append(values, fmt.Sprint(row[0]))
 			return nil

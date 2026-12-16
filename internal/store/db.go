@@ -5,74 +5,71 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
-// dbForWrite returns the store's database handle, opening it -- and applying
-// its migrations -- on first use: the path every write takes. Path helpers,
-// WithLock alone and DaemonRunning never call it, so a lock-only or path-only
-// store opens no database.
-//
-// The open is the split pair, so the handle carries the machine-local file
-// beside it. The bindings, chains and events this store reads and writes stay
-// on the shared file; what the local file carries is that a machine-local
-// surface bound through this handle -- gates, claims, the run log, the
-// registry -- finds the file the split moved its rows into, instead of
-// answering from a handle that names no local file at all.
-//
-// A database whose schema is newer than this binary's is refused with
-// db.ErrNewerSchema.
+// dbForWrite returns the store's database handle, making the stores on first
+// use: the path every write takes. Path helpers, WithLock alone and
+// DaemonRunning never call it, so a lock-only or path-only store opens no
+// database.
 func (s *Store) dbForWrite() (*db.DB, error) {
 	if s.shared != nil {
 		return s.shared, nil
 	}
 	s.dbOnce.Do(func() {
-		if err := os.MkdirAll(s.root, tmpdir.StateRootMode); err != nil {
-			s.dbErr = fmt.Errorf("open store db %s: %w", s.DBPath(), db.NotWritable(err))
-			return
+		if s.dbh, s.dbErr = OpenStores(s.root, 0); s.dbErr != nil {
+			s.dbErr = fmt.Errorf("open store db %s: %w", s.StoresDir(), s.dbErr)
 		}
-		// The installation file beside the database names this machine: its id
-		// is the origin every record this store writes carries.
-		inst, err := installation.Load(s.root)
-		if err != nil {
-			s.dbErr = fmt.Errorf("open store db %s: %w", s.DBPath(), db.NotWritable(err))
-			return
-		}
-		d, err := db.OpenSplit(s.DBPath(), db.Options{Origin: inst.ID})
-		if err != nil {
-			s.dbErr = fmt.Errorf("open store db %s: %w", s.DBPath(), err)
-			return
-		}
-		if d.Newer() {
-			_ = d.Close()
-			s.dbErr = db.ErrNewerSchema
-			return
-		}
-		s.dbh = d
 	})
 	return s.dbh, s.dbErr
 }
 
+// OpenStores opens the stores under root for the machine the installation file
+// beside them names, making root, the file and the stores when they are absent.
+// busy bounds each wait for a turn to write; zero keeps the defaults.
+func OpenStores(root string, busy time.Duration) (*db.DB, error) {
+	dir := db.StoresDir(root)
+	// Before the two lines below, which would leave something in a root that has
+	// yet to be converted.
+	if err := db.CheckConverted(dir); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(root, tmpdir.StateRootMode); err != nil {
+		return nil, fmt.Errorf("create %s: %w", root, db.NotWritable(err))
+	}
+	inst, err := installation.Load(root)
+	if err != nil {
+		return nil, db.NotWritable(err)
+	}
+	return db.Open(dir, db.Options{Machine: inst.ID, Label: inst.Label, Busy: busy})
+}
+
 // dbForRead returns the store's database handle without creating the database:
-// (nil, nil) when <root>/relevo.db does not exist, which every read path treats
-// as "no rows". Only a write creates it.
+// (nil, nil) when the root has no stores, which every read path treats as "no
+// rows". Only a write creates them. A root that still holds an older relevo's
+// data is an error and not "no rows": the rows are there.
 func (s *Store) dbForRead() (*db.DB, error) {
 	if s.shared != nil {
 		return s.shared, nil
 	}
-	if _, err := os.Stat(s.DBPath()); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+	dir := s.StoresDir()
+	if _, err := os.Stat(db.SharedPath(dir)); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("open store db %s: %w", dir, err)
 		}
-		return nil, fmt.Errorf("open store db %s: %w", s.DBPath(), err)
+		if err := db.CheckConverted(dir); err != nil {
+			return nil, fmt.Errorf("open store db %s: %w", dir, err)
+		}
+		return nil, nil
 	}
 	return s.dbForWrite()
 }
 
-// DB is the exported form of dbForWrite, opening and migrating on first use.
+// DB is the exported form of dbForWrite, making the stores on first use.
 func (s *Store) DB() (*db.DB, error) { return s.dbForWrite() }
 
 // DBIfExists is the exported form of dbForRead.

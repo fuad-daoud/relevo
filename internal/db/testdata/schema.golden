@@ -1,46 +1,34 @@
+== shared.db format=1
+
 index artifact_round_kind_consult_uidx artifact
 CREATE UNIQUE INDEX artifact_round_kind_consult_uidx ON artifact(round_id, kind, consult_id)
 
 index binding_feature_idx binding
 CREATE INDEX binding_feature_idx ON binding(feature)
 
+index binding_machine_name_created_at_uidx binding
+CREATE UNIQUE INDEX binding_machine_name_created_at_uidx ON binding(machine, name, created_at)
+
 index binding_mastermind_id_idx binding
 CREATE INDEX binding_mastermind_id_idx ON binding(mastermind_id)
 
-index binding_name_created_at_uidx binding
-CREATE UNIQUE INDEX binding_name_created_at_uidx
-    ON binding(origin, name, created_at)
-
-index binding_record_origin_idx binding_record
-CREATE INDEX binding_record_origin_idx ON binding_record(origin)
-
-index binding_record_origin_owner_name_uidx binding_record
-CREATE UNIQUE INDEX binding_record_origin_owner_name_uidx
-    ON binding_record(origin, owner, name) WHERE archived_at IS NULL
-
-index binding_record_writer_idx binding_record
-CREATE INDEX binding_record_writer_idx ON binding_record(writer)
-
-index binding_record_writer_owner_name_uidx binding_record
-CREATE UNIQUE INDEX binding_record_writer_owner_name_uidx ON binding_record(writer, owner, name) WHERE archived_at IS NULL
+index binding_record_machine_owner_name_uidx binding_record
+CREATE UNIQUE INDEX binding_record_machine_owner_name_uidx ON binding_record(machine, owner, name) WHERE archived_at IS NULL
 
 index binding_repo_id_idx binding
 CREATE INDEX binding_repo_id_idx ON binding(repo_id)
 
-index binding_writer_idx binding
-CREATE INDEX binding_writer_idx ON binding(writer)
-
 index chain_member_binding_idx chain_member
 CREATE INDEX chain_member_binding_idx ON chain_member(binding)
 
-index chains_origin_owner_name_uidx chains
-CREATE UNIQUE INDEX chains_origin_owner_name_uidx ON chains(origin, owner, name)
+index chains_machine_owner_name_uidx chains
+CREATE UNIQUE INDEX chains_machine_owner_name_uidx ON chains(machine, owner, name)
 
 index chains_owner_builder_idx chains
-CREATE INDEX chains_owner_builder_idx  ON chains(owner, builder)
+CREATE INDEX chains_owner_builder_idx ON chains(owner, builder)
 
 index chains_owner_planner_idx chains
-CREATE INDEX chains_owner_planner_idx  ON chains(owner, planner)
+CREATE INDEX chains_owner_planner_idx ON chains(owner, planner)
 
 index chains_owner_reviewer_idx chains
 CREATE INDEX chains_owner_reviewer_idx ON chains(owner, reviewer)
@@ -54,17 +42,14 @@ CREATE INDEX event_binding_round_seq_idx ON event(binding_id, round_id, seq)
 index event_binding_seq_uidx event
 CREATE UNIQUE INDEX event_binding_seq_uidx ON event(binding_id, seq)
 
-index mastermind_origin_harness_session_uidx mastermind
-CREATE UNIQUE INDEX mastermind_origin_harness_session_uidx
-    ON mastermind(origin, harness_kind, session_id)
+index mastermind_machine_harness_session_uidx mastermind
+CREATE UNIQUE INDEX mastermind_machine_harness_session_uidx ON mastermind(machine, harness_kind, session_id)
 
-index repo_origin_common_dir_uidx repo
-CREATE UNIQUE INDEX repo_origin_common_dir_uidx
-    ON repo(origin, common_dir) WHERE common_dir IS NOT NULL
+index repo_machine_common_dir_uidx repo
+CREATE UNIQUE INDEX repo_machine_common_dir_uidx ON repo(machine, common_dir) WHERE common_dir IS NOT NULL
 
-index repo_origin_origin_url_uidx repo
-CREATE UNIQUE INDEX repo_origin_origin_url_uidx
-    ON repo(origin, origin_url) WHERE origin_url IS NOT NULL
+index repo_machine_origin_url_uidx repo
+CREATE UNIQUE INDEX repo_machine_origin_url_uidx ON repo(machine, origin_url) WHERE origin_url IS NOT NULL
 
 index round_binding_number_uidx round
 CREATE UNIQUE INDEX round_binding_number_uidx ON round(binding_id, number)
@@ -120,12 +105,6 @@ index sqlite_autoindex_ingest_cursor_1 ingest_cursor
 index sqlite_autoindex_installation_1 installation
 
 
-index sqlite_autoindex_kv_1 kv
-
-
-index sqlite_autoindex_latency_sample_1 latency_sample
-
-
 index sqlite_autoindex_mastermind_1 mastermind
 
 
@@ -138,10 +117,7 @@ index sqlite_autoindex_round_1 round
 index sqlite_autoindex_round_file_1 round_file
 
 
-index sqlite_autoindex_secret_1 secret
-
-
-index sqlite_autoindex_session_consent_1 session_consent
+index sqlite_autoindex_store_meta_1 store_meta
 
 
 index sqlite_autoindex_transcript_1 transcript
@@ -174,7 +150,7 @@ CREATE TABLE availability_event (
     binding TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     since_ms INTEGER,
-    origin TEXT NOT NULL
+    machine TEXT NOT NULL
 )
 
 table binding binding
@@ -182,7 +158,7 @@ CREATE TABLE binding (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     repo_id TEXT REFERENCES repo(id),
-    mastermind_id TEXT REFERENCES "mastermind"(id),
+    mastermind_id TEXT REFERENCES mastermind(id),
     feature TEXT,
     forked_from_binding_id TEXT REFERENCES binding(id),
     forked_from_round INTEGER,
@@ -198,8 +174,10 @@ CREATE TABLE binding (
     final_state TEXT,
     archived_at TEXT,
     archive_path TEXT,
-    ingest_source TEXT NOT NULL
-, ticket TEXT, origin TEXT NOT NULL DEFAULT '', writer TEXT NOT NULL DEFAULT '')
+    ingest_source TEXT NOT NULL,
+    ticket TEXT,
+    machine TEXT NOT NULL
+)
 
 table binding_event binding_event
 CREATE TABLE binding_event (
@@ -228,8 +206,12 @@ CREATE TABLE binding_record (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     viewed_at TEXT,
-    archived_at TEXT
-, origin TEXT NOT NULL DEFAULT '', link_origin TEXT, link_id TEXT, writer TEXT NOT NULL DEFAULT '')
+    archived_at TEXT,
+    origin TEXT NOT NULL,
+    link_origin TEXT,
+    link_id TEXT,
+    machine TEXT NOT NULL
+)
 
 table chain_check chain_check
 CREATE TABLE chain_check (
@@ -261,7 +243,8 @@ CREATE TABLE chain_event (
     round INTEGER NOT NULL,
     event TEXT NOT NULL,   -- JSON: {"kind":"builder_closed","outcome":"done","gate":"green"}
     action TEXT NOT NULL,  -- JSON: {"kind":"send","member":"x-rev","seed":"reviewer"}
-    reason TEXT NOT NULL DEFAULT '', plan INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    plan INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chain_id, seq)
 )
 
@@ -277,7 +260,7 @@ CREATE TABLE chain_member (
 table chains chains
 CREATE TABLE chains (
     id TEXT PRIMARY KEY,
-    origin TEXT NOT NULL DEFAULT '',
+    machine TEXT NOT NULL,
     owner TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -301,11 +284,15 @@ CREATE TABLE chains (
     worktree TEXT NOT NULL DEFAULT '',
     feature TEXT NOT NULL DEFAULT '',
     ticket TEXT NOT NULL DEFAULT '',
-    server TEXT NOT NULL DEFAULT '',     -- reserved for slice 3
+    server TEXT NOT NULL DEFAULT '',
     mastermind_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-, plan_start_commit TEXT NOT NULL DEFAULT '', workflow TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', parent TEXT NOT NULL DEFAULT '')
+    updated_at TEXT NOT NULL,
+    plan_start_commit TEXT NOT NULL DEFAULT '',
+    workflow TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT '',
+    parent TEXT NOT NULL DEFAULT ''
+)
 
 table config_doc config_doc
 CREATE TABLE config_doc (
@@ -338,13 +325,13 @@ CREATE TABLE config_meta (
 
 table config_revision config_revision
 CREATE TABLE config_revision (
-    rev      INTEGER PRIMARY KEY,   -- rowid alias: 1, 2, 3 ... (never reused)
-    at       TEXT NOT NULL,         -- RFC3339 UTC milli (db.formatTime)
-    source   TEXT NOT NULL,         -- see internal/config §3.3
-    message  TEXT NOT NULL,         -- "" allowed
-    version  INTEGER NOT NULL,      -- config_meta.version after this write
-    changes  TEXT NOT NULL,         -- JSON array of config.Change; "[]" only for a baseline
-    snapshot TEXT NOT NULL          -- JSON object: the whole config document after the write
+    rev INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    message TEXT NOT NULL,
+    version INTEGER NOT NULL,      -- config_meta.version after this write
+    changes TEXT NOT NULL,         -- JSON array; "[]" only for a baseline
+    snapshot TEXT NOT NULL         -- the whole config document after the write
 )
 
 table config_write_stamp config_write_stamp
@@ -389,42 +376,27 @@ CREATE TABLE installation (
     last_seen TEXT NOT NULL
 )
 
-table kv kv
-CREATE TABLE kv (
-    key TEXT PRIMARY KEY,
-    value_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-)
-
-table latency_sample latency_sample
-CREATE TABLE latency_sample (
-    id TEXT PRIMARY KEY,
-    at_ms INTEGER NOT NULL,
-    token TEXT NOT NULL,
-    host TEXT NOT NULL DEFAULT '',
-    ttft_ms INTEGER NOT NULL,
-    total_ms INTEGER NOT NULL,
-    err TEXT NOT NULL DEFAULT '',
-    origin TEXT NOT NULL
-)
-
 table mastermind mastermind
-CREATE TABLE "mastermind" (
+CREATE TABLE mastermind (
     id TEXT PRIMARY KEY,
     harness_kind TEXT NOT NULL,
     session_id TEXT NOT NULL,
     transcript_locator TEXT,
     first_seen TEXT NOT NULL,
-    last_seen TEXT NOT NULL
-, origin TEXT NOT NULL DEFAULT '')
+    last_seen TEXT NOT NULL,
+    machine TEXT NOT NULL
+)
 
 table repo repo
 CREATE TABLE repo (
     id TEXT PRIMARY KEY,
     origin_url TEXT,
     common_dir TEXT,
-    first_seen TEXT NOT NULL
-, mastermind_consent TEXT, consent_at TEXT, origin TEXT NOT NULL DEFAULT '')
+    first_seen TEXT NOT NULL,
+    mastermind_consent TEXT,
+    consent_at TEXT,
+    machine TEXT NOT NULL
+)
 
 table round round
 CREATE TABLE round (
@@ -452,8 +424,26 @@ CREATE TABLE round (
     cost_usd REAL,
     cost_basis TEXT,
     report_outcome TEXT,
-    switches INTEGER NOT NULL
-, actor TEXT NOT NULL DEFAULT 'builder', account TEXT, queue_wait_ms INTEGER, start_kind TEXT, rusage_cpu_ms INTEGER, rusage_peak_mem_bytes INTEGER, rusage_base_bytes INTEGER, rusage_burst_bytes INTEGER, rusage_burst_secs INTEGER, rusage_cpu_some_usec INTEGER, rusage_cpu_full_usec INTEGER, rusage_mem_some_usec INTEGER, rusage_mem_full_usec INTEGER, rusage_io_some_usec INTEGER, rusage_io_full_usec INTEGER, rusage_ev_high INTEGER, rusage_ev_max INTEGER, rusage_ev_oom_kill INTEGER)
+    switches INTEGER NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'builder',
+    account TEXT,
+    queue_wait_ms INTEGER,
+    start_kind TEXT,
+    rusage_cpu_ms INTEGER,
+    rusage_peak_mem_bytes INTEGER,
+    rusage_base_bytes INTEGER,
+    rusage_burst_bytes INTEGER,
+    rusage_burst_secs INTEGER,
+    rusage_cpu_some_usec INTEGER,
+    rusage_cpu_full_usec INTEGER,
+    rusage_mem_some_usec INTEGER,
+    rusage_mem_full_usec INTEGER,
+    rusage_io_some_usec INTEGER,
+    rusage_io_full_usec INTEGER,
+    rusage_ev_high INTEGER,
+    rusage_ev_max INTEGER,
+    rusage_ev_oom_kill INTEGER
+)
 
 table round_file round_file
 CREATE TABLE round_file (
@@ -464,12 +454,56 @@ CREATE TABLE round_file (
     bytes INTEGER NOT NULL,
     sha256 TEXT NOT NULL,
     mtime TEXT NOT NULL,
-    sealed_at TEXT NOT NULL, body_codec INTEGER NOT NULL DEFAULT 0,
+    sealed_at TEXT NOT NULL,
     PRIMARY KEY (record_id, name)
 )
 
-table schema_version schema_version
-CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)
+table store_meta store_meta
+CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
+
+table transcript transcript
+CREATE TABLE transcript (
+    id TEXT PRIMARY KEY,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    ts TEXT,
+    record_json TEXT NOT NULL,
+    rendered TEXT NOT NULL
+)
+
+== private.db format=1
+
+index sqlite_autoindex_kv_1 kv
+
+
+index sqlite_autoindex_latency_sample_1 latency_sample
+
+
+index sqlite_autoindex_secret_1 secret
+
+
+index sqlite_autoindex_session_consent_1 session_consent
+
+
+table kv kv
+CREATE TABLE kv (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+
+table latency_sample latency_sample
+CREATE TABLE latency_sample (
+    id TEXT PRIMARY KEY,
+    at_ms INTEGER NOT NULL,
+    token TEXT NOT NULL,
+    host TEXT NOT NULL DEFAULT '',
+    ttft_ms INTEGER NOT NULL,
+    total_ms INTEGER NOT NULL,
+    err TEXT NOT NULL DEFAULT '',
+    machine TEXT NOT NULL
+)
 
 table secret secret
 CREATE TABLE secret (
@@ -489,18 +523,3 @@ CREATE TABLE session_consent (
     PRIMARY KEY (harness_kind, session_id)
 )
 
-table sqlite_sequence sqlite_sequence
-CREATE TABLE sqlite_sequence(name,seq)
-
-table transcript transcript
-CREATE TABLE transcript (
-    id TEXT PRIMARY KEY,
-    owner_kind TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    ts TEXT,
-    record_json TEXT NOT NULL,
-    rendered TEXT NOT NULL
-, record_json_codec INTEGER NOT NULL DEFAULT 0, rendered_codec INTEGER NOT NULL DEFAULT 0)
-
-schema_versions have=34 know=34

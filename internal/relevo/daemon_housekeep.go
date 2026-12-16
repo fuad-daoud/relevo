@@ -237,14 +237,13 @@ func (d *Daemon) pruneMasterMinds() {
 		slog.Warn("mastermind prune: open store db", "err", err)
 		return
 	}
-	kv := sdb.LocalOrSelf()
 
 	now := time.Now
 	if rt.Now != nil {
 		now = rt.Now
 	}
 
-	last, ok, err := mastermindLastPruned(kv)
+	last, ok, err := mastermindLastPruned(sdb)
 	if err != nil {
 		slog.Warn("mastermind prune: read last run", "err", err)
 		return
@@ -275,13 +274,13 @@ func (d *Daemon) pruneMasterMinds() {
 		slog.Info("forgot idle mastermind", "mastermind", rec.Name, "id", rec.ID)
 	}
 
-	if err := recordMasterMindPruned(kv, now()); err != nil {
+	if err := recordMasterMindPruned(sdb, now()); err != nil {
 		slog.Warn("mastermind prune: record last run", "err", err)
 	}
 }
 
 // mastermindLastPruned reads planner.pruned_at, reporting ok false when the row
-// is absent (never pruned) or the database predates the kv table.
+// is absent (never pruned).
 func mastermindLastPruned(kv db.KV) (last time.Time, ok bool, err error) {
 	raw, ok, err := kv.KVGet(mastermindPrunedAtKey)
 	if err != nil || !ok {

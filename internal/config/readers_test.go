@@ -13,9 +13,9 @@ import (
 // answers while another process holds the turn to write: a statusline reads it
 // many times a minute.
 func TestReadersWaitForNoWriter(t *testing.T) {
-	s := openStoreWith(t, db.Options{BeginRetry: 50 * time.Millisecond})
+	s := openStoreWith(t, db.Options{Busy: 50 * time.Millisecond})
 	seedSections(t, s, map[Section]string{Policy: `{}`})
-	release, err := flock.Acquire(context.Background(), s.db.Path()+".lock", time.Second)
+	release, err := flock.Acquire(context.Background(), db.SharedPath(s.db.Dir())+".lock", time.Second)
 	if err != nil {
 		t.Fatalf("hold the write turn: %v", err)
 	}

@@ -8,16 +8,14 @@ import (
 )
 
 // The row half of the two histories: each observation is one row of
-// availability_event or latency_sample, and the kv documents are gone. A row
-// carries this machine's own installation id, a fresh ULID and its time as
-// Unix milliseconds. The rows are append-only, so the insert trigger beside
-// them is the only trigger they have: the prune below deletes without
-// recording, and nothing is ever updated.
+// availability_event or latency_sample. A row carries this machine's own
+// installation id, a fresh ULID and its time as Unix milliseconds. The rows are
+// append-only: the prune below deletes, and nothing is ever updated.
 
 // recordEvent commits one availability observation as one row of
 // availability_event. A failure is printed and dropped, the same rule
 // AppendEntryLocked applies to the ledger mirror: the ledger write is the one
-// that matters and it has already happened. A Deps with no shared file -- a
+// that matters and it has already happened. A Deps with no stores -- a
 // test, or a runtime built with no database open -- records nothing at all,
 // which is the machine-with-no-history reading rather than a second record.
 func recordEvent(d Deps, ev Event) {
@@ -47,7 +45,7 @@ func insertEventRow(d Deps, ev Event) error {
 		since := db.UnixMS(ev.Since)
 		row.SinceMS = &since
 	}
-	return d.History.InsertAvailabilityEvent(d.History.Origin(), row)
+	return d.History.InsertAvailabilityEvent(d.History.Machine(), row)
 }
 
 // recordSample commits one probe result as one row of latency_sample, under the
@@ -62,7 +60,7 @@ func insertSampleRow(d Deps, s Sample) error {
 	if d.History == nil {
 		return nil
 	}
-	return d.History.InsertLatencySample(d.History.Origin(), db.LatencySample{
+	return d.History.InsertLatencySample(d.History.Machine(), db.LatencySample{
 		ID:      db.NewID(),
 		AtMS:    db.UnixMS(s.At),
 		Token:   s.Token,
@@ -74,7 +72,7 @@ func insertSampleRow(d Deps, s Sample) error {
 }
 
 // PruneHistory removes every availability event and latency sample older than
-// the retention window, at d's clock, for every origin. It is the daemon's
+// the retention window, at d's clock, for every machine. It is the daemon's
 // maintenance step rather than a per-write one, so a machine with no daemon
 // behind it still keeps its rows; the read-time Prune on each of the two
 // documents is what covers it.

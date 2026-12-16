@@ -173,8 +173,8 @@ func TestDaemonActivityFromStore(t *testing.T) {
 		root := t.TempDir()
 		// A directory where the database file belongs makes the store read
 		// fail; the sampler must report busy rather than idle.
-		if err := os.MkdirAll(filepath.Join(root, "relevo.db"), 0o755); err != nil {
-			t.Fatalf("mkdir relevo.db: %v", err)
+		if err := os.MkdirAll(db.SharedPath(db.StoresDir(root)), 0o755); err != nil {
+			t.Fatalf("mkdir shared.db: %v", err)
 		}
 		a := daemonActivityNow(root, nil, store.New(root))
 		if !a.RootHeld || !a.Running {
@@ -207,10 +207,10 @@ func TestDaemonActivityFromStore(t *testing.T) {
 		}
 		// An empty database is what a re-created root holds: every read of it
 		// fails, which alone would read as busy.
-		if err := os.MkdirAll(root, 0o700); err != nil {
+		if err := os.MkdirAll(db.StoresDir(root), 0o700); err != nil {
 			t.Fatalf("re-create root: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "relevo.db"), nil, 0o600); err != nil {
+		if err := os.WriteFile(db.SharedPath(db.StoresDir(root)), nil, 0o600); err != nil {
 			t.Fatalf("write empty database: %v", err)
 		}
 		a := daemonActivityNow(root, lock, store.New(root))
@@ -379,7 +379,7 @@ func TestAnUnreadableSampleIsBusy(t *testing.T) {
 			if a := daemonActivityNow(root, nil, st); a.busy() {
 				t.Fatalf("activity before = %+v, want idle", a)
 			}
-			if _, err := dbtest.RawOpen(t, filepath.Join(root, "relevo.db")).Exec("ALTER TABLE " + table + " RENAME COLUMN " + column + " TO gone"); err != nil {
+			if _, err := dbtest.RawOpen(t, db.SharedPath(db.StoresDir(root))).Exec("ALTER TABLE " + table + " RENAME COLUMN " + column + " TO gone"); err != nil {
 				t.Fatalf("rename a column of %s: %v", table, err)
 			}
 			if a := daemonActivityNow(root, nil, st); !a.Running {

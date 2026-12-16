@@ -227,8 +227,7 @@ func (t *Tx) ChainCheck(name string, run int) (db.ChainCheckRow, error) {
 }
 
 // ChainCheckOpen returns every open check row in the store: a row with no
-// result and a recorded process. A database that predates the check table
-// reports none.
+// result and a recorded process.
 func (s *Store) ChainCheckOpen() ([]db.ChainCheckRow, error) {
 	var rows []db.ChainCheckRow
 	err := s.readAll(func(tx *Tx) error {

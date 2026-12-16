@@ -23,10 +23,9 @@ import (
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// databaseCheck is doctor's `database` row. There is no migrate row because
-// every open migrates.
+// databaseCheck is doctor's `database` row, about both databases at once.
 func databaseCheck(st *store.Store) Check {
-	path := st.DBPath()
+	path := st.StoresDir()
 	c := Check{Name: "database", Severity: SevOK}
 
 	d, err := st.DB()
@@ -34,12 +33,6 @@ func databaseCheck(st *store.Store) Check {
 		c.Severity = SevFail
 		c.Detail = fmt.Sprintf("%s · %v", path, err)
 		c.Fix = "fix the state root, or move the database aside"
-		return c
-	}
-	version, err := d.Version()
-	if err != nil {
-		c.Severity = SevFail
-		c.Detail = fmt.Sprintf("%s · %v", path, err)
 		return c
 	}
 	live, archived, err := d.RecordCounts()
@@ -50,11 +43,13 @@ func databaseCheck(st *store.Store) Check {
 	}
 
 	size := int64(0)
-	if info, serr := os.Stat(path); serr == nil {
-		size = info.Size()
+	for _, file := range []string{db.SharedPath(path), db.PrivatePath(path)} {
+		if info, serr := os.Stat(file); serr == nil {
+			size += info.Size()
+		}
 	}
-	c.Detail = fmt.Sprintf("%s · %s · schema v%d · %d live, %d archived",
-		path, view.HumanBytes(size), version, live, archived)
+	c.Detail = fmt.Sprintf("%s · %s · format %d · %d live, %d archived",
+		path, view.HumanBytes(size), db.Format, live, archived)
 	return c
 }
 

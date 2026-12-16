@@ -1,28 +1,46 @@
 # The database
 
-relevo keeps a SQLite database at `$XDG_STATE_HOME/relevo/relevo.db`
-(defaulting to `~/.local/state/relevo/relevo.db`), mode 0600, and it is the
-record: the configuration sections and secrets, every binding with its round
-log and rounds, gates, MasterMind records, and every file a closed round produced
-(artifact rows, and transcript rows holding a builder round's rendered stream).
-relevo never reads or records the MasterMind's own harness transcript. Nothing
-else is a source of truth, and no verb needs it closed.
+relevo keeps two SQLite databases in `$XDG_STATE_HOME/relevo/.stores`
+(defaulting to `~/.local/state/relevo/.stores`), each mode 0600, and they are the
+record:
 
-Every process opens the file itself: the daemon, every verb, the lifecycle
-hooks, `mcp`, `wait` and `relevo serve`. The file is in WAL mode, so a read
-never waits for a writer. Writers take turns on the empty file `relevo.db.lock`
-beside it, and a write whose turn does not come within its limit fails with
-`busy` and changes nothing. The kernel drops a process's place in that queue
-when the process ends, so a killed writer never blocks the others. A relevo
-older than the file's schema never writes it, also when a newer one migrated
-the file while the older one had it open.
+- `shared.db` holds what other machines may see: the configuration sections,
+  every binding with its round log and rounds, chains, gates, and every file a
+  closed round produced (artifact rows, and transcript rows holding a builder
+  round's rendered stream);
+- `private.db` holds what must not leave this machine: the secrets, a session's
+  consent, MasterMind records, the hook log and what a running round looks like
+  right now.
+
+No key refers from one file to the other, and no transaction spans both: a write
+that must be whole is in one file. An act that writes both, such as saving a
+binding or setting a secret, is two transactions, in an order where a stop between
+them loses nothing that matters. A secret is stored first, then its line in the
+configuration history, which names the secret and never shows it. relevo never
+reads or records the MasterMind's own harness transcript. Nothing else is a source
+of truth, and no verb needs the databases closed.
+
+Every process opens both files itself: the daemon, every verb, the lifecycle
+hooks, `mcp`, `wait` and `relevo serve`. They are in WAL mode, so a read
+never waits for a writer. Writers of a file take turns on the empty file beside
+it, `shared.db.lock` or `private.db.lock`, and a write whose turn does not come
+within its limit fails with `busy` and changes nothing. The kernel drops a
+process's place in that queue when the process ends, so a killed writer never
+blocks the others. Each file carries the number of its format, and a relevo that
+does not know that format does not open it.
+
+A `relevo.db` in the state root is the data of relevo 0.27 or older. Where it
+lies and there are no stores, every command, the daemon and `relevo serve` say
+that the data must be converted first and stop, without making, changing or
+opening anything.
 A process that may not write the state root, as inside a harness's sandbox,
 stops with `owner_sandbox_denied`.
 
 The state root holds only what cannot be a row:
 
-- `relevo.db` and `relevo-local.db`, each with its `-wal`, `-shm` and `.lock`;
-- `installation.json`, this installation's id and label (the origin stamped on
+- `.stores/`, with `shared.db` and `private.db`, each with its `-wal`, `-shm` and
+  `.lock`;
+- `installation.json`, this installation's id and label (the machine stamped on
   the shared rows it writes), authoritative;
 - `.daemon.lock` and the per-root `.lock`, the two flocks the daemon and every
   command take;
@@ -33,9 +51,9 @@ The state root holds only what cannot be a row:
 
 Nothing else is used. A file dropped into `~/.config/relevo` is imported on the
 next command and removed. `relevo doctor`
-prints the database's `database` row: its path, its size, the schema version,
+prints the `database` row: the folder, the size of both files, their format,
 and the live and archived binding counts.
-`relevo db query` reads the database ad hoc, and `relevo db rename-repo` and
+`relevo db query` reads `shared.db` ad hoc and cannot reach `private.db`, and `relevo db rename-repo` and
 `relevo db relabel` repair a renamed remote and finished labels;
 `relevo help --json db` lists the family.
 

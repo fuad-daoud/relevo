@@ -14,6 +14,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
@@ -843,6 +844,7 @@ type proberOnlyRunner struct {
 }
 
 func (r proberOnlyRunner) ScopeActive(_ context.Context, unit string) (bool, error) {
+	dbtest.TxLint()
 	return r.active[unit], nil
 }
 

@@ -55,7 +55,7 @@ func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 
 	// The ingest mirror is what turns the sealed file back into a round
 	// artifact, so the test runs the daemon's ingest hook too.
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

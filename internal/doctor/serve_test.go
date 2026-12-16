@@ -47,13 +47,13 @@ func makeTestCertPEM(t *testing.T, notBefore, notAfter time.Time) string {
 // serve.tls.cert; clients seeds the serve.clients row.
 func serveTestDB(t *testing.T, keyOK bool, certPEM, clients string) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
-	if err := d.Tx(func(tx *db.Tx) error {
+	if err := d.Private().Tx(func(tx *db.Tx) error {
 		if keyOK {
 			if err := tx.SecretPut("serve.tls.key", []byte("test-key"), time.Now().UTC()); err != nil {
 				return err

@@ -50,7 +50,7 @@ func TestChainPullAndPollAgreeOnAQueuedMember(t *testing.T) {
 			t.Fatalf("poll: %v", err)
 		}
 	}
-	writes := dbtest.CountWrites(t, rt.Store.DBPath())
+	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
 	count := func() int { return writesPerTable(t, writes)["binding_record"] }
 
 	poll()

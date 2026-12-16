@@ -11,23 +11,23 @@ import (
 // false when there is none; `relevo mastermind init` reuses that row's id. An
 // error here is not a missing mastermind, so the two outcomes are reported apart.
 //
-// The lookup is scoped to this handle's origin, like the (origin, harness_kind,
+// The lookup is scoped to this handle's machine, like the (machine, harness_kind,
 // session_id) index the upsert guards: on a machine database carrying more than
 // one installation, a session another installation registered must not answer
 // for this one.
 func (d *DB) MasterMindBySession(kind, session string) (MasterMind, bool, error) {
-	return mastermindBySession(context.Background(), d.sqlDB, d.origin, kind, session)
+	return mastermindBySession(context.Background(), d.sqlDB, d.machine, kind, session)
 }
 
-// MasterMindBySession is MasterMindBySession on the transaction's own origin: a
+// MasterMindBySession is MasterMindBySession on the transaction's own machine: a
 // mirror that met a binding naming an id the session no longer answers to looks
-// up the row that does hold the session, in the same origin the upsert's own
+// up the row that does hold the session, on the same machine the upsert's own
 // uniqueness guard covers.
 func (t *Tx) MasterMindBySession(kind, session string) (MasterMind, bool, error) {
-	return mastermindBySession(t.ctx, t.conn, t.origin, kind, session)
+	return mastermindBySession(t.ctx, t.conn, t.machine, kind, session)
 }
 
-func mastermindBySession(ctx context.Context, q queryer, origin, kind, session string) (MasterMind, bool, error) {
+func mastermindBySession(ctx context.Context, q queryer, machine, kind, session string) (MasterMind, bool, error) {
 	var (
 		p         MasterMind
 		firstSeen string
@@ -35,8 +35,8 @@ func mastermindBySession(ctx context.Context, q queryer, origin, kind, session s
 	)
 	err := q.QueryRowContext(ctx,
 		`SELECT id, harness_kind, session_id, first_seen, last_seen
-		   FROM mastermind WHERE `+originScope+` AND harness_kind = ? AND session_id = ?`,
-		origin, kind, session).Scan(&p.ID, &p.HarnessKind, &p.SessionID, &firstSeen, &lastSeen)
+		   FROM mastermind WHERE `+machineScope+` AND harness_kind = ? AND session_id = ?`,
+		machine, kind, session).Scan(&p.ID, &p.HarnessKind, &p.SessionID, &firstSeen, &lastSeen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MasterMind{}, false, nil
 	}
@@ -213,7 +213,7 @@ func (t *Tx) Transcript(ownerKind, ownerID string, fromSeq, limit int) ([]Transc
 }
 
 func listTranscript(ctx context.Context, q queryer, ownerKind, ownerID string, fromSeq, limit int) ([]TranscriptRecord, error) {
-	query := `SELECT id, owner_kind, owner_id, seq, ts, record_json, record_json_codec, rendered, rendered_codec
+	query := `SELECT id, owner_kind, owner_id, seq, ts, record_json, rendered
 		FROM transcript WHERE owner_kind = ? AND owner_id = ? AND seq >= ? ORDER BY seq ASC`
 	args := []any{ownerKind, ownerID, fromSeq}
 	if limit > 0 {
@@ -235,10 +235,7 @@ func listTranscript(ctx context.Context, q queryer, ownerKind, ownerID string, f
 func scanTranscript(s rowScanner) (TranscriptRecord, error) {
 	var r TranscriptRecord
 	var ts sql.Null[string]
-	var recordJSON, rendered []byte
-	var recordCodec, renderedCodec int
-	if err := s.Scan(&r.ID, &r.OwnerKind, &r.OwnerID, &r.Seq, &ts,
-		&recordJSON, &recordCodec, &rendered, &renderedCodec); err != nil {
+	if err := s.Scan(&r.ID, &r.OwnerKind, &r.OwnerID, &r.Seq, &ts, &r.RecordJSON, &r.Rendered); err != nil {
 		return TranscriptRecord{}, err
 	}
 	if ts.Valid {
@@ -248,23 +245,12 @@ func scanTranscript(s rowScanner) (TranscriptRecord, error) {
 		}
 		r.TS = &t
 	}
-	jsonBytes, err := decodeColumn(recordJSON, recordCodec)
-	if err != nil {
-		return TranscriptRecord{}, err
-	}
-	renderedBytes, err := decodeColumn(rendered, renderedCodec)
-	if err != nil {
-		return TranscriptRecord{}, err
-	}
-	r.RecordJSON = string(jsonBytes)
-	r.Rendered = string(renderedBytes)
 	return r, nil
 }
 
-// Cursor reads the ingest cursor from this handle's machine-local file: a cursor
-// is a byte offset and a hash of one file on one machine.
+// Cursor reads how far source was ingested: a byte offset and a hash of one file.
 func (d *DB) Cursor(source string) (Cursor, bool, error) {
-	return getCursor(context.Background(), d.LocalOrSelf().sqlDB, source)
+	return getCursor(context.Background(), d.sqlDB, source)
 }
 
 func (t *Tx) Cursor(source string) (Cursor, bool, error) { return getCursor(t.ctx, t.conn, source) }

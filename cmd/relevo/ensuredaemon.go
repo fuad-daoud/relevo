@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -108,10 +107,10 @@ func wantsDaemon(args []string) bool {
 	return args[0] != "daemon" && args[0] != "serve"
 }
 
-// ensureDaemonFor is ensureDaemon for a verb that just opened path. Only the
-// machine's own database has a daemon.
-func ensureDaemonFor(path string) {
-	if path == machineDBPath() {
-		ensureDaemon(filepath.Dir(path), verbArgs)
+// ensureDaemonFor is ensureDaemon for a verb that just opened the stores under
+// root. Only the machine's own root has a daemon.
+func ensureDaemonFor(root string) {
+	if root == machineRoot() {
+		ensureDaemon(root, verbArgs)
 	}
 }

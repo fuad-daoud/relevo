@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func nullableString(s *string) any {
@@ -51,10 +52,10 @@ func boolToInt(b bool) int {
 }
 
 // UpsertMasterMind inserts or updates p by its natural key within this
-// handle's origin: (harness_kind, session_id). When p.ID is set the record's
+// handle's machine: (harness_kind, session_id). When p.ID is set the record's
 // own id wins instead: ingest upserts by the id `relevo mastermind init`
 // minted, and the natural key stays as the uniqueness guard. A
-// (harness_kind, session_id) another id already holds in this origin is
+// (harness_kind, session_id) another id already holds on this machine is
 // refused with ErrInvalid rather than silently merging two identities.
 func (t *Tx) UpsertMasterMind(p MasterMind) (string, error) {
 	if p.HarnessKind == "" || p.SessionID == "" {
@@ -71,8 +72,8 @@ func (t *Tx) UpsertMasterMind(p MasterMind) (string, error) {
 	}
 
 	var id string
-	err := t.queryRow(`SELECT id FROM mastermind WHERE `+originScope+` AND harness_kind = ? AND session_id = ?`,
-		t.origin, p.HarnessKind, p.SessionID).Scan(&id)
+	err := t.queryRow(`SELECT id FROM mastermind WHERE `+machineScope+` AND harness_kind = ? AND session_id = ?`,
+		t.machine, p.HarnessKind, p.SessionID).Scan(&id)
 	if err == nil {
 		// An unchanged row writes nothing: a mirror re-ingest would otherwise
 		// rewrite this row every time.
@@ -90,8 +91,8 @@ func (t *Tx) UpsertMasterMind(p MasterMind) (string, error) {
 	if firstSeen.IsZero() {
 		firstSeen = lastSeen
 	}
-	if _, err := t.exec(`INSERT INTO mastermind (id, origin, harness_kind, session_id, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, t.origin, p.HarnessKind, p.SessionID, formatTime(firstSeen), formatTime(lastSeen)); err != nil {
+	if _, err := t.exec(`INSERT INTO mastermind (id, machine, harness_kind, session_id, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, t.machine, p.HarnessKind, p.SessionID, formatTime(firstSeen), formatTime(lastSeen)); err != nil {
 		return "", fmt.Errorf("db: upsert mastermind: insert: %w", mapBusy(err))
 	}
 	return id, nil
@@ -117,8 +118,8 @@ func (t *Tx) upsertMasterMindByID(p MasterMind, lastSeen time.Time) (string, err
 		if firstSeen.IsZero() {
 			firstSeen = lastSeen
 		}
-		if _, ierr := t.exec(`INSERT INTO mastermind (id, origin, harness_kind, session_id, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
-			p.ID, t.origin, p.HarnessKind, p.SessionID,
+		if _, ierr := t.exec(`INSERT INTO mastermind (id, machine, harness_kind, session_id, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
+			p.ID, t.machine, p.HarnessKind, p.SessionID,
 			formatTime(firstSeen), formatTime(lastSeen)); ierr != nil {
 			return "", fmt.Errorf("db: upsert mastermind by id: insert: %w", mapMasterMindKey(ierr))
 		}
@@ -132,8 +133,8 @@ func (t *Tx) upsertMasterMindByID(p MasterMind, lastSeen time.Time) (string, err
 // second id, so the failure surfaces as ErrInvalid.
 func (t *Tx) assertMasterMindKeyFree(id, kind, session string) error {
 	var other string
-	err := t.queryRow(`SELECT id FROM mastermind WHERE `+originScope+` AND harness_kind = ? AND session_id = ?`,
-		t.origin, kind, session).Scan(&other)
+	err := t.queryRow(`SELECT id FROM mastermind WHERE `+machineScope+` AND harness_kind = ? AND session_id = ?`,
+		t.machine, kind, session).Scan(&other)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -185,8 +186,7 @@ func (t *Tx) updateIfChanged(table, id string, cols []string, vals ...any) error
 	return err
 }
 
-// UpsertBinding inserts or updates b by its natural key within this handle's
-// origin: (origin, name, created_at).
+// UpsertBinding inserts or updates b by its natural key: (machine, name, created_at).
 func (t *Tx) UpsertBinding(b Binding) (string, error) {
 	if b.Name == "" {
 		return "", fmt.Errorf("db: upsert binding: Name: %w", ErrInvalid)
@@ -200,9 +200,9 @@ func (t *Tx) UpsertBinding(b Binding) (string, error) {
 
 	createdAt := formatTime(b.CreatedAt)
 
-	var id, storedWriter string
-	err := t.queryRow(`SELECT id, writer FROM binding WHERE `+writerScope+` AND name = ? AND created_at = ?`,
-		t.origin, b.Name, createdAt).Scan(&id, &storedWriter)
+	var id string
+	err := t.queryRow(`SELECT id FROM binding WHERE `+machineScope+` AND name = ? AND created_at = ?`,
+		t.machine, b.Name, createdAt).Scan(&id)
 	if err == nil {
 		cols := []string{"repo_id", "mastermind_id", "feature", "ticket",
 			"forked_from_binding_id", "forked_from_round", "cwd", "worktree", "branch", "base_commit", "tier", "gate",
@@ -216,10 +216,6 @@ func (t *Tx) UpsertBinding(b Binding) (string, error) {
 			nullableString(b.FinalState), nullableTime(b.ArchivedAt), nullableString(b.ArchivePath),
 			b.IngestSource,
 		}
-		if storedWriter == "" || storedWriter == t.origin {
-			cols = append(cols, "writer")
-			vals = append(vals, t.origin)
-		}
 		if uerr := t.updateIfChanged("binding", id, cols, vals...); uerr != nil {
 			return "", fmt.Errorf("db: upsert binding: update: %w", mapBusy(uerr))
 		}
@@ -230,11 +226,11 @@ func (t *Tx) UpsertBinding(b Binding) (string, error) {
 	}
 
 	id = NewID()
-	if _, err := t.exec(`INSERT INTO binding (id, origin, writer, name, repo_id, mastermind_id, feature, ticket, forked_from_binding_id,
+	if _, err := t.exec(`INSERT INTO binding (id, machine, name, repo_id, mastermind_id, feature, ticket, forked_from_binding_id,
 			forked_from_round, cwd, worktree, branch, base_commit, tier, gate, builder_mode, server,
 			created_at, final_state, archived_at, archive_path, ingest_source)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		id, t.origin, t.origin, b.Name, nullableString(b.RepoID), nullableString(b.MasterMindID), nullableString(b.Feature),
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, t.machine, b.Name, nullableString(b.RepoID), nullableString(b.MasterMindID), nullableString(b.Feature),
 		nullableString(b.Ticket),
 		nullableString(b.ForkedFromBindingID), nullableInt(b.ForkedFromRound),
 		b.CWD, nullableString(b.Worktree), nullableString(b.Branch), nullableString(b.BaseCommit),
@@ -309,6 +305,16 @@ func (t *Tx) UpsertArtifact(a Artifact) error {
 	return nil
 }
 
+// exactText binds text that is not valid UTF-8 as bytes, which the engine stores
+// as they are: a harness can print anything, and a transcript keeps what it did
+// print. As a string it would be repaired on its way in.
+func exactText(s string) any {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return []byte(s)
+}
+
 // AppendTranscript inserts every record not already present, keyed on
 // (owner_kind, owner_id, seq), and returns how many were added.
 func (t *Tx) AppendTranscript(ownerKind, ownerID string, recs []TranscriptRecord) (int, error) {
@@ -322,11 +328,9 @@ func (t *Tx) AppendTranscript(ownerKind, ownerID string, recs []TranscriptRecord
 		if id == "" {
 			id = NewID()
 		}
-		recordJSON, recordCodec := encodeText(r.RecordJSON)
-		rendered, renderedCodec := encodeText(r.Rendered)
-		res, err := t.exec(`INSERT OR IGNORE INTO transcript (id, owner_kind, owner_id, seq, ts, record_json, record_json_codec, rendered, rendered_codec)
-			VALUES (?,?,?,?,?,?,?,?,?)`,
-			id, ownerKind, ownerID, r.Seq, nullableTime(r.TS), recordJSON, recordCodec, rendered, renderedCodec)
+		res, err := t.exec(`INSERT OR IGNORE INTO transcript (id, owner_kind, owner_id, seq, ts, record_json, rendered)
+			VALUES (?,?,?,?,?,?,?)`,
+			id, ownerKind, ownerID, r.Seq, nullableTime(r.TS), exactText(r.RecordJSON), exactText(r.Rendered))
 		if err != nil {
 			return added, fmt.Errorf("db: append transcript: %w", mapBusy(err))
 		}
@@ -441,11 +445,8 @@ func (d *DB) AppendTranscript(ownerKind, ownerID string, recs []TranscriptRecord
 	return added, err
 }
 
-// SaveCursor writes the ingest cursor to this handle's machine-local file, the
-// file Cursor reads it from: an offset into a file on this machine says nothing
-// on another one.
 func (d *DB) SaveCursor(c Cursor) error {
-	return d.LocalOrSelf().Tx(func(t *Tx) error {
+	return d.Tx(func(t *Tx) error {
 		return t.SaveCursor(c)
 	})
 }

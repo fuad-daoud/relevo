@@ -2,6 +2,7 @@ package db
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/hlc"
@@ -9,13 +10,12 @@ import (
 
 const consentURL = "https://github.com/o/r"
 
-// openConsentSplit is one installation's pair of files: a repository's answer is in
-// the shared one, its stamp in the machine-local one.
-func openConsentSplit(t *testing.T, path, origin string) *DB {
+// openConsentDB is one installation's handle on the stores at path.
+func openConsentDB(t *testing.T, path, origin string) *DB {
 	t.Helper()
-	d, err := OpenSplit(path, Options{Origin: origin})
+	d, err := Open(path, Options{Machine: origin})
 	if err != nil {
-		t.Fatalf("OpenSplit: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d
@@ -23,7 +23,7 @@ func openConsentSplit(t *testing.T, path, origin string) *DB {
 
 func stampedKeys(t *testing.T, d *DB) map[string]hlc.Stamp {
 	t.Helper()
-	rows, err := d.LocalOrSelf().sqlDB.Query(`SELECT key, stamp FROM config_write_stamp`)
+	rows, err := d.sqlDB.Query(`SELECT key, stamp FROM config_write_stamp`)
 	if err != nil {
 		t.Fatalf("read the stamps: %v", err)
 	}
@@ -50,7 +50,7 @@ func stampedKeys(t *testing.T, d *DB) map[string]hlc.Stamp {
 // use, so it leaves none.
 func TestARepositoryAnswerIsStamped(t *testing.T) {
 	t.Parallel()
-	d := openConsentSplit(t, filepath.Join(t.TempDir(), "relevo.db"), "01HQ0000000000000000000000")
+	d := openConsentDB(t, filepath.Join(t.TempDir(), "stores"), "01HQ0000000000000000000000")
 
 	for _, ref := range []Repo{{CommonDir: ptr("/other/.git")}, {CommonDir: ptr("/third/.git"), OriginURL: ptr("")}} {
 		if _, err := d.SetRepoConsent(ref, ConsentYes, consentNow()); err != nil {
@@ -78,7 +78,7 @@ func TestARepositoryAnswerIsStamped(t *testing.T) {
 // not land leaves no stamp saying this machine last wrote it.
 func TestARefusedAnswerIsUnstamped(t *testing.T) {
 	t.Parallel()
-	d := openConsentSplit(t, filepath.Join(t.TempDir(), "relevo.db"), "01HQ0000000000000000000000")
+	d := openConsentDB(t, filepath.Join(t.TempDir(), "stores"), "01HQ0000000000000000000000")
 	if _, err := d.SetRepoConsent(Repo{OriginURL: ptr(consentURL)}, Consent("maybe"), consentNow()); err == nil {
 		t.Fatal("SetRepoConsent stored an answer no reader understands")
 	}
@@ -87,11 +87,38 @@ func TestARefusedAnswerIsUnstamped(t *testing.T) {
 	}
 }
 
+// TestAnAnswerAndItsStampAreOneWrite pins that an answer whose stamp cannot be
+// written is not kept, whether the repository's row is new or already answered: an
+// answer without its stamp could lose to an older one from another machine.
+func TestAnAnswerAndItsStampAreOneWrite(t *testing.T) {
+	t.Parallel()
+	d := openConsentDB(t, filepath.Join(t.TempDir(), "stores"), "01HQ0000000000000000000000")
+	answered, unseen := Repo{OriginURL: ptr(consentURL)}, Repo{OriginURL: ptr(consentURL + "2")}
+	if _, err := d.SetRepoConsent(answered, ConsentYes, consentNow()); err != nil {
+		t.Fatalf("SetRepoConsent: %v", err)
+	}
+	if _, err := d.sqlDB.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON config_write_stamp BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatalf("add the trigger: %v", err)
+	}
+
+	for _, tc := range []struct {
+		ref  Repo
+		want Consent
+	}{{answered, ConsentYes}, {unseen, ConsentUnset}} {
+		if _, err := d.SetRepoConsent(tc.ref, ConsentNo, consentNow()); err == nil || !strings.Contains(err.Error(), "refused") {
+			t.Errorf("SetRepoConsent(%s) = %v, want the refused stamp", *tc.ref.OriginURL, err)
+		}
+		if got, err := d.RepoConsent(tc.ref); err != nil || got != tc.want {
+			t.Errorf("RepoConsent(%s) = %q, %v after an answer with no stamp, want %q", *tc.ref.OriginURL, got, err, tc.want)
+		}
+	}
+}
+
 // TestASessionsAnswerIsUnstamped pins that a session's answer, its clear and what it
 // was told stay this machine's: none of them records a stamp.
 func TestASessionsAnswerIsUnstamped(t *testing.T) {
 	t.Parallel()
-	d := openConsentSplit(t, filepath.Join(t.TempDir(), "relevo.db"), "01HQ0000000000000000000000")
+	d := openConsentDB(t, filepath.Join(t.TempDir(), "stores"), "01HQ0000000000000000000000")
 	if err := d.SetSessionConsent("claude", "s1", ConsentNo, consentNow()); err != nil {
 		t.Fatalf("SetSessionConsent: %v", err)
 	}
@@ -111,10 +138,10 @@ func TestASessionsAnswerIsUnstamped(t *testing.T) {
 // answerable from what another installation decided.
 func TestAPeerRowDoesNotAnswerForThisMachine(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "relevo.db")
+	path := filepath.Join(t.TempDir(), "stores")
 	ref := Repo{OriginURL: ptr(consentURL)}
-	own := openConsentSplit(t, path, "01HQ0000000000000000000000")
-	peer := openConsentSplit(t, path, "01HQPEER000000000000000000")
+	own := openConsentDB(t, path, "01HQ0000000000000000000000")
+	peer := openConsentDB(t, path, "01HQPEER000000000000000000")
 	if _, err := peer.SetRepoConsent(ref, ConsentYes, consentNow()); err != nil {
 		t.Fatalf("the peer's SetRepoConsent: %v", err)
 	}

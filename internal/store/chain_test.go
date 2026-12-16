@@ -259,7 +259,7 @@ func TestStoreChainRoundTrip(t *testing.T) {
 // can be checked for the rows it must not have written.
 func chainMemberCount(t *testing.T, s *Store) int {
 	t.Helper()
-	sqlDB, err := db.OpenRaw(s.DBPath())
+	sqlDB, err := db.OpenRaw(db.SharedPath(s.StoresDir()))
 	if err != nil {
 		t.Fatalf("OpenRaw: %v", err)
 	}

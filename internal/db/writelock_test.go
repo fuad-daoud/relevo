@@ -39,9 +39,9 @@ func requireTurnFree(t *testing.T, path string) {
 }
 
 func TestTxWaitsForItsTurnThenIsBusy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d := directOpen(t, path, Options{BeginRetry: shortWait})
-	release := holdTurn(t, path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d := directOpen(t, path, Options{Busy: shortWait}).Private()
+	release := holdTurn(t, PrivatePath(path))
 
 	ran := false
 	err := d.Tx(func(*Tx) error { ran = true; return nil })
@@ -61,8 +61,8 @@ func TestTxWaitsForItsTurnThenIsBusy(t *testing.T) {
 // TestTxGivesItsTurnBack covers every way out of a transaction: one that kept
 // the turn would stop every writer on the machine.
 func TestTxGivesItsTurnBack(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d := directOpen(t, path, Options{BeginRetry: time.Second})
+	path := filepath.Join(t.TempDir(), "stores")
+	d := directOpen(t, path, Options{Busy: time.Second}).Private()
 	errWork := errors.New("the work failed")
 	cases := []struct {
 		name string
@@ -88,7 +88,7 @@ func TestTxGivesItsTurnBack(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run()
-			requireTurnFree(t, path)
+			requireTurnFree(t, PrivatePath(path))
 			requirePooledConnBegins(t, d)
 		})
 	}
@@ -97,61 +97,53 @@ func TestTxGivesItsTurnBack(t *testing.T) {
 	}
 }
 
-// TestOpenQueuesBeforeItWrites pins the two writes an open makes: the switch of
-// an empty file to WAL, and the migrations. A current file needs neither, so it
-// opens while another process writes.
+// TestOpenQueuesBeforeItWrites pins the two writes an open makes, for each of
+// the two files: the switch of an empty file to WAL, and the tables. A finished
+// folder needs neither, so it opens while another process writes.
 func TestOpenQueuesBeforeItWrites(t *testing.T) {
-	current := filepath.Join(t.TempDir(), "current.db")
-	if err := directOpen(t, current, Options{}).Close(); err != nil {
-		t.Fatalf("close the current file: %v", err)
-	}
-	empty := filepath.Join(t.TempDir(), "empty.db")
-	if err := os.WriteFile(empty, nil, 0o600); err != nil {
-		t.Fatalf("create the empty file: %v", err)
-	}
-	old := filepath.Join(t.TempDir(), "old.db")
-	raw, err := OpenRaw(old)
-	if err != nil {
-		t.Fatalf("OpenRaw: %v", err)
-	}
-	if _, err := raw.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)`); err != nil {
-		t.Fatalf("create schema_version: %v", err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("close the old file: %v", err)
-	}
-
-	for path, queues := range map[string]bool{current: false, empty: true, old: true} {
-		t.Run(filepath.Base(path), func(t *testing.T) {
-			release := holdTurn(t, path)
-			d, err := OpenWith(path, Options{BeginRetry: shortWait})
-			if err == nil {
-				_ = d.Close()
-			}
-			if queues != errors.Is(err, ErrBusy) || (!queues && err != nil) {
-				t.Errorf("open while another process writes = %v, want busy %v", err, queues)
-			}
-			if fi, err := os.Stat(empty); path == empty && (err != nil || fi.Size() != 0) {
-				t.Errorf("the empty file was written to out of turn: %v, %v", fi, err)
-			}
-			release()
-			d = directOpen(t, path, Options{BeginRetry: time.Second})
-			if have, know := d.SchemaVersions(); have != know {
-				t.Errorf("schema after the turn came free = %d, want %d", have, know)
-			}
-		})
+	for i, name := range []string{"shared", "private"} {
+		for state, queues := range map[string]bool{"finished": false, "empty": true} {
+			t.Run(name+" "+state, func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), "stores")
+				if err := directOpen(t, dir, Options{}).Close(); err != nil {
+					t.Fatalf("close: %v", err)
+				}
+				path := bothFiles(dir)[i]
+				if queues {
+					if err := os.Truncate(path, 0); err != nil {
+						t.Fatalf("empty the file: %v", err)
+					}
+				}
+				release := holdTurn(t, path)
+				d, err := Open(dir, Options{Busy: shortWait})
+				if err == nil {
+					_ = d.Close()
+				}
+				if queues != errors.Is(err, ErrBusy) || (!queues && err != nil) {
+					t.Errorf("open while another process writes = %v, want busy %v", err, queues)
+				}
+				if fi, err := os.Stat(path); queues && (err != nil || fi.Size() != 0) {
+					t.Errorf("the empty file was written to out of turn: %v, %v", fi, err)
+				}
+				release()
+				d = directOpen(t, dir, Options{Busy: time.Second})
+				if have, err := formatOf(t.Context(), []*DB{d, d.Private()}[i].sqlDB); err != nil || have != Format {
+					t.Errorf("format after the turn came free = %d, %v, want %d", have, err, Format)
+				}
+			})
+		}
 	}
 }
 
 func TestTwoSpellingsOfOneFileShareAQueue(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "relevo.db")
-	d := directOpen(t, path, Options{BeginRetry: shortWait})
+	path := filepath.Join(dir, "stores")
+	d := directOpen(t, path, Options{Busy: shortWait})
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	holdTurn(t, filepath.Join(link, "relevo.db"))
+	holdTurn(t, PrivatePath(filepath.Join(link, "stores")))
 	if err := d.KVPut("k", []byte(`1`)); !errors.Is(err, ErrBusy) {
 		t.Errorf("write while the other spelling has the turn = %v, want ErrBusy", err)
 	}
@@ -160,20 +152,24 @@ func TestTwoSpellingsOfOneFileShareAQueue(t *testing.T) {
 // TestReadOnlyOpenLeavesNoLockFile pins that a reader neither needs a directory
 // it can write nor waits for a writer.
 func TestReadOnlyOpenLeavesNoLockFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
+	path := filepath.Join(t.TempDir(), "stores")
 	if err := directOpen(t, path, Options{}).Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if err := os.Remove(writeLockPath(path)); err != nil {
-		t.Fatalf("remove the lock file: %v", err)
+	for _, file := range bothFiles(path) {
+		if err := os.Remove(writeLockPath(file)); err != nil {
+			t.Fatalf("remove the lock file: %v", err)
+		}
 	}
-	d, err := OpenReadOnly(path)
+	d, err := Open(path, Options{ReadOnly: true})
 	if err != nil {
-		t.Fatalf("OpenReadOnly: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	if _, err := os.Stat(writeLockPath(path)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a read-only open left a lock file: %v", err)
+	for _, file := range bothFiles(path) {
+		if _, err := os.Stat(writeLockPath(file)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a read-only open left a lock file: %v", err)
+		}
 	}
 }
 
@@ -184,21 +180,25 @@ func TestOpenWhereNothingCanBeWritten(t *testing.T) {
 		t.Skip("root writes past file permissions")
 	}
 	dir := t.TempDir()
-	path := filepath.Join(dir, "relevo.db")
+	path := filepath.Join(dir, "stores")
 	if err := directOpen(t, path, Options{}).Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if err := os.Remove(writeLockPath(path)); err != nil {
-		t.Fatalf("remove the lock file: %v", err)
+	for _, file := range bothFiles(path) {
+		if err := os.Remove(writeLockPath(file)); err != nil {
+			t.Fatalf("remove the lock file: %v", err)
+		}
 	}
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
+	for _, sealed := range []string{path, dir} {
+		if err := os.Chmod(sealed, 0o500); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(sealed, 0o700) })
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
 	// SQLite cannot read a write-ahead-logged file without its shared memory
 	// file, and cannot make one here.
-	ro, err := OpenReadOnly(path)
+	ro, err := Open(path, Options{ReadOnly: true})
 	if err == nil {
 		_ = ro.Close()
 	}
@@ -206,8 +206,8 @@ func TestOpenWhereNothingCanBeWritten(t *testing.T) {
 		t.Errorf("read-only open in a directory that takes no writes = %v, want ErrNotWritable", err)
 	}
 
-	for _, name := range []string{"relevo.db", "absent.db"} {
-		d, err := OpenWith(filepath.Join(dir, name), Options{})
+	for _, name := range []string{"stores", "absent"} {
+		d, err := Open(filepath.Join(dir, name), Options{})
 		if err == nil {
 			_ = d.Close()
 		}
@@ -253,13 +253,13 @@ func TestARefusedWriteIsNotWritable(t *testing.T) {
 
 // TestWritingAReadOnlyHandleIsNotWritable drives the engine's own refusal.
 func TestWritingAReadOnlyHandleIsNotWritable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
+	path := filepath.Join(t.TempDir(), "stores")
 	if err := directOpen(t, path, Options{}).Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	d, err := OpenReadOnly(path)
+	d, err := Open(path, Options{ReadOnly: true})
 	if err != nil {
-		t.Fatalf("OpenReadOnly: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	if err := d.KVPut("k", []byte(`1`)); !errors.Is(err, ErrNotWritable) {
@@ -271,17 +271,21 @@ func TestWritingAReadOnlyHandleIsNotWritable(t *testing.T) {
 // it replaces itself: the transaction that is open commits, no new one starts in
 // either file, and release lets them go on.
 func TestHoldWritesWaitsForTheOpenTransaction(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := OpenSplit(path, Options{BeginRetry: shortWait})
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := Open(path, Options{Busy: shortWait})
 	if err != nil {
-		t.Fatalf("OpenSplit: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
+	writes := map[string]func() error{
+		"shared":  func() error { return d.Tx(func(tx *Tx) error { return tx.MetaPut("late", "1") }) },
+		"private": func() error { return d.KVPut("late", []byte(`1`)) },
+	}
 	inside, finish := make(chan struct{}), make(chan struct{})
 	committed := make(chan error, 1)
 	go func() {
-		committed <- d.Tx(func(tx *Tx) error {
+		committed <- d.Private().Tx(func(tx *Tx) error {
 			close(inside)
 			<-finish
 			return tx.KVPut("open", []byte(`1`))
@@ -299,15 +303,15 @@ func TestHoldWritesWaitsForTheOpenTransaction(t *testing.T) {
 	if err := <-committed; err != nil {
 		t.Errorf("the transaction HoldWrites waited for: %v", err)
 	}
-	for _, h := range []*DB{d, d.Local()} {
-		if err := h.KVPut("late", []byte(`1`)); !errors.Is(err, ErrBusy) {
-			t.Errorf("write to %s while writes are held = %v, want ErrBusy", h.Path(), err)
+	for name, put := range writes {
+		if err := put(); !errors.Is(err, ErrBusy) {
+			t.Errorf("%s write while writes are held = %v, want ErrBusy", name, err)
 		}
 	}
 	release()
-	for _, h := range []*DB{d, d.Local()} {
-		if err := h.KVPut("late", []byte(`1`)); err != nil {
-			t.Errorf("write to %s after release: %v", h.Path(), err)
+	for name, put := range writes {
+		if err := put(); err != nil {
+			t.Errorf("%s write after release: %v", name, err)
 		}
 	}
 }
@@ -315,15 +319,15 @@ func TestHoldWritesWaitsForTheOpenTransaction(t *testing.T) {
 // TestHoldWritesLetsGoOfBothWhenOneIsBusy pins that a hold that fails leaves
 // nothing held.
 func TestHoldWritesLetsGoOfBothWhenOneIsBusy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := OpenSplit(path, Options{})
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := Open(path, Options{})
 	if err != nil {
-		t.Fatalf("OpenSplit: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	holdTurn(t, SplitPath(path))
+	holdTurn(t, PrivatePath(path))
 	if _, err := d.HoldWrites(50 * time.Millisecond); !errors.Is(err, ErrBusy) {
-		t.Fatalf("HoldWrites beside a writer of the local file = %v, want ErrBusy", err)
+		t.Fatalf("HoldWrites beside a writer of the private file = %v, want ErrBusy", err)
 	}
-	requireTurnFree(t, path)
+	requireTurnFree(t, SharedPath(path))
 }

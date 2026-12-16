@@ -42,11 +42,6 @@ type History struct {
 	Events []Event `json:"events"`
 }
 
-// The json tags above and below are the shape the retired availability document
-// was written in. MigrateHistoryDocuments decodes it once, on the way into the
-// table that replaced it; nothing writes it and nothing reads it after that, so
-// the tags are the migration's rather than a live wire format.
-
 // Prune keeps every event no older than HistoryRetainWindow, in order, without
 // mutating the receiver.
 func (h History) Prune(now time.Time) History {

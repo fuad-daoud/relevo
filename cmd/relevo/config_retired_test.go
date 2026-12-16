@@ -21,12 +21,12 @@ const retiredExport = `{"policy":{"max_switches":3},"repos":{"aaaa":{"gate":"mak
 func seedRetiredRows(t *testing.T) {
 	t.Helper()
 	initRoot(t)
-	d, err := openDBDirect(machineDBPath())
+	d, err := openDBDirect(machineRoot())
 	if err != nil {
 		t.Fatalf("openDBDirect: %v", err)
 	}
 	defer func() { _ = d.Close() }()
-	if err := d.Local().Tx(func(tx *db.Tx) error {
+	if err := d.Tx(func(tx *db.Tx) error {
 		if err := tx.ConfigPut("themes", []byte(`{"cockpit":{"bg":"#0f1115"}}`), time.Now().UTC()); err != nil {
 			return err
 		}
@@ -36,9 +36,12 @@ func seedRetiredRows(t *testing.T) {
 		if err := tx.ConfigPut("repos", []byte(`{"aaaa":{"gate":"make check","board_theme":"midnight"}}`), time.Now().UTC()); err != nil {
 			return err
 		}
-		return tx.KVPut("board.themes.seeded.v1", []byte(`"seeded"`))
+		return nil
 	}); err != nil {
 		t.Fatalf("seed the rows: %v", err)
+	}
+	if err := d.KVPut("board.themes.seeded.v1", []byte(`"seeded"`)); err != nil {
+		t.Fatalf("seed the marker: %v", err)
 	}
 }
 

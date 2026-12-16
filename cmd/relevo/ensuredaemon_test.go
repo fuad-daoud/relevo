@@ -118,7 +118,7 @@ func verbHome(t *testing.T) string {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	return filepath.Dir(machineDBPath())
+	return machineRoot()
 }
 
 func TestAVerbStartsAStoppedDaemon(t *testing.T) {
@@ -283,7 +283,7 @@ func TestStatusWaitsForNoWriter(t *testing.T) {
 		t.Fatalf("status: %v", err)
 	}
 	const held = 20 * time.Second
-	for _, path := range []string{machineDBPath(), db.SplitPath(machineDBPath())} {
+	for _, path := range []string{db.SharedPath(db.StoresDir(machineRoot())), db.PrivatePath(db.StoresDir(machineRoot()))} {
 		release, err := flock.Acquire(context.Background(), path+".lock", time.Second)
 		if err != nil {
 			t.Fatalf("hold the write turn of %s: %v", path, err)
@@ -328,13 +328,13 @@ func TestWantsDaemon(t *testing.T) {
 	}
 }
 
-// TestOnlyTheMachineDatabaseHasADaemon covers a server's own database, which a
-// verb opens through the same function.
+// TestOnlyTheMachineDatabaseHasADaemon covers another root, which a verb opens
+// through the same function.
 func TestOnlyTheMachineDatabaseHasADaemon(t *testing.T) {
 	starts := countStarts(t)
 	verbHome(t)
 	verbArgs = []string{"status"}
-	d, err := openDB(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := openDB(filepath.Join(t.TempDir(), "stores"))
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
@@ -360,9 +360,9 @@ func TestPeekLeavesNothingBehind(t *testing.T) {
 	if got := starts(); len(got) != 0 {
 		t.Errorf("the peek started %v", got)
 	}
-	for _, name := range []string{"relevo.db", "relevo.db-wal", "relevo.db-shm", "installation.json"} {
-		if _, serr := os.Stat(filepath.Join(root, name)); !os.IsNotExist(serr) {
-			t.Errorf("%s exists after the peek: stat error = %v, want not-exist", name, serr)
+	for _, path := range []string{db.StoresDir(root), filepath.Join(root, "installation.json")} {
+		if _, serr := os.Stat(path); !os.IsNotExist(serr) {
+			t.Errorf("%s exists after the peek: stat error = %v, want not-exist", path, serr)
 		}
 	}
 }

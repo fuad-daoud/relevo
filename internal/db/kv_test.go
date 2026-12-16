@@ -45,7 +45,7 @@ func TestKVRoundTrip(t *testing.T) {
 
 func TestKVKeysSortedAndFiltered(t *testing.T) {
 	d := openTestDB(t)
-	for _, k := range []string{"serve.ui", "latency", "ui", "ledger"} {
+	for _, k := range []string{"serve.ui", "latency", "ui", "mastermind"} {
 		if err := d.KVPut(k, []byte(`{}`)); err != nil {
 			t.Fatalf("KVPut %s: %v", k, err)
 		}
@@ -55,7 +55,7 @@ func TestKVKeysSortedAndFiltered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("KVKeys(\"\"): %v", err)
 	}
-	want := []string{"latency", "ledger", "serve.ui", "ui"}
+	want := []string{"latency", "mastermind", "serve.ui", "ui"}
 	if !reflect.DeepEqual(all, want) {
 		t.Errorf("KVKeys(\"\") = %v, want %v", all, want)
 	}
@@ -75,10 +75,10 @@ func TestKVKeysSortedAndFiltered(t *testing.T) {
 
 func TestKVPutRejectsInvalidJSON(t *testing.T) {
 	d := openTestDB(t)
-	if err := d.KVPut("ledger", []byte("{not json")); !errors.Is(err, ErrInvalid) {
+	if err := d.KVPut("mastermind", []byte("{not json")); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("KVPut invalid JSON err = %v, want ErrInvalid", err)
 	}
-	if _, ok, err := d.KVGet("ledger"); err != nil || ok {
+	if _, ok, err := d.KVGet("mastermind"); err != nil || ok {
 		t.Fatalf("KVGet after refused put = (_, %v, %v), want (_, false, nil)", ok, err)
 	}
 }

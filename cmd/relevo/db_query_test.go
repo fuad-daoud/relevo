@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,7 +17,7 @@ import (
 )
 
 // seedQueryRoot points the state root at a fresh temp directory and writes a
-// relevo.db there with one probe table of three rows: an integer, a text and a
+// shared database there with one probe table of three rows: an integer, a text and a
 // blob column, with one NULL and one blob value. It returns the state home.
 func seedQueryRoot(t *testing.T) string {
 	t.Helper()
@@ -26,11 +25,15 @@ func seedQueryRoot(t *testing.T) string {
 	t.Setenv("XDG_STATE_HOME", stateHome)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(stateHome, "config"))
 
-	path := filepath.Join(stateHome, "relevo", "relevo.db")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	root := filepath.Join(stateHome, "relevo")
+	d, err := openDBDirect(root)
+	if err != nil {
+		t.Fatalf("open: %v", err)
 	}
-	raw := dbtest.RawOpen(t, path)
+	if err := d.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	raw := dbtest.RawOpen(t, db.SharedPath(db.StoresDir(root)))
 	if _, err := raw.Exec(`CREATE TABLE probe (n INTEGER, label TEXT, data BLOB)`); err != nil {
 		t.Fatalf("create probe: %v", err)
 	}
@@ -157,19 +160,19 @@ func TestDBQueryDeadlineEndsAnEndlessStatement(t *testing.T) {
 // TestDBQueryAnswersWhileAnotherHandleWrites pins that a reader needs nothing
 // from a process that has the database open in the middle of a write.
 func TestDBQueryAnswersWhileAnotherHandleWrites(t *testing.T) {
-	path := seedQueryPair(t)
-	d, err := db.OpenSplit(path, db.Options{})
+	seedQueryRoot(t)
+	d, err := openDBDirect(machineRoot())
 	if err != nil {
-		t.Fatalf("OpenSplit: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
 	err = d.Tx(func(tx *db.Tx) error {
-		if err := tx.KVPut("not.committed", []byte(`1`)); err != nil {
+		if err := tx.MetaPut("not.committed", "1"); err != nil {
 			return err
 		}
 		stdout, stderr, err := captureOutput(t, func() error {
-			return run([]string{"db", "query", `SELECT count(*) AS n FROM kv WHERE key = 'not.committed'`})
+			return run([]string{"db", "query", `SELECT count(*) AS n FROM store_meta WHERE key = 'not.committed'`})
 		})
 		if err != nil {
 			t.Errorf("db query: %v (stderr: %s)", err, stderr)
@@ -367,9 +370,9 @@ func TestDBQueryMaxBytesFlagBounds(t *testing.T) {
 // database open past the read. The mutation to a deferred close fails it.
 func TestDBQueryReleasesTheFileBeforePrinting(t *testing.T) {
 	seedQueryRoot(t)
-	path, err := filepath.EvalSymlinks(machineDBPath())
+	dir, err := filepath.EvalSymlinks(db.StoresDir(machineRoot()))
 	if err != nil {
-		t.Fatalf("resolve the database path: %v", err)
+		t.Fatalf("resolve the stores: %v", err)
 	}
 
 	w := newBlockingWriter()
@@ -388,8 +391,10 @@ func TestDBQueryReleasesTheFileBeforePrinting(t *testing.T) {
 		t.Fatal("the command never reached its print")
 	}
 
-	if slices.Contains(db.OpenHandles(), path) {
-		t.Error("relevo.db is still open while stdout is stalled")
+	for _, path := range []string{db.SharedPath(dir), db.PrivatePath(dir)} {
+		if slices.Contains(db.OpenHandles(), path) {
+			t.Errorf("%s is still open while stdout is stalled", filepath.Base(path))
+		}
 	}
 
 	w.unblock()

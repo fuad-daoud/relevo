@@ -16,7 +16,7 @@ import (
 
 func openStore(t *testing.T) *Store {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -36,9 +36,9 @@ func openBoundStore(t *testing.T) *Store {
 // options, for a test that must not wait out the defaults.
 func openStoreWith(t *testing.T, o db.Options) *Store {
 	t.Helper()
-	d, err := db.OpenWith(filepath.Join(t.TempDir(), "relevo.db"), o)
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), o)
 	if err != nil {
-		t.Fatalf("db.OpenWith: %v", err)
+		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return Open(d)

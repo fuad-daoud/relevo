@@ -1,7 +1,6 @@
 package db
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -19,57 +18,6 @@ func putChainCheck(t *testing.T, d *DB, c ChainCheckRow) {
 	t.Helper()
 	if err := d.Tx(func(tx *Tx) error { return tx.ChainCheckPut(c) }); err != nil {
 		t.Fatalf("ChainCheckPut(%+v): %v", c, err)
-	}
-}
-
-// TestMigration021AddsChainColumns pins the additive migration: applying 021
-// adds the workflow, state and parent columns and the member and check tables,
-// leaves a row written before it reading the empty defaults, and a second apply
-// records nothing new.
-func TestMigration021AddsChainColumns(t *testing.T) {
-	sqlDB := rawSQLDB(t, filepath.Join(t.TempDir(), "relevo.db"))
-	if err := applyMigrations(sqlDB, migrationFilesUpTo(t, 20)); err != nil {
-		t.Fatalf("applyMigrations through 020: %v", err)
-	}
-	if _, err := sqlDB.Exec(`INSERT INTO chains
-			(id, name, status, phase, step, plan, plans, plan_paths, builder, created_at, updated_at)
-		VALUES ('c1', 'x', 'running', 'build', 'building', 1, 1, '["/p/1.md"]', 'x',
-			'2026-09-01T10:00:00.000Z', '2026-09-01T10:00:00.000Z')`); err != nil {
-		t.Fatalf("insert chains row: %v", err)
-	}
-
-	if err := applyMigrations(sqlDB, migrationFilesUpTo(t, 21)); err != nil {
-		t.Fatalf("applyMigrations 021: %v", err)
-	}
-	assertColumns(t, sqlDB, "chains", []string{"workflow", "state", "parent"})
-	assertColumns(t, sqlDB, "chain_member", []string{"chain_id", "binding", "actor", "seq"})
-	assertColumns(t, sqlDB, "chain_check", []string{
-		"chain_id", "run", "step", "visit", "command", "pid", "started_at", "attempt",
-		"result", "exit_code", "duration_ms", "log", "note", "created_at",
-	})
-	var name string
-	if err := sqlDB.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'chain_member_binding_idx'`).Scan(&name); err != nil {
-		t.Errorf("index chain_member_binding_idx is missing: %v", err)
-	}
-
-	var workflow, state, parent string
-	if err := sqlDB.QueryRow(`SELECT workflow, state, parent FROM chains WHERE id = 'c1'`).
-		Scan(&workflow, &state, &parent); err != nil {
-		t.Fatalf("select the new columns: %v", err)
-	}
-	if workflow != "" || state != "" || parent != "" {
-		t.Errorf("old row custom columns = %q/%q/%q, want the empty defaults", workflow, state, parent)
-	}
-
-	if err := applyMigrations(sqlDB, migrationFilesUpTo(t, 21)); err != nil {
-		t.Fatalf("second applyMigrations 021: %v", err)
-	}
-	var rows, versions int
-	if err := sqlDB.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT version) FROM schema_version`).Scan(&rows, &versions); err != nil {
-		t.Fatalf("count schema_version: %v", err)
-	}
-	if rows != 21 || versions != 21 {
-		t.Errorf("schema_version has %d rows and %d versions, want 21 and 21", rows, versions)
 	}
 }
 

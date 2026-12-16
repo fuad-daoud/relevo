@@ -38,7 +38,7 @@ func legacyPEM(t *testing.T, kp keys.Keypair) []byte {
 // secret written before PutSecret canonicalised the client key's label.
 func seedRawSecret(t *testing.T, s *Store, name string, value []byte) {
 	t.Helper()
-	if err := s.db.Tx(func(t *db.Tx) error {
+	if err := s.db.Private().Tx(func(t *db.Tx) error {
 		return t.SecretPut(name, value, s.now().UTC())
 	}); err != nil {
 		t.Fatalf("SecretPut(%s): %v", name, err)

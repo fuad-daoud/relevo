@@ -20,25 +20,20 @@ const (
 	tlsCertSecret = "serve.tls.cert"
 )
 
-// SecretStore is the secret surface the TLS helpers read and write: the DB's
-// table. Its methods bind the machine-local file beside DB rather than DB
-// itself, so every literal that names a shared handle still reads this
-// machine's certificate out of the local file after the split.
+// SecretStore is the secret surface the TLS helpers read and write.
 type SecretStore struct {
 	DB *db.DB
 }
-
-func (s SecretStore) store() *db.DB { return s.DB.LocalOrSelf() }
 
 func (s SecretStore) SecretGet(name string) ([]byte, bool, error) {
 	if s.DB == nil {
 		return nil, false, nil
 	}
-	return s.store().SecretGet(name)
+	return s.DB.SecretGet(name)
 }
 
 func (s SecretStore) SecretPut(name string, value []byte, now time.Time) error {
-	return s.store().Tx(func(t *db.Tx) error { return t.SecretPut(name, value, now) })
+	return s.DB.Private().Tx(func(t *db.Tx) error { return t.SecretPut(name, value, now) })
 }
 
 func Fingerprint(secrets SecretStore) (string, error) {
@@ -79,7 +74,7 @@ func InitTLS(secrets SecretStore, hosts []string, now time.Time) (string, error)
 		return "", err
 	}
 	if err := secrets.SecretPut(tlsCertSecret, cert.CertPEM, now); err != nil {
-		_ = secrets.store().Tx(func(t *db.Tx) error { return t.SecretDelete(tlsKeySecret) })
+		_ = secrets.DB.Private().Tx(func(t *db.Tx) error { return t.SecretDelete(tlsKeySecret) })
 		return "", err
 	}
 

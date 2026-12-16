@@ -12,13 +12,13 @@ func TestForeignRecordFindsWhoeverWritesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordPut: %v", err)
 	}
-	execRaw(t, d, `UPDATE binding_record SET writer = 'workshop-id' WHERE id = ?`, id)
+	execRaw(t, d, `UPDATE binding_record SET machine = 'workshop-id' WHERE id = ?`, id)
 
 	if _, live, err := d.RecordGet("", "webshop"); err != nil || live {
 		t.Fatalf("RecordGet = %v, %v, want a record another machine writes left out", live, err)
 	}
 	got, found, err := d.ForeignRecord("", "webshop")
-	if want := (ForeignRecord{ID: id, Creator: d.Origin(), Writer: "workshop-id"}); err != nil || !found || got != want {
+	if want := (ForeignRecord{ID: id, Creator: d.Machine(), Writer: "workshop-id"}); err != nil || !found || got != want {
 		t.Errorf("ForeignRecord = %+v, %v, %v, want %+v", got, found, err, want)
 	}
 	if _, found, err := d.ForeignRecord("someone", "webshop"); err != nil || found {

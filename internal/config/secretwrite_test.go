@@ -1,66 +1,191 @@
 package config
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/flock"
 	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
-// TestNoRevisionEverCarriesASecretValue pins every way a secret is written: a
-// person's set, a removal, the re-marshal of an old client key and a key file an
-// import takes in. Each records the name of the secret and nothing of its value.
-func TestNoRevisionEverCarriesASecretValue(t *testing.T) {
-	t.Parallel()
-
-	const canary = "CANARY-3f9a-plaintext-that-must-never-be-recorded"
-	s := openStore(t)
-	kp, err := keys.Generate()
+// openImpatientStore is a config store whose writes give up at once, and the
+// folder its databases are in.
+func openImpatientStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "stores")
+	d, err := db.Open(dir, db.Options{Busy: 50 * time.Millisecond})
 	if err != nil {
-		t.Fatalf("Generate: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
-	key := mustMarshal(t, kp)
+	t.Cleanup(func() { _ = d.Close() })
+	return Open(d).As("test", ""), dir
+}
 
-	if err := s.PutSecret(otherSecret, []byte(canary)); err != nil {
-		t.Fatalf("PutSecret: %v", err)
+// withoutHistory runs fn while another writer keeps the shared database, which
+// stops a secret's write exactly where a crash before the history line would.
+func withoutHistory(t *testing.T, dir string, fn func()) {
+	t.Helper()
+	release, err := flock.Acquire(context.Background(), db.SharedPath(dir)+".lock", time.Second)
+	if err != nil {
+		t.Fatalf("hold the shared database: %v", err)
 	}
-	if err := s.SecretDelete(otherSecret); err != nil {
-		t.Fatalf("SecretDelete: %v", err)
-	}
-	seedRawSecret(t, s, SecretClientKey, legacyPEM(t, kp))
-	if wrote, err := s.NormalizeClientKey(); err != nil || !wrote {
-		t.Fatalf("NormalizeClientKey = %v, %v; want a write", wrote, err)
-	}
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "client.key"), string(key), 0o600)
-	if _, err := s.ImportFiles(dir, revAt); err != nil {
-		t.Fatalf("ImportFiles: %v", err)
-	}
+	defer release()
+	fn()
+}
 
+// historyPaths is every path the config history names, oldest first.
+func historyPaths(t *testing.T, s *Store) []string {
+	t.Helper()
 	rows, err := s.Log(0)
 	if err != nil {
 		t.Fatalf("Log: %v", err)
 	}
-	secretLine := strings.Split(strings.TrimSpace(string(key)), "\n")[1]
-	var named []string
-	for _, row := range rows {
-		for _, c := range revChanges(t, row) {
-			named = append(named, c.Path+" "+c.Op)
-		}
-		text := string(row.Changes) + row.Message + row.Source + string(row.Snapshot)
-		if strings.Contains(text, canary) || strings.Contains(text, secretLine) {
-			t.Errorf("revision %d carries a secret value:\n%s", row.Rev, text)
-		}
+	var out []string
+	for _, row := range slices.Backward(rows) {
+		out = append(out, string(row.Changes))
 	}
-	want := "secret.client.key set|secret.client.key set|secret.other.secret remove|secret.other.secret set"
-	if got := strings.Join(named, "|"); got != want {
-		t.Errorf("recorded %s, want one line per write, newest first: %s", got, want)
+	return out
+}
+
+func newClientKey(t *testing.T) []byte {
+	t.Helper()
+	kp, err := keys.Generate()
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	pem, err := keys.MarshalPrivate(kp)
+	if err != nil {
+		t.Fatalf("MarshalPrivate: %v", err)
+	}
+	return pem
+}
+
+// TestSecretSurvivesACrashBeforeItsHistoryLine pins the order of the two writes
+// that no transaction holds together: stopped between them, a set secret is
+// stored, a removed one is gone and an imported one is stored with its file still
+// there, and what is missing is the line. Doing it again gives the line.
+func TestSecretSurvivesACrashBeforeItsHistoryLine(t *testing.T) {
+	s, dir := openImpatientStore(t)
+	withoutHistory(t, dir, func() {
+		err := s.PutSecret("vendor.key", []byte("one"))
+		if !errors.Is(err, db.ErrBusy) || !strings.Contains(err.Error(), "set vendor.key is done") {
+			t.Errorf("PutSecret = %v, want the busy history named and the secret said to be stored", err)
+		}
+	})
+	if got, ok, err := s.Secret("vendor.key"); err != nil || !ok || string(got) != "one" {
+		t.Fatalf("the secret = %q, %v, %v after the crash, want it stored", got, ok, err)
+	}
+	if lines := historyPaths(t, s); len(lines) != 0 {
+		t.Errorf("history = %v, want no line", lines)
+	}
+	if err := s.PutSecret("vendor.key", []byte("one")); err != nil {
+		t.Fatalf("PutSecret again: %v", err)
+	}
+
+	withoutHistory(t, dir, func() {
+		if err := s.SecretDelete("vendor.key"); !errors.Is(err, db.ErrBusy) {
+			t.Errorf("SecretDelete = %v, want ErrBusy", err)
+		}
+	})
+	if _, ok, err := s.Secret("vendor.key"); err != nil || ok {
+		t.Errorf("the removed secret is there: %v, %v", ok, err)
+	}
+
+	configDir := t.TempDir()
+	keyFile := filepath.Join(configDir, clientKeyFile)
+	if err := os.WriteFile(keyFile, newClientKey(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withoutHistory(t, dir, func() {
+		if _, err := s.ImportFiles(configDir, time.Now()); !errors.Is(err, db.ErrBusy) {
+			t.Errorf("ImportFiles = %v, want ErrBusy", err)
+		}
+	})
+	if _, ok, err := s.Secret(SecretClientKey); err != nil || !ok {
+		t.Errorf("the imported key is missing: %v, %v", ok, err)
+	}
+	if _, err := os.Stat(keyFile); err != nil {
+		t.Errorf("the key file is gone before the import finished: %v", err)
+	}
+	if _, err := s.ImportFiles(configDir, time.Now()); err != nil {
+		t.Fatalf("ImportFiles again: %v", err)
+	}
+	lines := historyPaths(t, s)
+	if len(lines) != 2 || !strings.Contains(lines[0], "secret.vendor.key") || !strings.Contains(lines[1], "secret."+SecretClientKey) {
+		t.Errorf("history = %v, want one line for each write that finished", lines)
 	}
 }
 
-// TestRemovingAnAbsentSecretRecordsNothing pins that a removal with nothing to
-// remove leaves no revision claiming one.
+// TestHistoryNeverHoldsASecretValue reads the shared database's own bytes after
+// every way a secret is written: the history names it, and its value is nowhere
+// in the file that leaves this machine.
+func TestHistoryNeverHoldsASecretValue(t *testing.T) {
+	s, dir := openImpatientStore(t)
+	const value = "correct-horse-battery-staple"
+	if err := s.PutSecret("vendor.key", []byte(value)); err != nil {
+		t.Fatalf("PutSecret: %v", err)
+	}
+	set, imported := newClientKey(t), newClientKey(t)
+	if err := s.PutSecret(SecretClientKey, set); err != nil {
+		t.Fatalf("PutSecret(client.key): %v", err)
+	}
+	configDir := t.TempDir()
+	for name, body := range map[string][]byte{clientKeyFile: imported, FileName(Policy): []byte(`{"max_switches":3}`)} {
+		if err := os.WriteFile(filepath.Join(configDir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ImportFiles(configDir, time.Now()); err != nil {
+		t.Fatalf("ImportFiles: %v", err)
+	}
+	if err := s.SecretDelete("vendor.key"); err != nil {
+		t.Fatalf("SecretDelete: %v", err)
+	}
+
+	if lines := historyPaths(t, s); len(lines) != 4 || !strings.Contains(lines[3], "remove") {
+		t.Fatalf("history = %v, want a line for each of the four writes", lines)
+	}
+	if !holdsBytes(t, db.SharedPath(dir), "secret.vendor.key") {
+		t.Error("the shared database does not name the secret, so this test looks at the wrong bytes")
+	}
+	for name, secret := range map[string]string{
+		"vendor.key": value, "the set client.key": pemBody(set), "the imported client.key": pemBody(imported),
+	} {
+		if holdsBytes(t, db.SharedPath(dir), secret) {
+			t.Errorf("the shared database holds the value of %s", name)
+		}
+	}
+	if !holdsBytes(t, db.PrivatePath(dir), pemBody(imported)) {
+		t.Error("the private database does not hold the imported key")
+	}
+}
+
+// pemBody is the line of a key file that is the key.
+func pemBody(pem []byte) string { return strings.Split(string(pem), "\n")[1] }
+
+// holdsBytes reports whether the database at path, or its log, has text in it.
+func holdsBytes(t *testing.T, path, text string) bool {
+	t.Helper()
+	for _, suffix := range []string{"", "-wal"} {
+		body, err := os.ReadFile(path + suffix)
+		if err != nil {
+			t.Fatalf("read %s: %v", path+suffix, err)
+		}
+		if bytes.Contains(body, []byte(text)) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestRemovingAnAbsentSecretRecordsNothing(t *testing.T) {
 	t.Parallel()
 
@@ -74,7 +199,7 @@ func TestRemovingAnAbsentSecretRecordsNothing(t *testing.T) {
 }
 
 // TestAMalformedClientKeyIsNotStored pins that a client key is parsed before it is
-// written: a value that is no key leaves the stored one and no revision.
+// written: a value that is no key leaves nothing stored and no revision.
 func TestAMalformedClientKeyIsNotStored(t *testing.T) {
 	t.Parallel()
 

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
@@ -471,9 +471,8 @@ func TestGCAfterDoneReportsGone(t *testing.T) {
 	}
 }
 
-// rootNames lists a state root's entry names, ignoring the database files the
-// store itself owns: relevo.db and its WAL sidecars, so a raw ReadDir sees
-// more than the bindings.
+// rootNames lists a state root's entry names, ignoring the folder that holds the
+// databases, which a raw ReadDir sees beside the bindings.
 func rootNames(t *testing.T, root string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(root)
@@ -482,7 +481,7 @@ func rootNames(t *testing.T, root string) []string {
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "relevo.db") {
+		if e.Name() == filepath.Base(db.StoresDir(root)) {
 			continue
 		}
 		names = append(names, e.Name())

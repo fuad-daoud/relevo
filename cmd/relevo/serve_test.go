@@ -420,7 +420,7 @@ func serveSecret(t *testing.T, name string) []byte {
 	if err != nil {
 		t.Fatalf("DefaultRoot: %v", err)
 	}
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
@@ -578,7 +578,7 @@ func TestServeInitRootFailureIsAnError(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DefaultRoot: %v", err)
 		}
-		d, err := openDB(filepath.Join(root, "relevo.db"))
+		d, err := openDB(root)
 		if err != nil {
 			t.Fatalf("openDB: %v", err)
 		}

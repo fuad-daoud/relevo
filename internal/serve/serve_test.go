@@ -1537,7 +1537,7 @@ func TestIdlePollsWriteNothing(t *testing.T) {
 		}
 	}
 	poll()
-	writes := dbtest.CountWrites(t, mdb.Path())
+	writes := dbtest.CountWrites(t, mdb.Dir())
 	for i := 0; i < 20; i++ {
 		poll()
 	}
@@ -1620,7 +1620,7 @@ func TestUnavailableGatesServerWide(t *testing.T) {
 	if !ok {
 		t.Fatalf("idA.Dir() failed for %s", idA)
 	}
-	ownerDB := filepath.Join(s.cfg.Root, "bindings", idADir, "relevo.db")
+	ownerDB := db.StoresDir(filepath.Join(s.cfg.Root, "bindings", idADir))
 	if _, err := os.Stat(ownerDB); !os.IsNotExist(err) {
 		t.Fatalf("owner database at %s (err %v), want none", ownerDB, err)
 	}
@@ -1649,7 +1649,7 @@ func TestCreateRefusesAnAllGatedServedPick(t *testing.T) {
 	}
 
 	srv, kp := newTierTestServer(t, policy.Policy{})
-	if err := availability.SaveLedger(srv.cfg.DB.LocalOrSelf(), availability.Ledger{Entries: []availability.Entry{
+	if err := availability.SaveLedger(srv.cfg.DB, availability.Ledger{Entries: []availability.Entry{
 		{Kind: availability.RateLimited, Subject: "anthropic", At: time.Now(), Source: "relevo"},
 	}}); err != nil {
 		t.Fatalf("gate the host row: %v", err)
@@ -3048,7 +3048,7 @@ func TestTickWalksEveryOwner(t *testing.T) {
 
 func requireNoOwnerDatabases(t *testing.T, root string, ids ...remote.ClientID) {
 	t.Helper()
-	if _, err := os.Stat(filepath.Join(root, "relevo.db")); !os.IsNotExist(err) {
+	if _, err := os.Stat(db.StoresDir(root)); !os.IsNotExist(err) {
 		t.Errorf("serve-root database exists (err %v), want none", err)
 	}
 	for _, id := range ids {
@@ -3056,7 +3056,7 @@ func requireNoOwnerDatabases(t *testing.T, root string, ids ...remote.ClientID) 
 		if !ok {
 			t.Fatalf("id.Dir() failed for %s", id)
 		}
-		ownerDB := filepath.Join(root, "bindings", dir, "relevo.db")
+		ownerDB := db.StoresDir(filepath.Join(root, "bindings", dir))
 		if _, err := os.Stat(ownerDB); !os.IsNotExist(err) {
 			t.Errorf("per-owner database at %s (err %v), want none", ownerDB, err)
 		}

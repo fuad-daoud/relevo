@@ -8,9 +8,8 @@ import (
 )
 
 // TestMain runs this package as every database-backed package runs
-// (dbtest.Main): a fresh Open copies a once-migrated template instead of
-// migrating. The helper dispatch runs first, so a child process installs no
-// template and opens its database the way a real one does.
+// (dbtest.Main). The helper dispatch runs first, so a child process is one
+// relevo and not another run of the tests.
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(childModeEnv); mode != "" {
 		os.Exit(runChild(mode))

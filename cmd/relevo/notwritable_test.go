@@ -17,7 +17,7 @@ import (
 // refusedOpen is the failure an open hands the verbs where the state directory
 // takes no writes.
 func refusedOpen(errno syscall.Errno) error {
-	path := "/state/relevo.db"
+	path := db.SharedPath(db.StoresDir("/state"))
 	return fmt.Errorf("db: open %s: %w: %w", path, db.ErrOpen,
 		db.NotWritable(&os.PathError{Op: "open", Path: path + ".lock", Err: errno}))
 }
@@ -140,26 +140,25 @@ func TestAnUnwritableStateDirectory(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", home)
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 			t.Setenv("HOME", home)
-			root := filepath.Dir(machineDBPath())
+			root := machineRoot()
 			if err := os.MkdirAll(root, 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
 			if seeded {
-				d, err := openDBDirect(machineDBPath())
+				d, err := openDBDirect(machineRoot())
 				if err != nil {
 					t.Fatalf("seed the database: %v", err)
 				}
 				if err := d.Close(); err != nil {
 					t.Fatalf("close: %v", err)
 				}
-				if err := os.Remove(machineDBPath() + ".lock"); err != nil {
+				stores := db.StoresDir(root)
+				if err := os.Remove(db.SharedPath(stores) + ".lock"); err != nil {
 					t.Fatalf("remove the lock file: %v", err)
 				}
+				forbidWrites(t, stores)
 			}
-			if err := os.Chmod(root, 0o500); err != nil {
-				t.Fatalf("chmod: %v", err)
-			}
-			t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+			forbidWrites(t, root)
 
 			for _, verb := range []string{"status", "wait"} {
 				_, _, err := captureOutput(t, func() error { return run([]string{verb, "--name", "x"}) })
@@ -184,6 +183,15 @@ func TestAnUnwritableStateDirectory(t *testing.T) {
 	}
 }
 
+// forbidWrites takes dir's write permission until the test is over.
+func forbidWrites(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
 // TestAnUnwritableHomeHasNoStateDirectory covers the first verb ever run from
 // inside a sandbox: the directory itself cannot be made.
 func TestAnUnwritableHomeHasNoStateDirectory(t *testing.T) {
@@ -195,7 +203,7 @@ func TestAnUnwritableHomeHasNoStateDirectory(t *testing.T) {
 		t.Fatalf("chmod: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
-	if _, err := openDBDirect(filepath.Join(home, "relevo", "relevo.db")); !errors.Is(err, db.ErrNotWritable) {
+	if _, err := openDBDirect(filepath.Join(home, "relevo")); !errors.Is(err, db.ErrNotWritable) {
 		t.Errorf("open under an unwritable home = %v, want ErrNotWritable", err)
 	}
 }
