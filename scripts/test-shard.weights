@@ -33,6 +33,7 @@ internal/jsonshape 1
 internal/keys 1
 internal/mastermind 6
 internal/mcp 43
+internal/pairing 3
 internal/patch 1
 internal/pathscope 1
 internal/policy 1
