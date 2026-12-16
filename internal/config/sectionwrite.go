@@ -30,10 +30,6 @@ func (s *Store) Put(sec Section, body []byte) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		body, err = s.normalizeSectionBody(sec, body)
-		if err != nil {
-			return invalidValueOf(err)
-		}
 		sharedBody, patches, err := splitMachineFields(sec, body)
 		if err != nil {
 			return invalidValueOf(err)
@@ -59,14 +55,11 @@ func (s *Store) Put(sec Section, body []byte) ([]string, error) {
 		if err != nil {
 			return invalidValueOf(err)
 		}
-		if err := s.validateHooksBody(sharedBody); sec == Hooks && err != nil {
-			return invalidValueOf(err)
-		}
 		return s.writeRecord(t, before, sec, sharedBody)
 	}); err != nil {
 		return nil, err
 	}
-	s.captureAfterHooksWrite(sec)
+	s.captureAfterWrite(sec)
 	return warnings, nil
 }
 
@@ -98,23 +91,7 @@ func (s *Store) Delete(sec Section) error {
 	}); err != nil {
 		return err
 	}
-	s.captureAfterHooksWrite(sec)
-	return nil
-}
-
-// validateNamedSections runs the per-section checks needing a config root,
-// which decodeDoc cannot do with a document alone. A section without a
-// root-dependent rule is skipped.
-func (s *Store) validateNamedSections(doc Doc) error {
-	for _, sec := range Sections {
-		body, ok := doc[sec]
-		if !ok || sec != Hooks {
-			continue
-		}
-		if err := s.validateHooksBody(body); err != nil {
-			return err
-		}
-	}
+	s.captureAfterWrite(sec)
 	return nil
 }
 
@@ -134,17 +111,6 @@ func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
 			return nil, invalidValueOf(err)
 		}
 		doc[Candidates] = filled
-	}
-
-	// The hooks section is divided by path before anything is written, so an
-	// argv row naming a file outside this machine's config root lands local
-	// rather than shared, as Put divides it.
-	if body, ok := doc[Hooks]; ok {
-		normalized, err := s.normalizeSectionBody(Hooks, body)
-		if err != nil {
-			return nil, invalidValueOf(err)
-		}
-		doc[Hooks] = normalized
 	}
 
 	var warnings []string
@@ -169,9 +135,6 @@ func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if err := s.validateNamedSections(merged); err != nil {
-			return invalidValueOf(err)
-		}
 		for _, sec := range Sections {
 			if _, named := doc[sec]; !named {
 				continue
@@ -183,9 +146,6 @@ func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
 		return s.record(t, before, nil)
 	}); err != nil {
 		return nil, err
-	}
-	if _, named := doc[Hooks]; named {
-		s.captureAfterHooksWrite(Hooks)
 	}
 	return warnings, nil
 }
@@ -215,10 +175,6 @@ func (s *Store) stripMachineFields(t *db.Tx, before Doc, doc Doc, now time.Time)
 		body, ok := doc[sec]
 		if !ok {
 			continue
-		}
-		body, err := s.normalizeSectionBody(sec, body)
-		if err != nil {
-			return nil, invalidValueOf(err)
 		}
 		sharedBody, patches, err := splitMachineFields(sec, body)
 		if err != nil {

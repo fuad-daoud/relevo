@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -395,58 +394,6 @@ exit 0
 	}
 	if string(got) != planted {
 		t.Errorf("target = %q, want byte-unchanged %q: the symlink must not be read", got, planted)
-	}
-}
-
-// TestAbsorbChownsTempToOwner pins that a user-mode transport hands its temp
-// bundle to the owner before git touches it: the first git call sees the temp
-// file owned by the configured uid:gid.
-func TestAbsorbChownsTempToOwner(t *testing.T) {
-	ctx := context.Background()
-	tmpDir := t.TempDir()
-	stubDir := t.TempDir()
-	logPath := filepath.Join(stubDir, "owner.log")
-	stub := filepath.Join(stubDir, "git")
-	script := `#!/bin/sh
-for a in "$@"; do
-  case "$a" in
-    *relevo-bundle-*) if [ -f "$a" ]; then ls -ln "$a" | awk 'NR==1{print $3":"$4}' >> "$RELEVO_OWNER_LOG"; fi ;;
-  esac
-done
-if [ "$1" = "bundle" ] && [ "$2" = "list-heads" ]; then
-  echo "0000000000000000000000000000000000000000 refs/heads/x"
-fi
-exit 0
-`
-	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("RELEVO_OWNER_LOG", logPath)
-
-	g := git.NewClient(stub, 5*time.Second, git.DefaultMaxPatchBytes)
-	transport := NewBundleTransport(g, tmpDir, WithOwnerTmp(tmpDir, uint32(os.Getuid()), uint32(os.Getgid())))
-
-	moved, err := transport.Absorb(ctx, tmpDir, ContentTypeGitBundle, strings.NewReader("BUNDLE"), []string{"refs/heads/x"})
-	if err != nil {
-		t.Fatalf("Absorb: %v", err)
-	}
-	if moved["refs/heads/x"] != "0000000000000000000000000000000000000000" {
-		t.Fatalf("moved = %v, want the head the stub printed", moved)
-	}
-
-	data, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("the stub never saw the temp bundle: %v", err)
-	}
-	want := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
-	lines := strings.Fields(string(data))
-	if len(lines) == 0 {
-		t.Fatal("the stub recorded no temp-file owner")
-	}
-	for _, line := range lines {
-		if line != want {
-			t.Errorf("temp bundle owner = %q, want %q", line, want)
-		}
 	}
 }
 

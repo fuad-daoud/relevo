@@ -13,7 +13,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/reporttail"
@@ -2303,15 +2302,12 @@ func TestSendResetsRepairBookkeeping(t *testing.T) {
 // headless_test.go.
 
 // TestReconcileNeedsYouGoesStale pins the stale path: a binding that has
-// been NEEDS YOU past stale_after_ms is stamped from its halt time and fires
-// one binding_stale event; a second tick adds neither. A human Send clears
-// the stamp and the notification bookkeeping.
+// been NEEDS YOU past stale_after_ms is stamped from its halt time, and a
+// second tick keeps that stamp. A human Send clears it.
 func TestReconcileNeedsYouGoesStale(t *testing.T) {
 	t.Parallel()
 
 	rt, b := sentBinding(t)
-	disp := &recordDispatcher{}
-	rt.Hooks = disp
 
 	haltedAt := baseTime.Add(-5 * time.Hour)
 	b.State = store.StateNeedsYou
@@ -2326,33 +2322,13 @@ func TestReconcileNeedsYouGoesStale(t *testing.T) {
 		t.Fatalf("StaleSince = %s, want the halt time %s", got.StaleSince, haltedAt)
 	}
 
-	var stale int
-	for _, e := range disp.getEvents() {
-		if e.Type == hooks.EventBindingStale {
-			stale++
-		}
-	}
-	if stale != 1 {
-		t.Fatalf("got %d binding_stale events, want 1: %+v", stale, disp.getEvents())
-	}
-
 	// A second tick is not a second episode.
 	got2 := tickCommit(t, rt, got)
 	if !got2.StaleSince.Equal(haltedAt) {
 		t.Errorf("StaleSince after a second tick = %s, want it unchanged at %s", got2.StaleSince, haltedAt)
 	}
-	var stale2 int
-	for _, e := range disp.getEvents() {
-		if e.Type == hooks.EventBindingStale {
-			stale2++
-		}
-	}
-	if stale2 != 1 {
-		t.Errorf("got %d binding_stale events after a second tick, want 1", stale2)
-	}
 
-	// A human send is a fresh attempt: the stale stamp and its notification
-	// bookkeeping are gone.
+	// A human send is a fresh attempt: the stale stamp is gone.
 	cur, err := rt.Store.Load("webshop")
 	if err != nil {
 		t.Fatal(err)
@@ -2638,7 +2614,7 @@ func TestReconcileLeavesAnUnknownStateAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if !store.SameBinding(got, b) {
+	if !sameBinding(t, got, b) {
 		t.Errorf("Reconcile changed an unknown-state binding:\n got %+v\nwant %+v", got, b)
 	}
 	if len(fr.specs) != started || len(fr.kills) != killed {

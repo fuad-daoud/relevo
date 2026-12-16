@@ -56,18 +56,11 @@ warnings: 1
 | alpha | 3 | 2026-09-30T00:34:12Z | 3 | to_planner | diff | pull | false | false |  |  |  | diff recorded for round 3 | 0 | 0 | 0 | 0 |
 | beta | 1 | 2026-09-28T00:43:12Z | 1 | to_runner | prompt | channel | true | false |  |  |  |  | 0 | 0 | 0 | 0 |
 
-## Hooks
-
-| at | event | hook | exit_code | error |
-| --- | --- | --- | --- | --- |
-| 2026-09-30T00:38:12Z | state_changed | notify | 0 |  |
-| 2026-09-30T00:39:12Z | round_started | hook | 1 | boom: <redacted> and <redacted> |
-
 ## Gates
 
 | kind | subject | at | until | source | binding | note |
 | --- | --- | --- | --- | --- | --- | --- |
-| rate_limited | claude:sonnet | 2026-09-30T00:23:12Z | 2026-09-30T01:23:12Z | relevo | alpha | usage limit: <redacted> |
+| rate_limited | claude:sonnet | 2026-09-30T00:23:12Z | 2026-09-30T01:23:12Z | relevo | alpha | usage limit: <redacted>, <redacted> and <redacted> |
 | spawn_failed | claude:haiku | 2026-09-29T22:43:12Z |  | relevo | beta | <redacted> and <redacted> and <redacted> |
 
 ## Daemon

@@ -8,7 +8,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/delivery"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -221,17 +220,6 @@ func doneSettleWorktree(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 		}); err != nil {
 			return DoneResult{}, err
 		}
-	}
-
-	if rt.Hooks != nil && oldState != store.StateDone {
-		rt.Hooks.Dispatch(ctx, hooks.Event{
-			Type:      hooks.EventStateChanged,
-			BindingID: b.Name,
-			State:     string(store.StateDone),
-			OldState:  string(oldState),
-			Round:     b.Round,
-			Timestamp: rt.Now().UTC(),
-		})
 	}
 
 	out.Branch = b.Branch

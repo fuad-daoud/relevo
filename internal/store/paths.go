@@ -509,11 +509,9 @@ func (s *Store) PruneWorktreeDirs() {
 }
 
 // EnsureScratchDir creates .worktrees/.scratch when it is absent, the directory
-// a reader's throwaway worktree is cut into. It goes through the same tenant
-// chown callback EnsureOutDir uses, so a user-mode server reaches it. A symlink
-// or any other non-directory
-// already at the path is refused: the tenant owns this directory, and a link
-// planted there must not redirect relevo's writes.
+// a reader's throwaway worktree is cut into. A symlink or any other
+// non-directory already at the path is refused: a round can write here, and a
+// link planted there must not redirect relevo's writes.
 func (s *Store) EnsureScratchDir() error {
 	dir := s.ScratchWorktreeDir()
 	if fi, err := os.Lstat(dir); err == nil {
@@ -534,10 +532,6 @@ func (s *Store) EnsureScratchDir() error {
 	if err != nil {
 		return err
 	}
-	if err := root.MkdirAll(filepath.Base(dir), scratchDirMode); err != nil {
-		_ = root.Close()
-		return err
-	}
-	_ = root.Close()
-	return s.chownCreated(dir)
+	defer func() { _ = root.Close() }()
+	return root.MkdirAll(filepath.Base(dir), scratchDirMode)
 }

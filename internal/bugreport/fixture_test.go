@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/usage"
 	"github.com/fuad-daoud/relevo/internal/view"
@@ -15,12 +14,11 @@ import (
 var fixedNow = time.Date(2026, 9, 30, 0, 43, 12, 0, time.UTC)
 
 // The markers a fixture hides in the fields a default bundle must never carry:
-// a transcript path, a payload body and a hook's output. A test fails when one
+// a transcript path, a payload body and a log tail. A test fails when one
 // of them reaches a rendering.
 const (
 	transcriptMarker = "TRANSCRIPT-MARKER: the builder's whole stream"
 	payloadMarker    = "PAYLOAD-MARKER: the prompt as it was sent"
-	hookOutputMarker = "HOOK-OUTPUT-MARKER: what the hook printed"
 	tailMarker       = "Tail-MARKER: the last lines of the log"
 )
 
@@ -44,7 +42,7 @@ const (
 // golden testable without a machine.
 func fixtureSources() []Source {
 	rep, logs := fixtureLogs()
-	runs, gates, info := fixtureSide()
+	gates, info := fixtureSide()
 	return []Source{
 		{Name: SectionEnvironment, Build: func() (Section, error) {
 			return EnvironmentSection(EnvFacts{
@@ -64,7 +62,6 @@ func fixtureSources() []Source {
 		}},
 		{Name: SectionStatus, Build: func() (Section, error) { return StatusSection(rep), nil }},
 		{Name: SectionRounds, Build: func() (Section, error) { return RoundsSection(logs, "", 0), nil }},
-		{Name: SectionHooks, Build: func() (Section, error) { return HooksSection(runs), nil }},
 		{Name: SectionGates, Build: func() (Section, error) { return GatesSection(gates.gates, gates.ledger), nil }},
 		{Name: SectionDaemon, Build: func() (Section, error) { return DaemonSection(true, info, true), nil }},
 	}
@@ -169,21 +166,14 @@ func fixtureLogs() (view.Report, []BindingLog) {
 	return rep, logs
 }
 
-// fixtureSide is the rest of the machine: the hook runs, the gates and the
-// daemon's own record.
-func fixtureSide() ([]hooks.HookRun, fixtureGates, store.DaemonInfo) {
-	runs := []hooks.HookRun{
-		{At: fixedNow.Add(-5 * time.Minute), Event: "state_changed", Argv: []string{"/home/fuad/.local/bin/notify", "--state", "running"}},
-		{At: fixedNow.Add(-4 * time.Minute), Event: "round_started",
-			Argv: []string{"/usr/local/bin/hook"}, ExitCode: 1, Output: hookOutputMarker,
-			Error: "boom: " + anthropicKey + " and Bearer " + bearerValue},
-	}
-
+// fixtureSide is the rest of the machine: the gates and the daemon's own
+// record.
+func fixtureSide() (fixtureGates, store.DaemonInfo) {
 	ledger := fixtureGates{
 		gates: []availability.Gate{{
 			Token: "claude:sonnet", Name: "sonnet", Kind: availability.RateLimited,
 			Since: fixedNow.Add(-20 * time.Minute), Until: fixedNow.Add(40 * time.Minute),
-			Note: "usage limit: " + slackToken, Source: "relevo", Binding: "alpha",
+			Note: "usage limit: " + slackToken + ", " + anthropicKey + " and Bearer " + bearerValue, Source: "relevo", Binding: "alpha",
 		}},
 		ledger: availability.Ledger{Entries: []availability.Entry{{
 			Kind: availability.SpawnFailed, Subject: "claude:haiku", At: fixedNow.Add(-2 * time.Hour),
@@ -197,7 +187,7 @@ func fixtureSide() ([]hooks.HookRun, fixtureGates, store.DaemonInfo) {
 		StartedAt: fixedNow.Add(-3 * time.Hour),
 		Exe:       "/home/fuad/.local/bin/relevo",
 	}
-	return runs, ledger, info
+	return ledger, info
 }
 
 // fixtureGates is one ledger and the live gates read from it.

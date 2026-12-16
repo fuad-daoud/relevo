@@ -76,7 +76,6 @@ func newTestRuntime(t *testing.T, fg *fakeGit) Runtime {
 	if fg != nil {
 		rt.Git = fg
 	}
-	rt.Hooks = nil
 	return rt
 }
 

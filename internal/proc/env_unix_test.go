@@ -12,7 +12,7 @@ import (
 // an inherited value and a spec entry each keep their own.
 func TestSpawnEnvAppliesTmpDirDefaults(t *testing.T) {
 	got := spawnEnv([]string{"HOME=/root", "TMPDIR=", "KEEP=/user/tmp"}, []string{"GOTMPDIR=/spec/gotmp"},
-		nil, nil, "", "/state/tmp")
+		nil, "", "/state/tmp")
 
 	want := []string{"TMPDIR=/state/tmp", "GOTMPDIR=/spec/gotmp", "KEEP=/user/tmp"}
 	for _, w := range want {

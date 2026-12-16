@@ -666,7 +666,7 @@ func TestContractWaitExitCodes(t *testing.T) {
 // TestContractConfigExport seeds candidates, policy and actors -- the three
 // sections cmd/relevo/config_test.go's own fixtures already exercise
 // together (TestConfigBareShowsThreeHeadings, TestConfigExportImportRoundTrip).
-// The other five config.Sections (agents, roles, prices, servers, hooks) are
+// The other config.Sections (agents, roles, prices, servers) are
 // left at their zero value: this round did not track down a valid schema for
 // each of them, and a wrong one would fail config's own validation rather
 // than pin anything. See the round's report.

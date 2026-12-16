@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
-	"github.com/fuad-daoud/relevo/internal/isolate"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
@@ -131,16 +130,6 @@ func (s *Server) handleCreateBinding(w http.ResponseWriter, r *http.Request) {
 	if _, err := rt.Store.Load(req.Name); err == nil {
 		writeErr(w, http.StatusConflict, remote.CodeInvalid, "binding exists")
 		return
-	}
-
-	// A user-mode create needs a resolvable tenant before it makes anything: an
-	// owner with no declared user, or one that is not on this host, is refused
-	// here rather than by a round that halts later.
-	if s.cfg.Isolation == isolate.ModeUser {
-		if _, err := s.tenantFor(caller); err != nil {
-			writeErr(w, http.StatusUnprocessableEntity, remote.CodeInvalid, err.Error())
-			return
-		}
 	}
 
 	b, unpin, ok := s.buildServedBinding(w, r.Context(), rt, caller, req)

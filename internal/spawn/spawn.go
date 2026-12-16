@@ -25,16 +25,6 @@ type ProcSpec struct {
 	// that loses its scope is left where a daemon restart would kill it, so
 	// the resume must fail instead and let the caller fall through.
 	RequireScope bool
-	Credential   *Credential // non-nil runs the process as this uid/gid; nil keeps the serve uid
-	DenyEnv      []string    // extra names removed from the inherited environment before Env is appended
-}
-
-// Credential is the unix identity a process runs as. It carries only the uid
-// and primary gid: the tenant's own groups are never added, so a round can only
-// reach what the declared user's primary group grants it.
-type Credential struct {
-	UID uint32
-	GID uint32
 }
 
 // ScopeSpec asks the runner to start the process as a transient systemd scope.
@@ -238,12 +228,12 @@ type ScopeResultProber interface {
 // nil: the binary was built or the runtime assembled without one.
 var ErrRunnerUnavailable = errors.New("no process runner configured")
 
-// ErrBoundarySetup marks a Start refused because its tenant boundary could not
-// be established: no declared user, a user that no longer exists, or an owner
-// root with the wrong owner, group or mode. It is a configuration refusal, not
-// the candidate's fault, so the spawn paths must not record it against the
+// ErrBoundarySetup marks a Start refused because the temp folder that keeps one
+// owner's files apart from another's could not be set up: it cannot be made, or
+// something else planted the link to it. It is a host refusal, not the
+// candidate's fault, so the spawn paths must not record it against the
 // candidate's availability.
-var ErrBoundarySetup = errors.New("tenant boundary not set up")
+var ErrBoundarySetup = errors.New("the client's temp folder could not be set up")
 
 // ErrScopeUnavailable marks a Start refused because its required scope could
 // not be taken: the probe failed, or no scope was given. It is a host refusal,

@@ -36,9 +36,8 @@ type procRequest struct {
 // prepareProc is the one seam where a process is prepared before it starts.
 // It returns the temp directory for the ProcSpec's TmpDir, env entries, and a
 // cleanup for when the start never happens: once running, the process's own
-// route owns what was prepared. A runtime with no tmp root -- container mode,
-// whose processes see the container's own /tmp -- prepares nothing and errors
-// never.
+// route owns what was prepared. A runtime with no tmp root prepares no temp
+// directory.
 func prepareProc(ctx context.Context, rt Runtime, req procRequest) (string, []string, func(), error) {
 	if err := preflightDisk(rt, req.tree); err != nil {
 		return "", nil, nil, err

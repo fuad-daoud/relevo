@@ -48,7 +48,7 @@ func enrolledServer(t *testing.T) (*Server, keys.Keypair) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatalf("clients.Add: %v", err)
 	}
 	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))

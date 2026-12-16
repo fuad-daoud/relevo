@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/config"
@@ -12,16 +11,15 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
-// These tests drive the hooks and agents sections through a config store bound
+// These tests drive the agents section through a config store bound
 // to the real disk applier: what a config write reads off this machine's disk,
 // and what an item writes back onto it.
 
-// filesMachine is one machine's config store with its own home and config root.
+// filesMachine is one machine's config store with its own home.
 type filesMachine struct {
 	d    *db.DB
 	cfg  *config.Store
 	home string
-	root string
 }
 
 // newFilesMachine leaves the process pointed at the machine it returns, because
@@ -34,21 +32,14 @@ func newFilesMachine(t *testing.T) *filesMachine {
 		t.Fatalf("store db: %v", err)
 	}
 	m := &filesMachine{d: d, home: t.TempDir()}
-	m.root = filepath.Join(m.home, "config", "relevo")
 	m.use(t)
-	if m.cfg, err = MachineConfigWithFiles(d); err != nil {
-		t.Fatalf("MachineConfigWithFiles: %v", err)
-	}
-	if got := m.cfg.ConfigRoot(); got != m.root {
-		t.Fatalf("config root = %q, want %q", got, m.root)
-	}
+	m.cfg = config.Open(d).WithFiles(AgentFileApplier())
 	return m
 }
 
 func (m *filesMachine) use(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", m.home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Dir(m.root))
 }
 
 func (m *filesMachine) set(t *testing.T, sec config.Section, body string) {
@@ -87,24 +78,6 @@ func (m *filesMachine) apply(t *testing.T, from *filesMachine, key string) {
 	}
 }
 
-func (m *filesMachine) hooks(t *testing.T) config.HookDoc {
-	t.Helper()
-	doc, err := m.cfg.HookDoc()
-	if err != nil {
-		t.Fatalf("HookDoc: %v", err)
-	}
-	return doc
-}
-
-// hookScript puts an executable script in the event's directory and returns the
-// root-relative name the config document carries it under.
-func (m *filesMachine) hookScript(t *testing.T, event, file, body string) string {
-	t.Helper()
-	rel := config.HookPathOf(event, file)
-	writeFileAt(t, filepath.Join(m.root, filepath.FromSlash(rel)), body, 0o755)
-	return rel
-}
-
 func (m *filesMachine) definition(agent string) string {
 	return filepath.Join(m.home, ".claude", "agents", agent+".md")
 }
@@ -137,109 +110,10 @@ func wantFile(t *testing.T, path, want string, executable bool) {
 	}
 }
 
-func hookRows(rels ...string) string {
-	rows := make([][]string, len(rels))
-	for i, rel := range rels {
-		rows[i] = []string{rel}
-	}
-	body, err := json.Marshal(map[string]any{"events": map[string]any{"PreToolUse": rows}})
-	if err != nil {
-		panic(err)
-	}
-	return string(body)
-}
-
 // agentItem is the key one agent travels under.
 func agentItem(name string) string { return string(config.Agents) + "/" + name }
 
 const nativeAgentBody = `{"shape":"writer","native":{"claude":{"agent":"my-native"}}}`
-
-// TestAConfigWriteReadsAnEditedHookScript pins that a script edited on disk is
-// stored with the next write of the hooks section.
-func TestAConfigWriteReadsAnEditedHookScript(t *testing.T) {
-	m := newFilesMachine(t)
-	rel := m.hookScript(t, "PreToolUse", "check.sh", "first\n")
-	for _, body := range []string{"first\n", "edited\n"} {
-		m.hookScript(t, "PreToolUse", "check.sh", body)
-		m.set(t, config.Hooks, hookRows(rel))
-		file, ok := m.hooks(t).Files[rel]
-		if !ok || string(file.Contents) != body || !file.Exec {
-			t.Fatalf("stored %s = %q, exec %v (present %v), want %q executable", rel, file.Contents, file.Exec, ok, body)
-		}
-	}
-}
-
-// TestAHookScriptLandsUnderThisMachinesRoot pins where an item's script goes and
-// that it can run there.
-func TestAHookScriptLandsUnderThisMachinesRoot(t *testing.T) {
-	a, b := newFilesMachine(t), newFilesMachine(t)
-	a.use(t)
-	rel := a.hookScript(t, "PreToolUse", "check.sh", "#!/bin/sh\nexit 0\n")
-	a.set(t, config.Hooks, hookRows(rel))
-	b.apply(t, a, string(config.Hooks))
-	wantFile(t, filepath.Join(b.root, "hooks", "PreToolUse.d", "check.sh"), "#!/bin/sh\nexit 0\n", true)
-}
-
-// TestAHookScriptEditedHereIsKept pins the hash guard: an item's copy replaces a
-// script relevo last wrote or read, never one a person edited since.
-func TestAHookScriptEditedHereIsKept(t *testing.T) {
-	a, b := newFilesMachine(t), newFilesMachine(t)
-	kept := b.hookScript(t, "PreToolUse", "kept.sh", "mine\n")
-	other := b.hookScript(t, "PreToolUse", "other.sh", "theirs\n")
-	b.set(t, config.Hooks, hookRows(kept, other))
-	b.hookScript(t, "PreToolUse", "kept.sh", "edited here\n")
-
-	a.use(t)
-	a.hookScript(t, "PreToolUse", "kept.sh", "from a\n")
-	a.hookScript(t, "PreToolUse", "other.sh", "from a\n")
-	a.set(t, config.Hooks, hookRows(kept, other))
-	b.apply(t, a, string(config.Hooks))
-
-	wantFile(t, filepath.Join(b.root, filepath.FromSlash(kept)), "edited here\n", true)
-	wantFile(t, filepath.Join(b.root, filepath.FromSlash(other)), "from a\n", true)
-}
-
-// TestAHookOutsideTheRootStaysOnThisMachine pins the path rule: a row naming a
-// file outside the config root still runs here and is in no item.
-func TestAHookOutsideTheRootStaysOnThisMachine(t *testing.T) {
-	m := newFilesMachine(t)
-	outside := filepath.Join(t.TempDir(), "elsewhere.sh")
-	writeFileAt(t, outside, "#!/bin/sh\n", 0o755)
-	rel := m.hookScript(t, "PreToolUse", "check.sh", "shared\n")
-	m.set(t, config.Hooks, hookRows(outside, rel))
-
-	doc := m.hooks(t)
-	if rows := doc.Local["PreToolUse"]; len(rows) != 1 || len(rows[0]) != 1 || rows[0][0] != outside {
-		t.Errorf("machine half = %v, want the outside-root row alone", doc.Local)
-	}
-	body := string(m.items(t)[string(config.Hooks)])
-	if strings.Contains(body, outside) {
-		t.Errorf("the hooks item carries the outside path %s:\n%s", outside, body)
-	}
-	if !strings.Contains(body, rel) {
-		t.Errorf("the hooks item lost %s:\n%s", rel, body)
-	}
-}
-
-// TestAnUnnamedExecutableIsNotCarried pins the scope: a script no row names, and
-// one under another tool's directory beside relevo, are in no item.
-func TestAnUnnamedExecutableIsNotCarried(t *testing.T) {
-	a, b := newFilesMachine(t), newFilesMachine(t)
-	a.use(t)
-	named := a.hookScript(t, "PreToolUse", "named.sh", "named\n")
-	unnamed := a.hookScript(t, "PreToolUse", "unnamed.sh", "unnamed\n")
-	writeFileAt(t, filepath.Join(filepath.Dir(a.root), "hooks", "PreToolUse.d", "other.sh"), "other\n", 0o755)
-	a.set(t, config.Hooks, hookRows(named))
-	b.apply(t, a, string(config.Hooks))
-
-	files := b.hooks(t).Files
-	if _, ok := files[named]; !ok || len(files) != 1 {
-		t.Errorf("carried %v, want only %s", files, named)
-	}
-	if _, err := os.Stat(filepath.Join(b.root, filepath.FromSlash(unnamed))); !os.IsNotExist(err) {
-		t.Errorf("stat the unnamed executable on the other machine = %v, want none", err)
-	}
-}
 
 // TestAConfigWriteReadsAnEditedDefinition pins that a native definition edited on
 // disk is stored with the next write of the agents section, and that its item

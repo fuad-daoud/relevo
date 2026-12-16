@@ -10,7 +10,7 @@ import (
 // config this build has no use for. Reading skips those names instead of
 // refusing the document around them, and no write by name reaches them.
 
-var retiredSections = []Section{"themes", "sync"}
+var retiredSections = []Section{"themes", "sync", "hooks"}
 
 var retiredRepoFields = []string{"board_theme"}
 

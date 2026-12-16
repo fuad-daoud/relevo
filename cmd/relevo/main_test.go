@@ -23,7 +23,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/doctor"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
@@ -865,31 +864,6 @@ func TestDefaultServeRoot(t *testing.T) {
 	want := filepath.Join(stateHome, "relevo", "serve")
 	if got != want {
 		t.Errorf("defaultServeRoot() = %q, want %q", got, want)
-	}
-}
-
-func TestResolveHooksConfig(t *testing.T) {
-	tempHome := t.TempDir()
-	t.Setenv("HOME", tempHome)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(tempHome, ".local", "state"))
-
-	d, err := db.Open(filepath.Join(tempHome, "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	log := hooks.NewKVLog(db.TxKV{DB: d})
-
-	hooksMap := map[string][][]string{"state_changed": {{"/bin/true"}}}
-	cfg, err := resolveHooksConfig(hooksMap, log)
-	if err != nil {
-		t.Fatalf("resolveHooksConfig: %v", err)
-	}
-	if cfg.Log != hooks.RunLog(log) {
-		t.Fatalf("got Log %v, want the run log passed in", cfg.Log)
-	}
-	if !reflect.DeepEqual(cfg.Hooks, hooksMap) {
-		t.Fatalf("got Hooks %#v, want %#v", cfg.Hooks, hooksMap)
 	}
 }
 

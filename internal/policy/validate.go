@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -75,11 +74,16 @@ func validateScope(path, prefix string, sc *ScopePolicy) error {
 
 // policyUnknownKeyWarnings returns one warning per decoded key path Policy's
 // JSON shape does not declare; a key under a map-typed field is never unknown.
+// A retired key earns none: it is neither a typo nor a newer relevo's, and
+// doctor names it once with what to do about it.
 func policyUnknownKeyWarnings(path string, raw []byte) []string {
 	base := filepath.Base(path)
 	paths := UnknownKeys(raw)
 	warnings := make([]string, 0, len(paths))
 	for _, p := range paths {
+		if Retired(p) {
+			continue
+		}
 		warnings = append(warnings, fmt.Sprintf("%s: unknown key %q (a typo, or a key a newer relevo reads)", base, p))
 	}
 	return warnings
@@ -195,6 +199,7 @@ func Parse(name string, raw []byte) (Policy, []string, error) {
 		return Policy{}, nil, fmt.Errorf("%s: %w: %w", path, err, ErrBadPolicy)
 	}
 
+	p.isolation = storedIsolation(raw)
 	warnings := policyUnknownKeyWarnings(path, raw)
 
 	if err := validateThresholds(path, p); err != nil {
@@ -219,9 +224,6 @@ func Parse(name string, raw []byte) (Policy, []string, error) {
 		return Policy{}, warnings, err
 	}
 	if err := validateOrder(path, p.Order); err != nil {
-		return Policy{}, warnings, err
-	}
-	if err := validateNotify(path, p.Notify); err != nil {
 		return Policy{}, warnings, err
 	}
 	if err := validateChain(path, p.Chain); err != nil {
@@ -287,19 +289,6 @@ func validateThresholds(path string, p Policy) error {
 	}
 	if p.Serve != nil && p.Serve.MemoryBudget != "" && !memoryMaxPattern.MatchString(p.Serve.MemoryBudget) {
 		return fmt.Errorf("%s: serve.memory_budget: must match ^[0-9]+[KMGT]?$, got %q: %w", path, p.Serve.MemoryBudget, ErrBadPolicy)
-	}
-	if p.Serve != nil {
-		switch p.Serve.Isolation {
-		case "", "none", "user", "container":
-		default:
-			return fmt.Errorf("%s: serve.isolation: unknown %q (known: none, user, container): %w", path, p.Serve.Isolation, ErrBadPolicy)
-		}
-		if p.Serve.Isolation == "container" && p.Serve.IsolationImage == "" {
-			return fmt.Errorf("%s: serve.isolation_image: required when serve.isolation is \"container\": %w", path, ErrBadPolicy)
-		}
-		if p.Serve.IsolationSharedLogins && p.Serve.Isolation != "user" {
-			return fmt.Errorf("%s: serve.isolation_shared_logins: only meaningful when serve.isolation is \"user\", got isolation %q: %w", path, p.Serve.Isolation, ErrBadPolicy)
-		}
 	}
 	return nil
 }
@@ -432,38 +421,4 @@ func ValidateRotation(path, rotation string, opencodeGroups []string) error {
 	groups := append([]string(nil), opencodeGroups...)
 	sort.Strings(groups)
 	return fmt.Errorf("%s: accounts.rotation: round-robin is not allowed for the opencode group %q: %w", path, groups[0], ErrBadPolicy)
-}
-
-func validateNotify(path string, n *NotifyPolicy) error {
-	if n == nil {
-		return nil
-	}
-	knownEvents := make(map[string]bool, len(WebhookEvents))
-	for _, name := range WebhookEvents {
-		knownEvents[name] = true
-	}
-
-	for i, hook := range n.Webhooks {
-		u, err := url.Parse(hook.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("%s: notify.webhooks[%d].url: must be an http or https URL, got %q: %w", path, i, hook.URL, ErrBadPolicy)
-		}
-
-		switch hook.Format {
-		case "", "json", "slack", "discord":
-		default:
-			return fmt.Errorf("%s: notify.webhooks[%d].format: unknown %q (known: json, slack, discord): %w", path, i, hook.Format, ErrBadPolicy)
-		}
-
-		for j, ev := range hook.Events {
-			name, _, hasState := strings.Cut(ev, ":")
-			if !knownEvents[name] {
-				return fmt.Errorf("%s: notify.webhooks[%d].events[%d]: unknown event %q (known: %s): %w", path, i, j, ev, strings.Join(WebhookEvents, ", "), ErrBadPolicy)
-			}
-			if hasState && name != "state_changed" {
-				return fmt.Errorf("%s: notify.webhooks[%d].events[%d]: %q: only state_changed accepts a :<state> suffix: %w", path, i, j, ev, ErrBadPolicy)
-			}
-		}
-	}
-	return nil
 }

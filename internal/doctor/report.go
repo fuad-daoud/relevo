@@ -258,7 +258,7 @@ func RunReport(rt relevo.Runtime, L config.Loaded, deps Deps) (Report, error) {
 	appendServeScopeRows(&rep, rt, env)
 	appendPolicyRows(&rep, rt, env, L)
 	appendSessionRows(&rep, rt, env, kinds, deps)
-	appendHookRows(&rep, rt)
+	appendFileRows(&rep, rt)
 
 	return rep, nil
 }
@@ -320,26 +320,4 @@ func editedRenderedAgents(store *config.Store) []EditedFile {
 		}
 	}
 	return out
-}
-
-// hookFileCheck reads the config's carried hook scripts and the drifted
-// ones. A config store that cannot be opened leaves the row off.
-func hookFileCheck(open func() (*config.Store, error)) Check {
-	store, err := open()
-	if err != nil {
-		return Check{Name: "hook-files", Detail: "hook-files: config store unavailable", Severity: SevOK, ProbeFailed: true}
-	}
-	doc, err := store.HookDoc()
-	if err != nil {
-		return Check{Name: "hook-files", Detail: "hook-files: config store unavailable", Severity: SevOK, ProbeFailed: true}
-	}
-	edited, err := store.DriftedHookFiles()
-	if err != nil {
-		return Check{Name: "hook-files", Detail: "hook-files: config store unavailable", Severity: SevOK, ProbeFailed: true}
-	}
-	files := make([]EditedFile, 0, len(edited))
-	for _, file := range edited {
-		files = append(files, EditedFile{Path: file.Path, Hash: file.Hash})
-	}
-	return HookFilesCheck(HookFilesCheckInput{Carried: len(doc.Files), Edited: files})
 }

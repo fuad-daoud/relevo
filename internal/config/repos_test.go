@@ -259,7 +259,7 @@ func TestReposEmptyEntryIsNotStored(t *testing.T) {
 func TestReposSyncsOneKeyPerRepo(t *testing.T) {
 	t.Parallel()
 
-	s := openRootedStore(t)
+	s := openBoundStore(t)
 	seedDocConfig(t, s)
 	if err := seedOne(t, s, Repos, `{"`+reposTestKey+`":{"name":"laptop"},"bbbbbbbb":{"gate":"make check"}}`); err != nil {
 		t.Fatalf("Put(repos): %v", err)

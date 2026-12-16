@@ -24,15 +24,12 @@ func openStore(t *testing.T) *Store {
 	return Open(d)
 }
 
-// openRootedStore is one store bound to a temporary config root, which is the
-// shape every machine has: the outside-root argv move runs at the binding and
-// records its marker, and Items refuses until it has. A store with no
-// root can neither measure an argv row nor be exported, so a test that exports
-// holds a root rather than a weakened gate.
-func openRootedStore(t *testing.T) *Store {
+// openBoundStore is one store with a file applier bound, which is the shape every
+// machine has.
+func openBoundStore(t *testing.T) *Store {
 	t.Helper()
-	root := t.TempDir()
-	return openStore(t).WithFiles(newMemApplier(root), root)
+	s, _ := boundStore(t)
+	return s
 }
 
 // openStoreWith opens a store over a database whose busy waits are the given
@@ -58,7 +55,7 @@ func writeFile(t *testing.T, path, body string, mode os.FileMode) {
 }
 
 // seedConfigDir writes one of every file an import consumes, plus a client.pub
-// and a hooks directory.
+// and a directory of the owner's own hook scripts, which no import consumes.
 func seedConfigDir(t *testing.T, dir string) {
 	t.Helper()
 

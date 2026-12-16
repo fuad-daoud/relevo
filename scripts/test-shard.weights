@@ -25,10 +25,8 @@ internal/git 20
 internal/harness 2
 internal/histq 1
 internal/hlc 1
-internal/hooks 20
 internal/ingest 23
 internal/installation 1
-internal/isolate 1
 internal/jsonshape 1
 internal/keys 1
 internal/mastermind 6

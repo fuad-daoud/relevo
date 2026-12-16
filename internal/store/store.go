@@ -32,8 +32,7 @@ const (
 	bindingFileMode = 0o644
 	bindingDirMode  = 0o755
 	// scratchDirMode is the mode of a binding's .worktrees/.scratch directory,
-	// the parent of a reader's throwaway worktree. It is tenant-owned in user
-	// mode, so it is owner-only.
+	// the parent of a reader's throwaway worktree. It is owner-only.
 	scratchDirMode = 0o700
 	// DefaultRoundCap is the cap a binding gets when it names none. An
 	// ordinary binding runs this many rounds; a chain's writer member is
@@ -87,12 +86,6 @@ type Store struct {
 	// store, which opens <root>/relevo.db lazily.
 	shared *db.DB
 
-	// tenantChown, when set, is called with each directory the store creates
-	// that lives under a tenant-owned root (out/ and .worktrees/.scratch), so a
-	// user-mode server hands ownership to the tenant. Nil in none mode leaves
-	// the created directory owned by the serve uid, exactly as today.
-	tenantChown func(string) error
-
 	mu sync.Mutex
 
 	// The database at <root>/relevo.db holds the bindings, their logs and the
@@ -137,22 +130,6 @@ func (s *Store) SetReadLogHook(fn func(name string)) { s.onReadLog = fn }
 // SetLoadHook installs fn to observe each binding load on the read path,
 // with the binding name. It is a test seam: production never sets it.
 func (s *Store) SetLoadHook(fn func(name string)) { s.onLoad = fn }
-
-// SetTenantChown installs the chown callback the store calls with each
-// directory it creates under a tenant-owned root. The server sets it per
-// resolution in user mode; a nil callback (the default, and every none-mode
-// store) leaves ownership alone. The callback is the seam that keeps internal/
-// serve's tenant layout out of this package.
-func (s *Store) SetTenantChown(fn func(string) error) { s.tenantChown = fn }
-
-// chownCreated hands a just-created directory to the tenant, or leaves it alone
-// when no callback is installed.
-func (s *Store) chownCreated(path string) error {
-	if s.tenantChown == nil {
-		return nil
-	}
-	return s.tenantChown(path)
-}
 
 // maxLog is the binding log's entry cap: logCap when a test set one, else the
 // package default.

@@ -24,8 +24,8 @@ var registryServeVerbs = []verbEntry{
 	{
 		Name:    "serve enroll",
 		Summary: "enroll a client's public key",
-		Args:    "--label <label> --key \"<ed25519 line>\" [--user <unix user>] [--state <dir>] [--json]",
-		Flags:   []string{"--json", "--key", "--label", "--state", "--user"},
+		Args:    "--label <label> --key \"<ed25519 line>\" [--state <dir>] [--json]",
+		Flags:   []string{"--json", "--key", "--label", "--state"},
 		Output:  "json:ServeEnrollDoc",
 		Exit:    []int{0, 1, 2},
 		Errors:  []string{"conflict", "internal", "usage"},

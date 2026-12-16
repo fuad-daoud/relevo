@@ -36,7 +36,7 @@ func localKeyCount(t *testing.T, s *Store) int {
 func TestApplyDropsPeerMachineFieldsFromTheSharedBody(t *testing.T) {
 	t.Parallel()
 
-	s := openRootedStore(t)
+	s := openBoundStore(t)
 	seedDocConfig(t, s)
 	if err := arrive(s.Doc(), "accounts/work", json.RawMessage(
 		`{"name":"work","harness":"claude","groups":["anthropic"],"config_dir":"/peer/dir","home":"/peer/home"}`)); err != nil {
@@ -122,7 +122,7 @@ func TestLocalWriteNeverAddsOrRemovesShared(t *testing.T) {
 		"remove accounts section": {Accounts: json.RawMessage(`null`)},
 		"add an agent": {Agents: json.RawMessage(
 			`{"my-exec":{"shape":"writer","native":{"claude":{"agent":"my-exec"}}},"fresh":{"shape":"reader"}}`)},
-		"write an absent section": {Hooks: json.RawMessage(`{"state_changed":[["/x"]]}`)},
+		"write an absent section": {Servers: json.RawMessage(docServers)},
 	}
 	for name, doc := range cases {
 		t.Run(name, func(t *testing.T) {

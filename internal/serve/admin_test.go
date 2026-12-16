@@ -61,7 +61,7 @@ func enrol(t *testing.T, s *Server, label string) remote.ClientID {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add(label, keys.MarshalPublic(kp.Public, label), "", time.Now()); err != nil {
+	if _, err := s.clients.Add(label, keys.MarshalPublic(kp.Public, label), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, id)
@@ -913,24 +913,6 @@ func TestServeStatusJSONKeys(t *testing.T) {
 
 	if _, ok := m["burst"]; ok {
 		t.Error("burst key present, want it absent: the head serves local rounds only")
-	}
-}
-
-// TestStatusDocumentCarriesIsolation pins slice A's status fact: the builder
-// view `relevo serve status` prints carries the server's isolation mode, none
-// when the server configured nothing.
-func TestStatusDocumentCarriesIsolation(t *testing.T) {
-	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	s := newAdminServer(t, now)
-	_, builders, err := AdminStatus(context.Background(), s)
-	if err != nil {
-		t.Fatalf("AdminStatus: %v", err)
-	}
-	if builders.Isolation != "none" {
-		t.Fatalf("builders.Isolation = %q, want none", builders.Isolation)
-	}
-	if builders.Image != "" {
-		t.Fatalf("builders.Image = %q, want empty in none mode", builders.Image)
 	}
 }
 

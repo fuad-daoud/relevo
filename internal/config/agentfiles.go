@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/roles"
@@ -28,14 +29,17 @@ import (
 const AgentsFilesMember = "files"
 
 // Caps. One file over the first is refused on its own; an item over the second is
-// refused whole, because a peer would have to carry it. They are the hooks caps:
-// a text a peer cannot carry is not one to send.
+// refused whole, because a peer would have to carry it.
 const (
 	// MaxAgentFileBytes is one embedded harness file.
 	MaxAgentFileBytes = 256 << 10
 	// MaxAgentsValueBytes is one agents item: every entry and every file it
 	// carries.
 	MaxAgentsValueBytes = 2 << 20
+	// maxAgentComponent is the longest agent name accepted. It names one
+	// directory entry, and no filesystem reached here has a longer limit than
+	// this.
+	maxAgentComponent = 128
 )
 
 // ErrAgentPath marks a refusal of a name or a file: what the item asked to be
@@ -186,7 +190,7 @@ func checkAgentItemSize(name string, body []byte) (json.RawMessage, error) {
 // native map does not name, a file over the per-file cap and an item over the
 // whole-item cap.
 func ValidateAgentEntryDoc(doc AgentEntryDoc) error {
-	if err := safeAgentComponent(doc.Name); err != nil {
+	if err := SafeAgentComponent(doc.Name); err != nil {
 		return fmt.Errorf("%s: %w", Agents, err)
 	}
 	for _, kind := range doc.Kinds() {
@@ -194,7 +198,7 @@ func ValidateAgentEntryDoc(doc AgentEntryDoc) error {
 			return fmt.Errorf("%s: %s: native.%s: unknown harness kind: %w",
 				Agents, doc.Name, kind, ErrAgentPath)
 		}
-		if err := safeAgentComponent(doc.Entry.Native[kind].Agent); err != nil {
+		if err := SafeAgentComponent(doc.Entry.Native[kind].Agent); err != nil {
 			return fmt.Errorf("%s: %s: native.%s: %w", Agents, doc.Name, kind, err)
 		}
 	}
@@ -219,12 +223,25 @@ func ValidateAgentEntryDoc(doc AgentEntryDoc) error {
 
 // SafeAgentComponent refuses a name that is not one plain path component, so the
 // applier and the document agree on one rule.
-func SafeAgentComponent(name string) error { return safeAgentComponent(name) }
-
-// safeAgentComponent refuses a name that is not one plain path component, sharing the
-// hook names' rule so an agent name and a script name cannot be safe by different lights.
-func safeAgentComponent(name string) error {
-	return safeNamedComponent("agents", name, ErrAgentPath)
+//
+// The refusals are separate because they are separate mistakes: a slash, a
+// backslash, a dot name, a NUL, an over-long name.
+func SafeAgentComponent(name string) error {
+	switch {
+	case name == "":
+		return fmt.Errorf("agents: empty name: %w", ErrAgentPath)
+	case name == "." || name == "..":
+		return fmt.Errorf("agents: %q is a directory name, not a file name: %w", name, ErrAgentPath)
+	case strings.ContainsRune(name, 0):
+		return fmt.Errorf("agents: name holds a NUL: %w", ErrAgentPath)
+	case strings.ContainsRune(name, '/'):
+		return fmt.Errorf("agents: %q holds a slash: %w", name, ErrAgentPath)
+	case strings.ContainsRune(name, '\\'):
+		return fmt.Errorf("agents: %q holds a backslash: %w", name, ErrAgentPath)
+	case len(name) > maxAgentComponent:
+		return fmt.Errorf("agents: name is %d bytes, over the %d cap: %w", len(name), maxAgentComponent, ErrAgentPath)
+	}
+	return nil
 }
 
 func sortedAgentKinds(files map[string]AgentFile) []string {

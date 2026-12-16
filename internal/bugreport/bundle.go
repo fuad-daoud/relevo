@@ -17,7 +17,6 @@ const (
 	SectionDoctor      = "doctor"
 	SectionStatus      = "status"
 	SectionRounds      = "rounds"
-	SectionHooks       = "hooks"
 	SectionGates       = "gates"
 	SectionDaemon      = "daemon"
 	SectionJournal     = "journal"

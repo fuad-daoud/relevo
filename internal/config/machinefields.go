@@ -13,15 +13,10 @@ import (
 
 // machineFields lists, per section, the fields routed to the local layer. A
 // whole-section field leaves the section object; on a per-item section the
-// same fields leave every item, under that item's name. Hooks is the
-// path-aware case: `local` is the member the outside-root argv split puts a
-// row into. The split is decided by path -- a row naming a file under the
-// config root travels, anything else is this machine's -- and the rule below
-// only says which member of the value those rows travel in.
+// same fields leave every item, under that item's name.
 var machineFields = map[Section][]string{
 	Accounts: {"config_dir", "home"},
 	Policy:   {"serve"},
-	Hooks:    {hooksLocalMember},
 }
 
 func stripsMachineFields(sec Section) bool { return len(machineFields[sec]) > 0 }

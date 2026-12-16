@@ -18,10 +18,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
-	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/release"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -32,31 +30,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 	"github.com/fuad-daoud/relevo/internal/uplink"
 )
-
-// hooksRunLog is the hook run log over d's machine-local file. A nil log
-// records nothing, so a caller with no database open wires the nil it already
-// gets from a nil handle.
-func hooksRunLog(d *db.DB) hooks.RunLog {
-	if d == nil {
-		return nil
-	}
-	return hooks.NewKVLog(db.TxKV{DB: d.LocalOrSelf()})
-}
-
-// newHooksDispatcher fans every event out to the local hooks.d dispatcher and,
-// when notify.webhooks is non-empty, a WebhookSink beside it.
-func newHooksDispatcher(hooksCfg hooks.Config, pol policy.Policy) hooks.Dispatcher {
-	sinks := []hooks.Dispatcher{hooks.NewLocalDispatcher(hooksCfg, hooks.NewOSExecutor(hooksCfg.Log))}
-
-	if pol.Notify != nil && len(pol.Notify.Webhooks) > 0 {
-		sinks = append(sinks, &hooks.WebhookSink{
-			Hooks: pol.Notify.Webhooks,
-			Runs:  hooksCfg.Log,
-		})
-	}
-
-	return hooks.MultiDispatcher(sinks)
-}
 
 // opencodeServiceFiles returns candidate service.json paths in preference order:
 // the state dir first, then the config dir.
@@ -288,7 +261,6 @@ type runtimeStores struct {
 	history *db.DB
 	claims  delivery.ClaimStore
 	waits   delivery.WaitClaimStore
-	runLog  hooks.RunLog
 }
 
 // openRuntimeStores opens the store's database for the gate, availability and
@@ -314,7 +286,6 @@ func openRuntimeStores(st *store.Store, openGates bool) (runtimeStores, error) {
 	s.gatesDB = local
 	s.claims = &delivery.KVClaims{KV: db.TxKV{DB: local}}
 	s.waits = &delivery.KVWaitClaims{KV: db.TxKV{DB: local}}
-	s.runLog = hooksRunLog(d)
 	// The one-time move of the two history documents into their tables runs
 	// here, before anything reads either history, so one pass covers every
 	// reader. A failure warns and leaves the documents in place for the next
@@ -329,23 +300,6 @@ func openRuntimeStores(st *store.Store, openGates bool) (runtimeStores, error) {
 	// every gate and latency display reads them through.
 	s.history = d
 	return s, nil
-}
-
-// wireRuntimeServices builds the hook dispatcher and the remote client over
-// the loaded config. A missing client key is not fatal: the doctor names it
-// once, and every remote path reports it when one is next run.
-func wireRuntimeServices(L config.Loaded, runLog hooks.RunLog, pol policy.Policy) (hooks.Dispatcher, relevo.RemoteClient, error) {
-	hooksCfg, err := resolveHooksConfig(L.Hooks, runLog)
-	if err != nil {
-		return nil, nil, err
-	}
-	dispatcher := newHooksDispatcher(hooksCfg, pol)
-
-	remoteClient, err := newRemoteClient(L.Servers, L.ClientKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	return dispatcher, remoteClient, nil
 }
 
 // opencodeSessionSeams wires the opencode session lookup when sqlite3 is on
@@ -385,7 +339,9 @@ func buildRuntime(root string, L config.Loaded, st *store.Store, openGates bool)
 		return relevo.Runtime{}, err
 	}
 
-	dispatcher, remoteClient, err := wireRuntimeServices(L, stores.runLog, pol)
+	// A missing client key is not fatal: the doctor names it once, and every
+	// remote path reports it when one is next run.
+	remoteClient, err := newRemoteClient(L.Servers, L.ClientKey)
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
@@ -416,7 +372,6 @@ func buildRuntime(root string, L config.Loaded, st *store.Store, openGates bool)
 		Prices:         prices,
 		Fetcher:        release.NewHTTPFetcher(release.Source(), 5*time.Second),
 		Now:            time.Now,
-		Hooks:          dispatcher,
 		Remote:         remoteClient,
 		// The transport depends only on the git client, not the servers
 		// section, so a server added while the daemon runs needs no rebuild.

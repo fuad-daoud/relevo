@@ -22,13 +22,9 @@ func TestReadersWaitForNoWriter(t *testing.T) {
 	t.Cleanup(release)
 
 	for name, read := range map[string]func() error{
-		"Body": func() error { _, _, err := s.Body(Policy); return err },
-		"Has":  func() error { _, err := s.Has(Hooks); return err },
-		"Load": func() error { _, err := s.Load(); return err },
-		"HookDoc": func() error {
-			_, err := s.HookDoc()
-			return err
-		},
+		"Body":             func() error { _, _, err := s.Body(Policy); return err },
+		"Has":              func() error { _, err := s.Has(Policy); return err },
+		"Load":             func() error { _, err := s.Load(); return err },
 		"storedAgentItems": func() error { _, err := s.storedAgentItems(); return err },
 	} {
 		if err := read(); err != nil {

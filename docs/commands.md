@@ -190,8 +190,8 @@
   `relevo mastermind list [--json]`; `relevo mastermind rename <id|name> <new-name>`;
   `relevo mastermind forget <id|name>` — register this MasterMind, or list, rename
   or forget its records.
-- `relevo doctor` — preflight check: plugin, daemon, harness binaries, roles,
-  the database and hooks. See [First run on a clean machine](../README.md#first-run-on-a-clean-machine).
+- `relevo doctor` — preflight check: plugin, daemon, harness binaries, roles
+  and the database. See [First run on a clean machine](../README.md#first-run-on-a-clean-machine).
 - `relevo bugreport [--name N] [--round N] [--logs] [--raw] [--out PATH] [--stdout|--json|--gh]` —
   assemble a local, redacted bug-report bundle and print the `gh issue create` line.
   The default writes a new dated file under `<state root>/bugreports/`; `--stdout` and

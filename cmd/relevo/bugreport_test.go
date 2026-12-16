@@ -16,8 +16,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/bugreport"
-	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/sanitize"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -97,9 +95,6 @@ func collectReadOnly(t *testing.T, root string) {
 		if _, err := rt.Store.ReadLog(b.Name); err != nil {
 			t.Errorf("ReadLog %s: %v", b.Name, err)
 		}
-	}
-	if _, err := hooks.NewKVLog(db.TxKV{DB: rt.DB}).Runs(); err != nil {
-		t.Errorf("hook runs: %v", err)
 	}
 	if _, err := availability.LoadLedger(rt.Gates); err != nil {
 		t.Errorf("LoadLedger: %v", err)

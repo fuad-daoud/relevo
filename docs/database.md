@@ -60,7 +60,7 @@ for it:
 So the CLI works on its own -- you never have to start the daemon first -- and
 reports are delivered even when you run a single verb by hand instead of
 `relevo wait`. `relevo wait` and the MCP server look again while they wait, and
-bring back a daemon that died. The statusline, the lifecycle hooks and the
+bring back a daemon that died. The statusline, the harness hooks and the
 read-only verbs (`daemon --check`, `bugreport`, `db query`) never start one.
 
 A daemon that a command started exits after ten minutes with nothing to do. An

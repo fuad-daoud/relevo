@@ -68,7 +68,6 @@ func localSectionBodies(t *testing.T) map[Section]string {
 		Roles:      `{}`,
 		Prices:     `{"as_of":"2026-01-01","source":"file","models":{}}`,
 		Servers:    `{"zen":{"url":"https://zen:7777","fingerprint":"sha256:abcd"}}`,
-		Hooks:      `{"state_changed":[["/tmp/hook"]]}`,
 		Agents:     `{"my-exec":{"shape":"writer","native":{"claude":{"agent":"my-exec"}}}}`,
 		Actors:     `{"builder-1":{"shape":"writer","agent":"my-exec"}}`,
 		Accounts:   `[{"name":"work","harness":"claude","groups":["anthropic"],"config_dir":"/tmp/claude-work"}]`,

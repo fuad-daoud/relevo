@@ -3,8 +3,6 @@
 package store
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -376,25 +374,4 @@ type RemoteLink struct {
 	Installation string `json:"installation,omitempty"`
 	// ID is the other installation's binding_record id.
 	ID string `json:"id,omitempty"`
-}
-
-// SameBinding reports whether two bindings hold the same state, by comparing
-// their serialised forms.
-//
-// A hand-written field-by-field Equal was rejected: it keeps compiling when a
-// field is added and silently stops noticing changes to it. Comparing the
-// serialised form asks what the caller means -- would this write a different
-// bind.json -- and cannot drift as fields come and go. A marshal error reports
-// "not the same", so a caller saves rather than skipping a write it needed.
-func SameBinding(a, b Binding) bool {
-	ra, err := json.Marshal(a)
-	if err != nil {
-		return false
-	}
-	rb, err := json.Marshal(b)
-	if err != nil {
-		return false
-	}
-
-	return bytes.Equal(ra, rb)
 }

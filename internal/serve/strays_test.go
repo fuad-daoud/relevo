@@ -691,7 +691,7 @@ func TestStrayOwnerRefUsesLabelOrFullID(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := remote.IDOf(kp2.Public)
-	if _, err := s.clients.Add("", keys.MarshalPublic(kp2.Public, ""), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("", keys.MarshalPublic(kp2.Public, ""), time.Now()); err != nil {
 		t.Fatalf("Add unlabeled client: %v", err)
 	}
 	if got := strayOwnerRef(s, plain); got != string(plain) {

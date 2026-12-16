@@ -101,7 +101,7 @@ func TestAnArrivingItemLandsLikeALocalWrite(t *testing.T) {
 	t.Parallel()
 
 	const key = "servers/zen"
-	from, to := openRootedStore(t), openRootedStore(t)
+	from, to := openBoundStore(t), openBoundStore(t)
 	if _, err := from.As("config set", "").Put(Servers, []byte(zenB)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestALosingItemIsRecordedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 
 	const key = "servers/zen"
-	s := openRootedStore(t)
+	s := openBoundStore(t)
 	if _, err := s.As("config set", "").Put(Servers, []byte(zenB)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -183,36 +183,21 @@ func mustVersion(t *testing.T, s *Store) int64 {
 }
 
 // TestApplyInRefusesWhatThisMachineCannotHold pins the refusals of an arriving item
-// end to end: a key of no section here, a path outside the hooks and agent
-// directories, and a file or a set of files over the caps. Each is a refused value
+// end to end: a key of no section here, a path outside the agent
+// directories, and a file over the cap. Each is a refused value
 // rather than a store failure, records nothing by itself, and leaves the stored
 // config, the version and the disk as they were.
 func TestApplyInRefusesWhatThisMachineCannotHold(t *testing.T) {
 	t.Parallel()
 
-	bigHook := mustJSON(map[string]any{"files": map[string]any{
-		"hooks/PreToolUse.d/a.sh": map[string]any{"contents": make([]byte, MaxHookFileBytes+1)},
-	}})
-	many := map[string]any{}
-	for i := range MaxHooksValueBytes/MaxHookFileBytes + 1 {
-		many["hooks/PreToolUse.d/"+string(rune('a'+i))+".sh"] = map[string]any{"contents": make([]byte, MaxHookFileBytes)}
-	}
-	hookFile := func(rel string) string {
-		return `{"files":{` + jsonStr(rel) + `:{"contents":"eA==","exec":true}}}`
-	}
 	cases := map[string]struct {
 		key, value string
 		want       error
 		why        string
 	}{
 		"a section another build dropped": {"sync", `{"enabled":true}`, ErrInvalidValue, "names no section"},
+		"a retired hooks section":         {"hooks", `{"files":{"hooks/PreToolUse.d/check.sh":{"contents":"eA==","exec":true}}}`, ErrInvalidValue, "names no section"},
 		"a section nobody has":            {"nosuchsection/x", `{}`, ErrInvalidValue, "names no section"},
-		"a hook climbing out":             {"hooks", hookFile("hooks/PreToolUse.d/../../../etc/passwd"), ErrHookPath, "not under hooks"},
-		"a hook at an absolute path":      {"hooks", hookFile("/etc/passwd"), ErrHookPath, "not a root-relative"},
-		"a hook with a backslash":         {"hooks", hookFile(`hooks\PreToolUse.d\check.sh`), ErrHookPath, "not a root-relative"},
-		"a hook outside the directory":    {"hooks", hookFile("scripts/check.sh"), ErrHookPath, "not under hooks"},
-		"one hook over the file cap":      {"hooks", string(bigHook), ErrInvalidValue, "over the 262144 cap"},
-		"hooks over the total cap":        {"hooks", string(mustJSON(map[string]any{"files": many})), ErrInvalidValue, "over the 2097152 cap"},
 		"an agent climbing out":           {"agents/x", `{"shape":"writer","native":{"claude":{"agent":"../x"}}}`, ErrInvalidValue, "holds a slash"},
 		"an agent file over the cap": {"agents/x", `{"shape":"writer","native":{"claude":{"agent":"x"}},"files":{"claude":"` +
 			strings.Repeat("eHh4", MaxAgentFileBytes/3+1) + `"}}`, ErrInvalidValue, "over the 262144"},
@@ -220,7 +205,7 @@ func TestApplyInRefusesWhatThisMachineCannotHold(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s, applier, _ := hooksRootStore(t)
+			s, applier := boundStore(t)
 			seedDocConfig(t, s)
 			before, version, revisions := mustCurrent(t, s), mustVersion(t, s), revisionCount(t, s)
 			writes := applier.writes

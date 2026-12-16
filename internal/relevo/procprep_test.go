@@ -45,7 +45,7 @@ func TestPrepareProcCreatesRoundDir(t *testing.T) {
 
 // TestPrepareProcNoRootIsNoop pins the no-tmp-root contract: nothing is
 // returned to set on the spec, nothing errors, and the cleanup is safe to
-// call anyway -- container mode and every test runtime land here.
+// call anyway -- most test runtimes land here.
 func TestPrepareProcNoRootIsNoop(t *testing.T) {
 	t.Parallel()
 

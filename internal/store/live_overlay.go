@@ -154,18 +154,9 @@ func mergeLive(b Binding, ov liveOverlay) Binding {
 	return b
 }
 
-// SameBindingSynced reports whether two bindings hold the same synced state:
-// SameBinding narrowed to the fields the shared row carries. A tick that
-// moved only overlay fields is "the same" here, which is what lets a gate
-// skip a save and an emit for it.
-func SameBindingSynced(a, b Binding) bool {
-	sa, _ := stripLive(a)
-	sb, _ := stripLive(b)
-	return SameBinding(sa, sb)
-}
-
-// syncedUnchanged reports whether a save may skip the shared row, comparing the
-// caller's binding as SameBindingSynced does: every shared-row write from this
+// syncedUnchanged reports whether a save may skip the shared row, comparing only
+// the fields that row carries: a tick that moved only overlay fields is
+// unchanged here. Every shared-row write from this
 // binary's save paths is produced by strippedJSON, so a row they wrote compares
 // against itself exactly. A row that predates the overlay (a legacy record
 // carrying live keys) compares different and migrates on its next save. A stored

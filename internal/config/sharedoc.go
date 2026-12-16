@@ -32,9 +32,6 @@ func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
 	if err := d.store.localLayerReady(); err != nil {
 		return nil, err
 	}
-	if err := d.store.hooksLocalReady(); err != nil {
-		return nil, err
-	}
 	shared, err := d.store.Current()
 	if err != nil {
 		return nil, err
@@ -43,18 +40,6 @@ func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
 	items, err := itemsOf(shared, false)
 	if err != nil {
 		return nil, err
-	}
-	// The hooks item carries the scripts themselves, read off this machine's
-	// disk, so a peer receives the hooks rather than only the names of them.
-	hooks, err := d.store.captureHooks()
-	if err != nil {
-		return nil, err
-	}
-	if hooks != nil {
-		items[string(Hooks)], err = EncodeHookDoc(hooks.doc)
-		if err != nil {
-			return nil, err
-		}
 	}
 	// An agents item carries the harness files of its native kinds, read off
 	// this machine's homes, so a peer receives the agent and not only the name
@@ -130,14 +115,6 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 	if err != nil {
 		return invalidValueOf(err), nil
 	}
-	if sec == Hooks && name == "" {
-		// An arriving hooks item is already root-relative, so nothing is
-		// divided out of it; the shared member is checked against this
-		// machine's own rules rather than taken on trust.
-		if err := s.validateHooksBody(body); err != nil {
-			return err, nil
-		}
-	}
 
 	prospective := copyDoc(before.doc)
 	if body == nil {
@@ -156,29 +133,11 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 	if err := validateProspective(merged); err != nil {
 		return err, nil
 	}
-	if sec == Hooks && body != nil {
-		if err := s.validateHooksBody(body); err != nil {
-			return err, nil
-		}
-	}
 	if body == nil {
 		return nil, s.deleteRecord(t, before, sec)
 	}
 	if err := s.writeRecord(t, before, sec, body); err != nil {
 		return nil, err
-	}
-	if sec == Hooks {
-		// The scripts land with the argv rows that name them, inside the
-		// caller's transaction, so a document and the files it carries are one
-		// decision. A file this machine has edited is kept either way.
-		hooks, err := ParseHookDoc(body)
-		if err != nil {
-			return invalidValueOf(err), nil
-		}
-		hooks.Root = s.root
-		if err := s.applyHookFiles(t, hooks); err != nil {
-			return refusalOrFailure(err)
-		}
 	}
 	if sec == Agents && body != nil {
 		// A native agent's harness files land with the entry that names them,
@@ -207,7 +166,7 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 // machine will not take is a refusal, and the item can be recorded as lost. A disk
 // that failed is not: the same item may land on the next try.
 func refusalOrFailure(err error) (refusal error, hard error) {
-	for _, refused := range []error{ErrInvalidValue, ErrHookPath, ErrAgentPath} {
+	for _, refused := range []error{ErrInvalidValue, ErrAgentPath} {
 		if errors.Is(err, refused) {
 			return invalidValueOf(err), nil
 		}

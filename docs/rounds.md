@@ -147,12 +147,10 @@ most once every `progress_interval_ms` (default thirty seconds).
   fifteen minutes) while the round is open and the builder is not blocked. The
   label replaces `working` in `relevo status`; a stalled binding
   is still `ACTIVE` with `relevo wait` still waiting. The label clears when a
-  signal moves again or the process exits, and the daemon fires one
-  `builder_stalled` hook event per episode and none when it clears.
+  signal moves again or the process exits.
 - **`exploring <age>`** -- the output or screen is changing but the tree has
   not for `explore_after_ms` (default twenty minutes), or for ten minutes after
-  relevo resumed the round's session. A label only: some plans are read-heavy,
-  so it fires no hook event and no notification.
+  relevo resumed the round's session. A label only: some plans are read-heavy.
 - **`model silent for <N> min`** -- an opencode builder's stream has shown no
   event for `silent_after_ms` (default eight minutes) while its process tree
   burned almost no CPU, so a long foreground command never reads as silent.
@@ -162,8 +160,7 @@ most once every `progress_interval_ms` (default thirty seconds).
   `stale_after_ms` (default four hours). The age is measured from the halt, or
   from the newest log entry when the binding has none. The word follows the
   state word in `relevo status` and puts the row
-  first inside its attention group; the daemon fires one `binding_stale` hook
-  event per episode.
+  first inside its attention group.
 
 A binding with no readable signal at all -- no git and no stream -- is never
 labelled.

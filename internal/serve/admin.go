@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
-	"github.com/fuad-daoud/relevo/internal/isolate"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/sanitize"
@@ -26,17 +25,6 @@ type OwnerStatus struct {
 	LastSeen time.Time   // max over the owner's bindings of Serve.LastSeen; zero when none
 	Report   view.Report // relevo.Status over that owner's runtime
 	Strays   []StrayWorktree
-}
-
-// isolationView stamps the server's isolation facts onto v: the mode always,
-// and the container image only in container mode. Both surfaces -- whoami and
-// the status document -- report through it, so they cannot disagree.
-func (s *Server) isolationView(v remote.BuildersView) remote.BuildersView {
-	v.Isolation = string(s.cfg.Isolation)
-	if s.cfg.Isolation == isolate.ModeContainer {
-		v.Image = s.cfg.IsolationImage
-	}
-	return v
 }
 
 // goneStep is the next step for a row whose backing binding is gone.

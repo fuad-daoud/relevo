@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"sort"
@@ -11,16 +13,14 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// The agents section's embedded harness files mirror the hooks' rules: a harness
+// The rules of the agents section's embedded harness files: a harness
 // file lives in the kind's own home, never executable, named by kind and agent
 // name. A missing file is written, matching bytes are refreshed, and a file a
 // person edited is kept.
 
 // agentHashMarker is the local kv row of the capture's hash cache for files
 // outside the config root: one absolute harness-file path to the digest, size
-// and modification time last seen on disk. It is a separate row from the hooks'
-// cache because the two describe different trees, and one row for both would
-// make a section's capture rewrite the other's entries.
+// and modification time last seen on disk.
 //
 // It is only ever a shortcut: an entry that disagrees with the disk costs one
 // read and is replaced.
@@ -125,9 +125,11 @@ func (s *Store) captureAgents() (*capturedAgents, error) {
 
 // readAgentFiles fills doc's files and hashes with what the disk holds for one
 // agent, and reports whether the item moved. It stats first, so an unchanged
-// definition costs one stat and no read. A gone path records nothing, for the
-// reasons readHookScript gives; a non-regular file is left out rather than
-// followed.
+// definition costs one stat and no read. A gone path records nothing
+// rather than failing the walk: a person deleting a definition has made an edit,
+// and refusing here would fail export and capture both. Any other read failure
+// stays an error, because it says nothing about what the file holds. A
+// non-regular file is left out rather than followed.
 func (s *Store) readAgentFiles(doc AgentEntryDoc, cache, hashes map[string]agentFileValue) (bool, error) {
 	changed := false
 	for _, kind := range doc.Kinds() {
@@ -428,4 +430,22 @@ func sortedItemNames(items map[string]json.RawMessage) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// readLimited reads at most limit bytes and refuses a file longer than it,
+// rather than loading an unbounded file into the document.
+func readLimited(path string, limit int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("agents: %s is over the %d byte cap: %w", path, limit, ErrInvalidValue)
+	}
+	return data, nil
 }

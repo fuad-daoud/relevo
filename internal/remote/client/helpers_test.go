@@ -220,7 +220,7 @@ func enrollTestClient(t *testing.T, machineDB *db.DB, serverRoot string, kp keys
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cls.Add("alice", keys.MarshalPublic(kp.Public, "alice@test"), "", time.Now()); err != nil {
+	if _, err := cls.Add("alice", keys.MarshalPublic(kp.Public, "alice@test"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }

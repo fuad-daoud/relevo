@@ -308,10 +308,11 @@ func (t *Tx) SealRound(name string, round int) (int, error) {
 }
 
 // sealRead reads a round file for sealing: through the out/ root when it lives
-// under out/, raw from the binding directory (root-owned) otherwise. A plant
-// the root refuses -- a symlink swapped in after the walk, a fifo -- is
-// reported as skip, so an escaping link is neither sealed into a row nor
-// removed. skip is false and err nil for a regular file.
+// under out/, raw from the binding directory otherwise: only out/ is confined,
+// and the walk already skipped the flat home's symlinks. A plant the root
+// refuses -- a symlink swapped in after the walk, a fifo -- is reported as skip,
+// so an escaping link is neither sealed into a row nor removed. skip is false
+// and err nil for a regular file.
 func (s *Store) sealRead(root *os.Root, binding, path string) ([]byte, fs.FileInfo, bool, error) {
 	if rel, ok := s.outRelOf(binding, path); ok && root != nil {
 		f, info, ok, err := rootRegularFile(root, rel)

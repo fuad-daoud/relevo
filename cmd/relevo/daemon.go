@@ -142,8 +142,8 @@ type daemonHandles struct {
 	idled atomic.Bool
 }
 
-// runDaemon starts the daemon over its open handles: the runtime, its hooks
-// and the serve loop. The lock and the database close here, in the reverse of the
+// runDaemon starts the daemon over its open handles: the runtime and the
+// serve loop. The lock and the database close here, in the reverse of the
 // order openDaemonHandles took them.
 func runDaemon(interval time.Duration, pprofSocket string, autoExitAfter time.Duration) error {
 	h, err := openDaemonHandles(pprofSocket)
@@ -165,9 +165,6 @@ func runDaemon(interval time.Duration, pprofSocket string, autoExitAfter time.Du
 	defer h.closeDB()
 
 	if err := initDaemonRuntime(h); err != nil {
-		return err
-	}
-	if err := loadDaemonHooks(h); err != nil {
 		return err
 	}
 	return serveDaemon(h, interval, autoExitAfter)
@@ -332,25 +329,6 @@ func initDaemonRuntime(h *daemonHandles) error {
 	// The unit the supervisor starts this binary from is refreshed on the same
 	// beat, never restarting the daemon itself.
 	refreshServiceUnitAtStart()
-	return nil
-}
-
-// loadDaemonHooks loads the config and wires the hooks dispatcher over the
-// stored run log.
-func loadDaemonHooks(h *daemonHandles) error {
-	loaded, err := h.rt.Config.Load()
-	if err != nil {
-		return err
-	}
-	log, lerr := h.rt.Store.DB()
-	if lerr != nil {
-		log = nil
-	}
-	hooksCfg, err := resolveHooksConfig(loaded.Hooks, hooksRunLog(log))
-	if err != nil {
-		return err
-	}
-	h.rt.Hooks = newHooksDispatcher(hooksCfg, h.rt.Policy)
 	return nil
 }
 

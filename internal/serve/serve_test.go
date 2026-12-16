@@ -59,7 +59,7 @@ func TestClientsAddRevokeLookup(t *testing.T) {
 		t.Fatalf("Lookup unknown: got %v, want KeyUnknown", status)
 	}
 
-	cl, err := c.Add("client1", pubLine, "", time.Now())
+	cl, err := c.Add("client1", pubLine, time.Now())
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestClientsAddRevokeLookup(t *testing.T) {
 		t.Fatalf("Lookup after add = (%v, %v), want the active key", status, pub)
 	}
 
-	if _, err := c.Add("client1", pubLine, "", time.Now()); !errors.Is(err, ErrAlreadyEnrolled) {
+	if _, err := c.Add("client1", pubLine, time.Now()); !errors.Is(err, ErrAlreadyEnrolled) {
 		t.Fatalf("Add duplicate: got %v, want ErrAlreadyEnrolled", err)
 	}
 
@@ -85,7 +85,7 @@ func TestClientsAddRevokeLookup(t *testing.T) {
 		t.Fatalf("Revoke unknown: got %v, want ErrNoSuchClient", err)
 	}
 
-	cl2, err := c.Add("client1-renewed", pubLine, "", time.Now())
+	cl2, err := c.Add("client1-renewed", pubLine, time.Now())
 	if err != nil {
 		t.Fatalf("Re-add: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestClientsLookupSeesEnrollFromAnotherInstance(t *testing.T) {
 	if _, status := c2.Lookup(id); status != remote.KeyUnknown {
 		t.Fatalf("Lookup before add: got %v, want KeyUnknown", status)
 	}
-	if _, err := c1.Add("client1", pubLine, "", time.Now()); err != nil {
+	if _, err := c1.Add("client1", pubLine, time.Now()); err != nil {
 		t.Fatalf("Add on c1: %v", err)
 	}
 
@@ -152,7 +152,7 @@ func TestClientsRefreshKeepsListOnParseError(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := c.Add("client1", keys.MarshalPublic(kp.Public, "client 1"), "", time.Now()); err != nil {
+	if _, err := c.Add("client1", keys.MarshalPublic(kp.Public, "client 1"), time.Now()); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 
@@ -180,7 +180,7 @@ func TestClientsRefreshOnDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := c.Add("client1", keys.MarshalPublic(kp.Public, "client 1"), "", time.Now()); err != nil {
+	if _, err := c.Add("client1", keys.MarshalPublic(kp.Public, "client 1"), time.Now()); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	if _, status := c.Lookup(id); status != remote.KeyActive {
@@ -205,7 +205,7 @@ func TestOwnerLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := c.Add("laptop", keys.MarshalPublic(kp.Public, "test client"), "", time.Now()); err != nil {
+	if _, err := c.Add("laptop", keys.MarshalPublic(kp.Public, "test client"), time.Now()); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 
@@ -242,7 +242,7 @@ func TestAuthRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	pubLine := keys.MarshalPublic(kpEnrolled.Public, "enrolled")
-	if _, err := s.clients.Add("enrolled", pubLine, "", time.Now()); err != nil {
+	if _, err := s.clients.Add("enrolled", pubLine, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -260,7 +260,7 @@ func TestAuthRejects(t *testing.T) {
 			t.Fatal(err)
 		}
 		line := keys.MarshalPublic(kpRevoked.Public, "revoked")
-		if _, err := s.clients.Add("revoked", line, "", time.Now()); err != nil {
+		if _, err := s.clients.Add("revoked", line, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.clients.Revoke(remote.IDOf(kpRevoked.Public), time.Now()); err != nil {
@@ -303,7 +303,7 @@ func TestAuthBodyCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("cap-tester", keys.MarshalPublic(kp.Public, "cap-tester"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("cap-tester", keys.MarshalPublic(kp.Public, "cap-tester"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -334,7 +334,7 @@ func TestWhoAmI(t *testing.T) {
 	}
 	id := remote.IDOf(kp.Public)
 	pubLine := keys.MarshalPublic(kp.Public, "alice")
-	if _, err := s.clients.Add("alice", pubLine, "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", pubLine, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, id)
@@ -357,7 +357,7 @@ func TestWhoAmI(t *testing.T) {
 	if len(who.Transports) != 1 || who.Transports[0] != "git-bundle" {
 		t.Fatalf("Transports = %v, want [git-bundle]", who.Transports)
 	}
-	wantFeatures := []string{remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop, remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor, remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders, remote.FeatureOrigin, remote.FeatureForce, remote.FeaturePlacement, remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain, remote.FeatureIsolation, remote.FeatureSubdir, remote.FeatureWorkflow, remote.FeatureCheck, remote.FeatureCleanup}
+	wantFeatures := []string{remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop, remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor, remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders, remote.FeatureOrigin, remote.FeatureForce, remote.FeaturePlacement, remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain, remote.FeatureSubdir, remote.FeatureWorkflow, remote.FeatureCheck, remote.FeatureCleanup}
 	if !slices.Equal(who.Features, wantFeatures) {
 		t.Fatalf("Features = %v, want %v", who.Features, wantFeatures)
 	}
@@ -388,7 +388,7 @@ func TestWhoAmICarriesSeatBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -407,31 +407,8 @@ func TestWhoAmICarriesSeatBudget(t *testing.T) {
 	}
 }
 
-// TestWhoAmIIsolation pins slice A's wire fact: a server always reports its
-// isolation mode, "none" for a server that configured nothing, and advertises
-// the matching feature token.
-func TestWhoAmIIsolation(t *testing.T) {
-	env := setupTestEnv(t)
-	resp, body := doSigned(t, env.ts, env.kp, "GET", "/v1/whoami", nil, "")
-	requireStatus(t, resp, body, http.StatusOK)
-	var who remote.WhoAmI
-	if err := json.Unmarshal(body, &who); err != nil {
-		t.Fatalf("decode whoami: %v", err)
-	}
-	if !slices.Contains(who.Features, remote.FeatureIsolation) {
-		t.Errorf("Features = %v, want %q", who.Features, remote.FeatureIsolation)
-	}
-	if who.Builders == nil || who.Builders.Isolation != "none" {
-		t.Fatalf("Builders = %+v, want Isolation none", who.Builders)
-	}
-	if who.Builders.Image != "" {
-		t.Fatalf("Builders.Image = %q, want empty in none mode", who.Builders.Image)
-	}
-}
-
-// TestServedRunnerPassesSpecThrough pins slice A's inert seam through the
-// server's own config: setupTestEnv wraps the fake base in a none boundary, so
-// a spec handed to the server's runner reaches the base identical.
+// TestServedRunnerPassesSpecThrough pins that an owner's runtime starts rounds
+// on the server's own runner: the spec reaches it identical.
 func TestServedRunnerPassesSpecThrough(t *testing.T) {
 	env := setupTestEnv(t)
 	spec := spawn.ProcSpec{
@@ -442,7 +419,8 @@ func TestServedRunnerPassesSpecThrough(t *testing.T) {
 		StreamPath: "/round/stream",
 		Scope:      &spawn.ScopeSpec{Unit: "relevo-round-alice-1", CPUWeight: 100},
 	}
-	if _, err := env.srv.cfg.Runner.Start(context.Background(), spec); err != nil {
+	rt := env.srv.runtimeAt(ownerRootOf(t, env))
+	if _, err := rt.Runner.Start(context.Background(), spec); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	got := startedSpecs(env)
@@ -510,7 +488,7 @@ func TestServerRefusesACreateWithoutAnActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -543,7 +521,7 @@ func TestWhoAmIAdvertisesCandidateAndActors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -579,7 +557,7 @@ func TestWhoAmIAdvertisesChainMember(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -613,7 +591,7 @@ func TestWhoAmIScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := scoped.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := scoped.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, scoped, remote.IDOf(kp.Public))
@@ -675,7 +653,7 @@ func TestCreateBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -825,7 +803,7 @@ func TestOwnerDirIsFlatHex(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, id)
@@ -891,7 +869,7 @@ func newTierTestServer(t *testing.T, pol policy.Policy) (*Server, keys.Keypair) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))
@@ -946,7 +924,7 @@ func newRoleTestServer(t *testing.T, pol policy.Policy, reg *roles.Registry) (*S
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))
@@ -1216,7 +1194,7 @@ func roleRefusalServer(t *testing.T, checker harness.RoleChecker) (*Server, keys
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))
@@ -1276,7 +1254,7 @@ func TestCreateInvalid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1340,7 +1318,7 @@ func TestCreateBindingStoresSubdir(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1374,7 +1352,7 @@ func TestCreateDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -1405,7 +1383,7 @@ func TestListIsOwnerScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kpA.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kpA.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kpA.Public))
@@ -1413,7 +1391,7 @@ func TestListIsOwnerScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("bob", keys.MarshalPublic(kpB.Public, "bob"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("bob", keys.MarshalPublic(kpB.Public, "bob"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kpB.Public))
@@ -1461,7 +1439,7 @@ func TestGetRecordsLastSeenAtMostEveryWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1530,7 +1508,7 @@ func TestIdlePollsWriteNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1578,7 +1556,7 @@ func TestGetBindingRefusesAnInvalidName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1615,7 +1593,7 @@ func TestUnavailableGatesServerWide(t *testing.T) {
 		t.Fatal(err)
 	}
 	idA := remote.IDOf(kpA.Public)
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kpA.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kpA.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, idA)
@@ -1705,7 +1683,7 @@ func TestUnavailableAcceptsBareProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -1746,7 +1724,7 @@ func newAvailableServer(t *testing.T) (*Server, keys.Keypair) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -2980,7 +2958,7 @@ func seedRunningOwner(t *testing.T, srv *Server, ts *httptest.Server, gitClient 
 	repoID, _ := remote.RepoID(root)
 	kp, _ := keys.Generate()
 	id := remote.IDOf(kp.Public)
-	_, _ = srv.clients.Add(label, keys.MarshalPublic(kp.Public, label), "", time.Now())
+	_, _ = srv.clients.Add(label, keys.MarshalPublic(kp.Public, label), time.Now())
 
 	name := "binding-" + label
 	createBody, _ := json.Marshal(remote.CreateBindingRequest{Name: name, RepoID: repoID, BaseCommit: head, Role: "builder"})
@@ -3029,7 +3007,7 @@ func TestTickWalksEveryOwner(t *testing.T) {
 	idA := seedRunningOwner(t, srv, ts, gitClient, "alice")
 	idB := seedRunningOwner(t, srv, ts, gitClient, "bob")
 	kpC, _ := keys.Generate()
-	_, _ = srv.clients.Add("charlie", keys.MarshalPublic(kpC.Public, "charlie"), "", time.Now())
+	_, _ = srv.clients.Add("charlie", keys.MarshalPublic(kpC.Public, "charlie"), time.Now())
 
 	runner.mu.Lock()
 	initialAliveCount := len(runner.aliveHandles)
@@ -3144,7 +3122,7 @@ func candidatesViewServer(t *testing.T) (*Server, keys.Keypair) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", now); err != nil {
+	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), now); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))
@@ -3881,7 +3859,7 @@ func TestUnavailableRejectsAnOverlongReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))

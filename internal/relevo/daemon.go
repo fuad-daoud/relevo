@@ -336,19 +336,8 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 		}
 		// Compared against what was on disk, not against fresh: a back-fill
 		// is itself a change worth saving.
-		changed, err := tx.SaveWithOverlay(next)
-		if err != nil {
-			return err
-		}
-		if !changed {
-			return nil
-		}
-		// Announced only once the write above committed. This is the single
-		// commit point for the daemon path, so a save that failed or was
-		// skipped announces nothing and the next tick that commits the same
-		// transition announces it exactly once.
-		emitCommitted(ctx, d.rt, loaded, next)
-		return nil
+		_, err = tx.SaveWithOverlay(next)
+		return err
 	})
 	if err != nil {
 		return err

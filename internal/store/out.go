@@ -42,17 +42,14 @@ func (s *Store) EnsureOutDir(name string) error {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(dir, bindingDirMode); err != nil {
-		return err
-	}
-	return s.chownCreated(dir)
+	return os.MkdirAll(dir, bindingDirMode)
 }
 
 // runnerOutputExists reports whether the exact runner-output path exists either
 // as a regular file on disk or as a sealed round_file row. The out/ home is
 // checked through its os.Root, so a nested symlink that escapes out/ is
-// refused; the flat home stays raw because the binding directory is root-owned.
-// A non-regular file at either home is not "present": it is a plant the reads
+// refused; only out/ is confined, so the flat home is checked raw. A
+// non-regular file at either home is not "present": it is a plant the reads
 // refuse.
 func (s *Store) runnerOutputExists(binding, path string) bool {
 	if rel, ok := s.outRelOf(binding, path); ok {

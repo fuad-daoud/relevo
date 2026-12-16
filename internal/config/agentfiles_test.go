@@ -76,7 +76,7 @@ func agentItemBody(items map[string]string) []byte {
 func agentsStore(t *testing.T) (*Store, diskApplier) {
 	t.Helper()
 	root := t.TempDir()
-	return openStore(t).WithFiles(diskApplier{root: root}, root), diskApplier{root: root}
+	return openStore(t).WithFiles(diskApplier{root: root}), diskApplier{root: root}
 }
 
 // writeAgentFile puts a definition on disk at where the applier says it goes.
@@ -370,7 +370,7 @@ func TestAgentFileIsNeverExecutable(t *testing.T) {
 func TestAgentFilePathRefusesBadNames(t *testing.T) {
 	t.Parallel()
 	applier := memApplier{root: t.TempDir()}
-	for _, name := range []string{"", ".", "..", "a/b", "a\\b", strings.Repeat("a", maxHookComponent+1), "a\x00b"} {
+	for _, name := range []string{"", ".", "..", "a/b", "a\\b", strings.Repeat("a", maxAgentComponent+1), "a\x00b"} {
 		if _, err := applier.AgentFilePath("claude", name); err == nil {
 			t.Errorf("AgentFilePath(claude, %q) = no error, want a refusal", name)
 		}

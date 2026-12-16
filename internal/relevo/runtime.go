@@ -19,7 +19,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
@@ -96,8 +95,7 @@ type Git interface {
 	RefOnRemote(ctx context.Context, dir, ref string) (bool, error)
 	CommitTree(ctx context.Context, dir, tree, parent, message string) (string, error)
 	// InitBare initializes a bare repository at path; an existing bare repo is
-	// left as it is. It is on the runtime so a user-mode server creates the
-	// owner's bare repo through the owner's credentialed git client.
+	// left as it is.
 	InitBare(ctx context.Context, path string) error // CommitAll stages the whole working tree (git add -A) and commits it
 	// with relevo's fixed identity, returning the new HEAD sha, or ("", nil)
 	// when there was nothing to commit.
@@ -149,7 +147,7 @@ type Runtime struct {
 
 	// TmpRoot is the state directory this runtime's rounds and checks create
 	// their per-process entries under, through the store's tmp-entry helpers.
-	// Empty means no per-process dirs: every test, and container mode.
+	// Empty means no per-process dirs, as in most tests.
 	TmpRoot string
 
 	// DiskFree reads the free bytes under a path for the disk preflight; nil
@@ -244,7 +242,6 @@ type Runtime struct {
 	Fetcher release.Fetcher
 
 	Now       func() time.Time
-	Hooks     hooks.Dispatcher
 	Remote    RemoteClient
 	Transport remote.TreeTransport
 

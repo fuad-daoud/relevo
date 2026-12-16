@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
@@ -26,36 +25,16 @@ var ErrNotQueued = errors.New("round is not queued")
 // could not be resolved leaves the binding broken with nothing running, and
 // recording that as a started round hides the fault.
 func Admit(ctx context.Context, rt Runtime, name string) error {
-	var b store.Binding
-	admitted := false
-
-	err := rt.Store.WithLock(func(tx *store.Tx) error {
-		loaded, switched, reason, startErr, lerr := loadAndPickAdmitStart(ctx, rt, tx, name)
+	return rt.Store.WithLock(func(tx *store.Tx) error {
+		b, switched, reason, startErr, lerr := loadAndPickAdmitStart(ctx, rt, tx, name)
 		if lerr != nil {
 			return lerr
 		}
-		b = loaded
 		if startErr != nil {
 			return haltFailedAdmit(ctx, rt, tx, b, startErr)
 		}
-		ok, serr := stampQueueStart(rt, tx, name, b, switched, reason)
-		admitted = ok
-		return serr
+		return stampQueueStart(rt, tx, name, b, switched, reason)
 	})
-	if err != nil {
-		return err
-	}
-
-	if admitted && rt.Hooks != nil {
-		rt.Hooks.Dispatch(ctx, hooks.Event{
-			Type:      hooks.EventRoundAdmitted,
-			BindingID: name,
-			State:     string(b.State),
-			Round:     b.Round,
-			Timestamp: rt.Now().UTC(),
-		})
-	}
-	return nil
 }
 
 func loadAndPickAdmitStart(ctx context.Context, rt Runtime, tx *store.Tx, name string) (store.Binding, bool, string, error, error) {
@@ -150,11 +129,11 @@ func haltFailedAdmit(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 	return startErr
 }
 
-func stampQueueStart(rt Runtime, tx *store.Tx, name string, b store.Binding, switched bool, reason string) (bool, error) {
+func stampQueueStart(rt Runtime, tx *store.Tx, name string, b store.Binding, switched bool, reason string) error {
 	age := rt.Now().Sub(b.QueuedAt).Round(time.Second)
 	b.QueuedAt = time.Time{}
 
-	// A start that did not happen is not stamped and not announced.
+	// A start that did not happen is not stamped.
 	// switchBuilder can come back from the switch branch with no error and
 	// no process: when the replacement's own resolve failed it queued this
 	// binding's halt entry, delivered it and returned. RoundStartedAt is
@@ -168,7 +147,7 @@ func stampQueueStart(rt Runtime, tx *store.Tx, name string, b store.Binding, swi
 	// every tick. The queued halt entry stands on its own, and wait pulls
 	// it.
 	if b.Builder.PID == 0 {
-		return false, tx.Save(b)
+		return tx.Save(b)
 	}
 
 	note := fmt.Sprintf("started after %s queued", age)
@@ -180,7 +159,7 @@ func stampQueueStart(rt Runtime, tx *store.Tx, name string, b store.Binding, swi
 		TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
 		Note: note,
 	}); err != nil {
-		return false, err
+		return err
 	}
-	return true, tx.Save(b)
+	return tx.Save(b)
 }

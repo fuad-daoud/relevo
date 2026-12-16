@@ -17,9 +17,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/installation"
-	"github.com/fuad-daoud/relevo/internal/isolate"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
@@ -27,6 +25,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
+	"github.com/fuad-daoud/relevo/internal/tmpdir"
 	usagepkg "github.com/fuad-daoud/relevo/internal/usage"
 )
 
@@ -62,18 +61,16 @@ func loadServeRunState(fs *flag.FlagSet) (serveRunLoaded, error) {
 	return st, nil
 }
 
-// resolveServeRunIsolation resolves the runner and, in user mode with no
-// --state, moves the server to the one fixed root-owned place the daemon and
-// its tenants agree on.
-func resolveServeRunIsolation(fs *flag.FlagSet, raw string, euid int, stateRoot, root string) (spawn.Runner, isolate.Mode, string, error) {
-	runner, isoMode, err := resolveIsolation(raw, euid, stateRoot)
+// serveProcRunner is the process runner a server's children start through. Its
+// temp directory is the machine state root's own, not the serve root's.
+func serveProcRunner(stateRoot string) (*proc.Runner, error) {
+	dir, err := tmpdir.TempDir(stateRoot)
 	if err != nil {
-		return nil, "", root, fail(codeNotAvailable, "%v", err)
+		return nil, err
 	}
-	if isoMode == isolate.ModeUser && fs.Lookup("state").Value.String() == "" {
-		root = serve.UserModeRoot
-	}
-	return runner, isoMode, root, nil
+	r := proc.New()
+	r.TmpDir = dir
+	return r, nil
 }
 
 // serveCandidateRoles logs each candidate harness's role-file coverage once
@@ -104,13 +101,7 @@ func serveCandidateRoles(candidates *candidate.Set, reg *roles.Registry) harness
 // resolveServeRunScope enables scopes by policy and confirms them with a
 // startup probe; when systemd-run is missing or the user manager refuses,
 // scopes stay off for the daemon's lifetime.
-func resolveServeRunScope(userMode, containerMode bool, pol policy.Policy) (*spawn.ScopeSpec, string) {
-	if userMode {
-		return nil, "off (isolation=user)"
-	}
-	if containerMode {
-		return nil, "off (isolation=container)"
-	}
+func resolveServeRunScope(pol policy.Policy) (*spawn.ScopeSpec, string) {
 	scope := scopeFromPolicy(pol.ScopeFor(true))
 	if scope == nil {
 		return nil, "off"
@@ -122,22 +113,46 @@ func resolveServeRunScope(userMode, containerMode bool, pol policy.Policy) (*spa
 	return scope, scopeStatusText(scope)
 }
 
+// scopeFromPolicy is the systemd scope template a served round launches under.
+// nil turns scopes off only when sc.Enabled is explicitly false: a nil sc, or
+// one silent on Enabled, leaves scopes on with CPUWeight 100, and every other
+// field passes through as given, its own zero meaning "omit" to ScopeArgv.
+func scopeFromPolicy(sc *policy.ScopePolicy) *spawn.ScopeSpec {
+	if sc != nil && sc.Enabled != nil && !*sc.Enabled {
+		return nil
+	}
+	spec := &spawn.ScopeSpec{CPUWeight: 100, RoundCPUs: policy.DefaultRoundCPUs}
+	if sc != nil {
+		spec.Slice = sc.Slice
+		if sc.CPUWeight != 0 {
+			spec.CPUWeight = sc.CPUWeight
+		}
+		spec.MemoryMax = sc.MemoryMax
+		spec.CPUQuota = sc.CPUQuota
+		spec.GateCPUQuota = sc.GateCPUQuota
+		spec.AllowedCPUs = sc.AllowedCPUs
+		if sc.RoundCPUs != 0 {
+			spec.RoundCPUs = sc.RoundCPUs
+		}
+		spec.TasksMax = sc.TasksMax
+	}
+	return spec
+}
+
 // serveRunWiring carries cmdServeRun's wired state into the server config.
 type serveRunWiring struct {
-	root       string
-	d          *db.DB
-	loaded     config.Loaded
-	runner     spawn.Runner
-	reloader   *serve.ConfigRefresher
-	dispatcher hooks.Dispatcher
-	scope      *spawn.ScopeSpec
-	isoMode    isolate.Mode
-	sf         *serveFlags
-	audiences  []string
-	inst       installation.Installation
-	reader     usagepkg.Reader
-	prices     usagepkg.Prices
-	roles      harness.RoleChecker
+	root      string
+	d         *db.DB
+	loaded    config.Loaded
+	runner    spawn.Runner
+	reloader  *serve.ConfigRefresher
+	scope     *spawn.ScopeSpec
+	sf        *serveFlags
+	audiences []string
+	inst      installation.Installation
+	reader    usagepkg.Reader
+	prices    usagepkg.Prices
+	roles     harness.RoleChecker
 }
 
 // buildServeConfig wires the loaded state into the server config, keeping
@@ -162,14 +177,8 @@ func buildServeConfig(w serveRunWiring) serve.Config {
 		Registry:       L.Registry,
 		MaxBuilders:    w.sf.maxBuilders,
 		Reloader:       w.reloader,
-		Hooks:          w.dispatcher,
 		Scope:          w.scope,
-		Isolation:      w.isoMode,
-		IsolationImage: L.Policy.ServeIsolationImage(),
 		SessionReaper:  relevo.NewSessionReaper(binExec{}),
-		LookupUser:     lookupUnixUser,
-		SharedLogins:   L.Policy.ServeIsolationSharedLogins(),
-		ReaperFor:      userReaperFor(L.Policy.ServeIsolationSharedLogins()),
 		Installation:   w.inst,
 		Audiences:      w.audiences,
 	}
@@ -202,17 +211,6 @@ func logServeBuilderTier(candidates *candidate.Set, pol policy.Policy, reg *role
 	} else {
 		slog.Info("builder tier", "tier", builderTier)
 	}
-}
-
-// serveHooksDispatcher runs the hooks dispatcher on the machine database's
-// run log, the same kv the daemon writes, so a served round's hook runs are
-// visible beside the local ones.
-func serveHooksDispatcher(L config.Loaded, pol policy.Policy, d *db.DB) (hooks.Dispatcher, error) {
-	hooksCfg, err := resolveHooksConfig(L.Hooks, hooks.NewKVLog(db.TxKV{DB: d}))
-	if err != nil {
-		return nil, err
-	}
-	return newHooksDispatcher(hooksCfg, pol), nil
 }
 
 // serveListenerTLS loads the TLS identity unless the server runs plain HTTP.

@@ -525,7 +525,7 @@ func TestServerChainMirrorNeverAdvancesLocally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chainApply on a mirror member: %v", err)
 	}
-	if !store.SameBinding(next, b) {
+	if !sameBinding(t, next, b) {
 		t.Errorf("chainApply changed the mirror: %+v -> %+v", b, next)
 	}
 	if events := chainTrace(t, rt, "shop"); len(events) != 0 {

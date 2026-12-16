@@ -214,7 +214,7 @@ func classifySpawnStartError(ctx context.Context, rt Runtime, b store.Binding, c
 	if err != nil {
 		// Nothing started, so the directory the preparation made goes back.
 		cleanupProc()
-		// A tenant-boundary refusal and a scope collision are the host's, not the
+		// A boundary-setup refusal and a scope collision are the host's, not the
 		// candidate's: neither gates the candidate nor is a spawnFailure, since
 		// a runner that fails to *start* for a host reason has not proved the
 		// candidate cannot run. Gating it would gate a candidate that never

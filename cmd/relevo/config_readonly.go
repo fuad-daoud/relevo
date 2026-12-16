@@ -34,16 +34,13 @@ func loadConfigFromFile(path string) (config.Loaded, error) {
 	return config.Open(d).Load()
 }
 
-// configFilesPresent reports whether any file the import consumes, or a hooks
-// directory, is present.
+// configFilesPresent reports whether any file the import consumes is
+// present.
 func configFilesPresent(dir string) bool {
 	for _, name := range config.Files() {
 		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
 			return true
 		}
-	}
-	if info, err := os.Stat(filepath.Join(dir, "hooks")); err == nil && info.IsDir() {
-		return true
 	}
 	return false
 }

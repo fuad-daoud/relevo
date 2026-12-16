@@ -86,9 +86,9 @@ func (s *Store) readRunnerOutput(binding, name, path string) ([]byte, error) {
 
 // readOutRegularFile reads name from the binding's out/ home through its root,
 // so a nested NNN-<actor> directory or file swapped for a symlink out of out/
-// is refused rather than followed; the flat home stays raw because the binding
-// directory is root-owned. A missing out/ directory, and a missing name inside
-// it, are both not-found: (nil, false, nil). Any other error is returned.
+// is refused rather than followed. Only out/ is confined: readRegularFile reads
+// the flat home raw. A missing out/ directory, and a missing name inside it, are
+// both not-found: (nil, false, nil). Any other error is returned.
 func (s *Store) readOutRegularFile(binding, name string) ([]byte, bool, error) {
 	root, err := s.OutRoot(binding)
 	if err != nil {
@@ -197,10 +197,9 @@ func (s *Store) statRunnerOutput(binding, name, path string) (int64, time.Time, 
 }
 
 // statOutRegularFile stats name in the binding's out/ home through its root,
-// so a nested symlink that escapes out/ is refused; the flat home stays raw
-// because the binding directory is root-owned. A missing out/ directory and a
-// missing name are both not-found; a refusal of an escaping symlink is an
-// error.
+// so a nested symlink that escapes out/ is refused. Only out/ is confined: the
+// flat home is checked raw. A missing out/ directory and a missing name are both
+// not-found; a refusal of an escaping symlink is an error.
 func (s *Store) statOutRegularFile(binding, name string) (fs.FileInfo, bool, error) {
 	root, err := s.OutRoot(binding)
 	if err != nil {

@@ -144,7 +144,7 @@ func TestContractRoutes(t *testing.T) {
 
 	kp := fixedKeypair()
 	pubLine := keys.MarshalPublic(kp.Public, "client1")
-	if _, err := srv.clients.Add("client1", pubLine, "", fixedTime); err != nil {
+	if _, err := srv.clients.Add("client1", pubLine, fixedTime); err != nil {
 		t.Fatalf("clients.Add: %v", err)
 	}
 
@@ -258,8 +258,6 @@ func TestContractStatusDocument(t *testing.T) {
 		Scopes:          true,
 		Slice:           "relevo.slice",
 		Quota:           "150%",
-		Isolation:       "container",
-		Image:           "registry.example/relevo-builder:latest",
 	}
 
 	owner1 := OwnerStatus{

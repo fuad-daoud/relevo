@@ -23,7 +23,6 @@ var (
 		Roles:      `{}`,
 		Prices:     `{"as_of":"2026-01-01","source":"file","models":{}}`,
 		Servers:    placementServers,
-		Hooks:      `{}`,
 		Workflows:  `{}`,
 		Repos:      `{"aaaaaaaa":{"name":"shared"}}`,
 	}
@@ -40,7 +39,6 @@ func changedBodies(t *testing.T) map[Section]string {
 		Roles:      `{"reviewer":{"shape":"reader"}}`,
 		Prices:     `{"as_of":"2026-02-02","source":"file","models":{}}`,
 		Servers:    `{"zen":{"url":"https://other:7777","fingerprint":"sha256:ffff"}}`,
-		Hooks:      `{"state_changed":[["10-x","/bin/true"]]}`,
 		Workflows:  `{"custom":{"source":"name: custom\nstart: check\nsteps:\n  check: { run: reviewer }\n","definition":{"name":"custom","inputs":{"plans":"none","task":"none"},"params":{},"start":"check","steps":{"check":{"run":"reviewer"}}}}}`,
 		Repos:      `{"bbbbbbbb":{"gate":"make check"}}`,
 	}

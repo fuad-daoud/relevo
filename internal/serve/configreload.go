@@ -10,9 +10,9 @@ import (
 // ConfigRefresher reloads the config sections a serve restart does not govern:
 // the candidates, the policy, the roles registry and the accounts pool. Every
 // other section of a running server -- its listen address, certificate,
-// audiences, state root, isolation mode and runner, the scope probe outcome,
+// audiences, state root, runner, the scope probe outcome,
 // the tick interval and its installation identity -- is decided at startup and
-// still needs a restart, as does pricing and the hook dispatcher, which keep
+// still needs a restart, as does pricing, which keeps
 // the daemon watcher's "loaded once at start" behaviour.
 //
 // A refresher reads through a version counter, so an unchanged config costs one

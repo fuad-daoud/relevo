@@ -1,13 +1,11 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
@@ -20,7 +18,7 @@ import (
 )
 
 type ImportResult struct {
-	Imported []string // files and "hooks" consumed
+	Imported []string // files consumed
 	Removed  []string // paths deleted after the commit
 }
 
@@ -34,8 +32,6 @@ type pendingImport struct {
 	sections      []pendingSection
 	clientKey     []byte
 	haveClientKey bool
-	hooks         HooksMap
-	importHooks   bool
 }
 
 // ImportFiles is the one-time migration and the way config is dropped in
@@ -62,14 +58,7 @@ func (s *Store) ImportFiles(configDir string, now time.Time) (ImportResult, erro
 		return ImportResult{}, err
 	}
 
-	hooksDir := filepath.Join(configDir, "hooks")
-	hooksStored, err := s.Has(Hooks)
-	if err != nil {
-		return ImportResult{}, err
-	}
-	importHooks := dirExists(hooksDir) && !hooksStored
-
-	if len(sections) == 0 && !haveClientKey && !importHooks {
+	if len(sections) == 0 && !haveClientKey {
 		return ImportResult{}, nil
 	}
 
@@ -77,27 +66,11 @@ func (s *Store) ImportFiles(configDir string, now time.Time) (ImportResult, erro
 		sections:      sections,
 		clientKey:     clientKey,
 		haveClientKey: haveClientKey,
-		importHooks:   importHooks,
 	}
-	if importHooks {
-		pending.hooks, err = readHooksDir(hooksDir)
-		if err != nil {
-			return ImportResult{}, err
-		}
-	}
-
 	if err := s.commitImport(pending, now); err != nil {
 		return ImportResult{}, err
 	}
-	res, err := s.afterImport(configDir, pending, clientKeyPath)
-	if err != nil {
-		return ImportResult{}, err
-	}
-	// The capture runs afterwards and stores what it found: the scripts under
-	// the config dir are the document's contents, not only its argv rows. A
-	// config dir with no hooks dir changes nothing and captures nothing.
-	s.captureAfterHooksWrite(Hooks)
-	return res, nil
+	return s.afterImport(configDir, pending, clientKeyPath)
 }
 
 func readConfigSections(configDir string) ([]pendingSection, error) {
@@ -141,15 +114,6 @@ func (s *Store) commitImport(p pendingImport, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if p.importHooks {
-			body, err := json.Marshal(p.hooks)
-			if err != nil {
-				return err
-			}
-			if err := t.ConfigPut(string(Hooks), body, now); err != nil {
-				return err
-			}
-		}
 		return s.record(t, before, extra)
 	})
 }
@@ -187,9 +151,6 @@ func (s *Store) afterImport(configDir string, p pendingImport, clientKeyPath str
 		res.Imported = append(res.Imported, clientKeyFile)
 		remove(clientKeyPath)
 	}
-	if p.importHooks {
-		res.Imported = append(res.Imported, "hooks")
-	}
 
 	// client.pub is dead once the client key is in the database: remove it
 	// when this run imported the key, or when one is already stored.
@@ -202,8 +163,8 @@ func (s *Store) afterImport(configDir string, p pendingImport, clientKeyPath str
 	// aliases.json is never read or rewritten.
 	remove(filepath.Join(configDir, aliasesFile))
 
-	// The hooks scripts are never removed, so a config dir holding them stays.
-	// Remove the directory itself only when nothing is left in it.
+	// Remove the directory itself only when nothing is left in it: whatever else
+	// it holds is the owner's own.
 	_ = os.Remove(configDir)
 	return res, nil
 }
@@ -265,11 +226,6 @@ func LoadFiles(configDir string) (Loaded, error) {
 		return Loaded{}, fmt.Errorf("%s: %w", filepath.Join(configDir, FileName(Servers)), err)
 	}
 
-	L.Hooks, err = readHooksDir(filepath.Join(configDir, "hooks"))
-	if err != nil {
-		return Loaded{}, err
-	}
-
 	if raw, err := os.ReadFile(filepath.Join(configDir, clientKeyFile)); err == nil {
 		if _, perr := keys.ParsePrivate(raw); perr != nil {
 			return Loaded{}, fmt.Errorf("%s: %w", filepath.Join(configDir, clientKeyFile), perr)
@@ -286,55 +242,4 @@ func LoadFiles(configDir string) (Loaded, error) {
 	L.Registry = reg
 
 	return L, nil
-}
-
-// readHooksDir builds the hooks section from <hooksDir>/<event>.d, taking the
-// executable files in each directory in file-name order.
-func readHooksDir(hooksDir string) (HooksMap, error) {
-	hooks := HooksMap{}
-	entries, err := os.ReadDir(hooksDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return hooks, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", hooksDir, err)
-	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasSuffix(entry.Name(), ".d") {
-			continue
-		}
-		event := strings.TrimSuffix(entry.Name(), ".d")
-		if event == "" {
-			continue
-		}
-		sub := filepath.Join(hooksDir, entry.Name())
-		files, err := os.ReadDir(sub)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", sub, err)
-		}
-		var argv [][]string
-		for _, f := range files {
-			if f.IsDir() {
-				continue
-			}
-			info, err := f.Info()
-			if err != nil {
-				continue
-			}
-			if info.Mode()&0o111 == 0 {
-				continue
-			}
-			argv = append(argv, []string{filepath.Join(sub, f.Name())})
-		}
-		if len(argv) > 0 {
-			hooks[event] = argv
-		}
-	}
-	return hooks, nil
-}
-
-func dirExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }

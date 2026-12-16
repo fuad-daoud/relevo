@@ -9,7 +9,5 @@
   "budget_bytes": 12884901888,
   "scopes": true,
   "slice": "relevo.slice",
-  "quota": "200%",
-  "isolation": "container",
-  "image": "registry.example/relevo-builder:latest"
+  "quota": "200%"
 }

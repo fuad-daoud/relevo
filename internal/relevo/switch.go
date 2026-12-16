@@ -431,7 +431,7 @@ func installSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b s
 
 // hostStartError reports whether a startRound failure is the host refusing the
 // spawn rather than the candidate failing to run: a scope-unit collision, a
-// frozen slice, a tenant-boundary refusal, a runner that is gone, and the
+// frozen slice, a boundary-setup refusal, a runner that is gone, and the
 // lost-builder resume path's own refusal. Each is an operator's problem, so a
 // switch that hits one must not spend the round's switch budget or exclude
 // the candidate it picked.

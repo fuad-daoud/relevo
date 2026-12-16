@@ -3,14 +3,12 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
@@ -169,34 +167,6 @@ func TestTheRuntimeMastermindRegistryReadsTheMachineLocalFile(t *testing.T) {
 	}
 	if back.Name != "build" || back.CWD != "/work/build" {
 		t.Errorf("Get = %+v, want the record the registry wrote", back)
-	}
-}
-
-// TestTheHooksRunLogReadsTheMachineLocalFile pins the run log on its own: it is
-// the row every hook run and webhook failure is recorded in, and a log that
-// cannot be read back is a record of nothing.
-func TestTheHooksRunLogReadsTheMachineLocalFile(t *testing.T) {
-	rt, d := localPairRuntime(t)
-
-	log := hooksRunLog(d)
-	if log == nil {
-		t.Fatal("hooksRunLog over an open handle is nil")
-	}
-	run := hooks.HookRun{At: time.Now(), Event: "state_changed", ExitCode: 0}
-	if err := log.Append(run); err != nil {
-		t.Fatalf("Append: %v", err)
-	}
-	assertNotOnShared(t, d, "hooks.log")
-
-	// The RunLog surface is Append only, so the read is the same row through
-	// the store's kv handle: a log that is appended to and never readable is a
-	// record of nothing.
-	runs, ok, err := rt.Gates.KVGet("hooks.log")
-	if err != nil || !ok {
-		t.Fatalf("read the run log row through Gates: %v (present %t)", err, ok)
-	}
-	if !strings.Contains(string(runs), "state_changed") {
-		t.Errorf("the run log row = %s, want the appended run", runs)
 	}
 }
 

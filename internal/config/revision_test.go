@@ -168,7 +168,7 @@ func TestPutDocOneRevision(t *testing.T) {
 	doc := Doc{
 		Candidates: json.RawMessage(`[{"harness":"claude","provider":"p","model":"m","roles":["builder"]}]`),
 		Policy:     json.RawMessage(`{"order":{"builder":["claude/p/m"]}}`),
-		Hooks:      json.RawMessage(`{"state_changed":[["/bin/true"]]}`),
+		Servers:    json.RawMessage(docServers),
 	}
 	if _, err := s.As("cli", "config edit").PutDoc(doc); err != nil {
 		t.Fatalf("PutDoc: %v", err)

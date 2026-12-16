@@ -541,7 +541,7 @@ func TestStartRoundFailureRecordsSpawnFailedAndLeavesPIDZero(t *testing.T) {
 	}
 }
 
-// TestBoundarySetupErrorIsNotASpawnFailure pins that a tenant-boundary refusal
+// TestBoundarySetupErrorIsNotASpawnFailure pins that a boundary-setup refusal
 // is the operator's to fix, not the candidate's: it is neither recorded against
 // the candidate's availability nor wrapped as a spawnFailure (which the
 // lost-builder path would answer with a fresh relaunch).
@@ -549,7 +549,7 @@ func TestBoundarySetupErrorIsNotASpawnFailure(t *testing.T) {
 	t.Parallel()
 
 	fr := newFakeRunner()
-	fr.startErr = fmt.Errorf("start headless builder: %w: no tenant declared for this owner", spawn.ErrBoundarySetup)
+	fr.startErr = fmt.Errorf("start headless builder: %w: tmp link /tmp/rv-x is not a symlink", spawn.ErrBoundarySetup)
 	rt, b := seedHeadless(t, fr)
 
 	var got store.Binding
@@ -1383,7 +1383,7 @@ func TestReconcileHeadlessSkipsQueued(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if !store.SameBinding(b, got) {
+	if !sameBinding(t, b, got) {
 		t.Errorf("queued binding changed: before=%+v after=%+v", b, got)
 	}
 	if len(fr.specs) != 0 {
@@ -3831,7 +3831,7 @@ func TestReconcileHeadlessAliveWaits(t *testing.T) {
 // nothing else happens. The second case is the mutation target: with the
 // stream only 5m quiet the comparison must not fire, so inverting it (or
 // comparing `<` for `>=`) makes both cases fail. No notice goes with the
-// stamp; the stamp itself and the builder_stalled hook event are what survive.
+// stamp.
 func TestReconcileHeadlessStampsStallWhenStreamQuiet(t *testing.T) {
 	t.Parallel()
 

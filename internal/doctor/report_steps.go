@@ -10,7 +10,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -93,7 +92,7 @@ func appendServeScopeRows(rep *Report, rt relevo.Runtime, env Env) {
 	if stateRoot, err := tmpdir.DefaultRoot(); err == nil {
 		serveRoot := filepath.Join(stateRoot, "serve")
 		serveDB := serveMachineDB(rt)
-		rep.Checks = append(rep.Checks, ServeChecks(env, serveDB, serveRoot, time.Now(), rt.Policy.ServeIsolation(), rt.Policy.ServeIsolationImage(), rt.Policy.ServeIsolationSharedLogins())...)
+		rep.Checks = append(rep.Checks, ServeChecks(env, serveDB, serveRoot, time.Now(), rt.Policy.RefuseIsolation())...)
 	}
 
 	// When a scope block asks for cpu pinning, doctor confirms cpuset is
@@ -115,12 +114,15 @@ func appendServeScopeRows(rep *Report, rt relevo.Runtime, env Env) {
 	rep.Checks = append(rep.Checks, SwapCheck(env.ReadFile("/proc/swaps")))
 }
 
-// appendPolicyRows adds the ledger, policy, role-source, skill,
+// appendPolicyRows adds the ledger, retired-settings, policy, role-source, skill,
 // binding-role and refusal rows, and records the builder refusal
 // on the report. A binding whose role is missing from roles.json fails at
 // round start, so doctor names it. A store error skips the rows silently.
 func appendPolicyRows(rep *Report, rt relevo.Runtime, env Env, L config.Loaded) {
 	rep.Checks = append(rep.Checks, ledgerChecks(availability.Gates(relevo.AvailabilityDeps(rt)))...)
+	if row, ok := retiredHooksCheck(rt.Config); ok {
+		rep.Checks = append(rep.Checks, row)
+	}
 	rep.Checks = append(rep.Checks, policyChecks(resolve.PolicyWarningsFor(rt.RoleRegistry(), rt.Candidates, rt.Policy))...)
 	rep.Checks = append(rep.Checks, roleSourceChecks(rt.RoleRegistry(), rt.Candidates, rt.Policy)...)
 	rep.Checks = append(rep.Checks, skillChecks(env, rt.RoleRegistry(), rt.Candidates)...)
@@ -156,20 +158,13 @@ func appendSessionRows(rep *Report, rt relevo.Runtime, env Env, kinds []string, 
 	rep.Checks = append(rep.Checks, LoginChecks(env, kinds, WithHomeEnv(accountHomes(rt.Accounts), os.Getenv))...)
 }
 
-// appendHookRows adds the hooks, hook-files and agent-files rows. A
+// appendFileRows adds the agent-files row. A
 // database relevo cannot read leaves the row off.
-func appendHookRows(rep *Report, rt relevo.Runtime) {
-	d, derr := rt.Store.DB()
-	if derr != nil {
+func appendFileRows(rep *Report, rt relevo.Runtime) {
+	if _, err := rt.Store.DB(); err != nil {
 		return
 	}
-	if runs, rerr := hooks.NewKVLog(db.TxKV{DB: d}).Runs(); rerr == nil {
-		rep.Checks = append(rep.Checks, HooksCheck(HooksCheckInput{Runs: runs, Now: rt.Now()}))
-	}
-	// The hook-files row: the scripts this machine's config carries and the
-	// ones a person edited on disk and the applier kept.
-	rep.Checks = append(rep.Checks, hookFileCheck(relevo.MachineConfig))
-	// The agent-files row: the harness files this machine's config carries
+	// The harness files this machine's config carries
 	// and the ones a person edited, which neither the applier nor the
 	// re-render overwrites.
 	rep.Checks = append(rep.Checks, agentFileCheck(relevo.MachineConfig))

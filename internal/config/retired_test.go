@@ -14,8 +14,12 @@ const (
 	retiredThemes = `{"blueprint":{"bg":"#0b1220"},"cockpit":{"bg":"#0f1115"}}`
 	// retiredSync is what cloud sync kept in the config: a machine that had it on
 	// still holds this row.
-	retiredSync  = `{"enabled":true,"remote_url":"libsql://relevo-example.turso.io","namespace":"relevo"}`
-	retiredRepos = `{"` + reposTestKey + `":{"name":"laptop","gate":"make check","board_theme":"midnight"}}`
+	retiredSync = `{"enabled":true,"remote_url":"libsql://relevo-example.turso.io","namespace":"relevo"}`
+	// retiredHooks is the document a hooks section was last written as, and
+	// retiredHooksMap the bare map an older install holds.
+	retiredHooks    = `{"events":{"state_changed":[["hooks/state_changed.d/a.sh"]]},"files":{"hooks/state_changed.d/a.sh":{"contents":"eA==","exec":true}}}`
+	retiredHooksMap = `{"state_changed":[["/opt/ring.sh"]]}`
+	retiredRepos    = `{"` + reposTestKey + `":{"name":"laptop","gate":"make check","board_theme":"midnight"}}`
 )
 
 // storeRaw writes section bodies as rows, past the checks a write through the
@@ -52,10 +56,18 @@ func TestStoredRetiredSectionIsIgnored(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"themes", retiredThemes}, {"themes", `null`}, {"themes", `["not a palette"]`},
 		{"sync", retiredSync}, {"sync", `["not settings"]`},
+		{"hooks", retiredHooks}, {"hooks", retiredHooksMap}, {"hooks", `null`}, {"hooks", `"not a map"`}, {"hooks", `{"events":7}`},
 	} {
 		name, body := tc.name, tc.body
 		s := openStore(t).WithClock(atTime(revAt))
 		storeRaw(t, s, map[string]string{name: body, "policy": `{"max_switches":1}`})
+		// What a machine kept to itself of the section sits beside it, and must not
+		// bring the section back.
+		if err := s.db.Tx(func(tx *db.Tx) error {
+			return tx.ConfigLocalPut(name, []byte(`{"local":{"state_changed":[["/opt/ring.sh"]]}}`), revAt)
+		}); err != nil {
+			t.Fatalf("ConfigLocalPut: %v", err)
+		}
 
 		if _, err := s.Load(); err != nil {
 			t.Fatalf("Load over %s %s: %v", name, body, err)
@@ -97,7 +109,7 @@ func TestRetiredSectionAloneEarnsNoBaseline(t *testing.T) {
 	t.Parallel()
 
 	s := openStore(t).WithClock(atTime(revAt))
-	storeRaw(t, s, map[string]string{"themes": retiredThemes, "sync": retiredSync})
+	storeRaw(t, s, map[string]string{"themes": retiredThemes, "sync": retiredSync, "hooks": retiredHooks})
 	if _, err := s.As("cli", "").Put(Policy, []byte(`{"max_switches":1}`)); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -147,7 +159,7 @@ func TestImportSkipsRetiredNames(t *testing.T) {
 
 	s := openStore(t)
 	doc := func() Doc {
-		return Doc{"themes": json.RawMessage(retiredThemes), "sync": json.RawMessage(retiredSync), Policy: json.RawMessage(`{"max_switches":3}`), Repos: json.RawMessage(retiredRepos)}
+		return Doc{"themes": json.RawMessage(retiredThemes), "sync": json.RawMessage(retiredSync), "hooks": json.RawMessage(retiredHooks), Policy: json.RawMessage(`{"max_switches":3}`), Repos: json.RawMessage(retiredRepos)}
 	}
 	if _, err := s.As("cli", "config import").PutDoc(doc()); err != nil {
 		t.Fatalf("PutDoc: %v", err)
@@ -173,7 +185,7 @@ func TestImportSkipsRetiredNames(t *testing.T) {
 	if _, err := s.PutDoc(unknown); err == nil || !strings.Contains(err.Error(), `"themez"`) {
 		t.Errorf("PutDoc with an unknown section = %v, want it refused by name", err)
 	}
-	for name, body := range map[Section]string{"themes": retiredThemes, "sync": retiredSync} {
+	for name, body := range map[Section]string{"themes": retiredThemes, "sync": retiredSync, "hooks": retiredHooksMap} {
 		if _, err := s.Put(name, []byte(body)); err == nil {
 			t.Errorf("Put(%s) stored a retired section, want a refusal", name)
 		}
@@ -187,7 +199,7 @@ func TestRollbackSkipsRetiredNames(t *testing.T) {
 	t.Parallel()
 
 	s := openStore(t).WithClock(atTime(revAt))
-	old := `{"policy":{"max_switches":1},"repos":` + retiredRepos + `,"sync":` + retiredSync + `,"themes":` + retiredThemes + `}`
+	old := `{"hooks":` + retiredHooks + `,"policy":{"max_switches":1},"repos":` + retiredRepos + `,"sync":` + retiredSync + `,"themes":` + retiredThemes + `}`
 	if err := s.db.Tx(func(tx *db.Tx) error {
 		_, err := tx.RevisionInsert(db.RevisionRow{At: revAt, Source: "cli", Version: 1, Changes: []byte(`[{"path":"themes","op":"add"}]`), Snapshot: []byte(old)})
 		return err

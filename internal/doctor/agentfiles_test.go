@@ -1,6 +1,9 @@
 package doctor
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestDoctorReportsEditedAgentFiles pins the row a native agent's kept hand
 // edit can only be seen in: the files are named, with the command that puts
@@ -29,7 +32,7 @@ func TestDoctorReportsEditedAgentFiles(t *testing.T) {
 		"/home/u/.codex/my-native.config.toml",
 		"/home/u/.claude/agents/my-executor.md",
 	} {
-		if !contains(check.Detail, path) {
+		if !strings.Contains(check.Detail, path) {
 			t.Errorf("Detail %q does not name %s", check.Detail, path)
 		}
 	}

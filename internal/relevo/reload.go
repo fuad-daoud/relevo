@@ -25,7 +25,7 @@ type ConfigSource interface {
 }
 
 // ConfigWatcher reloads the candidates, policy, roles and servers sections when
-// the config store's version changes. Prices and hooks keep today's
+// the config store's version changes. Prices keep the
 // "loaded once at start" behaviour.
 type ConfigWatcher struct {
 	source    ConfigSource

@@ -414,8 +414,7 @@ func reconcileRemote(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 // settleCatchUp finishes a catch-up after the lock was released: the ack, then
 // the report under a fresh lock, guarded against a binding that moved on.
 // reconcile is true for the daemon's tick, which also delivers the queued
-// payload and emits the tick's mutation events; the read verbs collect
-// without either.
+// payload; the read verbs collect without it.
 func settleCatchUp(ctx context.Context, rt Runtime, a *catchUpAck, reconcile bool) error {
 	if err := ackCatchUp(ctx, rt, a); err != nil {
 		return nil
@@ -441,21 +440,8 @@ func settleCatchUp(ctx context.Context, rt Runtime, a *catchUpAck, reconcile boo
 				return err
 			}
 		}
-		// The narrowed verdict: a save that moved only live fields persists
-		// the overlay and announces nothing, exactly as it skips the emit.
-		changed, err := tx.SaveWithOverlay(next)
-		if err != nil {
-			return err
-		}
-		if !changed {
-			return nil
-		}
-		if reconcile {
-			// Announced after the commit, like the daemon's own tick: a save
-			// that failed announces nothing.
-			emitCommitted(ctx, rt, cur, next)
-		}
-		return nil
+		_, err = tx.SaveWithOverlay(next)
+		return err
 	})
 }
 

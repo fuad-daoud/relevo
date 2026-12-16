@@ -8,8 +8,8 @@ import (
 )
 
 // decodeDoc derives everything Load reads from section bodies: the parse of
-// candidates, policy, roles, agents, actors, accounts, prices, servers and
-// hooks, the actors-wins roles rebuild, the registry, and the placement
+// candidates, policy, roles, agents, actors, accounts, prices and
+// servers, the actors-wins roles rebuild, the registry, and the placement
 // cross-check of that registry against servers. It touches no database, so
 // the read path and a writer's prospective check share one decode.
 func decodeDoc(doc Doc) (Loaded, error) {
@@ -38,9 +38,6 @@ func decodeDoc(doc Doc) (Loaded, error) {
 		return Loaded{}, err
 	}
 	if err := loadServers(doc, &L); err != nil {
-		return Loaded{}, err
-	}
-	if err := loadHooks(doc, &L); err != nil {
 		return Loaded{}, err
 	}
 	if err := loadAccounts(doc, &L); err != nil {

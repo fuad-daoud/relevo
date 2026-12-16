@@ -73,7 +73,7 @@ func TestLiveOverlayStripMergeRoundTrip(t *testing.T) {
 		}
 	}
 
-	if merged := mergeLive(stripped, ov); !SameBinding(b, merged) {
+	if merged := mergeLive(stripped, ov); !reflect.DeepEqual(b, merged) {
 		t.Errorf("merge did not restore the binding exactly")
 	}
 	if merged := mergeLive(stripped, ov); merged.ViewedAt == nil || !merged.ViewedAt.Equal(*b.ViewedAt) {
@@ -277,46 +277,78 @@ func TestConnectionFlipsWriteNoRecord(t *testing.T) {
 	}
 }
 
-// TestSameBindingSyncedIgnoresConnectionFields is what stops a reconcile
-// announcing a flip the shared row never saw.
-func TestSameBindingSyncedIgnoresConnectionFields(t *testing.T) {
+// unchangedOnTheSharedRow asks the save's own gate whether b would skip the
+// shared row a save of a wrote.
+func unchangedOnTheSharedRow(t *testing.T, a, b Binding) bool {
+	t.Helper()
+	row, err := strippedJSON(a)
+	if err != nil {
+		t.Fatalf("strippedJSON: %v", err)
+	}
+	return syncedUnchanged(string(row), b)
+}
+
+// TestSyncedUnchangedIgnoresConnectionFields is what stops a reconcile
+// rewriting the shared row for a flip that row never carries.
+func TestSyncedUnchangedIgnoresConnectionFields(t *testing.T) {
 	a := newBinding("api", "/repo/a")
 	flipped := a
 	flipped.Builder.RemoteStatus = "unreachable"
-	if !SameBindingSynced(a, flipped) {
+	if !unchangedOnTheSharedRow(t, a, flipped) {
 		t.Error("a status flip reads as a synced change")
 	}
 	flipped = a
 	flipped.RemoteUnreachableSince = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	if !SameBindingSynced(a, flipped) {
+	if !unchangedOnTheSharedRow(t, a, flipped) {
 		t.Error("an outage stamp reads as a synced change")
 	}
 	moved := a
 	moved.Round = a.Round + 1
-	if SameBindingSynced(a, moved) {
+	if unchangedOnTheSharedRow(t, a, moved) {
 		t.Error("a round change reads as no synced change")
+	}
+}
+
+// TestSyncedUnchangedSeesAConsultChange pins the slice changes the daemon must
+// persist: an appended consult, and a consult moving running -> done.
+func TestSyncedUnchangedSeesAConsultChange(t *testing.T) {
+	base := newBinding("webshop", "/repo")
+	withConsult := func(state ConsultState) Binding {
+		b := base
+		b.Consults = []Consult{{ID: "7f2a3c1d", Role: "reviewer", State: state}}
+		return b
+	}
+
+	if !unchangedOnTheSharedRow(t, base, newBinding("webshop", "/repo")) {
+		t.Fatal("two identically-built bindings read as a synced change")
+	}
+	if unchangedOnTheSharedRow(t, base, withConsult(ConsultRunning)) {
+		t.Error("an appended consult reads as no synced change; the daemon would skip the save")
+	}
+	if unchangedOnTheSharedRow(t, withConsult(ConsultRunning), withConsult(ConsultDone)) {
+		t.Error("running -> done reads as no synced change; the daemon would never persist the transition")
+	}
+}
+
+// TestSyncedUnchangedIgnoresTheServeStamp pins that a poll stamp alone is not a
+// synced change, so a save that moved only the overlay skips the shared row,
+// while the server's own facts still count.
+func TestSyncedUnchangedIgnoresTheServeStamp(t *testing.T) {
+	a := newBinding("api", "/repo/a")
+	a.Serve = &ServeFacts{RepoID: "repo-1", LastSeen: time.Date(2026, 11, 8, 20, 0, 0, 0, time.UTC)}
+	b := newBinding("api", "/repo/a")
+	b.Serve = &ServeFacts{RepoID: "repo-1", LastSeen: a.Serve.LastSeen.Add(time.Hour)}
+	if !unchangedOnTheSharedRow(t, a, b) {
+		t.Error("two bindings differing only in the serve stamp read as a synced change")
+	}
+	b.Serve.RepoID = "repo-2"
+	if unchangedOnTheSharedRow(t, a, b) {
+		t.Error("a changed serve repo read as no synced change")
 	}
 }
 
 // TestOverlayIsZeroSeesEveryField keeps a binding holding only one live field
 // from having its overlay deleted as empty.
-// TestSameBindingSyncedIgnoresTheServeStamp pins that a poll stamp alone is not
-// a synced change, so the gates that skip a save, an emit and a record row for
-// an overlay-only move skip it too, while the server's own facts still count.
-func TestSameBindingSyncedIgnoresTheServeStamp(t *testing.T) {
-	a := newBinding("api", "/repo/a")
-	a.Serve = &ServeFacts{RepoID: "repo-1", LastSeen: time.Date(2026, 11, 8, 20, 0, 0, 0, time.UTC)}
-	b := newBinding("api", "/repo/a")
-	b.Serve = &ServeFacts{RepoID: "repo-1", LastSeen: a.Serve.LastSeen.Add(time.Hour)}
-	if !SameBindingSynced(a, b) {
-		t.Error("two bindings differing only in the serve stamp read as a synced change")
-	}
-	b.Serve.RepoID = "repo-2"
-	if SameBindingSynced(a, b) {
-		t.Error("a changed serve repo read as no synced change")
-	}
-}
-
 func TestOverlayIsZeroSeesEveryField(t *testing.T) {
 	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	for name, ov := range map[string]liveOverlay{

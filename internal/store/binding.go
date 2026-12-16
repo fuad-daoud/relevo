@@ -349,8 +349,8 @@ type Binding struct {
 	StopGraceMS     int       `json:"stop_grace_ms,omitempty"`
 	Progress        *Progress `json:"progress,omitempty"`
 
-	// ExploringSince is a label only -- no hook event -- because some plans
-	// are read-heavy.
+	// ExploringSince is a label only, never a reason to act, because some
+	// plans are read-heavy.
 	ExploringSince time.Time `json:"exploring_since,omitempty"`
 
 	// StaleSince is when a NEEDS YOU binding last changed state once it has

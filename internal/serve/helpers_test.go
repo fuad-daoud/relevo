@@ -21,7 +21,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
-	"github.com/fuad-daoud/relevo/internal/isolate"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -422,19 +421,12 @@ func setupTestEnv(t *testing.T, cfgOpts ...func(*Config)) *testEnv {
 		t.Fatal(err)
 	}
 	runner := newScriptRunner()
-	// Slice A's seam: the server's runner is a none boundary over the fake.
-	// TestServedRunnerPassesSpecThrough pins that the base still receives the
-	// identical spec; env.runner stays the base so tests control liveness.
-	wrapped, err := isolate.Wrap(runner, isolate.ModeNone)
-	if err != nil {
-		t.Fatalf("isolate.Wrap: %v", err)
-	}
 	srvCfg := Config{
 		DiskFree:   plentyDisk,
 		DB:         testServeDB(t),
 		Root:       serverRoot,
 		Candidates: cSet,
-		Runner:     wrapped,
+		Runner:     runner,
 		Git:        gitClient,
 		Now:        time.Now,
 		Audiences:  []string{testAudience},
@@ -480,7 +472,7 @@ func setupTestEnv(t *testing.T, cfgOpts ...func(*Config)) *testEnv {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, srv, id)
@@ -605,7 +597,7 @@ func addOwner(t *testing.T, env *testEnv, label string) ownerEnv {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := env.srv.clients.Add(label, keys.MarshalPublic(kp.Public, label), "", time.Now()); err != nil {
+	if _, err := env.srv.clients.Add(label, keys.MarshalPublic(kp.Public, label), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, env.srv, id)
@@ -833,3 +825,13 @@ func seedServedBinding(t *testing.T, env *testEnv, name string, facts store.Serv
 // plentyDisk reports far more free space than any minimum, so a round's disk
 // preflight never depends on the host filesystem.
 func plentyDisk(string) (uint64, error) { return 1 << 62, nil }
+
+// ownerRootOf is the bindings/<hex> path for the env's only client.
+func ownerRootOf(t *testing.T, env *testEnv) string {
+	t.Helper()
+	root, err := env.srv.ownerRoot(env.id)
+	if err != nil {
+		t.Fatalf("ownerRoot: %v", err)
+	}
+	return root
+}

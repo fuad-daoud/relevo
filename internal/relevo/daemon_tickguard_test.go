@@ -91,7 +91,7 @@ func TestIdleTickSkipsQuietDoneBindings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load donea after: %v", err)
 	}
-	if !store.SameBinding(beforeA, afterA) {
+	if !sameBinding(t, beforeA, afterA) {
 		t.Error("a skipped binding must be left byte-identical")
 	}
 }
@@ -228,7 +228,7 @@ func TestDeadBuilderWithStillRevisionIsStillReconciled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load after direct reconcile: %v", err)
 	}
-	if !sameReconcileResult(gotA, gotB) {
+	if !sameReconcileResult(t, gotA, gotB) {
 		t.Errorf("the dead builder reconciled differently under the daemon: %+v vs %+v", gotA, gotB)
 	}
 	if gotB.State != store.StateNeedsYou {
@@ -259,10 +259,11 @@ func TestDeadBuilderWithStillRevisionIsStillReconciled(t *testing.T) {
 // sameReconcileResult compares the two paths' verdicts on one binding. The
 // stores stamp CreatedAt and UpdatedAt from the wall clock at save time, so
 // those -- not the verdict -- are what differ between two fixtures.
-func sameReconcileResult(a, b store.Binding) bool {
+func sameReconcileResult(t *testing.T, a, b store.Binding) bool {
+	t.Helper()
 	a.CreatedAt, a.UpdatedAt = time.Time{}, time.Time{}
 	b.CreatedAt, b.UpdatedAt = time.Time{}, time.Time{}
-	return store.SameBinding(a, b)
+	return sameBinding(t, a, b)
 }
 
 // TestDoneTickSkipRefusesEveryOtherBinding pins the predicate itself: only a

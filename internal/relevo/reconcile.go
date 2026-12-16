@@ -9,7 +9,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/delivery"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -17,74 +16,6 @@ import (
 // writing its report file. Old logs carry nudge entries, so wait.go and
 // waiting.go still filter on it.
 const nudgeNote = "nudge"
-
-func emitMutations(ctx context.Context, rt Runtime, orig, next store.Binding) {
-	if rt.Hooks == nil {
-		return
-	}
-	if next.Round > orig.Round {
-		rt.Hooks.Dispatch(ctx, hooks.Event{
-			Type:      hooks.EventRoundStarted,
-			BindingID: next.Name,
-			State:     string(next.State),
-			OldState:  string(orig.State),
-			Round:     next.Round,
-			Timestamp: rt.Now().UTC(),
-		})
-	}
-	if next.State != orig.State {
-		rt.Hooks.Dispatch(ctx, hooks.Event{
-			Type:      hooks.EventStateChanged,
-			BindingID: next.Name,
-			State:     string(next.State),
-			OldState:  string(orig.State),
-			Round:     next.Round,
-			Timestamp: rt.Now().UTC(),
-		})
-	}
-	// One builder_stalled per episode, on the zero -> set edge. The
-	// clear emits nothing: the hook payload has no new fields, and a resumed
-	// builder is unremarkable.
-	if orig.StalledSince.IsZero() && !next.StalledSince.IsZero() {
-		rt.Hooks.Dispatch(ctx, hooks.Event{
-			Type:      hooks.EventBuilderStalled,
-			BindingID: next.Name,
-			State:     string(next.State),
-			OldState:  string(orig.State),
-			Round:     next.Round,
-			Timestamp: rt.Now().UTC(),
-		})
-	}
-	// One binding_stale per episode, on the zero -> set edge. As with
-	// builder_stalled, the clear emits nothing.
-	if orig.StaleSince.IsZero() && !next.StaleSince.IsZero() {
-		rt.Hooks.Dispatch(ctx, hooks.Event{
-			Type:      hooks.EventBindingStale,
-			BindingID: next.Name,
-			State:     string(next.State),
-			OldState:  string(orig.State),
-			Round:     next.Round,
-			Timestamp: rt.Now().UTC(),
-		})
-	}
-}
-
-// emitCommitted announces a reconcile's events once the state they describe is
-// durable. emitMutations above is the pure builder over orig->saved;
-// this is the one place that dispatches it, and it is deliberately silent when
-// the transition never landed: a save that failed announced nothing, and a
-// caller that skipped an unchanged save has nothing to announce.
-//
-// saved is the binding as committed, not the one the reconcile proposed, so
-// what a listener reads back from the store is what it was told. The store
-// lock is still held -- dispatch is fire-and-forget by design -- so the probe
-// and the write that preceded it are both visible to the handler.
-func emitCommitted(ctx context.Context, rt Runtime, orig, saved store.Binding) {
-	if store.SameBindingSynced(orig, saved) {
-		return
-	}
-	emitMutations(ctx, rt, orig, saved)
-}
 
 // stampStale maintains the stale clock for a NEEDS YOU binding:
 // it stamps StaleSince on the moment the binding started waiting -- the halt
@@ -162,9 +93,8 @@ func reconcileWith(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindin
 	defer func() {
 		if err == nil {
 			// The stale clock is stamped on whatever state the tick
-			// settled on, before the caller saves and announces it: the
-			// stamp is part of the transition being committed, not an event of
-			// its own, so it is set here and dispatched by the caller.
+			// settled on, before the caller saves it, because the stamp is
+			// part of the transition being committed.
 			out = stampStale(rt, tx, out)
 		}
 	}()

@@ -87,7 +87,7 @@ func TestTickSkipsDoneBindings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !store.SameBinding(before, after) {
+	if !sameBinding(t, before, after) {
 		t.Error("a done binding must be left entirely alone")
 	}
 }

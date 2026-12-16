@@ -436,8 +436,7 @@ func (s *Server) initOwnerBare(ctx context.Context, rt relevo.Runtime, caller re
 
 // chainInitAndAbsorb creates the owner's bare repo, then absorbs the shipped
 // base bundle into refs/relevo/<name>/out. It reports the response itself and
-// returns false when it wrote a failure. Both steps run through the owner's
-// runtime: a user-mode owner's git and bundle transport run as the tenant.
+// returns false when it wrote a failure.
 func (s *Server) chainInitAndAbsorb(w http.ResponseWriter, r *http.Request, rt relevo.Runtime, caller remote.ClientID, bare, outRef string, bundle io.Reader) bool {
 	ctx := r.Context()
 	// The init is one mkdir-and-git-init step whose own existence check is not

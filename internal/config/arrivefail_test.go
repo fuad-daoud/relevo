@@ -25,20 +25,6 @@ func (f failingApplier) failure(call string) error {
 	return nil
 }
 
-func (f failingApplier) ReadHookFile(path string) ([]byte, bool, error) {
-	if err := f.failure("read hook"); err != nil {
-		return nil, false, err
-	}
-	return f.memApplier.ReadHookFile(path)
-}
-
-func (f failingApplier) WriteHookFile(path string, data []byte, exec bool) (bool, error) {
-	if err := f.failure("write hook"); err != nil {
-		return false, err
-	}
-	return f.memApplier.WriteHookFile(path, data, exec)
-}
-
 func (f failingApplier) AgentFilePath(kind, agent string) (string, error) {
 	if err := f.failure("find agent"); err != nil {
 		return "", err
@@ -61,7 +47,6 @@ func (f failingApplier) WriteAgentFile(path string, data []byte) (bool, error) {
 }
 
 const (
-	arrivingHook  = `{"files":{"hooks/PreToolUse.d/check.sh":{"contents":"eA==","exec":true}}}`
 	arrivingAgent = `{"shape":"writer","native":{"claude":{"agent":"n"}},"files":{"claude":"aGk="}}`
 )
 
@@ -96,13 +81,9 @@ func TestAFileThatCannotLandIsARefusalOnlyWhenThisMachineWillNotTakeIt(t *testin
 		err              error
 		refused          bool
 	}{
-		{"read hook", "hooks", arrivingHook, diskFull, false},
-		{"write hook", "hooks", arrivingHook, diskFull, false},
 		{"find agent", "agents/x", arrivingAgent, diskFull, false},
 		{"read agent", "agents/x", arrivingAgent, diskFull, false},
 		{"write agent", "agents/x", arrivingAgent, diskFull, false},
-		{"read hook", "hooks", arrivingHook, fmt.Errorf("a link: %w", ErrHookPath), true},
-		{"write hook", "hooks", arrivingHook, fmt.Errorf("a link: %w", ErrHookPath), true},
 		{"find agent", "agents/x", arrivingAgent, fmt.Errorf("no home: %w", ErrAgentPath), true},
 		{"read agent", "agents/x", arrivingAgent, fmt.Errorf("a link: %w", ErrAgentPath), true},
 		{"write agent", "agents/x", arrivingAgent, fmt.Errorf("a link: %w", ErrAgentPath), true},
@@ -110,13 +91,12 @@ func TestAFileThatCannotLandIsARefusalOnlyWhenThisMachineWillNotTakeIt(t *testin
 	for _, tc := range cases {
 		t.Run(tc.call+": "+tc.err.Error(), func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			healthy := openStore(t).WithFiles(newMemApplier(root), root)
+			healthy, applier := boundStore(t)
 			seedDocConfig(t, healthy)
 			before, version, revisions := mustCurrent(t, healthy), mustVersion(t, healthy), revisionCount(t, healthy)
 
 			renders := 0
-			s := healthy.WithFiles(failingApplier{newMemApplier(root), tc.call, tc.err}, root).
+			s := healthy.WithFiles(failingApplier{newMemApplier(applier.root), tc.call, tc.err}).
 				WithAgentRenders(func(string) { renders++ })
 			refusal, hard := applyOnce(s, tc.key, tc.value)
 			got, other := hard, refusal
@@ -190,26 +170,6 @@ func TestAFailingStoreIsNeverARefusal(t *testing.T) {
 	}
 }
 
-// TestAnOversizeScriptIsARefusalWithNoConfigRoot pins the cap where it is checked last:
-// a store with no root to hold the names against checks no hooks body before the write,
-// and the script is still refused rather than reported as a failed disk.
-func TestAnOversizeScriptIsARefusalWithNoConfigRoot(t *testing.T) {
-	t.Parallel()
-	applier := newMemApplier(t.TempDir())
-	s := openStore(t).WithFiles(applier, "")
-	big := mustJSON(map[string]any{"files": map[string]any{
-		"hooks/PreToolUse.d/a.sh": map[string]any{"contents": make([]byte, MaxHookFileBytes+1)},
-	}})
-
-	refusal, hard := applyOnce(s, "hooks", string(big))
-	if !errors.Is(refusal, errOversize) || hard != nil {
-		t.Fatalf("ApplyIn = refusal %v, failure %v; want %v as a refusal", refusal, hard, errOversize)
-	}
-	if applier.writes != 0 {
-		t.Errorf("a refused script was written %d times", applier.writes)
-	}
-}
-
 // TestAMalformedItemOverALocalPatchIsARefusal pins that a value of the wrong shape is
 // never taken for a failing store, also where this machine's own fields are merged over
 // it: a caller tries a failure again, so one bad item would stop all that follow it.
@@ -218,17 +178,15 @@ func TestAMalformedItemOverALocalPatchIsARefusal(t *testing.T) {
 	for key, values := range map[string][]string{
 		"accounts/work": {`123`, `"x"`, `[]`, `{`, `{"a":`, `{"provider":7}`},
 		"policy":        {`123`, `"x"`, `[]`, `null`, `{`, `{"a":`, `{"max_switches":[]}`},
-		"hooks":         {`123`, `"x"`, `[]`, `null`, `{`, `{"a":`, `{"events":7}`},
 	} {
 		for _, value := range values {
 			t.Run(key+" "+value, func(t *testing.T) {
 				t.Parallel()
-				s := openRootedStore(t)
+				s := openBoundStore(t)
 				seedDocConfig(t, s)
 				patch := map[string]string{
 					"accounts/work": `{"home":"/here"}`,
 					"policy":        `{"serve":{"max_builders":3}}`,
-					"hooks":         `{"local":{"PreToolUse":[["/here/check.sh"]]}}`,
 				}[key]
 				if err := s.db.Tx(func(tx *db.Tx) error {
 					return tx.ConfigLocalPut(key, []byte(patch), s.now())

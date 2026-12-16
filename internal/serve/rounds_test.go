@@ -7,11 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/roles"
@@ -113,33 +111,6 @@ func TestStartRoundForceSendsAnOverCapPlannerSeed(t *testing.T) {
 	}
 }
 
-// countingHooks records every dispatched hook event so a test can assert that a
-// lifecycle event fired once. Dispatch is called from the handler goroutines, so
-// the count is taken under a mutex.
-type countingHooks struct {
-	mu     sync.Mutex
-	events []hooks.Event
-}
-
-func (c *countingHooks) Dispatch(_ context.Context, event hooks.Event) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.events = append(c.events, event)
-}
-
-// count is how many events of type t were dispatched.
-func (c *countingHooks) count(t hooks.EventType) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	n := 0
-	for _, ev := range c.events {
-		if ev.Type == t {
-			n++
-		}
-	}
-	return n
-}
-
 // countLogKind is how many of the binding's log entries carry kind.
 func countLogKind(entries []store.LogEntry, kind store.Kind) int {
 	n := 0
@@ -168,15 +139,14 @@ func countAcceptEntries(entries []store.LogEntry) int {
 
 // TestDuplicateRoundStartIsAtomicPerOwner pins the exclusion finishRoundStart
 // takes: two identical concurrent round starts for one binding yield one 201
-// and one 200 retry, exactly one prompt entry, one queue entry and one queued
-// hook, and one builder process.
+// and one 200 retry, exactly one prompt entry, one queue entry and one builder
+// process.
 //
 // Without the re-decision under the section both requests pass handleStartRound's
-// unlocked decision and both reach Send, so each writes its own prompt entry,
-// queue entry and queued hook.
+// unlocked decision and both reach Send, so each writes its own prompt entry
+// and queue entry.
 func TestDuplicateRoundStartIsAtomicPerOwner(t *testing.T) {
-	hookEvents := &countingHooks{}
-	env := setupTestEnv(t, func(cfg *Config) { cfg.Hooks = hookEvents })
+	env := setupTestEnv(t)
 
 	bundleBytes := createAndAbsorb(t, env, "api")
 	formBytes, ct := makeRoundForm(t, 1, "# Plan 1", bundleBytes)
@@ -203,9 +173,6 @@ func TestDuplicateRoundStartIsAtomicPerOwner(t *testing.T) {
 	}
 	if n := countAcceptEntries(entries); n != 1 {
 		t.Errorf("accept queue entries = %d, want 1 (a second start would record its own accept)", n)
-	}
-	if n := hookEvents.count(hooks.EventRoundQueued); n != 1 {
-		t.Errorf("round_queued hooks = %d, want 1", n)
 	}
 	if n := len(startedSpecs(env)); n != 1 {
 		t.Errorf("runner starts = %d, want 1 (Admit's ErrNotQueued is the backstop, not the fix)", n)

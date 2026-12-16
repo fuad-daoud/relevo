@@ -16,7 +16,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
@@ -338,8 +337,8 @@ func writeSendError(w http.ResponseWriter, rt relevo.Runtime, name string, b sto
 	}
 }
 
-// recordRoundAccepted writes the accept-time census entry and queued hook:
-// Send's deferred branch does not know the census.
+// recordRoundAccepted writes the accept-time census entry: Send's deferred
+// branch does not know the census.
 func (s *Server) recordRoundAccepted(r *http.Request, rt relevo.Runtime, name string, b store.Binding) {
 	acceptCensus, censusErr := s.census()
 	if censusErr != nil {
@@ -351,15 +350,6 @@ func (s *Server) recordRoundAccepted(r *http.Request, rt relevo.Runtime, name st
 	}); err != nil {
 		slog.Warn("append queue entry failed", "binding", name, "err", err)
 	}
-	if s.cfg.Hooks != nil {
-		s.cfg.Hooks.Dispatch(r.Context(), hooks.Event{
-			Type:      hooks.EventRoundQueued,
-			BindingID: name,
-			State:     string(b.State),
-			Round:     b.Round,
-			Timestamp: rt.Now().UTC(),
-		})
-	}
 }
 
 // finishRoundStart runs the second half of a round start -- ref, worktree,
@@ -368,8 +358,8 @@ func (s *Server) recordRoundAccepted(r *http.Request, rt relevo.Runtime, name st
 // It re-decides the request from freshly re-read state under this owner's
 // section, before any Send: handleStartRound's decision was taken before the
 // bundle absorb, so two concurrent identical starts could both pass it and each
-// write a prompt entry, a queue entry and a queued hook. The second one to reach
-// this section sees the round the first one queued and answers the retry or the
+// write a prompt entry and a queue entry. The second one to reach this
+// section sees the round the first one queued and answers the retry or the
 // conflict instead. Another owner never waits on this section.
 func (s *Server) finishRoundStart(w http.ResponseWriter, r *http.Request, rt relevo.Runtime, caller remote.ClientID, name, bare, outRef string, b store.Binding, req roundRequest) {
 	unlock := lockOwnerSection(caller)

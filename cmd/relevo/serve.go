@@ -16,7 +16,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/installation"
-	"github.com/fuad-daoud/relevo/internal/isolate"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -101,7 +100,7 @@ func pidAlive(pid int) bool {
 
 // openMachineDB opens the machine database every serve verb reads clients, TLS,
 // the daemon pointer and config from. The caller closes it; the state root comes
-// back too because the hook run log is keyed on it.
+// back too, for what a running server keeps beside the database.
 func openMachineDB() (*db.DB, string, error) {
 	root, err := tmpdir.DefaultRoot()
 	if err != nil {
@@ -160,7 +159,7 @@ func adminRootFor(state string) (string, *db.DB, error) {
 func cmdServe(args []string) error {
 	const usage = `usage: relevo serve [--listen :7777] [--state <dir>] [--interval 2s] [--insecure-http] [--max-bundle-bytes N] [--max-builders N]
        relevo serve init [--host <name>]... [--state <dir>]
-       relevo serve enroll --label <label> --key "<ed25519 line>" [--user <unix user>] [--state <dir>]
+       relevo serve enroll --label <label> --key "<ed25519 line>" [--state <dir>]
        relevo serve clients [--state <dir>]
        relevo serve revoke <id> [--state <dir>]
        relevo serve fingerprint [--state <dir>]
@@ -333,11 +332,7 @@ func serveAdminConfigWithPolicy(root string, d *db.DB) (serve.Config, error) {
 	if err != nil {
 		return serve.Config{}, err
 	}
-	return serveStatusConfigFrom(root, d, L), nil
-}
-
-func serveStatusConfigFrom(root string, d *db.DB, L config.Loaded) serve.Config {
-	return withIsolation(serveAdminConfigFrom(root, d, L), L.Policy.ServeIsolation())
+	return serveAdminConfigFrom(root, d, L), nil
 }
 
 // serveAdminConfigWithCandidates is serveAdminConfigFrom plus the configured
@@ -375,12 +370,13 @@ func cmdServeRun(args []string) error {
 	root, stateRoot, L, d, reloader := st.root, st.stateRoot, st.loaded, st.d, st.reloader
 	defer func() { _ = d.Close() }()
 
-	runner, isoMode, root, err := resolveServeRunIsolation(fs, L.Policy.ServeIsolation(), os.Geteuid(), stateRoot, root)
+	if err := L.Policy.RefuseIsolation(); err != nil {
+		return failNext(codeNotAvailable, "relevo config unset policy.serve.isolation", "%v", err)
+	}
+	runner, err := serveProcRunner(stateRoot)
 	if err != nil {
 		return err
 	}
-	userMode := isoMode == isolate.ModeUser
-	containerMode := isoMode == isolate.ModeContainer
 
 	// The server's own installation: its rows carry its id as their origin, which
 	// WhoAmI advertises so a client can link its row to this server's copy.
@@ -396,12 +392,7 @@ func cmdServeRun(args []string) error {
 
 	reader, prices := newUsageReader(L.Prices)
 
-	dispatcher, err := serveHooksDispatcher(L, pol, d)
-	if err != nil {
-		return err
-	}
-
-	scope, scopesStatus := resolveServeRunScope(userMode, containerMode, pol)
+	scope, scopesStatus := resolveServeRunScope(pol)
 
 	audiences, err := serve.Audiences(serve.SecretStore{DB: d}, sf.publicHosts)
 	if err != nil {
@@ -410,7 +401,7 @@ func cmdServeRun(args []string) error {
 
 	srv, err := serve.New(buildServeConfig(serveRunWiring{
 		root: root, d: d, loaded: L, runner: runner, reloader: reloader,
-		dispatcher: dispatcher, scope: scope, isoMode: isoMode, sf: sf,
+		scope: scope, sf: sf,
 		audiences: audiences, inst: inst, reader: reader, prices: prices,
 		roles: roles,
 	}))
@@ -419,7 +410,7 @@ func cmdServeRun(args []string) error {
 	}
 
 	maxBuilders := serveBuilderCap(sf.maxBuilders, pol)
-	slog.Info(fmt.Sprintf("builders cap=%d scopes=%s isolation=%s", maxBuilders, scopesStatus, isoMode))
+	slog.Info(fmt.Sprintf("builders cap=%d scopes=%s", maxBuilders, scopesStatus))
 	slog.Info("accepted audiences", "audiences", strings.Join(audiences, ", "))
 
 	if err := recordServeDaemonPointer(d, root, sf.listen); err != nil {

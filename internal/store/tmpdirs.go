@@ -39,9 +39,7 @@ func tmpRelElems(rel string) ([]string, error) {
 // way, and returns the entry's absolute path. Stats and mkdirs run through
 // os.OpenRoot(tmpRoot), so a planted symlink at rounds/ or checks/ is refused
 // rather than followed: a sweep deletes entries by name, and the names it
-// sees must belong to this root, never to a link's target outside it. Every
-// directory created is handed to chownCreated -- in user mode that hands it
-// to the tenant, the only writer inside it.
+// sees must belong to this root, never to a link's target outside it.
 func (s *Store) EnsureTmpEntry(tmpRoot, rel string) (string, error) {
 	elems, err := tmpRelElems(rel)
 	if err != nil {
@@ -67,9 +65,6 @@ func (s *Store) EnsureTmpEntry(tmpRoot, rel string) (string, error) {
 			return "", lerr
 		}
 		if err := root.Mkdir(partial, tmpDirMode); err != nil {
-			return "", err
-		}
-		if err := s.chownCreated(filepath.Join(tmpRoot, filepath.FromSlash(partial))); err != nil {
 			return "", err
 		}
 	}

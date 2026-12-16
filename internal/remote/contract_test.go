@@ -219,8 +219,6 @@ func filledBuildersView() BuildersView {
 		Scopes:          true,
 		Slice:           "relevo.slice",
 		Quota:           "200%",
-		Isolation:       "container",
-		Image:           "registry.example/relevo-builder:latest",
 	}
 }
 

@@ -584,97 +584,6 @@ func TestVerifyDefault(t *testing.T) {
 	}
 }
 
-var notifyBadCases = []struct {
-	name     string
-	body     string
-	contains string
-}{
-	{"bad scheme", `{"notify":{"webhooks":[{"url":"ftp://example.com/hook"}]}}`, "notify.webhooks[0].url"},
-	{"missing url", `{"notify":{"webhooks":[{"url":""}]}}`, "notify.webhooks[0].url"},
-	{
-		"bad format",
-		`{"notify":{"webhooks":[{"url":"https://example.com/hook","format":"teams"}]}}`,
-		"notify.webhooks[0].format: unknown \"teams\"",
-	},
-	{
-		"unknown event",
-		`{"notify":{"webhooks":[{"url":"https://example.com/hook","events":["frobnicated"]}]}}`,
-		"notify.webhooks[0].events[0]: unknown event \"frobnicated\"",
-	},
-	{
-		"state suffix on the wrong event",
-		`{"notify":{"webhooks":[{"url":"https://example.com/hook","events":["round_started:x"]}]}}`,
-		"notify.webhooks[0].events[0]",
-	},
-}
-
-func TestNotifyPolicy(t *testing.T) {
-	t.Run("nil Notify is fine", checkNotifyNil)
-	t.Run("two webhooks load", checkNotifyTwoWebhooks)
-
-	for _, bc := range notifyBadCases {
-		t.Run(bc.name, func(t *testing.T) {
-			_, err := load(t, bc.body)
-			if err == nil {
-				t.Fatal("expected error, got nil")
-			}
-			if !errors.Is(err, ErrBadPolicy) {
-				t.Fatalf("error %v does not wrap ErrBadPolicy", err)
-			}
-			if !strings.Contains(err.Error(), bc.contains) {
-				t.Errorf("error %q does not contain %q", err.Error(), bc.contains)
-			}
-		})
-	}
-}
-
-func checkNotifyNil(t *testing.T) {
-	p, err := load(t, `{}`)
-	if err != nil {
-		t.Fatalf("Load: unexpected error %v", err)
-	}
-	if p.Notify != nil {
-		t.Fatalf("Notify = %v, want nil", p.Notify)
-	}
-}
-
-func checkNotifyTwoWebhooks(t *testing.T) {
-	body := `{"notify":{"webhooks":[
-		{"url":"https://hooks.slack.com/services/x","format":"slack","events":["state_changed:needs_you","binding_stale"]},
-		{"url":"https://example.com/hook","format":"json"}
-	]}}`
-	p, err := load(t, body)
-	if err != nil {
-		t.Fatalf("Load: unexpected error %v", err)
-	}
-	if p.Notify == nil {
-		t.Fatalf("Notify = nil, want populated")
-	}
-	if len(p.Notify.Webhooks) != 2 {
-		t.Fatalf("len(Webhooks) = %d, want 2", len(p.Notify.Webhooks))
-	}
-
-	first := p.Notify.Webhooks[0]
-	if first.URL != "https://hooks.slack.com/services/x" {
-		t.Errorf("Webhooks[0].URL = %q", first.URL)
-	}
-	if first.Format != "slack" {
-		t.Errorf("Webhooks[0].Format = %q, want slack", first.Format)
-	}
-	wantEvents := []string{"state_changed:needs_you", "binding_stale"}
-	if !reflect.DeepEqual(first.Events, wantEvents) {
-		t.Errorf("Webhooks[0].Events = %v, want %v", first.Events, wantEvents)
-	}
-
-	second := p.Notify.Webhooks[1]
-	if second.Format != "json" {
-		t.Errorf("Webhooks[1].Format = %q, want json", second.Format)
-	}
-	if len(second.Events) != 0 {
-		t.Errorf("Webhooks[1].Events = %v, want empty (no filter)", second.Events)
-	}
-}
-
 func TestMaxBuildersOrDefault(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -768,62 +677,6 @@ func TestLoadLegacyServeBurstWarnsUnknownKey(t *testing.T) {
 	_, warnings := loadWarnings(t, `{"serve":{"burst":{"command":["burst","report"],"node_lost_after_ms":0}}}`)
 	if len(warnings) != 1 || !strings.Contains(warnings[0], `unknown key "serve.burst"`) {
 		t.Fatalf("warnings = %v, want one naming serve.burst", warnings)
-	}
-}
-
-// TestServeIsolationValidation pins the two serve isolation keys: a known mode
-// is accepted, an unknown mode is refused naming serve.isolation, and
-// container without an image is refused naming serve.isolation_image. All
-// refusals wrap ErrBadPolicy.
-func TestServeIsolationValidation(t *testing.T) {
-	good := []struct {
-		name  string
-		body  string
-		mode  string
-		image string
-	}{
-		{name: "absent", body: `{}`, mode: "", image: ""},
-		{name: "none", body: `{"serve":{"isolation":"none"}}`, mode: "none"},
-		{name: "user", body: `{"serve":{"isolation":"user"}}`, mode: "user"},
-		{name: "container with image", body: `{"serve":{"isolation":"container","isolation_image":"relevo-builder:latest"}}`, mode: "container", image: "relevo-builder:latest"},
-		{name: "image unused in none", body: `{"serve":{"isolation":"none","isolation_image":"relevo-builder:latest"}}`, mode: "none", image: "relevo-builder:latest"},
-	}
-	for _, gc := range good {
-		t.Run(gc.name, func(t *testing.T) {
-			p, err := load(t, gc.body)
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if got := p.ServeIsolation(); got != gc.mode {
-				t.Errorf("ServeIsolation() = %q, want %q", got, gc.mode)
-			}
-			if got := p.ServeIsolationImage(); got != gc.image {
-				t.Errorf("ServeIsolationImage() = %q, want %q", got, gc.image)
-			}
-		})
-	}
-
-	bad := []struct {
-		name     string
-		body     string
-		contains string
-	}{
-		{name: "unknown mode", body: `{"serve":{"isolation":"host"}}`, contains: "serve.isolation"},
-		{name: "container without image", body: `{"serve":{"isolation":"container"}}`, contains: "serve.isolation_image"},
-	}
-	for _, bc := range bad {
-		t.Run(bc.name, func(t *testing.T) {
-			_, err := load(t, bc.body)
-			if err == nil {
-				t.Fatal("Load: got nil error, want a refusal")
-			}
-			if !errors.Is(err, ErrBadPolicy) {
-				t.Fatalf("Load error %v does not wrap ErrBadPolicy", err)
-			}
-			if !strings.Contains(err.Error(), bc.contains) {
-				t.Fatalf("Load error %q does not mention %s", err.Error(), bc.contains)
-			}
-		})
 	}
 }
 
@@ -1425,35 +1278,6 @@ func TestChainValidateRefusesAnEmptyActorWhenSet(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestServeIsolationSharedLogins pins the serve.isolation_shared_logins key:
-// absent or false is off, true beside isolation "user" is on, and true without
-// user mode is refused rather than silently kept.
-func TestServeIsolationSharedLogins(t *testing.T) {
-	off, err := load(t, `{"serve":{"isolation":"user"}}`)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if off.ServeIsolationSharedLogins() {
-		t.Error("default IsolationSharedLogins = true, want false")
-	}
-
-	on, err := load(t, `{"serve":{"isolation":"user","isolation_shared_logins":true}}`)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if !on.ServeIsolationSharedLogins() {
-		t.Error("IsolationSharedLogins = false, want true")
-	}
-
-	_, err = load(t, `{"serve":{"isolation":"none","isolation_shared_logins":true}}`)
-	if err == nil {
-		t.Fatal("Load: got nil error, want the key refused outside user mode")
-	}
-	if !strings.Contains(err.Error(), "isolation_shared_logins") {
-		t.Errorf("Load error %q does not name isolation_shared_logins", err.Error())
 	}
 }
 

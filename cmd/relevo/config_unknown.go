@@ -54,10 +54,13 @@ func guardUnknownFields(rt relevo.Runtime, sec config.Section, oldBody, updated 
 	return fail(codeConfigInvalid, "%s: unknown field (known: %s)", fullPath, knownStr)
 }
 
-// guardRetiredPath refuses a set whose path names a retired repos field.
-// guardUnknownFields passes a field the stored entry already holds, which would
-// take the write and ignore it.
+// guardRetiredPath refuses a set whose path names a retired repos field or
+// policy key. guardUnknownFields passes a name the stored body already holds,
+// which would take the write and ignore it.
 func guardRetiredPath(sec config.Section, keys []string) error {
+	if path := strings.Join(keys, "."); sec == config.Policy && policy.Retired(path) {
+		return fail(codeConfigInvalid, "%s.%s: unknown field (known: %s)", sec, path, strings.Join(policy.KnownFields(), ", "))
+	}
 	if sec != config.Repos || len(keys) != 2 || !config.RetiredRepoField(keys[1]) {
 		return nil
 	}

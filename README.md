@@ -373,11 +373,11 @@ gives a MasterMind a name of your own.
 
 - [Command surface](docs/commands.md) — every verb, the round report and the status line.
 - [Headless builders](docs/rounds.md) — rounds, gates and running several builders at once.
-- [Remote builders](docs/remote.md) — the server, tenant isolation and the client.
+- [Remote builders](docs/remote.md) — the server and the client.
 - [Candidates](docs/candidates.md) — models, policy, actors and permission tiers.
 - [Reader actors](docs/readers.md) — readers, planners, usage and the MasterMind.
 - [The database](docs/database.md) — the record and the daemon.
-- [Lifecycle hooks](docs/hooks.md) — hook events, webhooks and harness setup.
+- [Harness setup](docs/hooks.md) — what each agent harness needs before its first round.
 - [Claude Code plugin](docs/plugin.md) — the MCP server, hooks and slash commands.
 
 For contributors:

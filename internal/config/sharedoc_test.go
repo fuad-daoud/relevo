@@ -18,7 +18,6 @@ const (
 	docPolicy     = `{"order":{"builder":["claude/anthropic/sonnet"]}}`
 	docServers    = `{"zen":{"url":"https://zen:7777","fingerprint":"sha256:abcd"}}`
 	docPrices     = `{"as_of":"2026-01-01","source":"file","models":{}}`
-	docHooks      = `{"state_changed":[["/tmp/hook"]]}`
 )
 
 // seedDocConfig stores one valid body for every section, so a doc that is
@@ -35,7 +34,6 @@ func seedDocConfig(t *testing.T, s *Store) {
 		Roles:      `{}`,
 		Prices:     docPrices,
 		Servers:    docServers,
-		Hooks:      docHooks,
 		Workflows:  storedWorkflows,
 	})
 }
@@ -57,7 +55,7 @@ func sortedItemKeys(t *testing.T, doc *SharedDoc) []string {
 func TestConfigItemsSplitPerItemAndPerSection(t *testing.T) {
 	t.Parallel()
 
-	s := openRootedStore(t)
+	s := openBoundStore(t)
 	seedDocConfig(t, s)
 
 	want := []string{
@@ -65,7 +63,6 @@ func TestConfigItemsSplitPerItemAndPerSection(t *testing.T) {
 		"actors/builder-1",
 		"agents/my-exec",
 		"candidates/m",
-		"hooks",
 		"policy",
 		"prices",
 		"roles",
@@ -101,7 +98,7 @@ func TestConfigItemsSplitPerItemAndPerSection(t *testing.T) {
 func TestConfigItemsCarryNoMachineField(t *testing.T) {
 	t.Parallel()
 
-	s := openRootedStore(t)
+	s := openBoundStore(t)
 	seedDocConfig(t, s)
 
 	items, err := s.Doc().Items()
@@ -111,5 +108,27 @@ func TestConfigItemsCarryNoMachineField(t *testing.T) {
 	if strings.Contains(string(items["accounts/work"]), "config_dir") {
 		t.Errorf("accounts/work = %s, want no directory: a machine field must not be exported",
 			items["accounts/work"])
+	}
+}
+
+// TestConfigSectionNamesDoNotCollideWithDocPrefixes is the write-stamp key
+// rule. A stamp key is `<doc>/<key>` for every doc
+// but the config, which keeps its bare keys -- so a config key is a bare
+// section or item name. If a section were named `gates`, `consent` or
+// `session_consent`, that config key and the other document's key would be the
+// same string in one table, and one document's stamp would answer for the
+// other's write.
+func TestConfigSectionNamesDoNotCollideWithDocPrefixes(t *testing.T) {
+	t.Parallel()
+	// The documents that live beside the config in one stamp table. Kept as a
+	// literal so a document added later has to be added here, where its
+	// collision is refused rather than discovered in a write stamp table.
+	documents := []string{"gates", "consent", "session_consent"}
+	for _, sec := range Sections {
+		for _, doc := range documents {
+			if string(sec) == doc {
+				t.Errorf("config section %q is also a shared document name; its write stamp would collide", sec)
+			}
+		}
 	}
 }

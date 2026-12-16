@@ -74,7 +74,7 @@ func (c census) plannersQueued() int {
 // reservation rides along from the caller's own admission inputs, so the view
 // and the decision read one budget and K.
 func (s *Server) buildersViewFor(c census, budget int64, k int) remote.BuildersView {
-	v := s.isolationView(remote.BuildersView{Cap: s.cap()})
+	v := remote.BuildersView{Cap: s.cap()}
 	pq := c.plannersQueued()
 	v.Running = c.Running
 	v.Queued = len(c.Queued) - pq

@@ -93,8 +93,8 @@ func (s *Store) regularDiskFiles(name string) ([]diskRoundFile, error) {
 }
 
 // diskFileIsRegular reports whether path is a regular file in its home: through
-// the out/ root when it lives under out/, raw otherwise -- the flat home is
-// root-owned and the walk already skips its symlinks.
+// the out/ root when it lives under out/, raw otherwise -- the walk already
+// skips the flat home's symlinks.
 func (s *Store) diskFileIsRegular(name, path string) bool {
 	if rel, ok := s.outRelOf(name, path); ok {
 		root, err := s.OutRoot(name)
@@ -111,8 +111,8 @@ func (s *Store) diskFileIsRegular(name, path string) bool {
 
 // walkOutDir walks the binding's out/ home through its os.Root: entries are
 // read from the root's handles, so a directory swapped for a symlink out of
-// out/ is refused rather than followed. Unlike the root-owned flat home, a
-// planted symlink is reported -- the read paths then refuse it -- never skipped.
+// out/ is refused rather than followed. Unlike in the flat home, a planted
+// symlink is reported -- the read paths then refuse it -- never skipped.
 func (s *Store) walkOutDir(name string, fn func(diskRoundFile)) error {
 	root, err := s.OutRoot(name)
 	if err != nil {
