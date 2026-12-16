@@ -292,10 +292,9 @@ func (s *Server) handleListBindings(w http.ResponseWriter, r *http.Request) {
 }
 
 // lastSeenEvery is how stale a binding's recorded contact may get before a poll
-// records it again. A client polls each of its bindings every daemon tick, and
-// every save is a binding_record row that sync exports whole and every other
-// machine pulls: recording each poll ran the shared database's traffic to
-// several gigabytes a day. Its readers -- the admin's last contact and the
+// records it again. A client polls each of its bindings every daemon tick, and a
+// save rewrites the whole binding record: recording each poll would cost a disk
+// write per binding per tick. Its readers -- the admin's last contact and the
 // abandoned-binding sweep -- measure in hours and days, so an hour is the
 // coarsest a contact may read without misleading either.
 const lastSeenEvery = time.Hour

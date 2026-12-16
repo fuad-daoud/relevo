@@ -141,20 +141,6 @@ func TestAnOverrideOfOneItemLeavesTheOtherAlone(t *testing.T) {
 	}
 }
 
-// TestTheDocumentIsNamedConfig pins the word an entry's table carries after the
-// `doc:` prefix, which is what every machine has to agree on for the entries to
-// route at all.
-func TestTheDocumentIsNamedConfig(t *testing.T) {
-	t.Parallel()
-
-	if got := openStore(t).Doc().Name(); got != Config {
-		t.Errorf("the config document is named %q, want %q", got, Config)
-	}
-	if Config != "config" {
-		t.Errorf("Config = %q, want the word the table name carries", Config)
-	}
-}
-
 // TestAMalformedSectionBodyIsRefusedOnBothSides pins that a body the shared
 // layer already holds in a shape the key split cannot take apart is a refusal
 // rather than a silent empty item set: an item that went missing from the
@@ -173,7 +159,7 @@ func TestAMalformedSectionBodyIsRefusedOnBothSides(t *testing.T) {
 	if _, err := s.Doc().Items(); err == nil {
 		t.Error("Items over an agents body that is not an object = nil, want a refusal")
 	}
-	if err := s.Doc().Apply("agents/x", json.RawMessage(`{}`)); err == nil {
+	if err := arrive(s.Doc(), "agents/x", json.RawMessage(`{}`)); err == nil {
 		t.Error("Apply into an agents body that is not an object = nil, want a refusal")
 	}
 }

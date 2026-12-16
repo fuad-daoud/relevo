@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -29,14 +30,14 @@ func rateLimitedEntries(t *testing.T, s *Server) []availability.Entry {
 }
 
 // postUnavailable sends one server-wide unavailable and returns the status.
-func postUnavailable(t *testing.T, s *Server, kp remote.Keypair, reason string) int {
+func postUnavailable(t *testing.T, s *Server, kp keys.Keypair, reason string) int {
 	t.Helper()
 	return postUnavailableReq(t, s, kp, remote.UnavailableRequest{Token: "claude/anthropic/haiku", Reason: reason})
 }
 
 // postUnavailableReq sends one server-wide unavailable request and returns
 // the status.
-func postUnavailableReq(t *testing.T, s *Server, kp remote.Keypair, req remote.UnavailableRequest) int {
+func postUnavailableReq(t *testing.T, s *Server, kp keys.Keypair, req remote.UnavailableRequest) int {
 	t.Helper()
 	body, _ := json.Marshal(req)
 	rec := httptest.NewRecorder()

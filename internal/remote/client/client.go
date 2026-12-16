@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -65,14 +65,14 @@ func (e *HTTPError) HTTPStatus() int {
 
 type Client struct {
 	servers remote.Servers
-	key     remote.Keypair
+	key     keys.Keypair
 	now     func() time.Time
 
 	mu          sync.Mutex
 	httpClients map[string]*http.Client
 }
 
-func New(servers remote.Servers, key remote.Keypair, now func() time.Time) *Client {
+func New(servers remote.Servers, key keys.Keypair, now func() time.Time) *Client {
 	if now == nil {
 		now = time.Now
 	}
@@ -82,12 +82,6 @@ func New(servers remote.Servers, key remote.Keypair, now func() time.Time) *Clie
 		now:         now,
 		httpClients: make(map[string]*http.Client),
 	}
-}
-
-// FingerprintOf returns "sha256:" + lower-case hex of sha256(der).
-func FingerprintOf(der []byte) string {
-	sum := sha256.Sum256(der)
-	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // The dial and handshake bounds are variables so a test can shorten them.
@@ -147,7 +141,7 @@ func tlsConfigFor(entry remote.ServerEntry) *tls.Config {
 				if len(rawCerts) == 0 {
 					return errors.New("no certificates presented")
 				}
-				if !strings.EqualFold(FingerprintOf(rawCerts[0]), entry.Fingerprint) {
+				if !strings.EqualFold(keys.Fingerprint(rawCerts[0]), entry.Fingerprint) {
 					return ErrCertChanged
 				}
 				return nil

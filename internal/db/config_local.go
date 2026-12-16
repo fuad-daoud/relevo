@@ -75,9 +75,9 @@ func configLocalKeys(ctx context.Context, q queryer, prefix string) ([]string, e
 // ConfigLocalPut upserts key's patch. It bumps config_meta.version like any
 // other config write: the merged config the override changes is what a running
 // server and the daemon must pick up on their next tick, and the version gate
-// is the one counter both refreshers read. The bump is invisible to sync --
-// the counter is never exported, and a local write records no revision and no
-// write stamp -- so it advertises the change to this machine's readers only.
+// is the one counter both refreshers read. A local write records no revision
+// and no write stamp, so the bump advertises the change to this machine's
+// readers only.
 func (t *Tx) ConfigLocalPut(key string, patch []byte, now time.Time) error {
 	if _, err := t.exec(`INSERT OR REPLACE INTO config_local (key, patch, updated_at) VALUES (?, ?, ?)`,
 		key, string(patch), formatTime(now)); err != nil {

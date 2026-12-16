@@ -16,6 +16,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -1367,7 +1368,7 @@ func backdateQueuedAt(t *testing.T, rt relevo.Runtime, name string, ago time.Dur
 }
 
 // getBindingView fetches one owner's binding view over the wire.
-func getBindingView(t *testing.T, env *testEnv, kp remote.Keypair, name string) remote.BindingView {
+func getBindingView(t *testing.T, env *testEnv, kp keys.Keypair, name string) remote.BindingView {
 	t.Helper()
 	resp, body := doSigned(t, env.ts, kp, "GET", "/v1/bindings/"+name, nil, "")
 	if resp.StatusCode != http.StatusOK {

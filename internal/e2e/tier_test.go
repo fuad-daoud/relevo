@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -32,7 +33,7 @@ func TestServedBuilderLaunchesAtPolicyTier(t *testing.T) {
 	}
 	_, url, fp, enroll, srvStore, runner := newServerWithContext(t, srvCtx, srvCancel, pol)
 	rt, kp := newClient(t, url, fp)
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
 
@@ -86,7 +87,7 @@ func TestServedBuilderDefaultsToHarness(t *testing.T) {
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 	_, url, fp, enroll, srvStore, runner := newServerWithContext(t, srvCtx, srvCancel, policy.Policy{})
 	rt, kp := newClient(t, url, fp)
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
 
@@ -142,7 +143,7 @@ func TestRemoteTierOverWire(t *testing.T) {
 	srv, url, fp, enroll, srvStore, runner := newServerWithContext(t, srvCtx, srvCancel, policy.Policy{MaxTier: "yolo"})
 	rt, kp := newClient(t, url, fp)
 	rt.Policy = policy.Policy{MaxTier: "yolo"}
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
 
@@ -276,7 +277,7 @@ func TestRemoteTierAboveServerMax(t *testing.T) {
 	_, url, fp, enroll, srvStore, _ := newServerWithContext(t, srvCtx, srvCancel, policy.Policy{MaxTier: "edit"})
 	rt, kp := newClient(t, url, fp)
 	rt.Policy = policy.Policy{MaxTier: "yolo"}
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
 

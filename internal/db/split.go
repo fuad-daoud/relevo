@@ -85,7 +85,6 @@ func (d *DB) SplitDone() bool {
 // only place with the answer.
 func (d *DB) Origin() string { return d.origin }
 
-// Path is the file this handle is open on, the shared one when opened split. A
-// driver handed a path rather than a handle -- the sync client -- reads it here
-// rather than reconstructing a name that could disagree with the one open.
+// Path is the file this handle is open on, the shared one when opened split, so a
+// caller that needs a path does not rebuild one that could disagree with it.
 func (d *DB) Path() string { return d.path }

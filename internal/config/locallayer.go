@@ -139,13 +139,35 @@ func writeLocalPatches(t *db.Tx, patches map[string]json.RawMessage, now time.Ti
 // mergedDoc overlays every section's overrides on the shared document, the
 // only document any reader or writer validates or decodes.
 func mergedDoc(t docReader, shared Doc) (Doc, error) {
-	out := make(Doc, len(shared))
-	for sec, body := range shared {
+	patches, err := readDocPatches(t, shared)
+	if err != nil {
+		return nil, err
+	}
+	return mergeDoc(shared, patches)
+}
+
+// docPatches is the overrides of every section of a document.
+type docPatches map[Section]map[string]json.RawMessage
+
+// readDocPatches is the half of mergedDoc that only a failing store can fail, so a
+// caller can tell that from a body the overrides do not fit over.
+func readDocPatches(t docReader, shared Doc) (docPatches, error) {
+	out := make(docPatches, len(shared))
+	for sec := range shared {
 		patches, err := readLocalPatches(t, sec)
 		if err != nil {
 			return nil, err
 		}
-		merged, err := mergeLocal(sec, body, patches)
+		out[sec] = patches
+	}
+	return out, nil
+}
+
+// mergeDoc lays the overrides over each section's body. It fails only on the bodies.
+func mergeDoc(shared Doc, patches docPatches) (Doc, error) {
+	out := make(Doc, len(shared))
+	for sec, body := range shared {
+		merged, err := mergeLocal(sec, body, patches[sec])
 		if err != nil {
 			return nil, err
 		}

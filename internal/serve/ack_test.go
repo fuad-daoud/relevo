@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
@@ -237,7 +238,7 @@ func TestSettleAllServedBackfills(t *testing.T) {
 
 	var stores []*store.Store
 	for i := 0; i < 2; i++ {
-		kp, err := remote.Generate()
+		kp, err := keys.Generate()
 		if err != nil {
 			t.Fatal(err)
 		}

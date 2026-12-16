@@ -399,7 +399,7 @@ func dumpTable(t *testing.T, d *DB, table, where string) string {
 	return strings.Join(lines, "\n")
 }
 
-// dumpDB is every row of every table, sync_outbox included.
+// dumpDB is every row of every table.
 func dumpDB(t *testing.T, d *DB) string {
 	t.Helper()
 	tables := queryStrings(t, d, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
@@ -430,7 +430,7 @@ func TestRenameRepoDryRunWritesNothing(t *testing.T) {
 		t.Errorf("dry-run counts = %+v, want the counts an apply would produce", c)
 	}
 	if after := dumpDB(t, f.d); after != before {
-		t.Errorf("a dry run changed the database or sync_outbox")
+		t.Errorf("a dry run changed the database")
 	}
 	p.DryRun = false
 	applied, err := f.d.RenameRepo(p)
@@ -443,46 +443,19 @@ func TestRenameRepoDryRunWritesNothing(t *testing.T) {
 	}
 }
 
-func TestRenameRepoLogsRepairInSeqOrder(t *testing.T) {
+// A row written before the origin column existed carries none, and the pass that
+// rewrites it stamps it with this machine.
+func TestRenameRepoStampsWhatItRewrites(t *testing.T) {
 	f := seedRenameFixture(t)
-	insertChain(t, f.d, "c1", renameOrigin, "o/old_repo#11")
+	insertChain(t, f.d, "c1", "", "o/old_repo#11")
 	putRecord(t, f.d, "r1", recordBefore)
-	execRaw(t, f.d, `DELETE FROM sync_outbox`)
+	execRaw(t, f.d, `UPDATE binding_record SET origin = ''`)
 	if _, err := f.d.RenameRepo(renameParams()); err != nil {
 		t.Fatalf("RenameRepo: %v", err)
 	}
-	rows, err := f.d.sqlDB.Query(`SELECT tbl, op, origin FROM sync_outbox ORDER BY seq`)
-	if err != nil {
-		t.Fatalf("read outbox: %v", err)
-	}
-	defer func() { _ = rows.Close() }()
-	deleteAt, lastChild, seen := -1, -1, map[string]bool{}
-	for i := 0; rows.Next(); i++ {
-		var tbl, op string
-		var origin *string
-		if err := rows.Scan(&tbl, &op, &origin); err != nil {
-			t.Fatalf("scan: %v", err)
-		}
-		if origin == nil || *origin != renameOrigin {
-			t.Errorf("entry %d (%s %s) origin = %v, want %q", i, tbl, op, origin, renameOrigin)
-		}
-		seen[tbl] = true
-		switch {
-		case tbl == "repo" && op == "delete":
-			deleteAt = i
-		case tbl != "repo":
-			lastChild = i
-		}
-	}
-	if deleteAt < 0 {
-		t.Fatalf("no repo delete in the outbox")
-	}
-	if lastChild > deleteAt {
-		t.Errorf("a child entry at %d follows the repo delete at %d", lastChild, deleteAt)
-	}
 	for _, tbl := range []string{"binding", "chains", "binding_record"} {
-		if !seen[tbl] {
-			t.Errorf("no %s entry in the outbox", tbl)
+		if got := queryStrings(t, f.d, `SELECT DISTINCT origin FROM `+tbl); len(got) != 1 || got[0] != renameOrigin {
+			t.Errorf("%s origins = %q, want every row stamped %q", tbl, got, renameOrigin)
 		}
 	}
 }

@@ -3,16 +3,22 @@ package ingest
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
+// mirrorTables are the tables a pass mirrors a binding into. Its cursor table is not
+// one: a pass may move the place it read to without changing what it read.
+var mirrorTables = []string{"repo", "mastermind", "binding", "round", "event", "artifact", "transcript"}
+
 // TestRepairPassCorrectsStaleRoundRowsOnce pins the repair a re-ingest
 // performs: rows an earlier derivation left behind are re-derived from the
-// stored log, only the rows that moved reach the outbox, and a second pass
-// exports nothing with the rows byte-identical. Round 2's switch takes two
+// stored log, only the rows that moved are written, and a second pass
+// writes nothing with the rows byte-identical. Round 2's switch takes two
 // spellings: the poll note a server-only history leaves, beside the shipped
 // entry carrying its account, and the switch entry naming what it replaced.
 func TestRepairPassCorrectsStaleRoundRowsOnce(t *testing.T) {
@@ -93,9 +99,7 @@ func TestRepairPassCorrectsStaleRoundRowsOnce(t *testing.T) {
 				t.Fatalf("UpsertRound stale: %v", err)
 			}
 
-			if err := d.TruncateOutbox(); err != nil {
-				t.Fatalf("TruncateOutbox: %v", err)
-			}
+			writes := dbtest.CountWrites(t, path)
 			if _, err := Ingest(context.Background(), DirSource(dir), d, Deps{}); err != nil {
 				t.Fatalf("repair Ingest: %v", err)
 			}
@@ -110,22 +114,17 @@ func TestRepairPassCorrectsStaleRoundRowsOnce(t *testing.T) {
 			if !strEq(rounds[1].Candidate, candB) || !strEq(rounds[1].Account, "cp2") {
 				t.Errorf("round 2 = %v/%v, want %s/cp2", rounds[1].Candidate, rounds[1].Account, candB)
 			}
-			if n := countWhere(t, path, `SELECT count(*) FROM sync_outbox WHERE tbl = 'round'`); n != 1 {
-				t.Errorf("round outbox entries = %d, want 1: only the corrected row", n)
-			}
-			if n := countWhere(t, path, `SELECT count(*) FROM sync_outbox`); n != 1 {
-				t.Errorf("outbox entries = %d, want 1: no binding, event or artifact row", n)
+			if got := writes.Rows(t, mirrorTables...); !slices.Equal(got, []string{"UPDATE round"}) {
+				t.Errorf("the repair wrote %v, want the one corrected round and no other row", got)
 			}
 
-			if err := d.TruncateOutbox(); err != nil {
-				t.Fatalf("TruncateOutbox: %v", err)
-			}
+			writes.Reset(t)
 			before := mustRounds(t, d, bindingID)
 			if _, err := Ingest(context.Background(), DirSource(dir), d, Deps{}); err != nil {
 				t.Fatalf("second repair Ingest: %v", err)
 			}
-			if n := countWhere(t, path, `SELECT count(*) FROM sync_outbox`); n != 0 {
-				t.Errorf("outbox entries = %d, want 0: the second pass exports nothing", n)
+			if got := writes.Rows(t, mirrorTables...); len(got) != 0 {
+				t.Errorf("the second pass wrote %v, want nothing", got)
 			}
 			if after := mustRounds(t, d, bindingID); !reflect.DeepEqual(before, after) {
 				t.Errorf("round rows moved on the second pass: before %+v, after %+v", before, after)
@@ -173,9 +172,7 @@ func TestRepairPassKeepsRoundsWithoutEvidence(t *testing.T) {
 		t.Fatalf("UpsertRound held: %v", err)
 	}
 
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, path)
 	if _, err := Ingest(context.Background(), DirSource(dir), d, Deps{}); err != nil {
 		t.Fatalf("repair Ingest: %v", err)
 	}
@@ -184,7 +181,7 @@ func TestRepairPassKeepsRoundsWithoutEvidence(t *testing.T) {
 	if !strEq(rounds[0].Candidate, candB) || !strEq(rounds[0].Account, "cp7") {
 		t.Errorf("round 2 = %v/%v, want the held %s/cp7", rounds[0].Candidate, rounds[0].Account, candB)
 	}
-	if n := countWhere(t, path, `SELECT count(*) FROM sync_outbox`); n != 0 {
-		t.Errorf("outbox entries = %d, want 0: the held row does not move", n)
+	if got := writes.Rows(t, mirrorTables...); len(got) != 0 {
+		t.Errorf("the repair wrote %v, want nothing: the held row does not move", got)
 	}
 }

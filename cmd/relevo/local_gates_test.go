@@ -71,9 +71,8 @@ func TestTheRuntimeGatesReadTheMachineLocalFile(t *testing.T) {
 	}
 }
 
-// TestTheRuntimeHistoryReadsTheSharedFile pins the split the other way: a
-// history row travels, so the file the rows live in is the shared one, and a
-// probe on this machine lands where a peer can import it. The retired
+// TestTheRuntimeHistoryReadsTheSharedFile pins the split the other way: the file
+// the history rows live in is the shared one. The retired
 // machine-local latency document is gone, so nothing local holds the window.
 func TestTheRuntimeHistoryReadsTheSharedFile(t *testing.T) {
 	rt, d := localPairRuntime(t)

@@ -278,7 +278,7 @@ func TestReposSyncsOneKeyPerRepo(t *testing.T) {
 		t.Fatalf("Items() repos keys = %v, want exactly the stored keys %v (a whole-section key here would make two machines editing two repositories displace each other)", reposKeys, want)
 	}
 
-	if err := s.Doc().Apply("repos/cccccccc", json.RawMessage(`{"gate":"go vet ./..."}`)); err != nil {
+	if err := arrive(s.Doc(), "repos/cccccccc", json.RawMessage(`{"gate":"go vet ./..."}`)); err != nil {
 		t.Fatalf("Apply(repos/cccccccc): %v", err)
 	}
 	loaded, err := s.Load()

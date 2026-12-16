@@ -144,17 +144,17 @@ func Show(ctx context.Context, rt Runtime, opts ShowOptions) (ShowResult, error)
 		return res, nil
 	}
 	// This machine's copy of a binding another machine writes stays readable.
-	var gone *store.HandedOverError
-	if errors.As(err, &gone) && gone.RecordID != "" {
-		left, lerr := rt.Store.LeftRecord(gone.RecordID)
+	var foreign *store.WrittenElsewhereError
+	if errors.As(err, &foreign) {
+		rec, lerr := rt.Store.ForeignRecord(foreign.RecordID)
 		if lerr != nil {
 			return ShowResult{}, lerr
 		}
-		res, serr := showArchived(rt, left, opts)
+		res, serr := showArchived(rt, rec, opts)
 		if serr != nil {
 			return ShowResult{}, serr
 		}
-		res.Archived, res.WrittenBy = false, gone.Who()
+		res.Archived, res.WrittenBy = false, foreign.Who()
 		return res, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {

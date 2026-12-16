@@ -14,9 +14,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/capture"
 	"github.com/fuad-daoud/relevo/internal/config"
-	// Linked for its init: internal/db refuses to store a consent answer until
-	// this package has installed the stamp issuer.
-	_ "github.com/fuad-daoud/relevo/internal/consent"
 	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
@@ -136,11 +133,7 @@ type Git interface {
 	// unmerged paths and keeps the merge in progress, so the builder a fork
 	// routes to can resolve the markers in the tree it is handed.
 	MergeKeep(ctx context.Context, dir, ref string) ([]string, error)
-	// Push pushes branch to remote, force-with-lease when the rebase rewrote
-	// a branch that already exists there.
-	Push(ctx context.Context, dir, remote, branch string, forceWithLease bool) error
-	// RemoteBranchExists reports whether remote already has branch, which
-	// decides whether a push needs the lease.
+	// RemoteBranchExists reports whether remote already has branch.
 	RemoteBranchExists(ctx context.Context, dir, remote, branch string) (bool, error)
 }
 
@@ -187,10 +180,9 @@ type Runtime struct {
 	Gates db.KV
 
 	// GatesDB is the machine-local file Gates is bound to, as a handle that can
-	// open a transaction. It is what the gates document records its write
-	// stamps and its export signal in, so both belong to the same transaction
-	// as the ledger write that caused them. Nil whenever Gates is not that
-	// file, and then a gate write is stamped nowhere and signals nothing.
+	// open a transaction, so a gate's write stamp is recorded in the transaction
+	// of the ledger write that caused it. Nil whenever Gates is not that file,
+	// and then a gate write is stamped nowhere.
 	GatesDB *db.DB
 
 	// GatesLocal is the host's machine-local ledger row "ledger", set only on
@@ -213,9 +205,8 @@ type Runtime struct {
 
 	// History is the shared file the availability_event and latency_sample rows
 	// are read from and written into, when one is open. It is the shared file,
-	// not the machine-local one Gates and Latency bind, because a history row
-	// travels through the outbox like every other shared row, while a kv
-	// document travels as a document.
+	// not the machine-local one Gates and Latency bind, because that is where the
+	// history rows are.
 	//
 	// It is separate from DB because the two answer different questions: History
 	// is needed by every surface that renders a gate or a latency figure, so a

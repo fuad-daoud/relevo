@@ -218,18 +218,6 @@ func candidatesCheck() Check {
 	}
 }
 
-// clientKeyReplaced reads what this machine's own file recorded when an
-// arriving client key took the place of the one it held. A row that will
-// not read is reported as no swap: a corrupt row is worse to interrupt an
-// operator with than a missing warning.
-func clientKeyReplaced(cfg *config.Store) ClientKeyReplacedInput {
-	swapped, ok, err := cfg.ReadClientKeyReplaced()
-	if err != nil || !ok {
-		return ClientKeyReplacedInput{}
-	}
-	return ClientKeyReplacedInput{Swapped: true, From: swapped.From, To: swapped.To}
-}
-
 // RunReport runs every check `relevo doctor` has. The cmd-owned facts
 // arrive through deps; the bundle calls this so both carry the same report.
 // (Named RunReport because Report is the report type.)

@@ -91,49 +91,7 @@ func Status(ctx context.Context, rt Runtime) (view.Report, error) {
 		return view.Report{}, err
 	}
 	rep = view.ApplyChains(rt.Store, rep, chains)
-	rep.HandedOver = handedOverRows(rt)
 	return rep, nil
-}
-
-// handedOverRows lists the bindings another machine writes now. A failed read
-// leaves the list empty: the live rows are the report, and this is a footnote.
-func handedOverRows(rt Runtime) []view.HandedOverRow {
-	left, err := rt.Store.Left()
-	if err != nil || len(left) == 0 {
-		return nil
-	}
-	d, err := rt.Store.DB()
-	if err != nil {
-		return nil
-	}
-	labels := map[string]string{}
-	if list, lerr := d.InstallationList(); lerr == nil {
-		counts := map[string]int{}
-		for _, in := range list {
-			if in.Label != "" {
-				counts[in.Label]++
-			}
-		}
-		for _, in := range list {
-			if in.Label != "" && counts[in.Label] == 1 {
-				labels[in.ID] = in.Label
-			}
-		}
-	}
-	seen := map[string]bool{}
-	var out []view.HandedOverRow
-	for _, l := range left {
-		if seen[l.Name] || l.Owner != rt.Store.Owner() {
-			continue
-		}
-		seen[l.Name] = true
-		to := labels[l.ToWriter]
-		if to == "" {
-			to = l.ToWriter
-		}
-		out = append(out, view.HandedOverRow{Name: l.Name, To: to, Kind: l.Kind})
-	}
-	return out
 }
 
 // statusRow is one binding's row with no report-wide bulk read: the

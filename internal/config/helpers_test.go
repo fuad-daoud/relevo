@@ -10,7 +10,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/roles"
 )
 
@@ -26,7 +26,7 @@ func openStore(t *testing.T) *Store {
 
 // openRootedStore is one store bound to a temporary config root, which is the
 // shape every machine has: the outside-root argv move runs at the binding and
-// records its marker, and the exporter refuses until it has. A store with no
+// records its marker, and Items refuses until it has. A store with no
 // root can neither measure an argv row nor be exported, so a test that exports
 // holds a root rather than a weakened gate.
 func openRootedStore(t *testing.T) *Store {
@@ -72,13 +72,13 @@ func seedConfigDir(t *testing.T, dir string) {
 	writeFile(t, filepath.Join(dir, "servers.json"),
 		`{"zen":{"url":"https://zen:7777","fingerprint":"sha256:abcd"}}`, 0o644)
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
-		t.Fatalf("remote.Generate: %v", err)
+		t.Fatalf("keys.Generate: %v", err)
 	}
-	pem, err := remote.MarshalPrivate(kp)
+	pem, err := keys.MarshalPrivate(kp)
 	if err != nil {
-		t.Fatalf("remote.MarshalPrivate: %v", err)
+		t.Fatalf("keys.MarshalPrivate: %v", err)
 	}
 	writeFile(t, filepath.Join(dir, "client.key"), string(pem), 0o600)
 	writeFile(t, filepath.Join(dir, "client.pub"), "ed25519 fake\n", 0o644)

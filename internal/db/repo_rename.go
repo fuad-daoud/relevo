@@ -288,11 +288,6 @@ func (t *Tx) applyRepoSide(p RenameRepoParams, pl renamePlan) error {
 		return t.execRename("rename the repo row", `UPDATE repo SET origin = ?, origin_url = ? WHERE id = ?`,
 			t.origin, p.ToURL, pl.fromID)
 	case pl.fromID != "":
-		// Stamped before the delete, so the delete's log entry carries this
-		// installation rather than an empty origin.
-		if err := t.execRename("stamp the old repo row", `UPDATE repo SET origin = ? WHERE id = ?`, t.origin, pl.fromID); err != nil {
-			return err
-		}
 		if err := t.execRename("repoint bindings", `UPDATE binding SET origin = CASE WHEN origin = '' THEN ? ELSE origin END, writer = ?, repo_id = ? WHERE repo_id = ? AND `+writerScope+``,
 			t.origin, t.origin, pl.toID, pl.fromID, t.origin); err != nil {
 			return err

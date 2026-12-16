@@ -33,6 +33,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
@@ -84,7 +85,7 @@ func TestChainRemoteBuilderE2E(t *testing.T) {
 	// -- The in-process server and the client --------------------------------
 	srv, url, fp, enroll, srvStore, runner := newServer(t)
 	rt, reg, kp := newChainRemoteClient(t, url, fp, home)
-	owner := enroll(remote.MarshalPublic(kp.Public, "test client"))
+	owner := enroll(keys.MarshalPublic(kp.Public, "test client"))
 
 	repo := newRepo(t)
 	// relevo.ChainStart cuts the builder's branch and reads the working
@@ -465,12 +466,12 @@ func writeChainRemoteCandidatesAndPolicy(t *testing.T, configDir string) {
 // transport, mastermind registry) plus the local runner and roles registry
 // newHeadlessRuntime wires, with an explicit roles file whose builder row is
 // placed on zen and whose reader rows are local.
-func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.Runtime, *mastermind.DBRegistry, remote.Keypair) {
+func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.Runtime, *mastermind.DBRegistry, keys.Keypair) {
 	t.Helper()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
-		t.Fatalf("remote.Generate: %v", err)
+		t.Fatalf("keys.Generate: %v", err)
 	}
 	servers := remote.Servers{"zen": remote.ServerEntry{URL: url, Fingerprint: fingerprint}}
 

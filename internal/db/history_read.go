@@ -13,13 +13,12 @@ import (
 // one: the window is decided once, by the caller, and every reader agrees on
 // where it ends because they are all handed the same number.
 //
-// Neither read scopes to an origin. A machine holds a peer's history as soon as
-// it imports it, and what it shows is the window across the fleet rather than
+// Neither read scopes to an origin. The file can hold a peer's history beside
+// this machine's, and what it shows is the window across the fleet rather than
 // this machine's slice of it, so both take every row the cutoff admits. What
 // must stay on this machine's own rows is a behaviour decision, and no
-// behaviour-deciding read comes here: those read the ledger (see ResolveOwner
-// and the gates projection), which is why combining origins here cannot gate a
-// pick.
+// behaviour-deciding read comes here: those read the ledger, which is why
+// combining origins here cannot gate a pick.
 
 // AvailabilityEvents returns every availability_event row no older than
 // cutoffMS, for every origin, oldest first and the id breaking a tie so two

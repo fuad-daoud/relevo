@@ -34,7 +34,6 @@ type DoneResult struct {
 	WorktreeGone    string // recorded path that no longer exists.
 	Branch          string // b.Branch, for the message; may be "".
 	Payload         string // entries delivered here; "" when none were pending.
-	WrittenBy       string // the machine that writes it, when this one had given it away.
 }
 
 // Done stops relaying for a binding once the mastermind has verified the work,
@@ -80,10 +79,6 @@ func Done(ctx context.Context, rt Runtime, name string) (DoneResult, error) {
 		out, err = doneSettleWorktree(ctx, rt, tx, b, remoteKept, remoteReason)
 		return err
 	})
-	if errors.Is(err, store.ErrHandedOver) {
-		out.WrittenBy, err = closeHandedOver(rt, name, err)
-		return out, err
-	}
 	if err == nil {
 		// Outside the lock, and logged only: a delete never changes Done's
 		// result.

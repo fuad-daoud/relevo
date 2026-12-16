@@ -53,9 +53,9 @@ func roundFileNames(st *store.Store, name string) ([]string, error) {
 	if err == nil {
 		return st.RoundFiles(name)
 	}
-	var gone *store.HandedOverError
-	if errors.As(err, &gone) && gone.RecordID != "" {
-		return st.ArchivedFiles(gone.RecordID)
+	var foreign *store.WrittenElsewhereError
+	if errors.As(err, &foreign) {
+		return st.ArchivedFiles(foreign.RecordID)
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		return nil, err

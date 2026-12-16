@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -677,7 +678,7 @@ func TestStrayOwnerRefUsesLabelOrFullID(t *testing.T) {
 	if got := strayOwnerRef(s, alice); got != "alice" {
 		t.Errorf("labeled owner ref = %q, want alice", got)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,12 +686,12 @@ func TestStrayOwnerRefUsesLabelOrFullID(t *testing.T) {
 	if got, want := strayOwnerRef(s, ghost), string(ghost); got != want {
 		t.Errorf("unknown owner ref = %q, want %q", got, want)
 	}
-	kp2, err := remote.Generate()
+	kp2, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	plain := remote.IDOf(kp2.Public)
-	if _, err := s.clients.Add("", remote.MarshalPublic(kp2.Public, ""), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("", keys.MarshalPublic(kp2.Public, ""), "", time.Now()); err != nil {
 		t.Fatalf("Add unlabeled client: %v", err)
 	}
 	if got := strayOwnerRef(s, plain); got != string(plain) {

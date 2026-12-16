@@ -2,43 +2,32 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/synclog"
+	"github.com/fuad-daoud/relevo/internal/hlc"
 )
-
-// Config is the name the config document travels under, as `doc:config` on the log.
-const Config = "config"
 
 // supersededSourcePrefix labels the revision an arriving item lands under when it
 // would leave the merged config invalid: the entry was newer and still lost
 // because taking it would have broken the config.
 const supersededSourcePrefix = "sync-superseded:"
 
-// SharedDoc is the config document as a synclog SharedDoc. One key is one
-// candidate, agent, actor, account or server, or one whole-section body for the
-// sections with no items; the sync section is excluded because its settings travel
-// with the connection rather than in the config.
+// SharedDoc is the part of the config another machine may hold. One key is one
+// candidate, agent, actor, account, server or repository, or one whole-section
+// body for the sections with no items.
 type SharedDoc struct {
 	store *Store
 }
 
-// NewSharedDoc binds the config document of one store.
-func NewSharedDoc(s *Store) *SharedDoc { return &SharedDoc{store: s} }
-
-// Name is the document's name, the word an entry's table carries after `doc:`.
-func (d *SharedDoc) Name() string { return Config }
-
-// Doc returns the config document of this store, for the sync runtime to
-// register once it has one.
-func (s *Store) Doc() *SharedDoc { return NewSharedDoc(s) }
+// Doc returns the shared document of this store.
+func (s *Store) Doc() *SharedDoc { return &SharedDoc{store: s} }
 
 // Items returns the shared document as one value per syncable key. It reads the
-// shared layer and never the local one, which holds the machine fields the
-// exporter must not send; merging it here would put this machine's directories
-// back into every entry.
+// shared layer and never the local one, which holds the fields that must not leave
+// this machine: merging it here would put this machine's directories into every
+// item.
 func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
 	if err := d.store.localLayerReady(); err != nil {
 		return nil, err
@@ -57,8 +46,6 @@ func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
 	}
 	// The hooks item carries the scripts themselves, read off this machine's
 	// disk, so a peer receives the hooks rather than only the names of them.
-	// The capture stamps the item and signals the document, so the stamp this
-	// exporter reads is the one the write recorded.
 	hooks, err := d.store.captureHooks()
 	if err != nil {
 		return nil, err
@@ -71,8 +58,7 @@ func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
 	}
 	// An agents item carries the harness files of its native kinds, read off
 	// this machine's homes, so a peer receives the agent and not only the name
-	// of one. The capture stamps the items it changed and signals the
-	// document, so the stamp this exporter reads is the one the write recorded.
+	// of one.
 	captured, err := d.store.captureAgents()
 	if err != nil {
 		return nil, err
@@ -91,9 +77,6 @@ func (d *SharedDoc) Items() (map[string]json.RawMessage, error) {
 func itemsOf(shared Doc, lenient bool) (map[string]json.RawMessage, error) {
 	out := map[string]json.RawMessage{}
 	for _, sec := range Sections {
-		if !syncs(sec) {
-			continue
-		}
 		body, ok := shared[sec]
 		if !ok {
 			continue
@@ -112,87 +95,26 @@ func itemsOf(shared Doc, lenient bool) (map[string]json.RawMessage, error) {
 	return out, nil
 }
 
-// ItemUpdatedAt is when the section a key lives in was last written: an item of a
-// per-item section carries its section's time.
-func (d *SharedDoc) ItemUpdatedAt(key string) (time.Time, bool, error) {
-	sec, _, err := splitKey(key)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	return d.store.db.ConfigUpdatedAt(string(sec))
-}
-
-// ItemWriteStamp is the stamp recorded when key was last written on this machine;
-// a peer-arrived item records none.
-func (d *SharedDoc) ItemWriteStamp(key string) (synclog.Stamp, bool, error) {
-	text, ok, err := d.store.db.ConfigWriteStamp(key)
-	if err != nil || !ok {
-		return 0, false, err
-	}
-	stamp, err := synclog.ParseStamp(text)
-	return stamp, err == nil, err
-}
-
-// ItemWriteStampIn is ItemWriteStamp inside the importer's transaction.
-func (d *SharedDoc) ItemWriteStampIn(t *db.Tx, key string) (synclog.Stamp, bool, error) {
+// ItemWriteStampIn is the stamp recorded when key was last written on this
+// machine, which is what an arriving item is weighed against. An item that arrived
+// from a peer records none.
+func (d *SharedDoc) ItemWriteStampIn(t *db.Tx, key string) (hlc.Stamp, bool, error) {
 	text, ok, err := t.ConfigWriteStamp(key)
 	if err != nil || !ok {
 		return 0, false, err
 	}
-	stamp, err := synclog.ParseStamp(text)
+	stamp, err := hlc.ParseStamp(text)
 	return stamp, err == nil, err
 }
 
-// syncs reports whether a section is part of the shared document. The sync section
-// is not: its settings are this machine's business and would be overwritten by
-// whichever peer answered last.
-func syncs(sec Section) bool { return sec != Sync }
-
-// Apply writes one key's value, or removes the key when value is nil. It writes only
-// the shared layer and drops the fields naming things on this machine, so an arriving
-// item can neither redirect a directory or serve policy nor carry a peer's into the
-// re-exported body. A value that would leave the merged config invalid is refused and
-// recorded as superseded.
-func (d *SharedDoc) Apply(key string, value json.RawMessage) error {
-	sec, name, err := splitKey(key)
-	if err != nil {
-		return err
-	}
-	if !syncs(sec) {
-		return fmt.Errorf("config: the %s section never syncs: %w", sec, ErrInvalidValue)
-	}
-	return d.store.applyKey(sec, name, value)
-}
-
-// applyKey writes one key's value in one transaction: the prospective shared
-// document is merged with the local layer and validated as the reader would see
-// it, so a write the reader would refuse is refused here. A refusal still commits,
-// because the record of why the entry lost must outlive the reporting call: the
-// refusal is returned after the commit, never from inside the transaction, where
-// it would roll the record back.
-func (s *Store) applyKey(sec Section, name string, value json.RawMessage) error {
-	var refusal error
-	err := s.db.Tx(func(t *db.Tx) error {
-		var err error
-		if refusal, err = s.applyKeyIn(t, sec, name, value); refusal == nil || err != nil {
-			return err
-		}
-		before, err := readSnapshot(t)
-		if err != nil {
-			return err
-		}
-		key := docKeyOf(sec, name)
-		return s.recordSuperseded(t, before, key, value, key, refusal)
-	})
-	if err != nil {
-		return err
-	}
-	return refusal
-}
-
-// applyKeyIn is applyKey inside a caller's transaction, and records nothing for a
-// refusal: the caller decides whether the item is lost or retried once its
-// dependencies land. The second result is a failure of the store itself.
+// applyKeyIn writes one key's value, or removes the key when value is nil. It writes
+// only the shared layer and drops the fields naming things on this machine, so an
+// arriving item can neither redirect a directory or serve policy nor carry a peer's
+// into the shared body. The prospective document is merged with the local layer and
+// validated as the reader would see it, so a write the reader would refuse is
+// refused here. The caller decides whether a refused item is lost or retried once its
+// dependencies land. The second result is a failure of the store or the disk, which
+// says nothing about the item.
 func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMessage) (refusal error, hard error) {
 	unstamped := *s
 	unstamped.unstamped = true
@@ -223,7 +145,11 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 	} else {
 		prospective[sec] = body
 	}
-	merged, err := mergedDoc(t, prospective)
+	patches, err := readDocPatches(t, prospective)
+	if err != nil {
+		return nil, err
+	}
+	merged, err := mergeDoc(prospective, patches)
 	if err != nil {
 		return invalidValueOf(err), nil
 	}
@@ -239,7 +165,7 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 		return nil, s.deleteRecord(t, before, sec)
 	}
 	if err := s.writeRecord(t, before, sec, body); err != nil {
-		return err, nil
+		return nil, err
 	}
 	if sec == Hooks {
 		// The scripts land with the argv rows that name them, inside the
@@ -251,7 +177,7 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 		}
 		hooks.Root = s.root
 		if err := s.applyHookFiles(t, hooks); err != nil {
-			return invalidValueOf(err), nil
+			return refusalOrFailure(err)
 		}
 	}
 	if sec == Agents && body != nil {
@@ -270,11 +196,23 @@ func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMes
 			return invalidValueOf(err), nil
 		}
 		if err := s.applyAgentFiles(t, name, items[name]); err != nil {
-			return invalidValueOf(err), nil
+			return refusalOrFailure(err)
 		}
 		s.queueAgentRender(name)
 	}
 	return nil, nil
+}
+
+// refusalOrFailure sorts an error of landing an item's files. A path or a size this
+// machine will not take is a refusal, and the item can be recorded as lost. A disk
+// that failed is not: the same item may land on the next try.
+func refusalOrFailure(err error) (refusal error, hard error) {
+	for _, refused := range []error{ErrInvalidValue, ErrHookPath, ErrAgentPath} {
+		if errors.Is(err, refused) {
+			return invalidValueOf(err), nil
+		}
+	}
+	return nil, err
 }
 
 // queueAgentRender asks for the re-render an arriving agents item needs. A store with
@@ -285,10 +223,18 @@ func (s *Store) queueAgentRender(agent string) {
 	}
 }
 
-// validateArrivingItem refuses an arriving agents item before anything is stored,
-// because a stored item that capture then rejects would halt every later export.
+// validateArrivingItem refuses, before anything is stored, what the check of the
+// merged config cannot see: an agents item that capture would reject, which would
+// fail every later Items, and a section with fields of this machine that is not an
+// object, because laying those fields over it replaces it and hides that it is broken.
 // A delete, and every other section, passes.
 func validateArrivingItem(sec Section, name string, value json.RawMessage) error {
+	if value != nil && stripsMachineFields(sec) && !perItemSections[sec] {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(value, &obj); err != nil || obj == nil {
+			return invalidValueOf(fmt.Errorf("%s: section is not an object", sec))
+		}
+	}
 	if sec != Agents || len(value) == 0 {
 		return nil
 	}

@@ -14,9 +14,10 @@ import (
 // runs: the stream cursor, the progress sampling clocks, the client's copy of
 // a served round's live view, and this machine's last word on reaching the
 // server. They live in a machine-local kv blob
-// keyed by binding_record id instead of the synced record_json, because every
-// rewrite of the synced row is an outbox entry every machine pulls, and a
-// tick that moves only these fields changes no synced fact. A server's stamp of
+// keyed by binding_record id instead of the synced record_json, because the
+// record is a fact other machines may read, and a tick that moves only these
+// fields changes none: rewriting the whole row for one costs the disk a write per
+// binding per tick for nothing. A server's stamp of
 // when a client last polled a served binding is the same kind of fact: only the
 // server reads it. On save they are
 // stripped from record_json; on load they are merged back, so callers keep
@@ -40,8 +41,8 @@ type liveOverlay struct {
 	RemoteStatus           string    `json:"remote_status,omitempty"`
 	RemoteUnreachableSince time.Time `json:"remote_unreachable_since,omitzero"`
 	// ViewedAt is when this machine last displayed the binding's newest report.
-	// A read stamps only this machine's view, and every rewrite of the synced
-	// row is an outbox entry every machine pulls, so the stamp stays local.
+	// A read stamps only this machine's view, so the stamp stays local and the
+	// synced row is not rewritten for it.
 	ViewedAt time.Time `json:"viewed_at,omitzero"`
 	// ServeLastSeen is when a client last polled this served binding, which the
 	// server stamps at most hourly. Only the server reads it -- the owner census
@@ -156,7 +157,7 @@ func mergeLive(b Binding, ov liveOverlay) Binding {
 // SameBindingSynced reports whether two bindings hold the same synced state:
 // SameBinding narrowed to the fields the shared row carries. A tick that
 // moved only overlay fields is "the same" here, which is what lets a gate
-// skip a save, an emit and an outbox row for it.
+// skip a save and an emit for it.
 func SameBindingSynced(a, b Binding) bool {
 	sa, _ := stripLive(a)
 	sb, _ := stripLive(b)
@@ -384,8 +385,8 @@ func (s *Store) mergeLiveList(bindings []Binding, recs []db.Record) ([]Binding, 
 //
 // The synced row moves only when the stripped binding differs from the stored
 // one, so a tick that advanced the cursor, a progress sample, and a served
-// poll that re-delivered the same live view rewrite no binding_record and
-// queue no outbox row -- the overlay alone absorbs them. The verdict is by
+// poll that re-delivered the same live view rewrite no binding_record
+// -- the overlay alone absorbs them. The verdict is by
 // content, not by the caller's belief: an equal row is skipped even by a save
 // that would have stamped a new updated_at, which is the whole point.
 func (s *Store) saveLive(b Binding) (bool, error) {

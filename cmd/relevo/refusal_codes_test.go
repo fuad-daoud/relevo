@@ -321,9 +321,9 @@ func TestWaitFailureMapsEachCauseToItsCode(t *testing.T) {
 	if !ok || code != codeBindingNotFound || next != "relevo status --all" {
 		t.Fatalf("waitFailure(ErrNotFound) = (%q, %q, %v)", code, next, ok)
 	}
-	code, next, ok = codedOf(t, waitFailure(&store.HandedOverError{Name: "smoke", To: "workshop-id"}))
+	code, next, ok = codedOf(t, waitFailure(&store.WrittenElsewhereError{Name: "smoke", Writer: "workshop-id"}))
 	if !ok || code != codeRefused || next != "" {
-		t.Fatalf("waitFailure(ErrHandedOver) = (%q, %q, %v), want refused", code, next, ok)
+		t.Fatalf("waitFailure(ErrWrittenElsewhere) = (%q, %q, %v), want refused", code, next, ok)
 	}
 	code, _, ok = codedOf(t, waitFailure(errors.New("boom")))
 	if !ok || code != codeInternal {

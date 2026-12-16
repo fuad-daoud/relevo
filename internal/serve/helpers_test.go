@@ -22,6 +22,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/isolate"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -45,7 +46,7 @@ func testServeDB(t *testing.T) *db.DB {
 	return d
 }
 
-func signedRequest(t *testing.T, kp remote.Keypair, method, target string, body []byte) *http.Request {
+func signedRequest(t *testing.T, kp keys.Keypair, method, target string, body []byte) *http.Request {
 	t.Helper()
 	var bodyReader io.Reader
 	var sum []byte
@@ -71,7 +72,7 @@ func signedRequest(t *testing.T, kp remote.Keypair, method, target string, body 
 	return req
 }
 
-func doSigned(t *testing.T, ts *httptest.Server, kp remote.Keypair, method, path string, body []byte, contentType string) (*http.Response, []byte) {
+func doSigned(t *testing.T, ts *httptest.Server, kp keys.Keypair, method, path string, body []byte, contentType string) (*http.Response, []byte) {
 	t.Helper()
 	req := signedRequest(t, kp, method, path, body)
 	if contentType != "" {
@@ -369,7 +370,7 @@ func (f *fakeStreamUsage) Peek(ctx context.Context, src usage.Source) ([]usage.S
 type testEnv struct {
 	srv       *Server
 	ts        *httptest.Server
-	kp        remote.Keypair
+	kp        keys.Keypair
 	id        remote.ClientID
 	clientDir string
 	rootSHA   string
@@ -474,12 +475,12 @@ func setupTestEnv(t *testing.T, cfgOpts ...func(*Config)) *testEnv {
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := srv.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, srv, id)
@@ -588,7 +589,7 @@ func newTestServer(t *testing.T, maxBundleBytes int64) (*Server, string) {
 // ownerEnv is another enrolled client with its own tiny git repo, for tests
 // that need more than setupTestEnv's single owner.
 type ownerEnv struct {
-	kp        remote.Keypair
+	kp        keys.Keypair
 	id        remote.ClientID
 	clientDir string
 	headSHA   string
@@ -599,12 +600,12 @@ func addOwner(t *testing.T, env *testEnv, label string) ownerEnv {
 	t.Helper()
 	clientDir, headSHA, _, repoID := newClientRepo(t, env.gitClient, label)
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := env.srv.clients.Add(label, remote.MarshalPublic(kp.Public, label), "", time.Now()); err != nil {
+	if _, err := env.srv.clients.Add(label, keys.MarshalPublic(kp.Public, label), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, env.srv, id)
@@ -612,13 +613,13 @@ func addOwner(t *testing.T, env *testEnv, label string) ownerEnv {
 	return ownerEnv{kp: kp, id: id, clientDir: clientDir, headSHA: headSHA, repoID: repoID}
 }
 
-func sendRound(t *testing.T, env *testEnv, kp remote.Keypair, clientDir, repoID, headSHA, name, plan string) (*http.Response, []byte) {
+func sendRound(t *testing.T, env *testEnv, kp keys.Keypair, clientDir, repoID, headSHA, name, plan string) (*http.Response, []byte) {
 	t.Helper()
 	return sendRoundAs(t, env, kp, clientDir, repoID, headSHA, name, plan, nil)
 }
 
 // sendRoundAs is sendRound with the client's git identity on the create request.
-func sendRoundAs(t *testing.T, env *testEnv, kp remote.Keypair, clientDir, repoID, headSHA, name, plan string, author *remote.GitIdentity) (*http.Response, []byte) {
+func sendRoundAs(t *testing.T, env *testEnv, kp keys.Keypair, clientDir, repoID, headSHA, name, plan string, author *remote.GitIdentity) (*http.Response, []byte) {
 	t.Helper()
 	ctx := context.Background()
 

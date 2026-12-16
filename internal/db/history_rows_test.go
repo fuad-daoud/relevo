@@ -1,8 +1,9 @@
 package db
 
 import (
-	"math"
+	"fmt"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -59,14 +60,9 @@ func TestInsertAvailabilityEventWritesOneRow(t *testing.T) {
 		}
 	}
 	// The owner is the caller's argument, not a column the row carried: a row
-	// written under a peer id is stamped the way the caller said, which is what
-	// makes the walk find it under that peer.
-	page, err := d.SharedOwnedRowPage(AvailabilityEventTable, "m2", 0, 10)
-	if err != nil {
-		t.Fatalf("SharedOwnedRowPage: %v", err)
-	}
-	if len(page) != 2 {
-		t.Fatalf("the file holds %d availability events of m2, want 2", len(page))
+	// written under a peer id is stamped the way the caller said.
+	if got := queryStrings(t, d, `SELECT id FROM availability_event WHERE origin = 'm2'`); len(got) != 2 {
+		t.Fatalf("the file holds %d availability events of m2, want 2", len(got))
 	}
 }
 
@@ -78,16 +74,9 @@ func TestInsertLatencySampleWritesOneRow(t *testing.T) {
 	if err := d.Tx(func(tx *Tx) error { return tx.insertLatencySample("m1", row) }); err != nil {
 		t.Fatalf("insertLatencySample: %v", err)
 	}
-	page, err := d.SharedOwnedRowPage(LatencySampleTable, "m1", 0, 10)
-	if err != nil {
-		t.Fatalf("SharedOwnedRowPage: %v", err)
-	}
-	if len(page) != 1 {
-		t.Fatalf("the file holds %d latency samples of m1, want 1", len(page))
-	}
-	atMS, ok := HistoryAtMS(page[0])
-	if !ok || atMS != UnixMS(at) {
-		t.Fatalf("HistoryAtMS = (%d, %t), want (%d, true)", atMS, ok, UnixMS(at))
+	got := queryStrings(t, d, `SELECT origin || ' ' || at_ms FROM latency_sample`)
+	if want := fmt.Sprintf("m1 %d", UnixMS(at)); len(got) != 1 || got[0] != want {
+		t.Fatalf("latency samples = %v, want the one row %q", got, want)
 	}
 }
 
@@ -122,12 +111,9 @@ func TestPruneHistoryDeletesAgedRowsOfEveryOrigin(t *testing.T) {
 	}
 	for _, tbl := range []string{AvailabilityEventTable, LatencySampleTable} {
 		for _, origin := range []string{"m1", "m2"} {
-			page, err := d.SharedOwnedRowPage(tbl, origin, 0, 10)
-			if err != nil {
-				t.Fatalf("SharedOwnedRowPage %s %s: %v", tbl, origin, err)
-			}
-			if len(page) != 1 {
-				t.Fatalf("%s holds %d rows of %s, want the one inside the window", tbl, len(page), origin)
+			got := queryStrings(t, d, `SELECT CAST(at_ms AS TEXT) FROM `+tbl+` WHERE origin = ?`, origin)
+			if len(got) != 1 || got[0] != strconv.FormatInt(live, 10) {
+				t.Fatalf("%s holds %v of %s, want the one row inside the window", tbl, got, origin)
 			}
 		}
 	}
@@ -169,11 +155,6 @@ func TestInsertHistoryRowRefusesASecondWrite(t *testing.T) {
 // retried and offers the ids the crashed pass already wrote. The live path
 // refuses that write -- see TestInsertHistoryRowRefusesASecondWrite, which stands
 // unchanged -- so the tolerance lives on the migration's own path.
-//
-// An ignored duplicate inserts no row, so the outbox trigger beside the table
-// does not fire for it. That is asserted rather than assumed: it is the property
-// that makes OR IGNORE safe here rather than merely convenient, because a
-// duplicate outbox entry is a row a peer would apply twice.
 func TestMigratedHistoryRowIgnoresASecondWrite(t *testing.T) {
 	t.Parallel()
 	d := openHistoryDB(t)
@@ -201,88 +182,5 @@ func TestMigratedHistoryRowIgnoresASecondWrite(t *testing.T) {
 	}
 	if got := queryStrings(t, d, `SELECT id FROM `+LatencySampleTable); len(got) != 1 {
 		t.Errorf("latency_sample holds %v, want the single row the first write left", got)
-	}
-
-	// And one outbox entry each: the trigger fires on a row actually inserted,
-	// so the ignored duplicate records nothing a peer would apply a second time.
-	for _, tbl := range []string{AvailabilityEventTable, LatencySampleTable} {
-		if got := queryStrings(t, d, `SELECT tbl FROM sync_outbox WHERE tbl = ?`, tbl); len(got) != 1 {
-			t.Errorf("sync_outbox holds %d entries for %s, want the one the real write recorded", len(got), tbl)
-		}
-	}
-}
-
-// A body's time is read out of what it carries. A body that carries none, or
-// carries something the integer column could not have held, is reported as
-// carrying no time at all -- which is what lets the importer refuse it rather
-// than write a row the age prune cannot reach. The column is NOT NULL at write
-// time, so the window has nothing to compare either way; what it has is a row
-// that would never age out.
-func TestHistoryAtReadsOnlyTheTimeColumn(t *testing.T) {
-	t.Parallel()
-	values := map[string]any{"id": "01A", "at_ms": int64(1757000000000)}
-	if got, ok := HistoryAt(AvailabilityEventTable, values); !ok || got != 1757000000000 {
-		t.Fatalf("HistoryAt = (%d, %t), want the body's time", got, ok)
-	}
-	for _, v := range []any{float64(1757000000000), int(1757000000000)} {
-		if got, ok := HistoryAt(LatencySampleTable, map[string]any{"at_ms": v}); !ok || got != 1757000000000 {
-			t.Fatalf("HistoryAt of %T = (%d, %t), want the body's time", v, got, ok)
-		}
-	}
-	if _, ok := HistoryAt(AvailabilityEventTable, map[string]any{"id": "01A"}); ok {
-		t.Fatal("HistoryAt of a body with no time = ok, want it left alone")
-	}
-	if _, ok := HistoryAt("binding", values); ok {
-		t.Fatal("HistoryAt of a table that is not append-only = ok, want it left alone")
-	}
-	if _, ok := HistoryAtMS(ExchangeRow{Columns: []ExchangeColumn{{Name: "id", Value: "01A"}}}); ok {
-		t.Fatal("HistoryAtMS of a row with no time column = ok, want it left alone")
-	}
-}
-
-// Only a whole number is a time to HistoryAt, and only one inside the range the
-// column can hold. Everything else is a row the age prune's `at_ms < cutoff`
-// comparison can never match, so reporting it as unreadable is what keeps the
-// importer from writing it.
-func TestHistoryAtReadsOnlyAWholeNumber(t *testing.T) {
-	t.Parallel()
-	for _, bad := range []struct {
-		name string
-		at   any
-	}{
-		{"text", "1757000000000"},
-		{"a boolean", true},
-		{"a fraction", float64(1757000000000.5)},
-		{"NaN", math.NaN()},
-		{"positive infinity", math.Inf(1)},
-		{"beyond int64", math.Exp2(63)},
-		{"below int64", -math.Exp2(63) - 4096},
-	} {
-		if got, ok := HistoryAt(AvailabilityEventTable, map[string]any{"at_ms": bad.at}); ok {
-			t.Errorf("HistoryAt of %s = (%d, true), want it unreadable", bad.name, got)
-		}
-	}
-	// The three whole-number forms are one time.
-	for _, good := range []any{int64(1757000000000), int(1757000000000), float64(1757000000000)} {
-		if got, ok := HistoryAt(LatencySampleTable, map[string]any{"at_ms": good}); !ok || got != 1757000000000 {
-			t.Errorf("HistoryAt of %T = (%d, %t), want the body's time", good, got, ok)
-		}
-	}
-}
-
-// The clock-skew allowance is minutes, not days: it covers two machines'
-// clocks disagreeing and nothing else. A row days ahead of now is not drift,
-// and writing it would pin a row no prune can ever reach.
-func TestHistoryClockSkewIsMinutesNotDays(t *testing.T) {
-	t.Parallel()
-	if HistoryClockSkew >= time.Hour {
-		t.Fatalf("HistoryClockSkew = %s, want minutes: it covers clock drift, not a body choosing a time", HistoryClockSkew)
-	}
-	now := time.Date(2026, time.October, 14, 9, 0, 0, 0, time.UTC)
-	if got, want := HistoryFutureMS(now), UnixMS(now.Add(HistoryClockSkew)); got != want {
-		t.Fatalf("HistoryFutureMS = %d, want now plus %s = %d", got, HistoryClockSkew, want)
-	}
-	if got := HistoryFutureMS(now); got <= UnixMS(now) {
-		t.Fatalf("HistoryFutureMS = %d, want it ahead of now so a peer a little fast is not refused", got)
 	}
 }

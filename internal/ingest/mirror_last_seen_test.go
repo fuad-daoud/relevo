@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
 // TestIngestMirrorLeavesLastSeenAlone pins that a mirror run carries no new
 // sighting: re-ingesting an unchanged binding keeps the mastermind row's stamp
-// byte-identical and queues no mastermind outbox entry, while a moved session
+// byte-identical and writes no mastermind row, while a moved session
 // still records its single insert.
 func TestIngestMirrorLeavesLastSeenAlone(t *testing.T) {
 	dir := copyFixture(t)
@@ -35,9 +36,7 @@ func TestIngestMirrorLeavesLastSeenAlone(t *testing.T) {
 		t.Fatalf("UpsertMasterMind: %v", err)
 	}
 	before := rawLastSeen(t, sqlDB)
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, path)
 
 	for i := 0; i < 2; i++ {
 		if _, err := Ingest(context.Background(), DirSource(dir), d, Deps{}); err != nil {
@@ -48,8 +47,8 @@ func TestIngestMirrorLeavesLastSeenAlone(t *testing.T) {
 	if after := rawLastSeen(t, sqlDB); after != before {
 		t.Errorf("last_seen = %q, want the seeded %q untouched", after, before)
 	}
-	if ops := mastermindOutboxOps(t, sqlDB); len(ops) != 0 {
-		t.Errorf("unchanged mirror runs queued mastermind outbox ops %q, want none", ops)
+	if ops := writes.Rows(t, "mastermind"); len(ops) != 0 {
+		t.Errorf("unchanged mirror runs wrote mastermind rows %q, want none", ops)
 	}
 
 	// A moved session is still a first sighting: exactly one insert.
@@ -68,8 +67,8 @@ func TestIngestMirrorLeavesLastSeenAlone(t *testing.T) {
 	if _, err := Ingest(context.Background(), DirSource(dir), d, Deps{}); err != nil {
 		t.Fatalf("Ingest moved session: %v", err)
 	}
-	if ops := mastermindOutboxOps(t, sqlDB); len(ops) != 1 || ops[0] != "insert" {
-		t.Errorf("moved session queued mastermind outbox ops %q, want exactly one insert", ops)
+	if ops := writes.Rows(t, "mastermind"); len(ops) != 1 || ops[0] != "INSERT mastermind" {
+		t.Errorf("moved session wrote mastermind rows %q, want exactly one insert", ops)
 	}
 }
 
@@ -82,27 +81,4 @@ func rawLastSeen(t *testing.T, sqlDB *sql.DB) string {
 		t.Fatalf("select last_seen: %v", err)
 	}
 	return lastSeen
-}
-
-// mastermindOutboxOps returns the ops every sync_outbox entry for mastermind
-// recorded, in drain order.
-func mastermindOutboxOps(t *testing.T, sqlDB *sql.DB) []string {
-	t.Helper()
-	rows, err := sqlDB.Query(`SELECT op FROM sync_outbox WHERE tbl = 'mastermind' ORDER BY seq`)
-	if err != nil {
-		t.Fatalf("read sync_outbox: %v", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var ops []string
-	for rows.Next() {
-		var op string
-		if err := rows.Scan(&op); err != nil {
-			t.Fatalf("scan sync_outbox: %v", err)
-		}
-		ops = append(ops, op)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate sync_outbox: %v", err)
-	}
-	return ops
 }

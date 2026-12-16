@@ -21,6 +21,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -80,7 +81,7 @@ func chainBundle(t *testing.T, env *testEnv, clientDir, headSHA, name string) []
 	return snapshotRef(t, env, clientDir, outRef)
 }
 
-func createChainAs(t *testing.T, env *testEnv, kp remote.Keypair, clientDir, repoID, headSHA, name string) (*http.Response, []byte) {
+func createChainAs(t *testing.T, env *testEnv, kp keys.Keypair, clientDir, repoID, headSHA, name string) (*http.Response, []byte) {
 	t.Helper()
 	req := chainWireRequest(name, repoID, headSHA)
 	bundle := chainBundle(t, env, clientDir, headSHA, name)
@@ -160,7 +161,7 @@ type postResult struct {
 // signedPost builds a ready-to-fire signed POST. It runs on the test goroutine
 // because signedRequest may t.Fatalf, which is only legal there; the request is
 // then handed to fireConcurrently.
-func signedPost(t *testing.T, ts *httptest.Server, kp remote.Keypair, path string, body []byte, contentType string) *http.Request {
+func signedPost(t *testing.T, ts *httptest.Server, kp keys.Keypair, path string, body []byte, contentType string) *http.Request {
 	t.Helper()
 	req := signedRequest(t, kp, "POST", path, body)
 	if contentType != "" {
@@ -658,12 +659,12 @@ func TestCreateChainRetryIsIdempotentOnlyWhenIdentical(t *testing.T) {
 // chain's worktree never had.
 func TestChainRequestMatchesComparesTheSubdirectory(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("user", remote.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rt := testRuntime(t, s, id)
@@ -700,12 +701,12 @@ func TestChainRequestMatchesComparesTheSubdirectory(t *testing.T) {
 // drop the retry's pins.
 func TestChainRequestMatchesComparesCandidatePins(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("user", remote.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rt := testRuntime(t, s, id)
@@ -1340,11 +1341,11 @@ func TestWriteChainResumeErrorMapsAnUnknownActor(t *testing.T) {
 
 func TestWhoAmIAdvertisesChain(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -1619,11 +1620,11 @@ func TestServedChainViewCarriesWorkflowAndState(t *testing.T) {
 // feature token so clients know custom workflow creates are supported.
 func TestWhoAmIAdvertisesWorkflow(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))

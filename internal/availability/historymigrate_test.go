@@ -321,11 +321,9 @@ func TestHistoryMigrationOnAMachineWithNoDocuments(t *testing.T) {
 	}
 }
 
-// The migrated rows are ordinary rows: the same INSERT an append point makes,
-// under this machine's own origin, so they enter the outbox and travel like any
-// other history. That is what makes a migrated window reach a peer rather than
-// staying on the machine that recorded it.
-func TestMigratedRowsExport(t *testing.T) {
+// The migrated rows are ordinary rows, stamped with the machine whose documents they
+// came from like a row it writes today.
+func TestMigratedRowsAreStamped(t *testing.T) {
 	t.Parallel()
 
 	local, shared := migratedMachine(t, "m1")
@@ -342,31 +340,13 @@ func TestMigratedRowsExport(t *testing.T) {
 		t.Fatalf("open the shared file for reading: %v", err)
 	}
 	defer func() { _ = raw.Close() }()
-
-	outbox, err := raw.Query(`SELECT tbl, op FROM sync_outbox WHERE tbl IN ('availability_event','latency_sample') ORDER BY tbl`)
-	if err != nil {
-		t.Fatalf("read the outbox: %v", err)
-	}
-	defer func() { _ = outbox.Close() }()
-
-	var got []string
-	for outbox.Next() {
-		var tbl, op string
-		if err := outbox.Scan(&tbl, &op); err != nil {
-			t.Fatalf("read the outbox: %v", err)
+	for _, table := range []string{db.AvailabilityEventTable, db.LatencySampleTable} {
+		var rows, own int
+		if err := raw.QueryRow(`SELECT COUNT(*), COALESCE(SUM(origin = 'm1'), 0) FROM `+table).Scan(&rows, &own); err != nil {
+			t.Fatalf("read %s: %v", table, err)
 		}
-		got = append(got, tbl+" "+op)
-	}
-	if err := outbox.Err(); err != nil {
-		t.Fatalf("read the outbox: %v", err)
-	}
-	want := []string{"availability_event insert", "latency_sample insert"}
-	if len(got) != len(want) {
-		t.Fatalf("outbox entries = %v, want %v: a migrated row that records nothing would never reach a peer", got, want)
-	}
-	for i, w := range want {
-		if got[i] != w {
-			t.Errorf("outbox entry %d = %q, want %q", i, got[i], w)
+		if rows != 1 || own != 1 {
+			t.Errorf("%s holds %d rows, %d of them m1's, want the one migrated row stamped", table, rows, own)
 		}
 	}
 }

@@ -205,7 +205,7 @@ func TestMigration011AddsSessionConsent(t *testing.T) {
 
 // TestSessionConsentRoundTrip pins the session answer and told writes on an
 // upgraded file: the answer overwrites, told round-trips, and an invalid value
-// is refused.
+// is refused, and so is a session without a kind or an id.
 func TestSessionConsentRoundTrip(t *testing.T) {
 	d := openTestDB(t)
 
@@ -243,6 +243,11 @@ func TestSessionConsentRoundTrip(t *testing.T) {
 
 	if err := d.SetSessionConsent("claude", "s1", Consent("maybe"), consentNow()); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("SetSessionConsent(maybe) error = %v, want ErrInvalid", err)
+	}
+	for _, s := range []struct{ kind, id string }{{"", "s1"}, {"claude", ""}} {
+		if err := d.SetSessionConsent(s.kind, s.id, ConsentYes, consentNow()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("SetSessionConsent(%q, %q) error = %v, want ErrInvalid", s.kind, s.id, err)
+		}
 	}
 }
 

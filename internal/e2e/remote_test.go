@@ -15,6 +15,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -200,11 +201,11 @@ func newServerWithContext(t *testing.T, ctx context.Context, cancel context.Canc
 	return srv, url, fp, tracked, srvStore, runner
 }
 
-func newClient(t *testing.T, url, fingerprint string) (relevo.Runtime, remote.Keypair) {
+func newClient(t *testing.T, url, fingerprint string) (relevo.Runtime, keys.Keypair) {
 	t.Helper()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
-		t.Fatalf("remote.Generate: %v", err)
+		t.Fatalf("keys.Generate: %v", err)
 	}
 
 	servers := remote.Servers{
@@ -282,7 +283,7 @@ func TestRemoteRoundEndToEnd(t *testing.T) {
 	// 1. server, client (enrolled), repo.
 	srv, url, fp, enroll, srvStore, runner := newServer(t)
 	rt, kp := newClient(t, url, fp)
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
 
@@ -465,7 +466,7 @@ func TestRemoteRoundCollectedAfterClientWasAway(t *testing.T) {
 
 	srv, url, fp, enroll, srvStore, runner := newServer(t)
 	rt, kp := newClient(t, url, fp)
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
 
@@ -575,7 +576,7 @@ func TestRemoteServerUnreachableIsNotAHalt(t *testing.T) {
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 	srv, url, fp, enroll, _, _ := newServerWithContext(t, srvCtx, srvCancel, policy.Policy{})
 	rt, kp := newClient(t, url, fp)
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	_ = enroll(pubLine)
 	repo := newRepo(t)
 
@@ -649,7 +650,7 @@ func TestRemoteSyncOnReadWithoutDaemon(t *testing.T) {
 
 	srv, url, fp, enroll, srvStore, runner := newServer(t)
 	rt, kp := newClient(t, url, fp)
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
 
@@ -748,7 +749,7 @@ func TestRemoteRoundTicksWithoutEscapeWarning(t *testing.T) {
 	// steps 1-2: server, client (enrolled), repo, Add, Send
 	srv, url, fp, enroll, srvStore, _ := newServer(t)
 	rt, kp := newClient(t, url, fp)
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 	owner := enroll(pubLine)
 	repo := newRepo(t)
 

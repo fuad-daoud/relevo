@@ -10,8 +10,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/installation"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
-	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -47,11 +47,11 @@ func TestDaemonStartupNamesThisInstallation(t *testing.T) {
 
 func TestDaemonStartupRelabelsAStaleClientKey(t *testing.T) {
 	rt, d := startupRuntime(t)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	current, err := remote.MarshalPrivate(kp)
+	current, err := keys.MarshalPrivate(kp)
 	if err != nil {
 		t.Fatalf("MarshalPrivate: %v", err)
 	}

@@ -56,9 +56,7 @@ func (d *DB) checkSchema(ctx context.Context, conn *sql.Conn) error {
 
 func (d *DB) tx(ctx context.Context, fn func(*Tx) error) (err error) {
 	// A write borrows a pooled connection and gives it back, like a read. There
-	// is no dedicated write path: change tracking is SQL triggers into the local
-	// outbox, so they fire for every connection the pool hands out and every
-	// writer, migrations included.
+	// is no dedicated write path: BEGIN IMMEDIATE is what orders the writers.
 	conn, err := d.sqlDB.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("db: tx: %w", err)

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/sync"
 )
 
 // A machine that has run the split keeps its config and secrets in the local
@@ -36,8 +35,8 @@ func seedEverySection(t *testing.T, s *Store) {
 			t.Fatalf("Put(%s): %v", sec, err)
 		}
 	}
-	if err := s.As("test", "seed r2.bucket").PutSecret(sync.SecretR2Bucket, []byte("test-key")); err != nil {
-		t.Fatalf("PutSecret(r2.bucket): %v", err)
+	if err := s.As("test", "seed other.secret").PutSecret(otherSecret, []byte("test-key")); err != nil {
+		t.Fatalf("PutSecret(other.secret): %v", err)
 	}
 }
 
@@ -54,7 +53,7 @@ func seedLocalFile(t *testing.T, local *db.DB) {
 				return err
 			}
 		}
-		return tx.SecretPut(sync.SecretR2Bucket, []byte("test-key"), now)
+		return tx.SecretPut(otherSecret, []byte("test-key"), now)
 	}); err != nil {
 		t.Fatalf("seed the local file: %v", err)
 	}
@@ -74,7 +73,6 @@ func localSectionBodies(t *testing.T) map[Section]string {
 		Actors:     `{"builder-1":{"shape":"writer","agent":"my-exec"}}`,
 		Accounts:   `[{"name":"work","harness":"claude","groups":["anthropic"],"config_dir":"/tmp/claude-work"}]`,
 		Repos:      `{"aaaaaaaa":{"name":"shared"}}`,
-		Sync:       syncStored,
 	}
 	// The workflows section stores a source and the parse of that source, so it
 	// is seeded through the pair its own validator requires rather than a body
@@ -102,12 +100,12 @@ func assertFullConfig(t *testing.T, s *Store) {
 			t.Errorf("section %s is not readable through this handle", sec)
 		}
 	}
-	ts, ok, err := s.Secret(sync.SecretR2Bucket)
+	ts, ok, err := s.Secret(otherSecret)
 	if err != nil {
-		t.Fatalf("Secret(r2.bucket): %v", err)
+		t.Fatalf("Secret(other.secret): %v", err)
 	}
 	if !ok || string(ts) != "test-key" {
-		t.Errorf("the r2.bucket secret = %q (present %t), want the seeded value", ts, ok)
+		t.Errorf("the other.secret secret = %q (present %t), want the seeded value", ts, ok)
 	}
 }
 
@@ -142,10 +140,10 @@ func TestTheSplitMovedEveryConfigRowOutOfTheSharedFile(t *testing.T) {
 			t.Errorf("section %s is not in the local file", sec)
 		}
 	}
-	if _, ok, err := shared.SecretGet(sync.SecretR2Bucket); err != nil {
+	if _, ok, err := shared.SecretGet(otherSecret); err != nil {
 		t.Fatalf("SecretGet on the shared handle: %v", err)
 	} else if ok {
-		t.Error("the r2.bucket secret is still readable on the shared file")
+		t.Error("the other.secret secret is still readable on the shared file")
 	}
 }
 

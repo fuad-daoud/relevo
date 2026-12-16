@@ -48,7 +48,7 @@ func (r *ingestRun) upsertMasterMind(tx *db.Tx) (*string, error) {
 		SessionID:   r.b.MasterMind.SessionID,
 	}
 	// A mirror run is not a new sighting: carrying the stored stamp keeps the
-	// row's sync trigger quiet when nothing else moved.
+	// row unwritten when nothing else moved.
 	if existing, ok, lerr := tx.MasterMindBySession(record.HarnessKind, record.SessionID); lerr == nil && ok {
 		record.LastSeen = existing.LastSeen
 	}

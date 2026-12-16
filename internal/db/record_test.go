@@ -1,7 +1,7 @@
 package db
 
 import (
-	"slices"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -378,31 +378,32 @@ func TestRecordRevisionCountsOpenAdmits(t *testing.T) {
 	}
 }
 
-// TestRecordOwnersListsTheServedClients pins what a server's idle count walks:
-// each client owner with a live record, once, sorted; never the local owner,
-// and never an owner whose only record is archived.
-func TestRecordOwnersListsTheServedClients(t *testing.T) {
+// TestEventAdmitPatchesOnlyTheJSON pins that an admit lives in the entry's JSON: the
+// entry stays unconfirmed, undelivered and unrouted for a later confirm.
+func TestEventAdmitPatchesOnlyTheJSON(t *testing.T) {
 	d := openTestDB(t)
-	for _, r := range []Record{
-		{Owner: "", Name: "local", State: "active", Round: 1, CWD: "/work/local", JSON: "{}"},
-		{Owner: "client-b", Name: "b1", State: "active", Round: 1, CWD: "/work/b1", JSON: "{}"},
-		{Owner: "client-a", Name: "a1", State: "active", Round: 1, CWD: "/work/a1", JSON: "{}"},
-		{Owner: "client-a", Name: "a2", State: "active", Round: 1, CWD: "/work/a2", JSON: "{}"},
-		{Owner: "client-gone", Name: "g1", State: "done", Round: 1, CWD: "/work/g1", JSON: "{}"},
-	} {
-		if _, err := d.RecordPut(r); err != nil {
-			t.Fatalf("RecordPut(%s/%s): %v", r.Owner, r.Name, err)
-		}
-	}
-	if err := d.RecordArchive("client-gone", "g1", time.Now().UTC()); err != nil {
-		t.Fatalf("RecordArchive: %v", err)
-	}
-
-	got, err := d.RecordOwners()
+	id, err := d.RecordPut(testRecord("alpha"))
 	if err != nil {
-		t.Fatalf("RecordOwners: %v", err)
+		t.Fatalf("RecordPut: %v", err)
 	}
-	if want := []string{"client-a", "client-b"}; !slices.Equal(got, want) {
-		t.Errorf("RecordOwners = %v, want %v", got, want)
+	if err := d.EventReplaceAll(id, []RecordEvent{testEvent(1), testEvent(2)}); err != nil {
+		t.Fatalf("EventReplaceAll: %v", err)
+	}
+	before, err := d.EventsOf(id, 0)
+	if err != nil || len(before) != 2 {
+		t.Fatalf("EventsOf = %d events, %v", len(before), err)
+	}
+	admitted := `{"seq":2,"admitted":true,"unknown_key":"kept"}`
+	if err := d.EventAdmit(id, 2, admitted); err != nil {
+		t.Fatalf("EventAdmit: %v", err)
+	}
+	after, err := d.EventsOf(id, 0)
+	if err != nil {
+		t.Fatalf("EventsOf after admit: %v", err)
+	}
+	want := before
+	want[1].JSON = admitted
+	if !reflect.DeepEqual(after, want) {
+		t.Errorf("events after the admit = %+v, want %+v", after, want)
 	}
 }

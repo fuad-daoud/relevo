@@ -92,11 +92,6 @@ type mergeCall struct {
 	Dir, Ref string
 }
 
-type pushCall struct {
-	Dir, Remote, Branch string
-	ForceWithLease      bool
-}
-
 type remoteBranchExistsCall struct {
 	Dir, Remote, Branch string
 }
@@ -293,7 +288,7 @@ type fakeGit struct {
 	// The land primitives: rebaseConflicts/mergeConflicts are scripted
 	// as the conflict set: setting either makes the corresponding call return
 	// those paths with git.ErrMergeConflict. remoteBranchExists is what
-	// RemoteBranchExists reports, which decides whether Push gets the lease.
+	// RemoteBranchExists reports.
 	currentBranchResult string
 	currentBranchErr    error
 	currentBranchCalls  []currentBranchCall
@@ -321,9 +316,6 @@ type fakeGit struct {
 	mergeKeepCalls     []mergeCall
 	mergeKeepConflicts map[string][]string
 	mergeKeepErr       error
-
-	pushCalls []pushCall
-	pushErr   error
 
 	remoteBranchExists      bool
 	remoteBranchExistsErr   error
@@ -786,14 +778,6 @@ func (f *fakeGit) MergeKeep(ctx context.Context, dir, ref string) ([]string, err
 		return paths, git.ErrMergeConflict
 	}
 	return nil, nil
-}
-
-func (f *fakeGit) Push(ctx context.Context, dir, remote, branch string, forceWithLease bool) error {
-	f.calls++
-	f.pushCalls = append(f.pushCalls, pushCall{
-		Dir: dir, Remote: remote, Branch: branch, ForceWithLease: forceWithLease,
-	})
-	return f.pushErr
 }
 
 func (f *fakeGit) RemoteBranchExists(ctx context.Context, dir, remote, branch string) (bool, error) {

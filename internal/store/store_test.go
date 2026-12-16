@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
 // TestSharedStoresScopeByOwner pins that owner-scoped stores never see each other's rows.
@@ -310,21 +311,15 @@ func TestViewedStampLivesInOverlay(t *testing.T) {
 	}
 }
 
-// TestMarkViewedQueuesNoOutboxRow pins the issue's exact ask: repeated reads
-// queue no binding_record outbox row, while ViewedAt keeps reading each stamp
+// TestMarkViewedWritesNoRecord pins the issue's exact ask: repeated reads
+// write no binding_record row, while ViewedAt keeps reading each stamp
 // back.
-func TestMarkViewedQueuesNoOutboxRow(t *testing.T) {
+func TestMarkViewedWritesNoRecord(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(newBinding("api", "/repo/a")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, s.DBPath())
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	for i := 0; i < 5; i++ {
 		at := base.Add(time.Duration(i) * time.Minute)
@@ -334,8 +329,8 @@ func TestMarkViewedQueuesNoOutboxRow(t *testing.T) {
 		if got, ok := s.ViewedAt("api"); !ok || !got.Equal(at) {
 			t.Fatalf("ViewedAt after stamp %d = (%v, %v), want (%v, true)", i+1, got, ok, at)
 		}
-		if rows := outboxRecordRows(t, d); len(rows) != 0 {
-			t.Fatalf("stamp %d queued %d binding_record rows, want 0", i+1, len(rows))
+		if rows := writes.Rows(t, "binding_record"); len(rows) != 0 {
+			t.Fatalf("stamp %d wrote %d binding_record rows, want 0", i+1, len(rows))
 		}
 	}
 }

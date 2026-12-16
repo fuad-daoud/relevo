@@ -129,10 +129,9 @@ type Server struct {
 	// gate never collides with this machine's own rows.
 	gates db.KV
 	// gatesLocal is that machine's own ledger surface -- the unprefixed row
-	// `relevo gate <token>` records on this host, which the synced gates document
-	// applies. Served runtimes read the union of the two (relevo.GatesLocal,
-	// gateunion.go), so a host gate steers served picks and switches; served
-	// writes still land in the prefixed row alone.
+	// `relevo gate <token>` records on this host. Served runtimes read the union
+	// of the two (relevo.GatesLocal, gateunion.go), so a host gate steers served
+	// picks and switches; served writes still land in the prefixed row alone.
 	gatesLocal db.KV
 	// stores is one Store per owner root, guarded by s.mu. The map only ever
 	// grows; the *Store values are immutable after creation and are safe to

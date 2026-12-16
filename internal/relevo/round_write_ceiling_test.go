@@ -1,10 +1,10 @@
 package relevo
 
-// Per-round synced-write ceiling: a running round rewrites the binding's
+// Per-round write ceiling: a running round rewrites the binding's
 // stream cursor, its progress clocks and a served poll's live copy on every
 // tick, and the ingest mirror reads the binding again on every save. None of
-// those is a synced fact, so none may queue a binding_record or mastermind
-// outbox row; only transitions may. The counts below are enumerations, not
+// those is a fact of the binding, so none may write a binding_record or mastermind
+// row; only transitions may. The counts below are enumerations, not
 // guesses: each row names the transition that writes it, and any row beyond
 // them is the per-tick rewrite the machine-local overlay exists to stop.
 
@@ -15,19 +15,20 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
 const (
-	// The round's binding_record rows, counted from the window's truncate:
+	// The round's binding_record rows, counted from the window's opening:
 	// start (the save that opens round 1), close (the save that files the
 	// report entry), deliver (the save that settles the binding done).
 	// A tick moves only overlay fields and writes no shared row at all.
 	ceilingRoundBindingRecords = 3
-	// The mastermind rows the round may queue: the ingest mirror carries the
+	// The mastermind rows the round may write: the ingest mirror carries the
 	// stored last_seen on a mirror run, so its upsert changes nothing and
-	// fires no sync trigger.
+	// writes no row.
 	ceilingRoundMastermindRows = 0
 
 	ceilingTicks         = 20 // ticks the loop drives per round
@@ -38,54 +39,55 @@ const (
 	ceilingMasterSession = "sess-ceiling"
 
 	// A claude stream line that names no session: the drain advances the
-	// cursor past it without recording a session id, which is a synced field.
+	// cursor past it without recording a session id, which is a field of the record.
 	ceilingStreamLine = `{"type":"assistant","message":{"content":[{"type":"text","text":"ceiling tick line"}]}}` + "\n"
 )
 
 // ceilingWorld is one round's counted world: the store, its machine database,
 // and the store revision the mirror runs on, exactly as the daemon's tick
 // gates it. seenBR/seenMM are the counted rows so far, so every assertion
-// below is about the rows a moment of the round newly queued.
+// below is about the rows a moment of the round newly wrote.
 type ceilingWorld struct {
 	t      *testing.T
 	ctx    context.Context
 	rt     Runtime
 	s      *store.Store
 	d      *db.DB
+	writes *dbtest.Writes
 	rev    string
 	seenBR int
 	seenMM int
 }
 
-// TestRunningRoundQueuesNoSyncedWritePerTick is the deterministic core of the
+// TestRunningRoundWritesNoRecordPerTick is the deterministic core of the
 // write ceiling: one whole round -- open, a streaming tick loop, close,
 // deliver -- driven through the real drain and progress helpers and the real
-// ingest mirror. Every tick must queue zero binding_record and mastermind
-// rows, the round must queue only its transition rows, and the same round
-// streamed with hundreds of lines across the same ticks must queue exactly
-// what the quiet round queues.
-func TestRunningRoundQueuesNoSyncedWritePerTick(t *testing.T) {
+// ingest mirror. Every tick must write zero binding_record and mastermind
+// rows, the round must write only its transition rows, and the same round
+// streamed with hundreds of lines across the same ticks must write exactly
+// what the quiet round writes.
+func TestRunningRoundWritesNoRecordPerTick(t *testing.T) {
 	quiet := runRoundWriteCeiling(t, ceilingQuietLines)
 	streamed := runRoundWriteCeiling(t, ceilingStreamLines)
 
 	if streamed.bindingRecords != quiet.bindingRecords || streamed.mastermindRows != quiet.mastermindRows {
-		t.Errorf("round streaming %d lines across %d ticks queued %d binding_record and %d mastermind rows, "+
-			"same round streaming %d lines queued %d and %d: stream volume must not be a variable in the synced-write count",
+		t.Errorf("round streaming %d lines across %d ticks wrote %d binding_record and %d mastermind rows, "+
+			"same round streaming %d lines wrote %d and %d: stream volume must not be a variable in the write count",
 			ceilingStreamLines*ceilingTicks, ceilingTicks, streamed.bindingRecords, streamed.mastermindRows,
 			ceilingQuietLines, quiet.bindingRecords, quiet.mastermindRows)
 	}
 	if quiet.bindingRecords != ceilingRoundBindingRecords {
-		t.Errorf("the round queued %d binding_record rows, want the pinned %d (start, close, deliver): "+
+		t.Errorf("the round wrote %d binding_record rows, want the pinned %d (start, close, deliver): "+
 			"any row beyond the transitions is a per-tick shared-row rewrite",
 			quiet.bindingRecords, ceilingRoundBindingRecords)
 	}
 	if quiet.mastermindRows != ceilingRoundMastermindRows {
-		t.Errorf("the round queued %d mastermind rows, want the pinned %d: a mirror run is not a new sighting",
+		t.Errorf("the round wrote %d mastermind rows, want the pinned %d: a mirror run is not a new sighting",
 			quiet.mastermindRows, ceilingRoundMastermindRows)
 	}
 }
 
-// roundWriteCount is the outbox cost of one whole round, per counted table.
+// roundWriteCount is the rows one whole round writes, per counted table.
 type roundWriteCount struct {
 	bindingRecords int
 	mastermindRows int
@@ -101,7 +103,7 @@ func runRoundWriteCeiling(t *testing.T, linesPerTick int) roundWriteCount {
 	}
 	c.d = d
 
-	// Everything outside the counted window happens before the truncate: the
+	// Everything outside the counted window happens before the recorder starts: the
 	// binding is added, its mastermind is registered, and one mirror run
 	// primes the rows the round's mirror passes will then leave unchanged.
 	if err := c.s.Save(ceilingBound()); err != nil {
@@ -118,15 +120,13 @@ func runRoundWriteCeiling(t *testing.T, linesPerTick int) roundWriteCount {
 	}
 	c.rev = rev
 	c.mirror()
-	if err := c.d.TruncateOutbox(); err != nil {
-		t.Fatalf("truncate outbox: %v", err)
-	}
+	c.writes = dbtest.CountWrites(t, c.s.DBPath())
 
 	c.openRound()
 	c.mirror()
 	startBR, startMM := c.rows()
 	if startBR != 1 || startMM != 0 {
-		c.t.Errorf("opening the round queued %d binding_record and %d mastermind rows, want the one transition write and no mastermind row", startBR, startMM)
+		c.t.Errorf("opening the round wrote %d binding_record and %d mastermind rows, want the one transition write and no mastermind row", startBR, startMM)
 	}
 	c.seenBR, c.seenMM = startBR, startMM
 	for i := 1; i <= ceilingTicks; i++ {
@@ -157,7 +157,7 @@ func ceilingBound() store.Binding {
 
 // openRound is the send transition: round 1 opens with its prompt entry, and
 // the first progress observation is folded into the same save because a fresh
-// observation carries a synced field (the clock's home object) the first time.
+// observation carries a field of the record (the clock's home object) the first time.
 func (c *ceilingWorld) openRound() {
 	c.t.Helper()
 	b, err := c.s.Load(ceilingBinding)
@@ -177,7 +177,7 @@ func (c *ceilingWorld) openRound() {
 // tick drives one running-round tick through the real helpers: the drain
 // advances the cursor over any new stream lines, progressStep samples the
 // clocks at a fresh instant past the interval, and the served live copy is
-// refreshed; the whole save goes through the store's synced-write path.
+// refreshed; the whole save goes through the store's own write path.
 func (c *ceilingWorld) tick(i, linesPerTick int) {
 	c.t.Helper()
 	if linesPerTick > 0 {
@@ -200,8 +200,8 @@ func (c *ceilingWorld) tick(i, linesPerTick int) {
 
 	br, mm := c.rows()
 	if br-c.seenBR != 0 || mm-c.seenMM != 0 {
-		c.t.Errorf("tick %d queued %d binding_record and %d mastermind outbox rows, want 0 and 0: "+
-			"a tick moves the cursor, the clocks and the served live copy, none of which is a synced fact",
+		c.t.Errorf("tick %d wrote %d binding_record and %d mastermind rows, want 0 and 0: "+
+			"a tick moves the cursor, the clocks and the served live copy, none of which is a fact of the binding",
 			i, br-c.seenBR, mm-c.seenMM)
 	}
 	c.seenBR, c.seenMM = br, mm
@@ -256,22 +256,8 @@ func (c *ceilingWorld) mirror() {
 	c.rev = rev
 }
 
-// rows counts the binding_record and mastermind entries waiting in the shared
-// outbox; reading the log does not drain it.
+// rows counts the binding_record and mastermind rows written since the round opened.
 func (c *ceilingWorld) rows() (int, int) {
 	c.t.Helper()
-	entries, err := c.d.DrainOutbox(100000)
-	if err != nil {
-		c.t.Fatalf("read outbox: %v", err)
-	}
-	var br, mm int
-	for _, e := range entries {
-		switch e.Table {
-		case "binding_record":
-			br++
-		case "mastermind":
-			mm++
-		}
-	}
-	return br, mm
+	return len(c.writes.Rows(c.t, "binding_record")), len(c.writes.Rows(c.t, "mastermind"))
 }

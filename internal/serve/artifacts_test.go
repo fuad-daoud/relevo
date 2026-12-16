@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
@@ -107,7 +108,7 @@ func TestReaderArtifactRoutesNotFound(t *testing.T) {
 	cases := []struct {
 		name string
 		path string
-		kp   remote.Keypair
+		kp   keys.Keypair
 	}{
 		{"unlisted rel", "/v1/bindings/review/rounds/1/artifacts/nope.txt", env.kp},
 		{"traversing rel", "/v1/bindings/review/rounds/1/artifacts/..%2Fescape.txt", env.kp},

@@ -39,11 +39,11 @@ type capturedAgents struct {
 
 // CaptureAgentFiles reads the harness files of every native agent and stores the
 // ones differing from the document. changed is false for the ordinary case of
-// nothing edited: an unchanged file costs a stat and a cache hit, no stamp, no
-// signal and no revision.
+// nothing edited: an unchanged file costs a stat and a cache hit, no stamp and
+// no revision.
 //
 // It is a person's edit when it fires: an edited definition must reach peers, so
-// the write stamps the changed agents items and signals the document.
+// the write stamps the changed agents items.
 func (s *Store) CaptureAgentFiles() (changed bool, err error) {
 	if s.files == nil {
 		return false, nil
@@ -76,9 +76,8 @@ func (s *Store) CaptureAgentFiles() (changed bool, err error) {
 			return nil
 		}
 		// The write goes through record, which is what stamps the items and
-		// leaves the revision. Without it a captured edit would be stored and
-		// never exported, because the exporter only reads a key this machine
-		// has stamped.
+		// leaves the revision. Without the stamp a captured edit would lose to
+		// any older copy a peer holds.
 		return writer.writeRecord(t, before, Agents, body)
 	})
 	return captured.changed, err
@@ -209,7 +208,7 @@ func (s *Store) replaceAgentItems(t *db.Tx, items map[string]json.RawMessage) (j
 // last recorded, is written. A kind the native map names and the files member does
 // not is skipped, so a peer that captured fewer kinds still lands.
 //
-// It runs inside the importer's transaction, so the item and its files land as one
+// It runs inside the applying transaction, so the item and its files land as one
 // decision; the item lands in every case, so a peer's other agents travel even when
 // this machine keeps one of its own.
 func (s *Store) applyAgentFiles(t *db.Tx, name string, body json.RawMessage) error {
@@ -231,7 +230,7 @@ func (s *Store) applyAgentFiles(t *db.Tx, name string, body json.RawMessage) err
 		file := doc.Files[kind]
 		path, err := s.files.AgentFilePath(kind, doc.Entry.Native[kind].Agent)
 		if err != nil {
-			return invalidValueOf(err)
+			return err
 		}
 		current, ok, err := s.files.ReadAgentFile(path)
 		if err != nil {

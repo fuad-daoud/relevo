@@ -309,8 +309,8 @@ func openRuntimeStores(st *store.Store, openGates bool) (runtimeStores, error) {
 	// the shared file by accident.
 	local := d.LocalOrSelf()
 	s.gates = local
-	// The gates document needs the handle that can open a transaction,
-	// rather than the bare kv surface the ledger reads and writes through.
+	// Stamping a gate needs the handle that can open a transaction, rather than
+	// the bare kv surface the ledger reads and writes through.
 	s.gatesDB = local
 	s.claims = &delivery.KVClaims{KV: db.TxKV{DB: local}}
 	s.waits = &delivery.KVWaitClaims{KV: db.TxKV{DB: local}}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
@@ -19,7 +20,7 @@ import (
 // while the contention assertions below need the request to run concurrently
 // with a blocked tick. The client carries a timeout so that a regression fails
 // the assertion instead of hanging until the test binary's own deadline.
-func signedGetAsync(t *testing.T, ts *httptest.Server, kp remote.Keypair, path string) (*http.Response, error) {
+func signedGetAsync(t *testing.T, ts *httptest.Server, kp keys.Keypair, path string) (*http.Response, error) {
 	t.Helper()
 	req := signedRequest(t, kp, "GET", path, nil)
 	req.URL.Scheme = "http"

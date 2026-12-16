@@ -90,9 +90,6 @@ type UnbindResult struct {
 	// zero for a pane binding and for a headless one between rounds.
 	ProcessStopped int
 	ProcessErr     string
-	// WrittenBy is the machine that writes the binding, when this one had given
-	// it away: the binding left this machine's list and nothing else changed.
-	WrittenBy string
 }
 
 // ErrWorktreeKept reports that unbind left the binding in place because its
@@ -198,8 +195,7 @@ func UnbindWith(ctx context.Context, rt Runtime, name string, archive, force boo
 func unbindWithLocal(ctx context.Context, rt Runtime, name string, archive, force, localOnly bool) (UnbindResult, error) {
 	b, err := rt.Store.Load(name)
 	if err != nil {
-		who, err := closeHandedOver(rt, name, err)
-		return UnbindResult{WrittenBy: who}, err
+		return UnbindResult{}, err
 	}
 
 	// A running chain owns its member's rounds: unbinding one would steal the

@@ -52,6 +52,15 @@ func TestConfigLocalRoundTripsAPatchPerKey(t *testing.T) {
 	if want := []string{"accounts/side", "accounts/work"}; !reflect.DeepEqual(keys, want) {
 		t.Errorf("ConfigLocalKeys = %v, want %v", keys, want)
 	}
+	if err := d.Tx(func(tx *Tx) error {
+		inTx, err := tx.ConfigLocalKeys("accounts/")
+		if !reflect.DeepEqual(inTx, keys) {
+			t.Errorf("ConfigLocalKeys in a transaction = %v, want %v", inTx, keys)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("ConfigLocalKeys in a transaction: %v", err)
+	}
 	if keys, err := d.ConfigLocalKeys("polic"); err != nil || len(keys) != 0 {
 		t.Errorf("ConfigLocalKeys(polic) = %v, %v; want none", keys, err)
 	}

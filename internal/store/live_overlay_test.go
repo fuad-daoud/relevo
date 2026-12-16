@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
 // liveBinding returns a binding whose every overlay field carries a distinct
@@ -182,44 +183,20 @@ func cursorTick(t *testing.T, s *Store, offset int64) {
 	}
 }
 
-// outboxRecordRows counts the binding_record entries waiting in the shared
-// outbox. Reading the log does not drain it.
-func outboxRecordRows(t *testing.T, d *db.DB) []db.DrainedEntry {
-	t.Helper()
-	entries, err := d.DrainOutbox(1000)
-	if err != nil {
-		t.Fatalf("DrainOutbox: %v", err)
-	}
-	var rows []db.DrainedEntry
-	for _, e := range entries {
-		if e.Table == "binding_record" {
-			rows = append(rows, e)
-		}
-	}
-	return rows
-}
-
-// TestOverlayTickQueuesNoOutboxRows pins the per-round cost this whole change
-// exists for: N saves that move only overlay fields queue zero
-// binding_record outbox rows and rewrite no shared row; one save that moves a
-// synced field queues exactly one.
-func TestOverlayTickQueuesNoOutboxRows(t *testing.T) {
+// TestOverlayTickWritesNoRecord pins the per-round cost this whole change
+// exists for: N saves that move only overlay fields write no
+// binding_record row; one save that moves a field of the record writes exactly one.
+func TestOverlayTickWritesNoRecord(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(liveBinding()); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, s.DBPath())
 
 	for i, off := range []int64{1000, 2000, 3000, 4000, 5000} {
 		cursorTick(t, s, off)
-		if rows := outboxRecordRows(t, d); len(rows) != 0 {
-			t.Fatalf("cursor-only save %d queued %d binding_record rows", i+1, len(rows))
+		if rows := writes.Rows(t, "binding_record"); len(rows) != 0 {
+			t.Fatalf("cursor-only save %d wrote %d binding_record rows", i+1, len(rows))
 		}
 	}
 
@@ -242,8 +219,8 @@ func TestOverlayTickQueuesNoOutboxRows(t *testing.T) {
 	if err := s.Save(before); err != nil {
 		t.Fatalf("Save transition: %v", err)
 	}
-	if rows := outboxRecordRows(t, d); len(rows) != 1 {
-		t.Fatalf("real transition queued %d binding_record rows, want exactly 1", len(rows))
+	if rows := writes.Rows(t, "binding_record"); len(rows) != 1 {
+		t.Fatalf("real transition wrote %d binding_record rows, want exactly 1", len(rows))
 	}
 	// ...and the overlay stayed current through it (case 2).
 	got, err = s.Load("api")
@@ -255,21 +232,15 @@ func TestOverlayTickQueuesNoOutboxRows(t *testing.T) {
 	}
 }
 
-// TestConnectionFlipsQueueNoOutboxRows pins the cost of a flaky link: one blip
+// TestConnectionFlipsWriteNoRecord pins the cost of a flaky link: one blip
 // flips every served binding at once, so a flip must stay on this machine while
 // the machine itself still reads the flip back.
-func TestConnectionFlipsQueueNoOutboxRows(t *testing.T) {
+func TestConnectionFlipsWriteNoRecord(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(newBinding("api", "/repo/a")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, s.DBPath())
 	since := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 	for _, step := range []struct {
@@ -291,8 +262,8 @@ func TestConnectionFlipsQueueNoOutboxRows(t *testing.T) {
 		if err := s.Save(b); err != nil {
 			t.Fatalf("Save %q: %v", step.status, err)
 		}
-		if rows := outboxRecordRows(t, d); len(rows) != 0 {
-			t.Fatalf("flip to %q queued %d binding_record rows", step.status, len(rows))
+		if rows := writes.Rows(t, "binding_record"); len(rows) != 0 {
+			t.Fatalf("flip to %q wrote %d binding_record rows", step.status, len(rows))
 		}
 		got, err := s.Load("api")
 		if err != nil {
@@ -330,7 +301,7 @@ func TestSameBindingSyncedIgnoresConnectionFields(t *testing.T) {
 // TestOverlayIsZeroSeesEveryField keeps a binding holding only one live field
 // from having its overlay deleted as empty.
 // TestSameBindingSyncedIgnoresTheServeStamp pins that a poll stamp alone is not
-// a synced change, so the gates that skip a save, an emit and an outbox row for
+// a synced change, so the gates that skip a save, an emit and a record row for
 // an overlay-only move skip it too, while the server's own facts still count.
 func TestSameBindingSyncedIgnoresTheServeStamp(t *testing.T) {
 	a := newBinding("api", "/repo/a")
@@ -404,23 +375,17 @@ func TestOverlayWithoutConnectionFieldsKeepsTheSyncedOnes(t *testing.T) {
 	}
 }
 
-// TestServePollStampQueuesNoOutboxRows is the served-binding poll: the server
+// TestServePollStampWritesNoRecord is the served-binding poll: the server
 // stamps when a client last polled, at most hourly, on every polled binding. The
-// stamp reads back, and no stamp queues a binding_record row for the peers.
-func TestServePollStampQueuesNoOutboxRows(t *testing.T) {
+// stamp reads back, and no stamp writes a binding_record row.
+func TestServePollStampWritesNoRecord(t *testing.T) {
 	s := newStore(t)
 	b := newBinding("api", "/repo/a")
 	b.Serve = &ServeFacts{RepoID: "repo-1", BareRepo: "/srv/repo-1.git"}
 	if err := s.Save(b); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, s.DBPath())
 	seen := time.Date(2026, 11, 8, 20, 23, 5, 0, time.UTC)
 	for i := range 3 {
 		at := seen.Add(time.Duration(i) * time.Hour)
@@ -432,8 +397,8 @@ func TestServePollStampQueuesNoOutboxRows(t *testing.T) {
 		if err := s.Save(fresh); err != nil {
 			t.Fatalf("Save stamp %d: %v", i, err)
 		}
-		if rows := outboxRecordRows(t, d); len(rows) != 0 {
-			t.Fatalf("poll stamp %d queued %d binding_record rows", i, len(rows))
+		if rows := writes.Rows(t, "binding_record"); len(rows) != 0 {
+			t.Fatalf("poll stamp %d wrote %d binding_record rows", i, len(rows))
 		}
 		got, err := s.Load("api")
 		if err != nil {
@@ -452,13 +417,6 @@ func TestSaveWithOverlayVerdict(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(liveBinding()); err != nil {
 		t.Fatalf("Save: %v", err)
-	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
 	}
 
 	changed := func(mutate func(*Binding)) bool {
@@ -579,9 +537,6 @@ func seedPreOverlayRow(t *testing.T, s *Store, b Binding) db.Record {
 	if err := d.LocalOrSelf().KVDelete(liveKey(rec.ID)); err != nil {
 		t.Fatalf("KVDelete: %v", err)
 	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
 	return rec
 }
 
@@ -596,6 +551,7 @@ func TestOverlaySeedsFromSyncedRow(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 	rec := seedPreOverlayRow(t, s, b)
+	writes := dbtest.CountWrites(t, s.DBPath())
 
 	seeded, err := s.Load("api")
 	if err != nil {
@@ -606,15 +562,11 @@ func TestOverlaySeedsFromSyncedRow(t *testing.T) {
 	}
 
 	// A cursor tick on the seeded binding migrates the row once -- the keys
-	// leave the JSON for the overlay -- and queues nothing after that. The
+	// leave the JSON for the overlay -- and writes nothing after that. The
 	// overlay carries the latest cursor from the first save.
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
 	cursorTick(t, s, 9500)
-	if rows := outboxRecordRows(t, d); len(rows) != 1 {
-		t.Errorf("seeding migration queued %d rows, want exactly 1", len(rows))
+	if rows := writes.Rows(t, "binding_record"); len(rows) != 1 {
+		t.Errorf("seeding migration wrote %d rows, want exactly 1", len(rows))
 	}
 	assertNoStrippedKeys(t, bindingRecordJSON(t, s, "api"), "record_json after seeded tick")
 	ov, ok, err := s.readLiveOverlay(rec.ID)
@@ -625,8 +577,8 @@ func TestOverlaySeedsFromSyncedRow(t *testing.T) {
 		t.Errorf("overlay cursor after seeded tick: got %d want 9500", ov.StreamOffset)
 	}
 	cursorTick(t, s, 9800)
-	if rows := outboxRecordRows(t, d); len(rows) != 1 {
-		t.Errorf("steady cursor ticks after migration queued %d rows, want still 1", len(rows))
+	if rows := writes.Rows(t, "binding_record"); len(rows) != 1 {
+		t.Errorf("steady cursor ticks after migration wrote %d rows, want still 1", len(rows))
 	}
 
 	// A real transition rewrites the row and keeps the overlay current.
@@ -695,8 +647,7 @@ func TestLiveKeyScopedPerStoreRoot(t *testing.T) {
 	if len(keys) != 1 || !strings.HasPrefix(keys[0], "live/") {
 		t.Fatalf("overlay keys on the local surface: %v", keys)
 	}
-	// The shared file carries none of it: an export reads only the shared
-	// handle's outbox, and the shared file's kv table holds no live key.
+	// The shared file carries none of it: its kv table holds no live key.
 	sharedKeys, err := d.KVKeys("live/")
 	if err != nil {
 		t.Fatalf("shared KVKeys: %v", err)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
-	"github.com/fuad-daoud/relevo/internal/sync"
 )
 
 func TestPutRecordsRevision(t *testing.T) {
@@ -199,7 +198,7 @@ func TestSecretRevisionHasNoValue(t *testing.T) {
 	s := openStore(t).WithClock(atTime(revAt))
 	value := []byte("super-secret-shared-value")
 
-	if err := s.As("cli", "config secret set r2.bucket").PutSecret(sync.SecretR2Bucket, value); err != nil {
+	if err := s.As("cli", "config secret set other.secret").PutSecret(otherSecret, value); err != nil {
 		t.Fatalf("PutSecret: %v", err)
 	}
 
@@ -211,7 +210,7 @@ func TestSecretRevisionHasNoValue(t *testing.T) {
 		t.Fatalf("Log = %d rows, want 1", len(rows))
 	}
 	cs := revChanges(t, rows[0])
-	want := []Change{{Path: "secret." + sync.SecretR2Bucket, Op: "set"}}
+	want := []Change{{Path: "secret." + otherSecret, Op: "set"}}
 	if !reflect.DeepEqual(cs, want) {
 		t.Errorf("changes = %#v, want %#v", cs, want)
 	}

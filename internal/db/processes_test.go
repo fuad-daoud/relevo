@@ -21,6 +21,8 @@ import (
 const (
 	childModeEnv = "RELEVO_DB_TEST_CHILD"
 	childPathEnv = "RELEVO_DB_TEST_CHILD_PATH"
+	// childLagEnv is how far behind the real time a child's wall clock runs.
+	childLagEnv = "RELEVO_DB_TEST_CHILD_LAG"
 
 	// childCounts adds one to counterKey childTxs times, then prints its longest
 	// wait in milliseconds. It fails when SQLite's write lock was ever taken on
@@ -29,6 +31,9 @@ const (
 	// childPairs writes one number into both pair keys, over and over, until it
 	// is killed.
 	childPairs = "pairs"
+	// childStamps issues childTxs stamps, one transaction each, and prints them
+	// in the order it got them.
+	childStamps = "stamps"
 
 	childTxs   = 200
 	counterKey = "counter"
@@ -62,6 +67,11 @@ func runChild(mode string) int {
 			return 1
 		}
 		fmt.Println(longest.Milliseconds())
+	case childStamps:
+		if err := printStamps(d, childTxs); err != nil {
+			fmt.Fprintln(os.Stderr, "child stamp:", err)
+			return 1
+		}
 	case childPairs:
 		for n := 1; ; n++ {
 			if err := putPair(d, n); err != nil {

@@ -60,6 +60,7 @@ func TestRelabelFillsNullFeature(t *testing.T) {
 	d := renameDB(t)
 	bid, rid := seedRelabel(t, d, "b1", relabelCreated, "", recordJSONFor("b1", relabelCreated, ""))
 	execRaw(t, d, `UPDATE binding SET origin = '' WHERE id = ?`, bid)
+	execRaw(t, d, `UPDATE binding_record SET origin = '' WHERE id = ?`, rid)
 	c, err := d.Relabel(relabelOne(bid, "alpha"))
 	if err != nil {
 		t.Fatalf("Relabel: %v", err)
@@ -259,7 +260,7 @@ func TestRelabelDryRunWritesNothing(t *testing.T) {
 		t.Errorf("dry-run counts = %+v, want the counts an apply would produce", c)
 	}
 	if dumpDB(t, d) != before {
-		t.Errorf("a dry run changed a table or sync_outbox")
+		t.Errorf("a dry run changed a table")
 	}
 	p.DryRun = false
 	applied, err := d.Relabel(p)
@@ -269,24 +270,5 @@ func TestRelabelDryRunWritesNothing(t *testing.T) {
 	c.DryRun = false
 	if applied.Labelled != c.Labelled || applied.SkippedLabelled != c.SkippedLabelled || applied.RecordsRewritten != c.RecordsRewritten {
 		t.Errorf("apply counts = %+v, dry-run counts = %+v", applied, c)
-	}
-}
-
-func TestRelabelStampsOutboxEntries(t *testing.T) {
-	d := renameDB(t)
-	bid, rid := seedRelabel(t, d, "b1", relabelCreated, "", recordJSONFor("b1", relabelCreated, ""))
-	execRaw(t, d, `UPDATE binding SET origin = '' WHERE id = ?`, bid)
-	execRaw(t, d, `UPDATE binding_record SET origin = '' WHERE id = ?`, rid)
-	var mark int
-	if err := d.sqlDB.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM sync_outbox`).Scan(&mark); err != nil {
-		t.Fatalf("mark: %v", err)
-	}
-	if _, err := d.Relabel(relabelOne(bid, "x")); err != nil {
-		t.Fatalf("Relabel: %v", err)
-	}
-	got := queryStrings(t, d, `SELECT tbl || '|' || COALESCE(origin, '<null>') FROM sync_outbox WHERE seq > ? ORDER BY seq`, mark)
-	want := []string{"binding|" + renameOrigin, "binding_record|" + renameOrigin}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("outbox entries = %v, want %v", got, want)
 	}
 }

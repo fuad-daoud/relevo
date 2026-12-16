@@ -8,9 +8,9 @@ import (
 )
 
 // HistoryRetainWindow is how long an event is kept before Prune drops it. It
-// is db.HistoryWindow rather than a number written here, because the importer
-// and the reconciler judge an arriving or a proposed row against the same
-// window and the three must not be able to disagree about where it ends.
+// is db.HistoryWindow rather than a number written here, because both histories
+// age out together and the two must not be able to disagree about where the
+// window ends.
 const HistoryRetainWindow = db.HistoryWindow
 
 // Cleared is the history-only kind a manual clear records. It never

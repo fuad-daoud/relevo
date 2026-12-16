@@ -20,22 +20,6 @@ func mastermindNameOrID(b BindingStatus) string {
 
 // RenderStatus formats a Report for a terminal.
 func RenderStatus(r Report) string {
-	return renderStatusBody(r) + handedOverBlock(r.HandedOver)
-}
-
-func handedOverBlock(rows []HandedOverRow) string {
-	var sb strings.Builder
-	for _, row := range rows {
-		verb := "handed over to"
-		if row.Kind == "takeover" {
-			verb = "taken over by"
-		}
-		fmt.Fprintf(&sb, "%s · %s %s\n", sanitize.StripControls(row.Name), verb, sanitize.StripControls(row.To))
-	}
-	return sb.String()
-}
-
-func renderStatusBody(r Report) string {
 	var sb strings.Builder
 
 	switch {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/config"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -53,7 +54,7 @@ type configServerKeyFlagValues struct {
 
 func configServerKeyFlagSet(fs *flag.FlagSet) *configServerKeyFlagValues {
 	v := &configServerKeyFlagValues{}
-	// The provider parses this line; its format is remote.MarshalPublic's.
+	// The provider parses this line; its format is keys.MarshalPublic's.
 	v.enrollOnly = fs.Bool("enroll-line", false, "print only the enrolment line (ed25519 <pubkey> <comment>)")
 	v.asJSON = fs.Bool("json", false, "print the client id and the enrolment line as a JSON document")
 	return v
@@ -82,7 +83,7 @@ func configServerKey(args []string) error {
 		return fail(codeInternal, "%v", err)
 	}
 	if *asJSON {
-		kp, err := remote.ParsePrivate(pem)
+		kp, err := keys.ParsePrivate(pem)
 		if err != nil {
 			return fail(codeInternal, "%v", err)
 		}
@@ -282,18 +283,15 @@ func ensureClientKey(rt relevo.Runtime) (pem []byte, generated bool, err error) 
 		return stored, false, nil
 	}
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		return nil, false, err
 	}
-	pem, err = remote.MarshalPrivate(kp)
+	pem, err = keys.MarshalPrivate(kp)
 	if err != nil {
 		return nil, false, err
 	}
-	// The generated key is unstamped: no person chose it, and stamping it would
-	// make this machine's fresh install the fleet's client key the first time it
-	// synced, silently un-enrolling every machine already holding one.
-	if err := rt.Config.As("cli", "config server key").PutSecretUnstamped(config.SecretClientKey, pem); err != nil {
+	if err := rt.Config.As("cli", "config server key").PutSecret(config.SecretClientKey, pem); err != nil {
 		return nil, false, err
 	}
 	return pem, true, nil
@@ -305,7 +303,7 @@ func ensureClientKey(rt relevo.Runtime) (pem []byte, generated bool, err error) 
 // read verb and the notice stream for `config server add`, whose document
 // owns stdout.
 func printClientKey(w io.Writer, pem []byte, enrollOnly bool) error {
-	kp, err := remote.ParsePrivate(pem)
+	kp, err := keys.ParsePrivate(pem)
 	if err != nil {
 		return err
 	}

@@ -296,63 +296,50 @@ func quoteBase64(s string) string {
 	return `"` + base64.StdEncoding.EncodeToString([]byte(s)) + `"`
 }
 
-// TestNativeFileChangeStampsAndSignals pins that a definition a person edited
-// on disk is a config edit: the capture stamps the agents item and signals the
-// document, exactly as `relevo config set` would, and a file nobody edited
-// costs neither.
-func TestNativeFileChangeStampsAndSignals(t *testing.T) {
+// TestNativeFileChangeStamps pins the other half of the capture: a hand edit on
+// disk is a config edit, so the capture stamps the agents item exactly as `relevo
+// config set` would, and a file nobody edited costs no stamp.
+func TestNativeFileChangeStamps(t *testing.T) {
 	t.Parallel()
 	store, applier := agentsStore(t)
+	key := itemKey(Agents, "my-agent")
 	item := nativeItem("my-agent", "writer",
 		map[string]roles.DefRow{"claude": {Agent: "my-native"}}, map[string]string{"claude": "original"})
 	store.setAgent(t, item)
-	if err := clearDocSignals(store); err != nil {
-		t.Fatalf("clear signals: %v", err)
+	stampNow := func() string {
+		t.Helper()
+		stamp, _, err := store.db.ConfigWriteStamp(key)
+		if err != nil {
+			t.Fatalf("ConfigWriteStamp: %v", err)
+		}
+		return stamp
 	}
+	seeded := stampNow()
 
-	// Nothing on disk: the capture reads nothing and signals nothing.
+	// Nothing on disk: the capture reads nothing and stamps nothing.
 	if changed, err := store.CaptureAgentFiles(); err != nil || changed {
 		t.Fatalf("CaptureAgentFiles with no file = %v, %v; want nothing", changed, err)
 	}
-	signals, err := store.db.DocSignals()
-	if err != nil {
-		t.Fatalf("DocSignals: %v", err)
-	}
-	if hasConfigSignal(signals) {
-		t.Errorf("signals = %v, want the config document unsignalled", signals)
+	if got := stampNow(); got != seeded {
+		t.Errorf("stamp = %q after a capture of nothing, want the unchanged %q", got, seeded)
 	}
 
-	// A person writes the file: the capture stores it, stamps the item and
-	// signals the document, exactly as `relevo config set` would.
 	writeAgentFile(t, applier, "claude", "my-native", "a person's definition\n")
 	if changed, err := store.CaptureAgentFiles(); err != nil || !changed {
 		t.Fatalf("CaptureAgentFiles after an edit = %v, %v; want the edit stored", changed, err)
 	}
-	stamp, ok, err := store.Doc().ItemWriteStamp(itemKey(Agents, "my-agent"))
-	if err != nil || !ok || stamp == 0 {
-		t.Errorf("the agents item stamp = %v, %v, %v; want one", stamp, ok, err)
-	}
-	signals, err = store.db.DocSignals()
-	if err != nil {
-		t.Fatalf("DocSignals: %v", err)
-	}
-	if !hasConfigSignal(signals) {
-		t.Errorf("signals = %v, want the config document signalled", signals)
+	edited := stampNow()
+	if !stampAfter(t, edited, seeded) {
+		t.Errorf("stamp = %q after an edit, want one later than %q", edited, seeded)
 	}
 
-	// A second capture of an unchanged file signals nothing new: a capture on
-	// every steady attempt that stamped every time would make the config
-	// re-export itself forever.
-	if err := clearDocSignals(store); err != nil {
-		t.Fatalf("clear signals: %v", err)
-	}
+	// A capture that stamped an unchanged file would make a machine nobody touched
+	// win over every peer's edit.
 	if changed, err := store.CaptureAgentFiles(); err != nil || changed {
 		t.Fatalf("CaptureAgentFiles with nothing edited = %v, %v; want nothing", changed, err)
 	}
-	if signals, err = store.db.DocSignals(); err != nil {
-		t.Fatalf("DocSignals: %v", err)
-	} else if hasConfigSignal(signals) {
-		t.Errorf("an unchanged capture signalled the document: %v", signals)
+	if got := stampNow(); got != edited {
+		t.Errorf("stamp = %q after a capture with nothing edited, want the unchanged %q", got, edited)
 	}
 }
 
@@ -443,7 +430,7 @@ func (s *Store) setAgent(t *testing.T, item string) {
 	}
 }
 
-// applyAgent applies one arriving agents item through the importer's path and
+// applyAgent applies one arriving agents item as ApplyIn does and
 // reports whether it landed.
 func (s *Store) applyAgent(t *testing.T, name, item string) (bool, error) {
 	t.Helper()
@@ -601,4 +588,16 @@ func TestSafeAgentComponentAndRenderBinding(t *testing.T) {
 	// A store with no renderer still lands its items; only the render is
 	// skipped, so this must not panic.
 	base.queueAgentRender("my-agent")
+}
+
+// TestAnAgentNameIsOnePathComponent pins the refusal on the agent's own name, which
+// names the file an applier writes.
+func TestAnAgentNameIsOnePathComponent(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"", "..", "a/b", `a\b`} {
+		doc := AgentEntryDoc{Name: name, Entry: roles.AgentEntry{Shape: "writer"}}
+		if err := ValidateAgentEntryDoc(doc); !errors.Is(err, ErrAgentPath) {
+			t.Errorf("ValidateAgentEntryDoc of %q = %v, want the path refusal", name, err)
+		}
+	}
 }

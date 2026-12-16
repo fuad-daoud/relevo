@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -75,7 +76,7 @@ func parseServerAddArgs(rest []string, v *clientAddServerFlagValues) (string, re
 // checkServerEnrollment proves the new server accepts our key: a 401 is not
 // an error, and the enrollment lines name what the server admin needs.
 func checkServerEnrollment(servers remote.Servers, name, rawURL string, pem []byte, w io.Writer, asJSON bool) error {
-	key, err := remote.ParsePrivate(pem)
+	key, err := keys.ParsePrivate(pem)
 	if err != nil {
 		return err
 	}
@@ -375,7 +376,7 @@ func cmdServers(args []string) error {
 
 	var remoteRT relevo.Runtime
 	enrollLine := ""
-	if key, kerr := remote.ParsePrivate(L.ClientKey); kerr == nil {
+	if key, kerr := keys.ParsePrivate(L.ClientKey); kerr == nil {
 		remoteRT.Remote = client.New(servers, key, time.Now)
 		enrollLine = client.EnrollLine(key)
 	}

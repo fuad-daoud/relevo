@@ -79,10 +79,8 @@ func insertSampleRow(d Deps, s Sample) error {
 // behind it still keeps its rows; the read-time Prune on each of the two
 // documents is what covers it.
 //
-// The rows it removes are not recorded anywhere: the tables carry an insert
-// trigger alone, so an age delete exports nothing and no importer has to
-// reproduce it. Every machine prunes on its own clock, which is why the window
-// is a window rather than a set.
+// Every machine prunes on its own clock, which is why the window is a window
+// rather than a set.
 func PruneHistory(d Deps) (db.HistoryPruned, error) {
 	if d.History == nil {
 		return db.HistoryPruned{}, nil

@@ -10,10 +10,10 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// The rules for applying a synced item live in internal/config and
-// internal/synclog. What a test here pins is what the CLI shows of a revision
-// that arrived from another machine. No test here reaches a network or spawns
-// a harness: the synced revisions are written straight through the config doc.
+// The rules for applying a synced item live in internal/config. What a test here
+// pins is what the CLI shows of a revision that arrived from another machine. No
+// test here reaches a network or spawns a harness: the synced revisions are
+// written straight through the config doc.
 
 const (
 	syncZenA = `{"zen":{"url":"https://zen:1111","fingerprint":"sha256:abcd"}}`

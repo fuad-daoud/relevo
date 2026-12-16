@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -58,7 +59,7 @@ func TestAuthenticateCreatesTmpOwnerOnly(t *testing.T) {
 // server: HTTP 426 with the version code, and the audience-scheme response
 // header on every response -- the refusal, the non-/v1 426, and a 401 alike.
 func TestServeOldClientSkew(t *testing.T) {
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestServeOldClientSkew(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := s.clients.Add("old", remote.MarshalPublic(kp.Public, "old"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("old", keys.MarshalPublic(kp.Public, "old"), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	handler := s.Handler()
@@ -142,7 +143,7 @@ func TestReplayAcrossServersIsRefused(t *testing.T) {
 	const fpA = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const fpB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func TestReplayAcrossServersIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
-		if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+		if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
 			t.Fatalf("clients.Add: %v", err)
 		}
 		trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -251,7 +252,7 @@ func TestServeAudiencesFailsClosed(t *testing.T) {
 	}
 
 	// A server with an empty set refuses a valid request.
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +260,7 @@ func TestServeAudiencesFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	requireAuthError(t, s.Handler(), signedRequest(t, kp, "GET", "/v1/whoami", nil), remote.CodeWrongAudience)

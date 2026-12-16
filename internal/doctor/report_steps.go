@@ -11,8 +11,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/hooks"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
-	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
@@ -26,7 +26,7 @@ func serverProbeChecks(rt relevo.Runtime, L config.Loaded) (checks []Check, hasS
 		return nil, false
 	}
 	enrollLine := ""
-	if key, kerr := remote.ParsePrivate(L.ClientKey); kerr == nil {
+	if key, kerr := keys.ParsePrivate(L.ClientKey); kerr == nil {
 		enrollLine = client.EnrollLine(key)
 	}
 	ctx := context.Background()
@@ -51,12 +51,6 @@ func appendInfraRows(rep *Report, rt relevo.Runtime, env Env, deps Deps, stateRo
 	// The engine row sits next to the database row, so a report names what
 	// reads the file beside the file.
 	rep.Checks = InsertGlobalCheck(rep.Checks, engineCheck(db.EngineStatus(stateRoot)))
-	// The client-id row: a fleet's stamped key replacing this machine's own
-	// means the enrolled servers cease to recognise it. Read from the
-	// machine's own file, so it answers with the network blackholed.
-	if check, ok := ClientKeyCheck(clientKeyReplaced(rt.Config)); ok {
-		rep.Checks = InsertGlobalCheck(rep.Checks, check)
-	}
 	// The sandbox rows: the xdg one for every user, the linger and port ones
 	// only where the state root carries a dev-sandbox marker.
 	rep.Checks = sandboxChecks(env, serveMachineDB(rt), stateRoot, deps.ConfigRoot, rep.Checks)

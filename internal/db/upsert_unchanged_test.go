@@ -1,20 +1,30 @@
-package db
+package db_test
 
 import (
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
-// TestUpsertOfAnUnchangedRowQueuesNothing pins that writing a binding or a
-// round with the values it already holds records no outbox entry, while a
-// changed value still does: the daemon re-ingests a binding whenever its
-// revision moves, and every entry is one more row a synced machine exports.
-func TestUpsertOfAnUnchangedRowQueuesNothing(t *testing.T) {
-	d, sqlDB := truncateDB(t)
+// TestUpsertOfAnUnchangedRowWritesNothing pins that writing a binding or a
+// round with the values it already holds writes no row, while a changed value
+// still does: the daemon re-ingests a binding whenever its revision moves, and
+// every row it rewrites costs the disk for nothing.
+func TestUpsertOfAnUnchangedRowWritesNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relevo.db")
+	d, err := db.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
 	server := "zen"
-	binding := Binding{
+	binding := db.Binding{
 		Name: "w3-c5", CWD: "/home/x/w3", BuilderMode: "headless", Server: &server,
-		CreatedAt: time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC), IngestSource: IngestLive,
+		CreatedAt: time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC), IngestSource: db.IngestLive,
 	}
 	bindingID, err := d.UpsertBinding(binding)
 	if err != nil {
@@ -23,16 +33,14 @@ func TestUpsertOfAnUnchangedRowQueuesNothing(t *testing.T) {
 	started := time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC)
 	closed := started.Add(time.Hour)
 	cost := 0.42
-	round := Round{
+	round := db.Round{
 		BindingID: bindingID, Number: 1, StartedAt: started, ClosedAt: &closed,
-		Outcome: OutcomeReported, CostUSD: &cost,
+		Outcome: db.OutcomeReported, CostUSD: &cost,
 	}
 	if _, err := d.UpsertRound(round); err != nil {
 		t.Fatalf("UpsertRound: %v", err)
 	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, path)
 
 	if _, err := d.UpsertBinding(binding); err != nil {
 		t.Fatalf("UpsertBinding again: %v", err)
@@ -40,8 +48,8 @@ func TestUpsertOfAnUnchangedRowQueuesNothing(t *testing.T) {
 	if _, err := d.UpsertRound(round); err != nil {
 		t.Fatalf("UpsertRound again: %v", err)
 	}
-	if got := outboxRows(t, sqlDB, 0); len(got) != 0 {
-		t.Fatalf("an unchanged re-upsert recorded %d entries, want none: %+v", len(got), got)
+	if got := writes.Rows(t); len(got) != 0 {
+		t.Fatalf("an unchanged re-upsert wrote %v, want nothing", got)
 	}
 
 	done := "done"
@@ -53,8 +61,7 @@ func TestUpsertOfAnUnchangedRowQueuesNothing(t *testing.T) {
 	if _, err := d.UpsertRound(round); err != nil {
 		t.Fatalf("UpsertRound changed: %v", err)
 	}
-	got := outboxRows(t, sqlDB, 0)
-	if len(got) != 2 || got[0].tbl != "binding" || got[1].tbl != "round" {
-		t.Errorf("a changed re-upsert recorded %+v, want one binding and one round entry", got)
+	if got, want := writes.Rows(t, "binding", "round"), []string{"UPDATE binding", "UPDATE round"}; !slices.Equal(got, want) {
+		t.Errorf("a changed re-upsert wrote %v, want %v", got, want)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -517,13 +518,13 @@ func TestRefreshKeepsTheInstalledClientWhenTheBuildFails(t *testing.T) {
 func TestRefreshBuildsTheClientForAStoredKey(t *testing.T) {
 	t.Parallel()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
-		t.Fatalf("remote.Generate: %v", err)
+		t.Fatalf("keys.Generate: %v", err)
 	}
-	pem, err := remote.MarshalPrivate(kp)
+	pem, err := keys.MarshalPrivate(kp)
 	if err != nil {
-		t.Fatalf("remote.MarshalPrivate: %v", err)
+		t.Fatalf("keys.MarshalPrivate: %v", err)
 	}
 
 	src := &fakeSource{version: 1, loaded: loaded(t, policy.Policy{}, nil, nil)}
@@ -564,13 +565,13 @@ func TestRefreshWithoutAKeyWarnsAndCarriesNoClient(t *testing.T) {
 func TestDaemonUsesAServerAddedWhileRunning(t *testing.T) {
 	t.Parallel()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
-		t.Fatalf("remote.Generate: %v", err)
+		t.Fatalf("keys.Generate: %v", err)
 	}
-	pem, err := remote.MarshalPrivate(kp)
+	pem, err := keys.MarshalPrivate(kp)
 	if err != nil {
-		t.Fatalf("remote.MarshalPrivate: %v", err)
+		t.Fatalf("keys.MarshalPrivate: %v", err)
 	}
 
 	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))

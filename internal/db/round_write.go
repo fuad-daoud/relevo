@@ -9,9 +9,6 @@ import (
 
 // UpsertRound inserts or updates r by its natural key: (binding_id, number).
 func (t *Tx) UpsertRound(r Round) (string, error) {
-	if err := t.guardRoot(r.BindingID); err != nil {
-		return "", err
-	}
 	if r.BindingID == "" {
 		return "", fmt.Errorf("db: upsert round: BindingID: %w", ErrInvalid)
 	}

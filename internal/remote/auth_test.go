@@ -6,14 +6,16 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
 // testAudience is the audience every sign/verify test binds its requests to.
 const testAudience = "host:test"
 
-func setupAuthFixture(t *testing.T) (Keypair, KeyLookup, *NonceWindow) {
+func setupAuthFixture(t *testing.T) (keys.Keypair, KeyLookup, *NonceWindow) {
 	t.Helper()
-	kp, err := Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}

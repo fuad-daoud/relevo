@@ -12,16 +12,11 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
-// Round 3 made every display read combine every origin's history rows, because
-// what a panel shows is the window across the fleet. The other half of that
-// round is what must not change: a pick reads the live ledger and the gates
-// document, and neither the ledger nor a history row is where a peer's outage
-// or a peer's latency reaches this machine's scheduling.
-//
-// A peer's rate limit does gate here, by design: a provider's quota is the
-// provider's, so the gates document carries it to every machine. A peer's
-// history is a different thing -- it is a record of what happened on a machine
-// this one does not run a round on.
+// Every display read combines every origin's history rows, because what a panel
+// shows is the window across the fleet. A pick reads the live ledger alone: a
+// peer's history is a record of what happened on a machine this one does not run a
+// round on, so neither its outages nor its latencies reach this machine's
+// scheduling.
 
 // historyPickRuntime is a runtime over the three-ref candidate set with a real
 // shared file behind it, which is where a peer's history rows land.
@@ -62,7 +57,7 @@ func seedPeerHistory(t *testing.T, shared *db.DB, peer string, token string) {
 	}
 }
 
-// TestPeerHistoryNeverGatesAPick is Round 3 step 2: a peer's outage and a peer's
+// TestPeerHistoryNeverGatesAPick pins that a peer's outage and a peer's
 // slow sample are present, and this machine's pick is the one it would have made
 // with an empty shared file. The peer-origin rows do reach a display read -- the
 // assertion below proves they are readable, so the test cannot pass by the rows

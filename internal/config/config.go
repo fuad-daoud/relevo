@@ -11,7 +11,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/roles"
-	"github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
 
@@ -31,12 +30,11 @@ const (
 	Hooks      Section = "hooks"
 	Workflows  Section = "workflows"
 	Repos      Section = "repos"
-	Sync       Section = "sync"
 )
 
 // Sections is the order an import checks and stores the sections, and the order
 // EncodeDoc and DiffDocs render them.
-var Sections = []Section{Candidates, Agents, Actors, Accounts, Policy, Roles, Prices, Servers, Hooks, Workflows, Repos, Sync}
+var Sections = []Section{Candidates, Agents, Actors, Accounts, Policy, Roles, Prices, Servers, Hooks, Workflows, Repos}
 
 // sectionFile maps a section to the file it is imported from.
 var sectionFile = map[Section]string{
@@ -102,8 +100,8 @@ type Store struct {
 	message string
 	now     func() time.Time
 	// unstamped marks a store whose writes are not a person's edit: an item
-	// that came from a peer (the export state already stands for it), the
-	// seed, a migration. Such a write records no write stamp.
+	// that came from a peer, the seed, a migration. Such a write records no
+	// write stamp.
 	unstamped bool
 	// files is where the hooks section's embedded scripts are written, and
 	// root is the config root every root-relative name is measured against.
@@ -396,9 +394,6 @@ func Validate(sec Section, body []byte) ([]string, error) {
 		return nil, err
 	case Repos:
 		_, err := ParseRepos(body)
-		return nil, err
-	case Sync:
-		_, err := sync.ParseSettings(body)
 		return nil, err
 	default:
 		return nil, fmt.Errorf("unknown config section %q", sec)

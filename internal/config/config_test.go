@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/sync"
 )
 
 func TestImportAllFiles(t *testing.T) {
@@ -446,21 +445,21 @@ func TestSecretDeleteAndNames(t *testing.T) {
 	t.Parallel()
 
 	s := openStore(t)
-	if err := s.PutSecret(sync.SecretR2Bucket, []byte("ts-key")); err != nil {
+	if err := s.PutSecret(otherSecret, []byte("ts-key")); err != nil {
 		t.Fatalf("PutSecret: %v", err)
 	}
 	names, err := s.SecretNames()
 	if err != nil {
 		t.Fatalf("SecretNames: %v", err)
 	}
-	if !reflect.DeepEqual(names, []string{sync.SecretR2Bucket}) {
-		t.Errorf("SecretNames = %v, want [%s]", names, sync.SecretR2Bucket)
+	if !reflect.DeepEqual(names, []string{otherSecret}) {
+		t.Errorf("SecretNames = %v, want [%s]", names, otherSecret)
 	}
 
-	if err := s.SecretDelete(sync.SecretR2Bucket); err != nil {
+	if err := s.SecretDelete(otherSecret); err != nil {
 		t.Fatalf("SecretDelete: %v", err)
 	}
-	if _, ok, err := s.Secret(sync.SecretR2Bucket); err != nil || ok {
+	if _, ok, err := s.Secret(otherSecret); err != nil || ok {
 		t.Errorf("secret after delete = ok %v, err %v, want absent", ok, err)
 	}
 }

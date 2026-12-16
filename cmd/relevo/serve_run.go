@@ -20,10 +20,10 @@ import (
 	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/isolate"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/relevo"
-	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
@@ -224,7 +224,7 @@ func serveListenerTLS(d *db.DB, insecureHTTP bool) (*tls.Certificate, string, er
 	if err != nil {
 		return nil, "", err
 	}
-	return &c, client.FingerprintOf(c.Leaf.Raw), nil
+	return &c, keys.Fingerprint(c.Leaf.Raw), nil
 }
 
 // serveBuilderCap resolves the builder cap: the flag when positive, else the

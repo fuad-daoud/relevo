@@ -415,8 +415,12 @@ func (s *Store) load(name string) (Binding, error) {
 		return Binding{}, fmt.Errorf("read binding %q: %w", name, err)
 	}
 	if !ok {
-		if herr := s.handedOver(d, name); herr != nil {
-			return Binding{}, herr
+		foreign, ferr := s.writtenElsewhere(d, name)
+		if ferr != nil {
+			return Binding{}, fmt.Errorf("read binding %q: %w", name, ferr)
+		}
+		if foreign != nil {
+			return Binding{}, foreign
 		}
 		return Binding{}, fmt.Errorf("%s: %w", name, ErrNotFound)
 	}

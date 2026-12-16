@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
@@ -31,14 +32,14 @@ var (
 	fixedNonce = "nonce-fixed-0001"
 )
 
-func fixedKeypair() Keypair {
+func fixedKeypair() keys.Keypair {
 	var seed [32]byte
 	for i := range seed {
 		seed[i] = byte(i + 1)
 	}
 	priv := ed25519.NewKeyFromSeed(seed[:])
 	pub := priv.Public().(ed25519.PublicKey)
-	return Keypair{Private: priv, Public: pub}
+	return keys.Keypair{Private: priv, Public: pub}
 }
 
 func assertGolden(t *testing.T, name string, got []byte) {

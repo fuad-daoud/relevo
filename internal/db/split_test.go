@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestSplitOpen pins that one split open yields two files at the same schema
@@ -72,21 +73,31 @@ func TestSplitDonePinsTheGuardRead(t *testing.T) {
 	}
 }
 
-// TestOriginSchemaIsKeptInTheLocalFile pins where the schema versions other
-// installations were seen at live: they describe this machine's view.
-func TestOriginSchemaIsKeptInTheLocalFile(t *testing.T) {
+// TestSecretStoreKeepsSecretsInTheLocalFile pins which file a secret lands in: the
+// machine's own, and never the shared one beside it.
+func TestSecretStoreKeepsSecretsInTheLocalFile(t *testing.T) {
 	d, err := OpenSplit(filepath.Join(t.TempDir(), "relevo.db"), Options{})
 	if err != nil {
 		t.Fatalf("OpenSplit: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	if err := d.NoteOriginSchema("zen", 31); err != nil {
-		t.Fatalf("NoteOriginSchema: %v", err)
+	s := SecretStore{DB: d}
+	if err := s.SecretPut("client.key", []byte("k"), time.Now()); err != nil {
+		t.Fatalf("SecretPut: %v", err)
 	}
-	if _, ok, err := d.KVGet(originSchemaKey); err != nil || ok {
-		t.Errorf("shared file holds %s (present %t, err %v), want it only in the local file", originSchemaKey, ok, err)
+	if got, ok, err := s.SecretGet("client.key"); err != nil || !ok || string(got) != "k" {
+		t.Errorf("SecretGet = %q, %v, %v, want the stored value", got, ok, err)
 	}
-	if got, err := d.OriginSchemas(); err != nil || got["zen"] != 31 {
-		t.Errorf("OriginSchemas = (%v, %v), want zen at 31", got, err)
+	if names, err := s.SecretNames(); err != nil || len(names) != 1 {
+		t.Errorf("SecretNames = %v, %v, want the one name", names, err)
+	}
+	if _, ok, err := d.SecretGet("client.key"); err != nil || ok {
+		t.Errorf("the shared file holds the secret (present %v, err %v)", ok, err)
+	}
+	if err := s.SecretDelete("client.key"); err != nil {
+		t.Fatalf("SecretDelete: %v", err)
+	}
+	if _, ok, err := s.SecretGet("client.key"); err != nil || ok {
+		t.Errorf("SecretGet after the delete = present %v, %v, want absent", ok, err)
 	}
 }

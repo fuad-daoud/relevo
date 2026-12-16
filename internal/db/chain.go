@@ -358,16 +358,14 @@ func (t *Tx) insertChain(c ChainRow, createdAt, updatedAt time.Time) error {
 }
 
 // ChainDelete removes owner's chain named name, with its trace and its member
-// and check rows. The trace is deleted here rather than left to the foreign
-// key's ON DELETE CASCADE: a cascaded child's outbox entry carries no origin,
-// so its delete would never be exported.
+// and check rows. The trace goes with the row, through its foreign key. The
+// member and check rows have none, so they are deleted first, while the chain
+// row still names them.
 func (t *Tx) ChainDelete(owner, name string) error {
-	tables := []string{"chain_event"}
 	if t.hasChainCustom() {
-		tables = append(tables, "chain_member", "chain_check")
-	}
-	if err := t.chainDeleteChildren(owner, name, tables); err != nil {
-		return err
+		if err := t.chainDeleteChildren(owner, name, []string{"chain_member", "chain_check"}); err != nil {
+			return err
+		}
 	}
 	if _, err := t.exec(`DELETE FROM chains WHERE `+originScope+` AND owner = ? AND name = ?`,
 		t.origin, owner, name); err != nil {

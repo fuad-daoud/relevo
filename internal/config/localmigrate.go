@@ -66,7 +66,7 @@ func (s *Store) EnsureLocalLayer() (moved bool, err error) {
 
 // localLayerReady refuses while machine fields are still in the shared
 // config: until the move runs, the shared bodies still carry this machine's
-// directories, which an exporter must not send a peer.
+// directories, which must not reach a peer.
 func (s *Store) localLayerReady() error {
 	_, done, err := s.db.KVGet(localLayerMarker)
 	if err != nil {

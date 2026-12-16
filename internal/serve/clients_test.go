@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/isolate"
-	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
 // TestAddSetsUnixUserOnActiveKey pins the enrolment rule: a new key stores the
@@ -15,12 +15,12 @@ import (
 // instead of answering ErrAlreadyEnrolled, and a call with no user at all is
 // still the already-enrolled refusal.
 func TestAddSetsUnixUserOnActiveKey(t *testing.T) {
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := &Clients{}
-	pubLine := remote.MarshalPublic(kp.Public, "alice")
+	pubLine := keys.MarshalPublic(kp.Public, "alice")
 
 	if _, err := c.Add("alice", pubLine, "alice", time.Now()); err != nil {
 		t.Fatalf("first Add: %v", err)

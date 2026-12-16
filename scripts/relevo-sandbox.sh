@@ -309,10 +309,10 @@ cmd_create() {
 		# them would write the caller's home. Both steps tolerate failure: a
 		# sandbox without seeded candidates or with a failing doctor is still
 		# a working sandbox, and the warning names the manual repair.
-		# Seed the sandbox config from the host's, section by section: a whole
-		# export cannot be imported as-is (export carries a "sync" section
-		# import refuses), so every set section travels by get/set and anything
-		# unset is skipped. The host side runs through PATH, the sandbox side
+		# Seed the sandbox config from the host's, section by section: the host
+		# may run another release, whose whole export can hold what this import
+		# refuses, so every set section travels by get/set and anything unset is
+		# skipped. The host side runs through PATH, the sandbox side
 		# through the absolute binary path, so neither lookup can reach the
 		# wrong relevo. Secrets never travel this way -- export omits them --
 		# so remote placements need `config secret set` inside afterwards, and

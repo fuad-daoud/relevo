@@ -3,12 +3,12 @@ package relevo
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -29,11 +29,11 @@ func TestAnIdleTickWritesNothing(t *testing.T) {
 	w.tick(t)
 	w.tick(t)
 	w.tick(t)
-	w.writes.reset(t)
+	w.writes.Reset(t)
 	for i := 0; i < 20; i++ {
 		w.tick(t)
 	}
-	if rows := w.writes.rows(t); len(rows) != 0 {
+	if rows := w.writes.Rows(t); len(rows) != 0 {
 		t.Errorf("20 idle ticks changed %d rows, want 0: %v", len(rows), rows)
 	}
 }
@@ -52,11 +52,11 @@ func TestAnIdleRemoteBindingWritesNothing(t *testing.T) {
 		}
 		w.tick(t)
 		w.tick(t)
-		w.writes.reset(t)
+		w.writes.Reset(t)
 		for i := 0; i < 20; i++ {
 			w.tick(t)
 		}
-		if rows := w.writes.rows(t); len(rows) != 0 {
+		if rows := w.writes.Rows(t); len(rows) != 0 {
 			t.Errorf("20 idle ticks against moving clocks changed %d rows, want 0: %v",
 				len(rows), rows)
 		}
@@ -71,7 +71,7 @@ func TestAnIdleRemoteBindingWritesNothing(t *testing.T) {
 		w.d.backoff.now = func() time.Time { return w.now }
 		w.tick(t)
 		w.tick(t)
-		w.writes.reset(t)
+		w.writes.Reset(t)
 		// One failed read, then the server answers again: still idle,
 		// unstamped, nothing written.
 		blips := 0
@@ -93,7 +93,7 @@ func TestAnIdleRemoteBindingWritesNothing(t *testing.T) {
 			t.Fatalf("status %q since %v after one blip, want idle and no outage",
 				got.Builder.RemoteStatus, got.RemoteUnreachableSince)
 		}
-		if rows := w.writes.rows(t); len(rows) != 0 {
+		if rows := w.writes.Rows(t); len(rows) != 0 {
 			t.Errorf("one blip changed %d rows, want 0: %v", len(rows), rows)
 		}
 
@@ -126,11 +126,11 @@ func TestAnIdleRemoteBindingWritesNothing(t *testing.T) {
 			t.Fatalf("status %q since %v after the outage, want idle and no outage",
 				got.Builder.RemoteStatus, got.RemoteUnreachableSince)
 		}
-		w.writes.reset(t)
+		w.writes.Reset(t)
 		for i := 0; i < 5; i++ {
 			w.tick(t)
 		}
-		if rows := w.writes.rows(t); len(rows) != 0 {
+		if rows := w.writes.Rows(t); len(rows) != 0 {
 			t.Errorf("5 idle ticks changed %d rows, want 0: %v", len(rows), rows)
 		}
 	})
@@ -140,7 +140,7 @@ func TestAnIdleRemoteBindingWritesNothing(t *testing.T) {
 // running, and a count of every row any file of its database changes.
 type idleWorld struct {
 	mdb    *db.DB
-	writes *writeCounter
+	writes *dbtest.Writes
 	fr     *fakeRemote
 	now    time.Time
 	d      *Daemon
@@ -175,7 +175,7 @@ func newIdleWorld(t *testing.T) *idleWorld {
 	rt.MasterMinds = minds
 	rt.Now = func() time.Time { return w.now }
 	w.d = NewDaemon(rt, time.Second)
-	w.writes = newWriteCounter(t, st.DBPath())
+	w.writes = dbtest.CountWrites(t, st.DBPath())
 	return w
 }
 
@@ -209,7 +209,7 @@ func (w *idleWorld) seedLocal(t *testing.T, name string) {
 			t.Fatalf("archive %s: %v", name, err)
 		}
 	case "given":
-		giveAway(t, w.mdb, name, db.LeftHandover)
+		giveAway(t, w.mdb, name)
 	}
 }
 
@@ -219,65 +219,6 @@ func (w *idleWorld) tick(t *testing.T) {
 		t.Fatalf("Tick: %v", err)
 	}
 	w.now = w.now.Add(time.Second)
-}
-
-// writeCounter records every row changed in every table of both files of one
-// database, through triggers, so it sees each connection's writes and a row
-// rewritten with the values it already had.
-type writeCounter struct{ files []*sql.DB }
-
-func newWriteCounter(t *testing.T, path string) *writeCounter {
-	t.Helper()
-	c := &writeCounter{}
-	for _, file := range []string{path, db.SplitPath(path)} {
-		raw, err := db.OpenRaw(file)
-		if err != nil {
-			t.Fatalf("db.OpenRaw(%s): %v", file, err)
-		}
-		t.Cleanup(func() { _ = raw.Close() })
-		tables := queryStrings(t, raw, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
-		if len(tables) == 0 {
-			t.Fatalf("%s has no table to watch", file)
-		}
-		stmts := []string{`CREATE TABLE test_change (change TEXT NOT NULL)`}
-		for _, table := range tables {
-			for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
-				stmts = append(stmts, fmt.Sprintf(
-					`CREATE TRIGGER test_change_%[1]s_%[2]s AFTER %[2]s ON "%[1]s" BEGIN INSERT INTO test_change VALUES ('%[2]s %[1]s'); END`,
-					table, op))
-			}
-		}
-		for _, stmt := range stmts {
-			if _, err := raw.Exec(stmt); err != nil {
-				t.Fatalf("%s: %v", stmt, err)
-			}
-		}
-		c.files = append(c.files, raw)
-	}
-	return c
-}
-
-// reset forgets what was recorded, and fails when nothing was: the warm-up and
-// the seeding write, so an empty record there is a counter that sees nothing.
-func (c *writeCounter) reset(t *testing.T) {
-	t.Helper()
-	if len(c.rows(t)) == 0 {
-		t.Fatal("the counter saw no write before the idle ticks")
-	}
-	for _, raw := range c.files {
-		if _, err := raw.Exec(`DELETE FROM test_change`); err != nil {
-			t.Fatalf("reset the write counter: %v", err)
-		}
-	}
-}
-
-func (c *writeCounter) rows(t *testing.T) []string {
-	t.Helper()
-	var out []string
-	for _, raw := range c.files {
-		out = append(out, queryStrings(t, raw, `SELECT change FROM test_change ORDER BY rowid`)...)
-	}
-	return out
 }
 
 func queryStrings(t *testing.T, raw *sql.DB, query string) []string {

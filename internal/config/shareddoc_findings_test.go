@@ -32,17 +32,17 @@ func localKeyCount(t *testing.T, s *Store) int {
 
 // TestApplyDropsPeerMachineFieldsFromTheSharedBody pins that machine fields on
 // an arriving account item or policy body land nowhere: not in the shared row
-// and not in what Items re-exports.
+// and not in what Items hands out.
 func TestApplyDropsPeerMachineFieldsFromTheSharedBody(t *testing.T) {
 	t.Parallel()
 
 	s := openRootedStore(t)
 	seedDocConfig(t, s)
-	if err := s.Doc().Apply("accounts/work", json.RawMessage(
+	if err := arrive(s.Doc(), "accounts/work", json.RawMessage(
 		`{"name":"work","harness":"claude","groups":["anthropic"],"config_dir":"/peer/dir","home":"/peer/home"}`)); err != nil {
 		t.Fatalf("Apply(accounts/work): %v", err)
 	}
-	if err := s.Doc().Apply("policy", json.RawMessage(
+	if err := arrive(s.Doc(), "policy", json.RawMessage(
 		`{"order":{"builder":["claude/anthropic/sonnet"]},"serve":{"max_builders":9}}`)); err != nil {
 		t.Fatalf("Apply(policy): %v", err)
 	}

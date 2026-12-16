@@ -98,9 +98,9 @@ func TestServedPickHonoursGateRecordedByHostGateVerb(t *testing.T) {
 }
 
 // TestGateUnionCountsASubjectHeldByBothRowsOnce: a rate limit on one subject
-// recorded in the serve row AND live in the host row -- the shape a gate
-// reaches when a client forwarded it and the synced gates document later
-// applied it -- renders exactly one gate for the token it gates.
+// recorded in the serve row AND live in the host row -- the shape a gate reaches
+// when a client forwarded it and a person also recorded it on the host -- renders
+// exactly one gate for the token it gates.
 func TestGateUnionCountsASubjectHeldByBothRowsOnce(t *testing.T) {
 	t.Parallel()
 

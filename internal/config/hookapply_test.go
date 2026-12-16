@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/harness"
 )
 
@@ -284,7 +283,7 @@ func TestHooksArgvRelativizesInsideRoot(t *testing.T) {
 
 // TestHooksArgvOutsideRootStaysLocal pins the path rule: an argv row naming
 // anything outside the config root is this machine's, so it moves to the local
-// layer and never appears in the shared body an exporter sends.
+// layer and never appears in the shared body a peer receives.
 func TestHooksArgvOutsideRootStaysLocal(t *testing.T) {
 	t.Parallel()
 	store, _, _ := hooksRootStore(t)
@@ -397,7 +396,7 @@ func TestHooksApplyKeepsHandEdits(t *testing.T) {
 		t.Parallel()
 		store, applier, _ := hooksRootStore(t)
 		arriving := `{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"bmV3","exec":true}}}`
-		if err := store.Doc().Apply(string(Hooks), json.RawMessage(arriving)); err != nil {
+		if err := arrive(store.Doc(), string(Hooks), json.RawMessage(arriving)); err != nil {
 			t.Fatalf("Apply: %v", err)
 		}
 		path := filepath.Join(applier.root, hooksDirName, "PreToolUse.d", "a.sh")
@@ -410,11 +409,11 @@ func TestHooksApplyKeepsHandEdits(t *testing.T) {
 		t.Parallel()
 		store, applier, _ := hooksRootStore(t)
 		arriving := `{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"bmV3","exec":true}}}`
-		if err := store.Doc().Apply(string(Hooks), json.RawMessage(arriving)); err != nil {
+		if err := arrive(store.Doc(), string(Hooks), json.RawMessage(arriving)); err != nil {
 			t.Fatalf("first Apply: %v", err)
 		}
 		writes := applier.writes
-		if err := store.Doc().Apply(string(Hooks), json.RawMessage(arriving)); err != nil {
+		if err := arrive(store.Doc(), string(Hooks), json.RawMessage(arriving)); err != nil {
 			t.Fatalf("second Apply: %v", err)
 		}
 		if applier.writes != writes {
@@ -425,13 +424,13 @@ func TestHooksApplyKeepsHandEdits(t *testing.T) {
 	t.Run("a hand edit is kept", func(t *testing.T) {
 		t.Parallel()
 		store, applier, _ := hooksRootStore(t)
-		if err := store.Doc().Apply(string(Hooks),
+		if err := arrive(store.Doc(), string(Hooks),
 			json.RawMessage(`{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"bmV3","exec":true}}}`)); err != nil {
 			t.Fatalf("first Apply: %v", err)
 		}
 		path := filepath.Join(applier.root, hooksDirName, "PreToolUse.d", "a.sh")
 		applier.files[path] = []byte("edited by a person")
-		if err := store.Doc().Apply(string(Hooks),
+		if err := arrive(store.Doc(), string(Hooks),
 			json.RawMessage(`{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"bmV3","exec":true}}}`)); err != nil {
 			t.Fatalf("second Apply: %v", err)
 		}
@@ -450,12 +449,12 @@ func TestHooksApplyPeerUpdatesLand(t *testing.T) {
 	t.Run("an update to an unedited script lands", func(t *testing.T) {
 		t.Parallel()
 		store, applier, _ := hooksRootStore(t)
-		if err := store.Doc().Apply(string(Hooks),
+		if err := arrive(store.Doc(), string(Hooks),
 			json.RawMessage(`{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"Zmlyc3Q=","exec":true}}}`)); err != nil {
 			t.Fatalf("first Apply: %v", err)
 		}
 		path := filepath.Join(applier.root, hooksDirName, "PreToolUse.d", "a.sh")
-		if err := store.Doc().Apply(string(Hooks),
+		if err := arrive(store.Doc(), string(Hooks),
 			json.RawMessage(`{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"c2Vjb25k","exec":true}}}`)); err != nil {
 			t.Fatalf("second Apply: %v", err)
 		}
@@ -469,7 +468,7 @@ func TestHooksApplyPeerUpdatesLand(t *testing.T) {
 	t.Run("an exec flip lands", func(t *testing.T) {
 		t.Parallel()
 		store, applier, _ := hooksRootStore(t)
-		if err := store.Doc().Apply(string(Hooks),
+		if err := arrive(store.Doc(), string(Hooks),
 			json.RawMessage(`{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"c2hlbGw=","exec":true}}}`)); err != nil {
 			t.Fatalf("first Apply: %v", err)
 		}
@@ -477,7 +476,7 @@ func TestHooksApplyPeerUpdatesLand(t *testing.T) {
 		if !applier.execs[path] {
 			t.Fatal("the first write left the script unexecutable, want it executable")
 		}
-		if err := store.Doc().Apply(string(Hooks),
+		if err := arrive(store.Doc(), string(Hooks),
 			json.RawMessage(`{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"c2hlbGw=","exec":false}}}`)); err != nil {
 			t.Fatalf("second Apply: %v", err)
 		}
@@ -491,17 +490,17 @@ func TestHooksApplyPeerUpdatesLand(t *testing.T) {
 
 	// An arriving item that already holds what is on disk writes nothing and
 	// records nothing: a re-apply that rewrote every file would stamp and
-	// re-export the document on every import.
+	// record a write on every import.
 	t.Run("an identical re-apply is unstamped", func(t *testing.T) {
 		t.Parallel()
 		store, applier, _ := hooksRootStore(t)
 		arriving := `{"files":{"hooks/PreToolUse.d/a.sh":{"contents":"c2hlbGw=","exec":true}}}`
-		if err := store.Doc().Apply(string(Hooks), json.RawMessage(arriving)); err != nil {
+		if err := arrive(store.Doc(), string(Hooks), json.RawMessage(arriving)); err != nil {
 			t.Fatalf("first Apply: %v", err)
 		}
 		writes := applier.writes
 		cache := store.readFileHashes()
-		if err := store.Doc().Apply(string(Hooks), json.RawMessage(arriving)); err != nil {
+		if err := arrive(store.Doc(), string(Hooks), json.RawMessage(arriving)); err != nil {
 			t.Fatalf("second Apply: %v", err)
 		}
 		if applier.writes != writes {
@@ -535,7 +534,7 @@ func TestCleanPeerUpdateIsNotDrift(t *testing.T) {
 	writeFile(t, pathA, "edited by a person\n", 0o755)
 	// The peer sends an update to the untouched script and restates the edited
 	// one, which is what a peer that has not seen the edit sends.
-	if err := store.Doc().Apply(string(Hooks), json.RawMessage(
+	if err := arrive(store.Doc(), string(Hooks), json.RawMessage(
 		`{"files":{"`+relA+`":{"contents":"Zmlyc3QK","exec":true},`+
 			`"`+relB+`":{"contents":"`+base64.StdEncoding.EncodeToString([]byte("updated\n"))+`","exec":true}}}`)); err != nil {
 		t.Fatalf("Apply: %v", err)
@@ -558,10 +557,9 @@ func TestCleanPeerUpdateIsNotDrift(t *testing.T) {
 	}
 }
 
-// TestHookFileChangeStampsAndSignals pins the capture as a person's edit: a
-// hand-edited script on disk is a config write, so the hooks item is stamped
-// and the document is signalled for export.
-func TestHookFileChangeStampsAndSignals(t *testing.T) {
+// TestHookFileChangeStamps pins the capture as a person's edit: a hand-edited
+// script on disk is a config write, so the hooks item gets a newer stamp.
+func TestHookFileChangeStamps(t *testing.T) {
 	t.Parallel()
 	store, _, root := hooksRootStore(t)
 	rel := writeScript(t, root, "PreToolUse", "check.sh", "first\n", true)
@@ -572,8 +570,9 @@ func TestHookFileChangeStampsAndSignals(t *testing.T) {
 	if _, err := store.CaptureHookFiles(); err != nil {
 		t.Fatalf("first capture: %v", err)
 	}
-	if err := clearDocSignals(store); err != nil {
-		t.Fatalf("clear signals: %v", err)
+	seeded, _, err := store.db.ConfigWriteStamp(string(Hooks))
+	if err != nil {
+		t.Fatalf("read the seeded stamp: %v", err)
 	}
 	// A person edits the script in their editor.
 	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte("second\n"), 0o755); err != nil {
@@ -583,22 +582,14 @@ func TestHookFileChangeStampsAndSignals(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("CaptureHookFiles = %v, %v; want the edit to be captured", changed, err)
 	}
-	if _, ok, err := store.Doc().ItemWriteStamp(string(Hooks)); err != nil || !ok {
-		t.Fatalf("hooks write stamp = %v (present %v); want the capture to stamp it", ok, err)
-	}
-	signals, err := store.db.DocSignals()
-	if err != nil {
-		t.Fatalf("DocSignals: %v", err)
-	}
-	if !hasConfigSignal(signals) {
-		t.Fatalf("signals = %v, want the config document signalled", signals)
+	if stamp, _, err := store.db.ConfigWriteStamp(string(Hooks)); err != nil || !stampAfter(t, stamp, seeded) {
+		t.Fatalf("hooks write stamp = %q, %v; want one later than %q", stamp, err, seeded)
 	}
 }
 
 // TestUnchangedHookFileIsUnstamped pins the other half of the capture: with
-// nothing edited there is no write, so no stamp and no signal. A capture on
-// every steady attempt that stamped every time would make the config re-export
-// itself forever.
+// nothing edited there is no write, so no stamp. A capture that stamped every
+// time would make a machine nobody touched win over every peer's edit.
 func TestUnchangedHookFileIsUnstamped(t *testing.T) {
 	t.Parallel()
 	store, _, root := hooksRootStore(t)
@@ -610,10 +601,7 @@ func TestUnchangedHookFileIsUnstamped(t *testing.T) {
 	if _, err := store.CaptureHookFiles(); err != nil {
 		t.Fatalf("first capture: %v", err)
 	}
-	if err := clearDocSignals(store); err != nil {
-		t.Fatalf("clear signals: %v", err)
-	}
-	before, _, err := store.Doc().ItemWriteStamp(string(Hooks))
+	before, _, err := store.db.ConfigWriteStamp(string(Hooks))
 	if err != nil {
 		t.Fatalf("read the stamp before: %v", err)
 	}
@@ -621,19 +609,12 @@ func TestUnchangedHookFileIsUnstamped(t *testing.T) {
 	if err != nil || changed {
 		t.Fatalf("CaptureHookFiles = %v, %v; want no change on an unedited file", changed, err)
 	}
-	after, ok, err := store.Doc().ItemWriteStamp(string(Hooks))
+	after, ok, err := store.db.ConfigWriteStamp(string(Hooks))
 	if err != nil {
 		t.Fatalf("read the stamp after: %v", err)
 	}
 	if !ok || after != before {
 		t.Fatalf("hooks write stamp = %q (present %v), want the unchanged %q", after, ok, before)
-	}
-	signals, err := store.db.DocSignals()
-	if err != nil {
-		t.Fatalf("DocSignals: %v", err)
-	}
-	if hasConfigSignal(signals) {
-		t.Fatalf("signals = %v, want the config document left alone", signals)
 	}
 }
 
@@ -757,31 +738,6 @@ func TestHookScriptSymlinkIsNotCarried(t *testing.T) {
 	if rel := HookPathOf("PreToolUse", "link.sh"); len(doc.Files[rel].Contents) != 0 {
 		t.Errorf("a symlinked script was carried: %q", doc.Files[rel].Contents)
 	}
-}
-
-// clearDocSignals forgets every pending export signal, so a test can tell the
-// signal the capture made from the one the write that seeded it made.
-func clearDocSignals(s *Store) error {
-	signals, err := s.db.DocSignals()
-	if err != nil {
-		return err
-	}
-	for _, sig := range signals {
-		if err := s.db.RecordDocExport(sig, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// hasConfigSignal reports whether the config document is signalled for export.
-func hasConfigSignal(signals []db.DocSignal) bool {
-	for _, sig := range signals {
-		if sig.Doc == Config {
-			return true
-		}
-	}
-	return false
 }
 
 // jsonStr encodes one string as a JSON string, for a body built by

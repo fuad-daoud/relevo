@@ -6,14 +6,15 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// TestChainPullAndPollAgreeOnAQueuedMember pins the queued member's shared row
+// TestChainPullAndPollAgreeOnAQueuedMember pins the queued member's record
 // across the two passes that both read it every tick: the per-binding poll
 // records the server's queue facts, and the chain pull must leave them, or
-// each tick rewrites the synced row twice and every machine pulls it.
+// each tick rewrites the record twice for a member that has not moved.
 func TestChainPullAndPollAgreeOnAQueuedMember(t *testing.T) {
 	t.Parallel()
 
@@ -49,8 +50,8 @@ func TestChainPullAndPollAgreeOnAQueuedMember(t *testing.T) {
 			t.Fatalf("poll: %v", err)
 		}
 	}
-	raw := outboxRaw(t, rt)
-	count := func() int { return outboxPerTable(t, raw)["binding_record"] }
+	writes := dbtest.CountWrites(t, rt.Store.DBPath())
+	count := func() int { return writesPerTable(t, writes)["binding_record"] }
 
 	poll()
 	pullRounds(t, rt, "shop")
@@ -60,7 +61,7 @@ func TestChainPullAndPollAgreeOnAQueuedMember(t *testing.T) {
 		pullRounds(t, rt, "shop")
 	}
 	if got := count(); got != before {
-		t.Errorf("binding_record outbox entries = %d after three poll+pull ticks, want %d: a queued member's unchanged row is rewritten", got, before)
+		t.Errorf("binding_record rows written = %d after three poll+pull ticks, want %d: a queued member's unchanged row is rewritten", got, before)
 	}
 	q := chainBinding(t, rt, "shop").Builder.RemoteQueue
 	if q == nil || q.Position != 2 || q.Wait != "memory" {

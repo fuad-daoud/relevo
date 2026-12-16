@@ -136,18 +136,6 @@ func (c *Client) unmergedPaths(ctx context.Context, dir string) ([]string, error
 	return paths, nil
 }
 
-// Push pushes branch to remote and sets it as branch's upstream. A rebase
-// rewrites the branch and so needs --force-with-lease; --merge does not rewrite
-// it and does not.
-func (c *Client) Push(ctx context.Context, dir, remote, branch string, forceWithLease bool) error {
-	args := []string{"push", "-u", remote, branch}
-	if forceWithLease {
-		args = append(args, "--force-with-lease")
-	}
-	_, err := c.run(ctx, dir, nil, args...)
-	return err
-}
-
 func (c *Client) Remotes(ctx context.Context, dir string) ([]string, error) {
 	out, err := c.run(ctx, dir, nil, "remote")
 	if err != nil {

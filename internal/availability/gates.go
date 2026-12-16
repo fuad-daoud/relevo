@@ -43,8 +43,7 @@ const SpawnFailedCooldown = 10 * time.Minute
 // A rate-limit entry is stamped as a person's edit of that subject's gate: a
 // provider's quota is the provider's, so every machine gating it should see it.
 // A spawn failure is stamped for nothing, because it says only that this
-// machine could not start that candidate, and the gates document never exports
-// one.
+// machine could not start that candidate.
 func AppendEntryLocked(d Deps, e Entry) error {
 	if err := mutateLedgerLocked(d, stampedSubjects(e), func(l Ledger) Ledger { return l.Append(e) }); err != nil {
 		return err
@@ -230,7 +229,7 @@ func Available(d Deps, subject, source string) (provider string, removed int, er
 		cleared := clearSubjects(l, provider, accountName)
 		l, removed, oldest = clearLedger(l, cleared)
 
-		// A clear that removed nothing stamps and signals nothing.
+		// A clear that removed nothing stamps nothing.
 		var stamped []string
 		if removed > 0 {
 			stamped = cleared

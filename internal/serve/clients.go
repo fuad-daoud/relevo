@@ -12,6 +12,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/isolate"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -25,7 +26,7 @@ const clientsKVKey = "serve.clients"
 type Client struct {
 	ID         remote.ClientID `json:"id"`
 	Label      string          `json:"label"`
-	PubKey     string          `json:"pubkey"` // the enrollment line, remote.MarshalPublic form
+	PubKey     string          `json:"pubkey"` // the enrollment line, keys.MarshalPublic form
 	EnrolledAt time.Time       `json:"enrolled_at"`
 	RevokedAt  time.Time       `json:"revoked_at,omitempty"`
 	// UnixUser is the login name a user-mode server runs this owner's builders
@@ -102,7 +103,7 @@ func (c *Clients) Lookup(id remote.ClientID) (ed25519.PublicKey, remote.KeyStatu
 			if !cl.RevokedAt.IsZero() {
 				return nil, remote.KeyRevoked
 			}
-			pub, err := remote.ParsePublic(cl.PubKey)
+			pub, err := keys.ParsePublic(cl.PubKey)
 			if err != nil {
 				return nil, remote.KeyUnknown
 			}
@@ -128,7 +129,7 @@ func CheckUnixUser(lookup func(string) (isolate.Tenant, error), name string) (is
 }
 
 func (c *Clients) Add(label, pubLine, unixUser string, now time.Time) (Client, error) {
-	pub, err := remote.ParsePublic(pubLine)
+	pub, err := keys.ParsePublic(pubLine)
 	if err != nil {
 		return Client{}, err
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -66,11 +67,11 @@ func seedSecondOwner(t *testing.T, root, label string) (*store.Store, remote.Cli
 	if err != nil {
 		t.Fatalf("LoadClients: %v", err)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	cl, err := clients.Add(label, remote.MarshalPublic(kp.Public, label), "", time.Now())
+	cl, err := clients.Add(label, keys.MarshalPublic(kp.Public, label), "", time.Now())
 	if err != nil {
 		t.Fatalf("clients.Add: %v", err)
 	}

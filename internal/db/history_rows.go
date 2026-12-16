@@ -2,48 +2,23 @@ package db
 
 import (
 	"fmt"
-	"math"
 	"time"
 )
 
 // The write and retention seam of the two history tables. Both are append-only:
 // a row is never updated and is deleted only by age.
 //
-// The insert is a plain INSERT rather than the exchange upsert, because a row
-// here is written once and never rewritten. The outbox trigger beside the insert
-// records the write; the age delete has no trigger, so a row every machine
-// prunes on its own clock is never carried around as a delete every other
-// machine would then have to reproduce.
-//
-// Plain INSERT does not tolerate a second write of an id already present, and
-// the one-time migration needs that: it derives its ids from the documents it
-// reads, so a retry writes the rows it already wrote. It gets its own entry
-// points with OR IGNORE, rather than the live writers being relaxed for it.
+// The insert is a plain INSERT rather than an upsert, because a row here is
+// written once and never rewritten. Plain INSERT does not tolerate a second
+// write of an id already present, and the one-time migration needs that: it
+// derives its ids from the documents it reads, so a retry writes the rows it
+// already wrote. It gets its own entry points with OR IGNORE, rather than the
+// live writers being relaxed for it.
 
 // HistoryWindow is how long a row of the availability or latency history is
-// kept. It lives here because three packages have to agree on it -- the writers
-// that stamp a row, the importer that skips a row already older than it, and the
-// reconciler that refuses to propose one -- and this is the only one they all
-// import.
+// kept. It lives here, beside the prune that enforces it, so both histories and
+// every reader take the one number.
 const HistoryWindow = 30 * 24 * time.Hour
-
-// HistoryClockSkew is how far ahead of this machine's clock an arriving history
-// row's at_ms may sit and still be written: a peer whose clock runs a little
-// fast stamps rows this machine would otherwise refuse, and refusing those
-// throws away real observations over nothing but a clock.
-//
-// It is minutes on purpose. The allowance covers drift between two machines
-// reading the time, not a body naming a time of its own choosing: a row a day
-// or a year ahead ages out of no window, so writing one pins a row in every
-// machine's table that no prune can ever reach.
-const HistoryClockSkew = 5 * time.Minute
-
-// HistoryFutureMS is the latest at_ms an arriving history row may carry and
-// still be written: now plus the clock-skew allowance, stated here so the bound
-// and the window it guards sit next to each other.
-func HistoryFutureMS(now time.Time) int64 {
-	return UnixMS(now.Add(HistoryClockSkew))
-}
 
 // The columns the history tables' rows are keyed and aged by, named here so a
 // caller passes a column and not a literal, and so renaming one fails to
@@ -112,8 +87,7 @@ const (
 )
 
 // InsertAvailabilityEvent writes one availability observation stamped under
-// origin. The outbox trigger on the table records it, and a second write of the
-// same id is refused.
+// origin. A second write of the same id is refused.
 func (d *DB) InsertAvailabilityEvent(origin string, e AvailabilityEvent) error {
 	return d.Tx(func(tx *Tx) error { return tx.insertAvailabilityEvent(origin, e) })
 }
@@ -125,8 +99,7 @@ func (t *Tx) insertAvailabilityEvent(origin string, e AvailabilityEvent) error {
 // InsertMigratedAvailabilityEvent writes one availability observation and
 // tolerates the row already being there: a retried pass offers the ids the
 // crashed pass already wrote, and OR IGNORE turns that collision into "leave the
-// row alone" instead of a failed retry. An ignored duplicate inserts no row, so
-// the retry records nothing a peer would then apply twice.
+// row alone" instead of a failed retry.
 func (d *DB) InsertMigratedAvailabilityEvent(origin string, e AvailabilityEvent) error {
 	return d.Tx(func(tx *Tx) error {
 		return tx.insertAvailabilityEventConflict(origin, e, historyMigrated)
@@ -144,8 +117,8 @@ func (t *Tx) insertAvailabilityEventConflict(origin string, e AvailabilityEvent,
 	return nil
 }
 
-// InsertLatencySample writes one probe result stamped under origin. The outbox
-// trigger on the table records it, and a second write of the same id is refused.
+// InsertLatencySample writes one probe result stamped under origin. A second
+// write of the same id is refused.
 func (d *DB) InsertLatencySample(origin string, s LatencySample) error {
 	return d.Tx(func(tx *Tx) error { return tx.insertLatencySample(origin, s) })
 }
@@ -180,13 +153,11 @@ type HistoryPruned struct {
 }
 
 // PruneHistory deletes every row of both history tables older than cutoffMS,
-// for every origin rather than this machine's own: a machine holds a peer's
-// history as soon as it imports it, so a peer's row ages out here on the same
-// clock as this machine's.
+// for every origin rather than this machine's own: the file can hold a peer's
+// history, and a peer's row ages out here on the same clock as this machine's.
 //
-// The delete records no outbox entry, which is why it may run on a maintenance
-// tick without a sync behind it. Both statements run in one transaction so a
-// machine is never left with one table pruned and the other not.
+// Both statements run in one transaction so a machine is never left with one
+// table pruned and the other not.
 func (d *DB) PruneHistory(cutoffMS int64) (HistoryPruned, error) {
 	var out HistoryPruned
 	err := d.Tx(func(tx *Tx) error {
@@ -214,60 +185,4 @@ func (t *Tx) pruneHistoryTable(tbl string, cutoffMS int64) (int64, error) {
 		return 0, fmt.Errorf("db: prune %s: count: %w", tbl, err)
 	}
 	return n, nil
-}
-
-// HistoryAt reads a history row's at_ms out of the values a body carried, and
-// whether the body named a time this package can read.
-//
-// Only a whole int64, int or integral float64 is a time here: the column is an
-// integer and the age prune compares it as one. Anything else is reported as
-// unreadable rather than as a time of zero, because a caller that cannot read
-// the time must not judge the row, and guessing writes a row that no prune can
-// reach.
-func HistoryAt(tbl string, values map[string]any) (int64, bool) {
-	if !AppendOnly(tbl) {
-		return 0, false
-	}
-	switch at := values[historyAtColumn].(type) {
-	case int64:
-		return at, true
-	case int:
-		return int64(at), true
-	case float64:
-		if !wholeNumber(at) {
-			return 0, false
-		}
-		return int64(at), true
-	default:
-		return 0, false
-	}
-}
-
-// wholeNumber reports whether f is a value the integer column can hold whole: a
-// real with no fraction, and inside the range an int64 covers. A real beyond it
-// would wrap to a time this machine treats as long past.
-func wholeNumber(f float64) bool {
-	if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
-		return false
-	}
-	return f >= math.MinInt64 && f < math.MaxInt64
-}
-
-// HistoryAtMS is one row's at_ms as the shared walk read it, and whether the
-// row carried one.
-func HistoryAtMS(row ExchangeRow) (int64, bool) {
-	for _, col := range row.Columns {
-		if col.Name != historyAtColumn {
-			continue
-		}
-		switch at := col.Value.(type) {
-		case int64:
-			return at, true
-		case float64:
-			return int64(at), true
-		default:
-			return 0, false
-		}
-	}
-	return 0, false
 }

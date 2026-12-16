@@ -14,6 +14,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/spawn"
@@ -54,12 +55,12 @@ func newAdminServer(t *testing.T, now time.Time, opts ...func(*Config)) *Server 
 
 func enrol(t *testing.T, s *Server, label string) remote.ClientID {
 	t.Helper()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add(label, remote.MarshalPublic(kp.Public, label), "", time.Now()); err != nil {
+	if _, err := s.clients.Add(label, keys.MarshalPublic(kp.Public, label), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, id)

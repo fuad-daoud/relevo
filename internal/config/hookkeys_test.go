@@ -74,7 +74,7 @@ func TestHooksLocalMoveIsIdempotent(t *testing.T) {
 // TestUnboundOpenDoesNotRecordTheArgvMove pins that the marker is a record of
 // work done, not of work skipped. A store opened with no config root has
 // nothing to measure an argv row against, so it moves nothing, and recording
-// the move anyway would let the exporter send a body that still carries this
+// the move anyway would let Items hand out a body that still carries this
 // machine's directories -- the one outcome the marker exists to prevent. The
 // move runs when a root is bound, which is what every machine does.
 func TestUnboundOpenDoesNotRecordTheArgvMove(t *testing.T) {
@@ -122,8 +122,8 @@ func TestUnboundOpenDoesNotRecordTheArgvMove(t *testing.T) {
 	}
 }
 
-// TestHooksExportRefusesBeforeTheMove pins the other half of the marker: an
-// exporter must not send a shared body that may still carry an argv row naming
+// TestHooksExportRefusesBeforeTheMove pins the other half of the marker: the
+// shared body must not be handed out while it may still carry an argv row naming
 // something outside the config root.
 func TestHooksExportRefusesBeforeTheMove(t *testing.T) {
 	t.Parallel()
@@ -163,7 +163,7 @@ func TestHandEditedHookIsReportedByDoctor(t *testing.T) {
 
 	// An arriving script must not overwrite the hand edit.
 	_ = applier
-	if err := store.Doc().Apply(string(Hooks), json.RawMessage(
+	if err := arrive(store.Doc(), string(Hooks), json.RawMessage(
 		`{"files":{"`+rel+`":{"contents":"c2hpcHBlZA==","exec":true}}}`)); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}

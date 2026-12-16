@@ -4,14 +4,13 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
-	"strings"
 )
 
 // A stored row, an export, a revision snapshot and a peer's entry can each name
 // config this build has no use for. Reading skips those names instead of
 // refusing the document around them, and no write by name reaches them.
 
-var retiredSections = []Section{"themes"}
+var retiredSections = []Section{"themes", "sync"}
 
 var retiredRepoFields = []string{"board_theme"}
 
@@ -40,12 +39,4 @@ func RetiredRepoFields(body []byte) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// KeyRetired reports whether a doc key belongs to a retired section, so the
-// sync log neither applies a peer's entry for it nor exports its absence as a
-// removal.
-func (d *SharedDoc) KeyRetired(key string) bool {
-	sec, _, _ := strings.Cut(key, keySeparator)
-	return Retired(Section(sec))
 }

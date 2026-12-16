@@ -41,25 +41,8 @@ What binds a migration:
   before relevo can see it; relevo cannot bound that transient without an engine
   limit. It bounds what it copies instead: an ad-hoc read (`relevo db query`) is
   refused when a single value exceeds 64 MiB.
-- Triggers carry the outbox only. FTS, virtual tables and generated columns are
-  avoided by choice, not because the engine lacks them.
-
-## Triggers
-
-A trigger fires for every connection and every writer, so a migration that
-adds one changes what every later write records whether or not that writer
-knows. `022_sync_outbox.sql` creates the ones below, and `026_shared_outbox_triggers.sql` adds three more on `config_doc`, which write one doc signal into `shared_outbox` and follow the same never-raise rule:
-
-- One trigger per operation per shared table, named
-  `sync_outbox_<table>_<ins|upd|del>`. A reader enumerates the set from
-  `sqlite_schema`, and a table missing one is a gap rather than a slower
-  table.
-- A trigger writes one row and never raises. A statement that would otherwise
-  fail must keep failing on its own terms, not on a trigger's: the owning
-  installation is resolved with a scalar subquery, which yields NULL when the
-  parent row is already gone -- a child removed by a cascade -- and NULL is a
-  value the reader skips, not an error.
-
-`AUTOINCREMENT` on `sync_outbox.seq` is what makes a delete followed by an
-insert of the same key still two entries, which is the ordering the drain
-depends on.
+- Triggers, FTS, virtual tables and generated columns are avoided by choice, not
+  because the engine lacks them. A trigger fires for every connection and every
+  writer, so a migration that adds one changes what every later write costs
+  whether or not that writer knows; no database holds one, and
+  `TestFreshSchemaHasNoCloudSyncObjects` fails on the first.

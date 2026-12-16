@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -37,6 +38,6 @@ func PublicComment() string {
 	return u.Username + "@localhost"
 }
 
-func EnrollLine(kp remote.Keypair) string {
-	return remote.MarshalPublic(kp.Public, PublicComment())
+func EnrollLine(kp keys.Keypair) string {
+	return keys.MarshalPublic(kp.Public, PublicComment())
 }

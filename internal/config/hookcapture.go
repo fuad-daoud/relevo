@@ -70,7 +70,7 @@ func (s *Store) WithFiles(files FileApplier, root string) *Store {
 	c := *s
 	c.files = files
 	c.root = root
-	// A failure is left to the binding's own write: the marker is what the exporter
+	// A failure is left to the binding's own write: the marker is what Items
 	// checks, and a store that could not write has not moved anything.
 	_, _ = c.EnsureHooksLocal()
 	return &c
@@ -189,7 +189,7 @@ func (s *Store) EnsureHooksLocal() (moved bool, err error) {
 }
 
 // hooksLocalReady refuses while an outside-root argv row may still sit in the shared
-// body, which an exporter must not send a peer.
+// body, which must not reach a peer.
 func (s *Store) hooksLocalReady() error {
 	_, done, err := s.db.KVGet(hooksLocalMarker)
 	if err != nil {
@@ -259,13 +259,12 @@ type capturedHooks struct {
 // CaptureHookFiles reads the hook scripts on disk and stores the ones whose
 // contents differ from what the document carries. changed reports whether the
 // document moved, which is false for the ordinary case of nothing having been
-// edited: an unchanged file costs a stat and a cache hit, no stamp, no signal
-// and no revision.
+// edited: an unchanged file costs a stat and a cache hit, no stamp and no
+// revision.
 //
 // It is a person's edit when it fires. A hook script a person edited in their
-// editor has to reach the peers, so the write stamps the hooks item and the
-// config_doc trigger signals the document, exactly as `relevo config set`
-// would.
+// editor has to reach the peers, so the write stamps the hooks item, exactly as
+// `relevo config set` would.
 func (s *Store) CaptureHookFiles() (changed bool, err error) {
 	if s.root == "" || s.files == nil {
 		return false, nil
@@ -294,9 +293,8 @@ func (s *Store) CaptureHookFiles() (changed bool, err error) {
 			return err
 		}
 		// The write goes through record, which is what stamps the item and
-		// leaves the revision. Without it a captured edit would be stored and
-		// never exported, because the exporter only reads a key this machine
-		// has stamped.
+		// leaves the revision. Without the stamp a captured edit would lose to
+		// any older copy a peer holds.
 		return writer.record(t, before, nil)
 	})
 	return true, err
@@ -341,7 +339,7 @@ func (s *Store) captureHooks() (*capturedHooks, error) {
 
 // applyHookFiles writes the scripts an arriving hooks item carries, keeping a file a
 // person edited: only a missing file, or one still holding what the capture last
-// recorded, is written. It runs inside the importer's transaction, so document and
+// recorded, is written. It runs inside the applying transaction, so document and
 // files land as one decision; the document lands in every case, so a peer's other
 // scripts travel even when this machine keeps one of its own.
 func (s *Store) applyHookFiles(t *db.Tx, doc HookDoc) error {

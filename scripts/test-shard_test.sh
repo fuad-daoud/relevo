@@ -179,10 +179,10 @@ awk -v mod="$(cd "$repo" && go list -m)" \
 # Longest-first: with a fixture weights file via SHARD_WEIGHTS giving the two
 # heaviest real whole packages different shards.
 cat > "$work/longest.weights" <<'EOF'
-internal/sync 100
+internal/store 100
 internal/serve 80
 EOF
-sync_shard=
+store_shard=
 serve_shard=
 for idx in 0 1 2; do
 	status=0
@@ -192,18 +192,18 @@ for idx in 0 1 2; do
 		echo "FAIL: longest-first dry-run $idx 3 exits $status, want 0"
 		fail=1
 	fi
-	if grep -q "pkg .*/internal/sync$" "$work/out"; then
-		sync_shard=$idx
+	if grep -q "pkg .*/internal/store$" "$work/out"; then
+		store_shard=$idx
 	fi
 	if grep -q "pkg .*/internal/serve$" "$work/out"; then
 		serve_shard=$idx
 	fi
 done
-if [ -z "$sync_shard" ] || [ -z "$serve_shard" ]; then
-	echo "FAIL: longest-first: sync_shard=$sync_shard, serve_shard=$serve_shard, expected both assigned"
+if [ -z "$store_shard" ] || [ -z "$serve_shard" ]; then
+	echo "FAIL: longest-first: store_shard=$store_shard, serve_shard=$serve_shard, expected both assigned"
 	fail=1
-elif [ "$sync_shard" -eq "$serve_shard" ]; then
-	echo "FAIL: longest-first: internal/sync and internal/serve assigned to same shard $sync_shard"
+elif [ "$store_shard" -eq "$serve_shard" ]; then
+	echo "FAIL: longest-first: internal/store and internal/serve assigned to same shard $store_shard"
 	fail=1
 fi
 

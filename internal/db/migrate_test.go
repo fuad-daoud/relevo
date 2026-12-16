@@ -303,15 +303,15 @@ func TestMigration031AddsWriterColumn(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	have, know := d.SchemaVersions()
-	if have != 33 || know != 33 {
-		t.Errorf("SchemaVersions = (%d, %d), want (33, 33)", have, know)
+	if have != 34 || know != 34 {
+		t.Errorf("SchemaVersions = (%d, %d), want (34, 34)", have, know)
 	}
 }
 
 // TestMigration032AddsRoundStatsColumns pins the round-stat columns: a database at
 // 031 with a round row gains the four columns as NULL, a second apply of 032
 // is a no-op, and a fresh database writes and reads the four columns through
-// the round write path and the row exchange alike.
+// the round write path.
 func TestMigration032AddsRoundStatsColumns(t *testing.T) {
 	// 1. Upgraded DB from version 31 to 32
 	sqlDB := rawSQLDB(t, filepath.Join(t.TempDir(), "relevo.db"))
@@ -370,13 +370,13 @@ func TestMigration032AddsRoundStatsColumns(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	have, know := d.SchemaVersions()
-	if have != 33 || know != 33 {
-		t.Errorf("SchemaVersions = (%d, %d), want (33, 33)", have, know)
+	if have != 34 || know != 34 {
+		t.Errorf("SchemaVersions = (%d, %d), want (34, 34)", have, know)
 	}
 
-	// A 032 row round-trips the four columns through the round write path,
-	// and the row exchange surfaces them: the provider reads the round table
-	// with `relevo db query --json` rather than parsing log JSON.
+	// A 032 row round-trips the four columns through the round write path: the
+	// provider reads the round table with `relevo db query --json` rather than
+	// parsing log JSON.
 	bindingID, err := d.UpsertBinding(Binding{
 		Name: "roundstats", CWD: "/work/roundstats", BuilderMode: "headless", IngestSource: IngestLive,
 		CreatedAt: time.Date(2026, 10, 17, 10, 0, 0, 0, time.UTC),
@@ -385,7 +385,7 @@ func TestMigration032AddsRoundStatsColumns(t *testing.T) {
 		t.Fatalf("UpsertBinding: %v", err)
 	}
 	wait, kind, cpu, peak := int64(1250), "local", int64(42000), int64(1<<20)
-	roundID, err := d.UpsertRound(Round{
+	_, err = d.UpsertRound(Round{
 		BindingID: bindingID, Number: 1, Outcome: OutcomeReported,
 		QueueWaitMS: &wait, StartKind: &kind, RusageCPUMS: &cpu, RusagePeakMemBytes: &peak,
 	})
@@ -412,30 +412,12 @@ func TestMigration032AddsRoundStatsColumns(t *testing.T) {
 	if got.RusagePeakMemBytes == nil || *got.RusagePeakMemBytes != peak {
 		t.Errorf("RusagePeakMemBytes = %v, want %d", got.RusagePeakMemBytes, peak)
 	}
-
-	row, found, err := d.ReadExchangeRow("round", `["`+roundID+`"]`)
-	if err != nil {
-		t.Fatalf("ReadExchangeRow: %v", err)
-	}
-	if !found {
-		t.Fatalf("ReadExchangeRow: round %s not found", roundID)
-	}
-	byName := make(map[string]any, len(row.Columns))
-	for _, col := range row.Columns {
-		byName[col.Name] = col.Value
-	}
-	for _, name := range []string{"queue_wait_ms", "start_kind", "rusage_cpu_ms", "rusage_peak_mem_bytes"} {
-		if _, ok := byName[name]; !ok {
-			t.Errorf("exchange row misses column %s: %+v", name, row.Columns)
-		}
-	}
 }
 
 // TestMigration033AddsRoundMeasurementColumns pins the round-measurement
 // columns: a database at 032 with a round row gains the twelve columns as
 // NULL, a second apply of 033 is a no-op, and a fresh database writes and
-// reads the twelve columns through the round write path and the row exchange
-// alike.
+// reads the twelve columns through the round write path.
 func TestMigration033AddsRoundMeasurementColumns(t *testing.T) {
 	// 1. Upgraded DB from version 32 to 33
 	sqlDB := rawSQLDB(t, filepath.Join(t.TempDir(), "relevo.db"))
@@ -500,12 +482,11 @@ func TestMigration033AddsRoundMeasurementColumns(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	have, know := d.SchemaVersions()
-	if have != 33 || know != 33 {
-		t.Errorf("SchemaVersions = (%d, %d), want (33, 33)", have, know)
+	if have != 34 || know != 34 {
+		t.Errorf("SchemaVersions = (%d, %d), want (34, 34)", have, know)
 	}
 
-	// A 033 row round-trips the twelve columns through the round write path,
-	// and the row exchange surfaces them.
+	// A 033 row round-trips the twelve columns through the round write path.
 	bindingID, err := d.UpsertBinding(Binding{
 		Name: "roundmeas", CWD: "/work/roundmeas", BuilderMode: "headless", IngestSource: IngestLive,
 		CreatedAt: time.Date(2026, 10, 17, 10, 0, 0, 0, time.UTC),
@@ -603,26 +584,6 @@ func TestMigration033AddsRoundMeasurementColumns(t *testing.T) {
 	for _, f := range fields2 {
 		if f.got == nil || *f.got != f.want {
 			t.Errorf("after second upsert %s = %v, want %d", f.name, f.got, f.want)
-		}
-	}
-
-	row, found, err := d.ReadExchangeRow("round", `["`+roundID+`"]`)
-	if err != nil {
-		t.Fatalf("ReadExchangeRow: %v", err)
-	}
-	if !found {
-		t.Fatalf("ReadExchangeRow: round %s not found", roundID)
-	}
-	byName := make(map[string]any, len(row.Columns))
-	for _, col := range row.Columns {
-		byName[col.Name] = col.Value
-	}
-	for _, name := range []string{"rusage_base_bytes", "rusage_burst_bytes",
-		"rusage_burst_secs", "rusage_cpu_some_usec", "rusage_cpu_full_usec",
-		"rusage_mem_some_usec", "rusage_mem_full_usec", "rusage_io_some_usec",
-		"rusage_io_full_usec", "rusage_ev_high", "rusage_ev_max", "rusage_ev_oom_kill"} {
-		if _, ok := byName[name]; !ok {
-			t.Errorf("exchange row misses column %s: %+v", name, row.Columns)
 		}
 	}
 }

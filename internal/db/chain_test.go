@@ -277,11 +277,20 @@ func TestChainPutGetRoundTrip(t *testing.T) {
 		t.Errorf("ChainGet(missing) = (found %v, err %v), want (false, nil)", ok, err)
 	}
 
+	if err := d.Tx(func(tx *Tx) error {
+		_, err := tx.ChainEventPut(again.ID, ChainEventRow{Seq: 1, TS: c.CreatedAt, Event: "start"})
+		return err
+	}); err != nil {
+		t.Fatalf("ChainEventPut: %v", err)
+	}
 	if err := d.Tx(func(tx *Tx) error { return tx.ChainDelete("", "x") }); err != nil {
 		t.Fatalf("ChainDelete: %v", err)
 	}
 	if _, ok, err := d.ChainGet("", "x"); err != nil || ok {
 		t.Errorf("ChainGet after delete = (found %v, err %v), want (false, nil)", ok, err)
+	}
+	if left := queryStrings(t, d, `SELECT chain_id FROM chain_event`); len(left) != 0 {
+		t.Errorf("trace rows after delete = %v, want none", left)
 	}
 }
 

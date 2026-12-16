@@ -14,8 +14,7 @@ import (
 // marker, and then the documents are deleted.
 //
 // Migrated rows are ordinary rows: own origin, a fresh ULID each, the same at
-// the document carried, and therefore exported like any other history. Nothing
-// about a migrated row marks it as migrated.
+// the document carried. Nothing about a migrated row marks it as migrated.
 
 // availabilityKey is the retired kv row the availability document lived in.
 // MigrateHistoryDocuments decodes it once and deletes it; nothing reads or
@@ -43,9 +42,8 @@ type MigratedHistory struct {
 // availability_event and latency_sample, then deletes them.
 //
 // local is the machine-local file the documents live in; shared is the shared
-// file the rows go into and the one the outbox belongs to. origin is this
-// machine's installation id, stamped on every migrated row, so a migrated row
-// exports and is refused on exactly the rule a row written today is.
+// file the rows go into. origin is this machine's installation id, stamped on
+// every migrated row as it is on a row written today.
 //
 // It runs where the runtime opens both files, before any reader or writer of
 // the histories, so the daemon and every verb see the rows rather than the

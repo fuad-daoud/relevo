@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -118,22 +120,25 @@ func scanArchivedRef(s rowScanner) (ArchivedRef, error) {
 	return r, nil
 }
 
-// RecordOwners lists, sorted, every client owner holding a live record: the
-// clients a server is serving. The local owner "" is not in it.
-func (d *DB) RecordOwners() ([]string, error) {
-	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT DISTINCT owner FROM binding_record WHERE `+writerScope+` AND owner <> '' AND archived_at IS NULL ORDER BY owner ASC`,
-		d.origin)
-	if err != nil {
-		return nil, fmt.Errorf("db: record owners: %w", mapBusy(err))
+// ForeignRecord is a live record whoever writes it: its id, the installation that
+// created it and the one that writes it.
+type ForeignRecord struct {
+	ID      string
+	Creator string
+	Writer  string
+}
+
+// ForeignRecord finds owner's live record of name without asking who writes it.
+// found is false when this file holds no such record.
+func (d *DB) ForeignRecord(owner, name string) (r ForeignRecord, found bool, err error) {
+	err = d.sqlDB.QueryRowContext(context.Background(), `SELECT id, origin, writer FROM binding_record
+		WHERE owner = ? AND name = ? AND archived_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+		owner, name).Scan(&r.ID, &r.Creator, &r.Writer)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ForeignRecord{}, false, nil
 	}
-	out, err := collectRows(rows, func(r rowScanner) (string, error) {
-		var owner string
-		err := r.Scan(&owner)
-		return owner, err
-	})
 	if err != nil {
-		return nil, fmt.Errorf("db: record owners: %w", mapBusy(err))
+		return ForeignRecord{}, false, fmt.Errorf("db: foreign record %s/%q: %w", owner, name, mapBusy(err))
 	}
-	return out, nil
+	return r, true, nil
 }

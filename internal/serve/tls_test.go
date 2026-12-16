@@ -1,40 +1,16 @@
 package serve
 
 import (
-	"crypto/x509"
 	"errors"
-	"net"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/remote/client"
+	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
 func testSecretStore(t *testing.T) SecretStore {
 	t.Helper()
 	return SecretStore{DB: testServeDB(t)}
-}
-
-func requireDNS(t *testing.T, cert *x509.Certificate, name string) {
-	t.Helper()
-	for _, d := range cert.DNSNames {
-		if d == name {
-			return
-		}
-	}
-	t.Errorf("missing DNS SAN %s in %v", name, cert.DNSNames)
-}
-
-func requireIP(t *testing.T, cert *x509.Certificate, ipStr string) {
-	t.Helper()
-	target := net.ParseIP(ipStr)
-	for _, ip := range cert.IPAddresses {
-		if ip.Equal(target) {
-			return
-		}
-	}
-	t.Errorf("missing IP SAN %s in %v", ipStr, cert.IPAddresses)
 }
 
 func TestInitTLSAndLoad(t *testing.T) {
@@ -67,34 +43,20 @@ func TestInitTLSAndLoad(t *testing.T) {
 		t.Fatal("cert.Leaf is nil")
 	}
 
+	if err := cert.Leaf.VerifyHostname("example.com"); err != nil {
+		t.Errorf("the certificate is not for the host it was asked for: %v", err)
+	}
 	if !cert.Leaf.NotBefore.Equal(now) {
 		t.Errorf("NotBefore = %v, want %v", cert.Leaf.NotBefore, now)
-	}
-	if wantAfter := now.AddDate(10, 0, 0); !cert.Leaf.NotAfter.Equal(wantAfter) {
-		t.Errorf("NotAfter = %v, want %v", cert.Leaf.NotAfter, wantAfter)
-	}
-
-	for _, name := range []string{"example.com", "localhost"} {
-		requireDNS(t, cert.Leaf, name)
-	}
-	for _, ip := range []string{"10.0.0.1", "127.0.0.1"} {
-		requireIP(t, cert.Leaf, ip)
-	}
-	if hn, err := os.Hostname(); err == nil && hn != "" {
-		if net.ParseIP(hn) != nil {
-			requireIP(t, cert.Leaf, hn)
-		} else {
-			requireDNS(t, cert.Leaf, hn)
-		}
 	}
 
 	certFP, err := Fingerprint(secrets)
 	if err != nil {
 		t.Fatalf("Fingerprint: %v", err)
 	}
-	leafFP := client.FingerprintOf(cert.Leaf.Raw)
+	leafFP := keys.Fingerprint(cert.Leaf.Raw)
 	if certFP != leafFP {
-		t.Errorf("Fingerprint = %q, FingerprintOf(leaf.Raw) = %q", certFP, leafFP)
+		t.Errorf("Fingerprint = %q, keys.Fingerprint(leaf.Raw) = %q", certFP, leafFP)
 	}
 	if fp != leafFP {
 		t.Errorf("InitTLS returned fp = %q, want %q", fp, leafFP)

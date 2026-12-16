@@ -255,9 +255,12 @@ func (s *Store) sealedLookup(path string) (d *db.DB, recordID, name string, foun
 	}
 	if !ok {
 		// Before an archived record of the same name, the order load reads in.
-		var away *HandedOverError
-		if errors.As(s.handedOver(d, binding), &away) && away.RecordID != "" {
-			return d, away.RecordID, name, true, nil
+		foreign, ferr := s.writtenElsewhere(d, binding)
+		if ferr != nil {
+			return nil, "", "", false, ferr
+		}
+		if foreign != nil {
+			return d, foreign.RecordID, name, true, nil
 		}
 		rec, ok, err = d.RecordGetArchivedByName(s.owner, binding)
 		if err != nil || !ok {

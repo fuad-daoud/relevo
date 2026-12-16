@@ -20,10 +20,6 @@ const (
 	testOpencodeRef = "opencode/test/m"
 	testClaudeRef   = "claude/test/m"
 	testAgyRef      = "agy/test/m"
-	// testOtherProviderRef is the token testTwoProviderJSON gives the agy
-	// harness, whose provider is not test: a rate limit on that provider gates
-	// it and leaves both test-provider candidates alone.
-	testOtherProviderRef = "agy/other/m"
 )
 
 // testCandidatesJSON mirrors the shape of the three aliases DefaultTable used
@@ -71,8 +67,8 @@ func testGates(t *testing.T) db.KV {
 
 // testShared is the shared file a Deps writes its history rows into and reads
 // them back from. It is a second file beside the gates one on purpose, because
-// it is a second file in production: the rows travel through the shared file's
-// outbox while the ledger lives in the machine-local one.
+// it is a second file in production: the rows are in the shared file while the
+// ledger lives in the machine-local one.
 func testShared(t *testing.T) *db.DB {
 	t.Helper()
 	d, err := db.OpenWith(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "m1"})

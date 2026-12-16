@@ -51,7 +51,6 @@ const recordCols = `id, owner, name, state, round, cwd, record_json, created_at,
 // handle's own origin as its one placeholder: a row is in scope when this
 // installation wrote it, or when its origin is empty. Only one installation
 // opens a machine database, so an empty-origin row is this installation's own.
-// A sync must refuse to run while any empty-origin row remains.
 const originScope = `origin IN (?, '')`
 
 // writerScope is the WHERE fragment every scoped binding_record query carries,
@@ -242,9 +241,6 @@ func (t *Tx) RecordPut(r Record) (string, error) {
 }
 
 func (t *Tx) insertRecord(r Record, updatedAt time.Time) (string, error) {
-	if err := t.guardName(r.Name); err != nil {
-		return "", err
-	}
 	id := r.ID
 	if id == "" {
 		id = NewID()
@@ -274,21 +270,10 @@ func (t *Tx) RecordArchive(owner, name string, at time.Time) error {
 	return nil
 }
 
-// RecordDelete removes owner's live row for name, with its events and sealed
-// files. Archived rows of the same name are kept: a later binding must not
-// destroy them.
-//
-// The children are deleted here, before the row, rather than left to the
-// foreign key's ON DELETE CASCADE: a child's delete trigger reads its origin
-// from the parent, and in a cascade the parent is already gone, so the outbox
-// would record the delete with no origin and the exporter would never send it.
+// RecordDelete removes owner's live row for name. Its events and sealed files
+// go with it, through their foreign keys. Archived rows of the same name are
+// kept: a later binding must not destroy them.
 func (t *Tx) RecordDelete(owner, name string) error {
-	scope := `SELECT id FROM binding_record WHERE ` + writerScope + ` AND owner = ? AND name = ? AND archived_at IS NULL`
-	for _, table := range []string{"round_file", "binding_event"} {
-		if _, err := t.exec(`DELETE FROM `+table+` WHERE record_id IN (`+scope+`)`, t.origin, owner, name); err != nil {
-			return fmt.Errorf("db: record delete %s/%q: %s: %w", owner, name, table, mapBusy(err))
-		}
-	}
 	if _, err := t.exec(`DELETE FROM binding_record WHERE `+writerScope+` AND owner = ? AND name = ? AND archived_at IS NULL`,
 		t.origin, owner, name); err != nil {
 		return fmt.Errorf("db: record delete %s/%q: %w", owner, name, mapBusy(err))
@@ -340,9 +325,6 @@ func scanRecordEvent(s rowScanner) (RecordEvent, error) {
 // EventAppend inserts one event; (record_id, seq) is the primary key, so an
 // existing seq fails rather than duplicating a line.
 func (t *Tx) EventAppend(recordID string, e RecordEvent) error {
-	if err := t.guardRoot(recordID); err != nil {
-		return err
-	}
 	if _, err := t.exec(`INSERT INTO binding_event
 			(record_id, seq, ts, round, direction, kind, confirmed, delivered_at, route, entry_json)
 		VALUES (?,?,?,?,?,?,?,?,?,?)`,
@@ -356,9 +338,6 @@ func (t *Tx) EventAppend(recordID string, e RecordEvent) error {
 // EventReplaceAll replaces recordID's entire log with evs in one transaction,
 // so a failed import leaves no half of a previous log behind.
 func (t *Tx) EventReplaceAll(recordID string, evs []RecordEvent) error {
-	if err := t.guardRoot(recordID); err != nil {
-		return err
-	}
 	if _, err := t.exec(`DELETE FROM binding_event WHERE record_id = ?`, recordID); err != nil {
 		return fmt.Errorf("db: event replace %s: delete: %w", recordID, mapBusy(err))
 	}
@@ -374,9 +353,6 @@ func (t *Tx) EventReplaceAll(recordID string, evs []RecordEvent) error {
 // is non-empty, and replaces the entry's JSON with the caller's patched map, so
 // unknown keys survive.
 func (t *Tx) EventConfirm(recordID string, seq int, at time.Time, route, newJSON string) error {
-	if err := t.guardRoot(recordID); err != nil {
-		return err
-	}
 	if _, err := t.exec(`UPDATE binding_event SET confirmed = 1, delivered_at = ?, route = ?, entry_json = ? WHERE record_id = ? AND seq = ?`,
 		formatTime(at), nullIfEmpty(route), newJSON, recordID, seq); err != nil {
 		return fmt.Errorf("db: event confirm %s#%d: %w", recordID, seq, mapBusy(err))
@@ -388,9 +364,6 @@ func (t *Tx) EventConfirm(recordID string, seq int, at time.Time, route, newJSON
 // map. The admit lives only in the entry's JSON, so confirmed, delivered_at and
 // route are untouched for a later EventConfirm.
 func (t *Tx) EventAdmit(recordID string, seq int, newJSON string) error {
-	if err := t.guardRoot(recordID); err != nil {
-		return err
-	}
 	if _, err := t.exec(`UPDATE binding_event SET entry_json = ? WHERE record_id = ? AND seq = ?`,
 		newJSON, recordID, seq); err != nil {
 		return fmt.Errorf("db: event admit %s#%d: %w", recordID, seq, mapBusy(err))

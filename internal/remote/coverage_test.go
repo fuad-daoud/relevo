@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"encoding/pem"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,23 +40,6 @@ func TestParseFileRange(t *testing.T) {
 				t.Errorf("ParseFileRange = %+v, want %+v", got, tc.want)
 			}
 		})
-	}
-}
-
-// TestIsLegacyPrivatePEM pins the legacy-label detection: only a PEM block
-// carrying the pre-rename private-key type reports true.
-func TestIsLegacyPrivatePEM(t *testing.T) {
-	legacy := pem.EncodeToMemory(&pem.Block{Type: legacyPEMTypePrivate, Bytes: []byte("key")})
-	current := pem.EncodeToMemory(&pem.Block{Type: pemTypePrivate, Bytes: []byte("key")})
-
-	if !IsLegacyPrivatePEM(legacy) {
-		t.Error("IsLegacyPrivatePEM(legacy label) = false, want true")
-	}
-	if IsLegacyPrivatePEM(current) {
-		t.Error("IsLegacyPrivatePEM(current label) = true, want false")
-	}
-	if IsLegacyPrivatePEM([]byte("not a pem block")) {
-		t.Error("IsLegacyPrivatePEM(garbage) = true, want false")
 	}
 }
 

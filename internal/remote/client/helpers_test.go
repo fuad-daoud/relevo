@@ -16,6 +16,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/serve"
@@ -111,7 +112,7 @@ type testServerFixture struct {
 	cl          *client.Client
 	srv         *serve.Server
 	ts          *httptest.Server
-	kp          remote.Keypair
+	kp          keys.Keypair
 	fingerprint string
 	runner      *scriptRunner
 	gitClient   *git.Client
@@ -213,13 +214,13 @@ func loadTestCandidates(t *testing.T) *candidate.Set {
 	return cSet
 }
 
-func enrollTestClient(t *testing.T, machineDB *db.DB, serverRoot string, kp remote.Keypair) {
+func enrollTestClient(t *testing.T, machineDB *db.DB, serverRoot string, kp keys.Keypair) {
 	t.Helper()
 	cls, err := serve.LoadClients(machineDB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cls.Add("alice", remote.MarshalPublic(kp.Public, "alice@test"), "", time.Now()); err != nil {
+	if _, err := cls.Add("alice", keys.MarshalPublic(kp.Public, "alice@test"), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -250,9 +251,9 @@ func newTestTLSServer(t *testing.T, srv *serve.Server, cert tls.Certificate) *ht
 	return ts
 }
 
-func generateKey(t *testing.T) remote.Keypair {
+func generateKey(t *testing.T) keys.Keypair {
 	t.Helper()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +307,7 @@ func serverBinding(t *testing.T, fix *testServerFixture, name string) (*store.St
 	return st, b
 }
 
-func closedPortClient(t *testing.T, kp remote.Keypair) *client.Client {
+func closedPortClient(t *testing.T, kp keys.Keypair) *client.Client {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

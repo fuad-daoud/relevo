@@ -24,6 +24,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -72,7 +73,7 @@ func TestChainServerE2E(t *testing.T) {
 		c.Registry = newServerChainRegistry(t, c.Candidates, c.Policy)
 	})
 	rt, reg, kp := newChainRemoteClient(t, url, fp, home)
-	owner := enroll(remote.MarshalPublic(kp.Public, "test client"))
+	owner := enroll(keys.MarshalPublic(kp.Public, "test client"))
 
 	repo := newRepo(t)
 	t.Chdir(repo)

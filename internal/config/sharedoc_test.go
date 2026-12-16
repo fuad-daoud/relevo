@@ -38,7 +38,6 @@ func seedDocConfig(t *testing.T, s *Store) {
 		Servers:    docServers,
 		Hooks:      docHooks,
 		Workflows:  string(wfBody(t, "ship", wfSource, wfRaw(t, wfParse(t, wfSource)))),
-		Sync:       syncStored,
 	})
 }
 
@@ -113,27 +112,5 @@ func TestConfigItemsCarryNoMachineField(t *testing.T) {
 	if strings.Contains(string(items["accounts/work"]), "config_dir") {
 		t.Errorf("accounts/work = %s, want no directory: a machine field must not be exported",
 			items["accounts/work"])
-	}
-}
-
-func TestSyncSectionNeverSyncs(t *testing.T) {
-	t.Parallel()
-
-	s := openRootedStore(t)
-	seedDocConfig(t, s)
-	doc := s.Doc()
-
-	for _, key := range sortedItemKeys(t, doc) {
-		if key == string(Sync) || strings.HasPrefix(key, string(Sync)+"/") {
-			t.Errorf("Items holds the sync key %q: a machine's peer settings are not shared config", key)
-		}
-	}
-
-	// Applying into it is refused for the same reason it is never exported: the
-	// section a peer would have to win to take effect is this machine's own.
-	for _, key := range []string{"sync", "sync/enabled"} {
-		if err := doc.Apply(key, json.RawMessage(`{"enabled":true}`)); err == nil {
-			t.Errorf("Apply(%q) = nil, want a refusal", key)
-		}
 	}
 }

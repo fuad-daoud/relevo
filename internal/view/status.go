@@ -287,17 +287,6 @@ type Report struct {
 	// when nothing is gated, so a consumer that never learned the field
 	// sees the document it always did.
 	Gated []availability.Gate `json:"gated,omitempty"`
-	// HandedOver lists the bindings this machine gave to another machine or lost
-	// to a takeover. Absent from JSON when there are none.
-	HandedOver []HandedOverRow `json:"handed_over,omitempty"`
-}
-
-type HandedOverRow struct {
-	Name string `json:"name"`
-	// To is the label of the machine that writes it, or its id.
-	To string `json:"to"`
-	// Kind is "handover" or "takeover".
-	Kind string `json:"kind"`
 }
 
 func ApplyRemoteLive(row *BindingStatus, lf *store.LiveFacts, stalled bool, logPath string, now time.Time) {
@@ -459,9 +448,6 @@ func HideDone(r Report) Report {
 		// Gated is machine-wide, not per binding: hiding DONE rows must not
 		// hide a rate limit.
 		Gated: r.Gated,
-		// HandedOver is machine-wide: handed-over bindings are not live bindings
-		// and must not be hidden by HideDone.
-		HandedOver: r.HandedOver,
 	}
 	for _, b := range r.Bindings {
 		if b.State == string(store.StateDone) {

@@ -6,16 +6,8 @@ import (
 	"sort"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/synclog"
+	"github.com/fuad-daoud/relevo/internal/hlc"
 )
-
-// txKV keeps the hybrid clock's position inside the write's own transaction,
-// so a stamp is spent only if the write commits.
-type txKV struct{ t *db.Tx }
-
-func (k txKV) KVGet(key string) ([]byte, bool, error) { return k.t.KVGet(key) }
-func (k txKV) KVPut(key string, v []byte) error       { return k.t.KVPut(key, v) }
-func (k txKV) KVDelete(key string) error              { return k.t.KVDelete(key) }
 
 // stampWrites records a stamp for every syncable item whose value differs
 // between two documents, in the transaction of the write. The stamp is per
@@ -29,9 +21,8 @@ func (s *Store) stampWrites(t *db.Tx, before, after Doc) error {
 	if err != nil || len(changed) == 0 {
 		return err
 	}
-	clock := synclog.NewHybridClockAt(txKV{t}, s.now)
 	for _, key := range changed {
-		stamp, err := clock.Now()
+		stamp, err := hlc.Next(t.Clock(), s.now())
 		if err != nil {
 			return err
 		}

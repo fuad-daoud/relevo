@@ -12,10 +12,10 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/roles"
-	"github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
 
@@ -156,18 +156,11 @@ func (s *Store) commitImport(p pendingImport, now time.Time) error {
 
 // commitSecrets stores the secret file the import carried, and returns the
 // changes to record alongside the sections.
-//
-// A secret file in the import stamps and signals as `relevo config secret
-// set` does, though every other write here is unstamped: otherwise an
-// imported client key would sit unstamped and never reach a joiner.
 func (s *Store) commitSecrets(t *db.Tx, p pendingImport, now time.Time) ([]Change, error) {
 	if !p.haveClientKey {
 		return nil, nil
 	}
 	if err := t.SecretPut(SecretClientKey, p.clientKey, now); err != nil {
-		return nil, err
-	}
-	if err := sync.StampSecretWrites(t, []string{SecretClientKey}, s.now); err != nil {
 		return nil, err
 	}
 	return []Change{{Path: "secret." + SecretClientKey, Op: "set"}}, nil
@@ -225,7 +218,7 @@ func readClientKey(path string) (data []byte, ok bool, err error) {
 	if rerr != nil {
 		return nil, false, fmt.Errorf("%s: %w", path, rerr)
 	}
-	if _, perr := remote.ParsePrivate(raw); perr != nil {
+	if _, perr := keys.ParsePrivate(raw); perr != nil {
 		return nil, false, fmt.Errorf("%s: %w", path, perr)
 	}
 	return raw, true, nil
@@ -278,7 +271,7 @@ func LoadFiles(configDir string) (Loaded, error) {
 	}
 
 	if raw, err := os.ReadFile(filepath.Join(configDir, clientKeyFile)); err == nil {
-		if _, perr := remote.ParsePrivate(raw); perr != nil {
+		if _, perr := keys.ParsePrivate(raw); perr != nil {
 			return Loaded{}, fmt.Errorf("%s: %w", filepath.Join(configDir, clientKeyFile), perr)
 		}
 		L.ClientKey = raw

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
@@ -29,14 +30,14 @@ var update = flag.Bool("update", false, "update golden files")
 
 var fixedTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-func fixedKeypair() remote.Keypair {
+func fixedKeypair() keys.Keypair {
 	var seed [32]byte
 	for i := range seed {
 		seed[i] = byte(i + 1)
 	}
 	priv := ed25519.NewKeyFromSeed(seed[:])
 	pub := priv.Public().(ed25519.PublicKey)
-	return remote.Keypair{Private: priv, Public: pub}
+	return keys.Keypair{Private: priv, Public: pub}
 }
 
 func assertGolden(t *testing.T, name string, got []byte) {
@@ -100,7 +101,7 @@ var registeredRoutes = []routeEntry{
 	{"POST /v1/available", "POST", "/v1/available"},
 }
 
-func testSignedRequest(t *testing.T, kp remote.Keypair, method, target string, body []byte) *http.Request {
+func testSignedRequest(t *testing.T, kp keys.Keypair, method, target string, body []byte) *http.Request {
 	t.Helper()
 	var bodyReader io.Reader
 	var sum []byte
@@ -142,7 +143,7 @@ func TestContractRoutes(t *testing.T) {
 	handler := srv.Handler()
 
 	kp := fixedKeypair()
-	pubLine := remote.MarshalPublic(kp.Public, "client1")
+	pubLine := keys.MarshalPublic(kp.Public, "client1")
 	if _, err := srv.clients.Add("client1", pubLine, "", fixedTime); err != nil {
 		t.Fatalf("clients.Add: %v", err)
 	}

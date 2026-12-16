@@ -20,12 +20,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
 func testClient(t *testing.T, ts *httptest.Server) *Client {
 	t.Helper()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +388,7 @@ func TestCheckRedirectRefusesAndDoesNotRetry(t *testing.T) {
 	}))
 	defer first.Close()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +558,7 @@ func TestTransportBoundsDialAndHandshake(t *testing.T) {
 		return nil, ctx.Err()
 	}
 	injectSleep(t)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}

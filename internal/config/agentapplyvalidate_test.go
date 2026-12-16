@@ -35,7 +35,7 @@ func assertAgentRefused(t *testing.T, key, item string) {
 	var renders []string
 	store = store.WithAgentRenders(func(agent string) { renders = append(renders, agent) })
 	before := store.agentSection(t)
-	if err := store.applyKey(Agents, key, json.RawMessage(item)); err == nil {
+	if err := arrive(store.Doc(), itemKey(Agents, key), json.RawMessage(item)); err == nil {
 		t.Fatal("applyKey accepted the item, want a refusal")
 	}
 	if got := store.agentSection(t); got != before {
@@ -49,7 +49,7 @@ func assertAgentRefused(t *testing.T, key, item string) {
 			t.Error("a refused item wrote a file")
 		}
 	}
-	if stamp, ok, err := store.Doc().ItemWriteStamp("agents/" + key); err != nil || ok {
+	if stamp, ok, err := store.db.ConfigWriteStamp("agents/" + key); err != nil || ok {
 		t.Errorf("a refused item was stamped: %q, %v, %v", stamp, ok, err)
 	}
 	revs, err := store.Log(0)
@@ -72,7 +72,7 @@ func TestAgentsApplyValidItemLandsWithFilesAndRender(t *testing.T) {
 	var renders []string
 	store = store.WithAgentRenders(func(agent string) { renders = append(renders, agent) })
 	item := `{"shape":"writer","native":{"claude":{"agent":"n"}},"files":{"claude":"aGk="}}`
-	if err := store.applyKey(Agents, "my-agent", json.RawMessage(item)); err != nil {
+	if err := arrive(store.Doc(), itemKey(Agents, "my-agent"), json.RawMessage(item)); err != nil {
 		t.Fatalf("applyKey: %v", err)
 	}
 	path, _ := applier.AgentFilePath("claude", "n")
@@ -99,7 +99,7 @@ func TestAgentsDeleteBypassesValidationAndPoisonStaysVisible(t *testing.T) {
 	if _, err := store.CaptureAgentFiles(); err == nil {
 		t.Fatal("capture of a poisoned store succeeded, want it to keep erroring")
 	}
-	if err := store.applyKey(Agents, "poisoned", nil); err != nil {
+	if err := arrive(store.Doc(), itemKey(Agents, "poisoned"), nil); err != nil {
 		t.Fatalf("delete of a poisoned item: %v", err)
 	}
 	if _, err := store.CaptureAgentFiles(); err != nil {

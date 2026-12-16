@@ -11,7 +11,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/doctor"
-	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/serve"
 )
@@ -158,11 +158,11 @@ func TestContractDocsServerListJSON(t *testing.T) {
 func TestContractDocsSecretListJSON(t *testing.T) {
 	docsEnv(t)
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	pem, err := remote.MarshalPrivate(kp)
+	pem, err := keys.MarshalPrivate(kp)
 	if err != nil {
 		t.Fatalf("MarshalPrivate: %v", err)
 	}
@@ -220,11 +220,11 @@ func TestContractDocsServeClientsJSON(t *testing.T) {
 		t.Fatalf("serve init: %v", err)
 	}
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	line := remote.MarshalPublic(kp.Public, "alice")
+	line := keys.MarshalPublic(kp.Public, "alice")
 	if _, _, err := captureOutput(t, func() error {
 		return run([]string{"serve", "enroll", "--label", "alice", "--key", line})
 	}); err != nil {

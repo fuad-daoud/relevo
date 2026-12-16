@@ -74,8 +74,8 @@ func (t *Tx) UpsertMasterMind(p MasterMind) (string, error) {
 	err := t.queryRow(`SELECT id FROM mastermind WHERE `+originScope+` AND harness_kind = ? AND session_id = ?`,
 		t.origin, p.HarnessKind, p.SessionID).Scan(&id)
 	if err == nil {
-		// An unchanged row writes nothing: the sync trigger fires on any
-		// UPDATE, and a mirror re-ingest would otherwise export this row again.
+		// An unchanged row writes nothing: a mirror re-ingest would otherwise
+		// rewrite this row every time.
 		if uerr := t.updateIfChanged("mastermind", id, []string{"last_seen"}, formatTime(lastSeen)); uerr != nil {
 			return "", fmt.Errorf("db: upsert mastermind: update: %w", mapBusy(uerr))
 		}
@@ -167,9 +167,8 @@ func mapMasterMindKey(err error) error {
 }
 
 // updateIfChanged sets cols to vals, writing nothing when every column already
-// holds its value: an UPDATE fires the table's sync trigger even when it
-// changes nothing, and a re-ingest of an unchanged binding would otherwise
-// queue its rows for export again.
+// holds its value: SQLite rewrites the row of an UPDATE that changes nothing, and
+// a re-ingest of an unchanged binding would otherwise write all of its rows again.
 func (t *Tx) updateIfChanged(table, id string, cols []string, vals ...any) error {
 	set := make([]string, len(cols))
 	same := make([]string, len(cols))
@@ -230,9 +229,6 @@ func (t *Tx) UpsertBinding(b Binding) (string, error) {
 		return "", fmt.Errorf("db: upsert binding: select: %w", mapBusy(err))
 	}
 
-	if err := t.guardName(b.Name); err != nil {
-		return "", err
-	}
 	id = NewID()
 	if _, err := t.exec(`INSERT INTO binding (id, origin, writer, name, repo_id, mastermind_id, feature, ticket, forked_from_binding_id,
 			forked_from_round, cwd, worktree, branch, base_commit, tier, gate, builder_mode, server,
@@ -253,9 +249,6 @@ func (t *Tx) UpsertBinding(b Binding) (string, error) {
 // AppendEvents inserts every event not already present, keyed on
 // (binding_id, seq), and returns how many were added.
 func (t *Tx) AppendEvents(bindingID string, evs []Event) (int, error) {
-	if err := t.guardRoot(bindingID); err != nil {
-		return 0, err
-	}
 	added := 0
 	for _, e := range evs {
 		id := e.ID
@@ -281,9 +274,6 @@ func (t *Tx) AppendEvents(bindingID string, evs []Event) (int, error) {
 }
 
 func (t *Tx) UpsertArtifact(a Artifact) error {
-	if err := t.guardRound(a.RoundID); err != nil {
-		return err
-	}
 	if !ValidArtifactKind(a.Kind) {
 		return fmt.Errorf("db: upsert artifact: Kind: %w", ErrInvalid)
 	}
@@ -322,11 +312,6 @@ func (t *Tx) UpsertArtifact(a Artifact) error {
 // AppendTranscript inserts every record not already present, keyed on
 // (owner_kind, owner_id, seq), and returns how many were added.
 func (t *Tx) AppendTranscript(ownerKind, ownerID string, recs []TranscriptRecord) (int, error) {
-	if ownerKind == OwnerRound {
-		if err := t.guardRound(ownerID); err != nil {
-			return 0, err
-		}
-	}
 	if !ValidOwnerKind(ownerKind) {
 		return 0, fmt.Errorf("db: append transcript: OwnerKind: %w", ErrInvalid)
 	}
@@ -358,9 +343,6 @@ func (t *Tx) AppendTranscript(ownerKind, ownerID string, recs []TranscriptRecord
 // still null. The WHERE round_id IS NULL clause makes a second call a no-op
 // rather than overwriting the link.
 func (t *Tx) LinkEvents(bindingID, roundID string, seqs []int) error {
-	if err := t.guardRoot(bindingID); err != nil {
-		return err
-	}
 	if roundID == "" {
 		return fmt.Errorf("db: link events: RoundID: %w", ErrInvalid)
 	}

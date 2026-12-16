@@ -4,28 +4,10 @@ The database is one file per machine today and is meant to become one shared
 file. In a shared file every row has to say which installation wrote it, and
 every table and key has to say whether it may travel at all. This document is
 that classification, written next to the migrations that create the tables.
-It is proposal item 4 of the shared-database work; which file each scope lands
-in, and the decision for each per-user config section, belong to the sync round.
-
-Migrations 001-021 are the whole series this classifies. A migration that
-adds only columns or indexes adds no table, so every table in the series is
-listed below. Migration 022 is the first outside it: it adds `sync_outbox` and
-the triggers, which are machine-local like the sections below, and it changes
-no table's scope. Migration 023 adds `sync_import_mark`, machine-local like the
-outbox, and changes no table's scope either. Migrations 025 onward add the
-documents' own bookkeeping, machine-local like the outbox for the same reason: a
-row there is about what this machine has sent, seen or parked, and two machines
-sharing one would each believe the other had done it. The documents themselves
-are not tables and are listed under their own heading below. Migration 029 adds
-`availability_event` and `latency_sample`, which are shared like the mirror
-tables and listed in the table below; the `availability` and `latency` kv
-documents they replaced were migrated into them and deleted, and the local marker
-`sync.history_rows.v1` records that the pass ran. Migration 031 adds
-`writer` to `binding_record` and `binding` (with `origin` remaining creator),
-updates the 24 outbox triggers to attribute roots by `writer`, and adds four
-machine-local tables (`sync_binding_term`, `sync_writer_after`,
-`sync_binding_left`, `sync_fenced_change`). The rules a
-migration must follow are in
+A migration that adds only columns or indexes adds no table, so every table in
+the series is listed below. Migrations 022 to 031 also made the tables and
+triggers of a sync through a server, and 034 drops them: no trigger is left, and
+no table below was one of them. The rules a migration must follow are in
 [`README.md`](README.md); the file that created a table is its history.
 
 ## Shared history
@@ -51,7 +33,7 @@ it, from migration 014.
 | mirror `event` | One event of a mirror binding. No column: it inherits origin through `binding_id`. |
 | mirror `artifact` | One captured file of a mirror round. No column: it inherits origin through `round_id`. |
 | mirror `transcript` | A round's or a session's stream records. No column: it inherits origin through `owner_id`, which is a round or a mastermind id. |
-| `availability_event` | One availability observation: a ledger entry mirrored into the 30-day window the ledger itself does not keep. `origin` is a root column of its own, and `at_ms` is the observation's time as Unix milliseconds in UTC rather than text, because today's events carry mixed offsets and a text comparison misorders them. Append-only: a row is never updated and is deleted only by age, so it carries an insert trigger alone and the age delete is never exported. |
+| `availability_event` | One availability observation: a ledger entry mirrored into the 30-day window the ledger itself does not keep. `origin` is a root column of its own, and `at_ms` is the observation's time as Unix milliseconds in UTC rather than text, because today's events carry mixed offsets and a text comparison misorders them. Append-only: a row is never updated and is deleted only by age. |
 | `latency_sample` | One probe of one candidate: time to first output, whole-run time, and the error when it failed. `host` is kept, because a latency figure is only readable next to the machine that produced it. Root and append-only, for the same reasons as `availability_event`. |
 
 Both history tables are written and read now. The `availability` and `latency`
@@ -68,10 +50,9 @@ A parent id is a ULID, so inheritance stays unambiguous when two installations
 hold rows with the same name. Child rows get no origin column of their own,
 and no reader may assume one.
 
-One row per installation in `repo` is acceptable until sync merges two
-installations' history; rows are never merged across origins.
+`repo` holds one row per installation; rows are never merged across origins.
 
-## Machine-local, never synced
+## Machine-local
 
 Values that mean something only on the machine that wrote them: pids, absolute
 paths, offsets, listen addresses, secrets, and this machine's own identity.
@@ -85,13 +66,10 @@ These are the destination for the second, local-only database file.
   - `mastermind/*`: the same registry rows under their current prefix.
   - `claim/*`: a channel claim, keyed by the claiming process.
   - `hooks.log`: the hook run log.
-  - `ledger`: this machine's own view of its gates, after the entries that
-    arrived from peers were applied into it. The row itself never syncs: the
-    gates document below is what carries a gate, and it carries one key per
-    ledger subject rather than the row. A `spawn_failed` entry is in this row
-    and in no document -- it says this binary could not start that candidate
-    here, which is true of this host alone -- and an entry this build cannot
-    read stays here too, for the same reason the ledger keeps it raw.
+  - `ledger`: this machine's own view of its gates. The row itself stays; the
+    `gates` stamps below say when each subject's rate limit was last written. A
+    `spawn_failed` entry has no stamp -- it says this binary could not start
+    that candidate here, which is true of this host alone.
   - `sync.history_rows.v1`: the marker recording that the `availability` and
     `latency` kv documents moved into `availability_event` and `latency_sample`
     and were deleted. Local, like every other run-once marker, because a
@@ -110,97 +88,46 @@ These are the destination for the second, local-only database file.
     `v1` is the earlier spelling).
   - `zstd-compress.v1`: the run-once marker of the history compression pass.
   - `origin-backfill.v1`: the run-once marker of the origin backfill pass.
-- `secret`: the `client.key` remote-builder identity, the `r2.*`
-  credentials, `turso.token`, `sync.key` and `serve.tls.*` (the server's
-  certificate and key). Five names travel, in the `secrets` document below:
-  `client.key`, `r2.endpoint`,
-  `r2.bucket`, `r2.key_id` and `r2.secret`. The rest -- `turso.token`,
-  `sync.key`, `serve.tls.*` and any name not on that list -- stay
-  machine-local: they are refused on import and never exported. The sync
-  key's keyring rows stay in this table too: `sync.key` (the newest epoch's
-  key, the name every existing reader uses), `sync.key.epoch` (the newest
-  epoch's number, absent while the fleet is at epoch 1) and one
-  `sync.key.old.<e>` per older epoch the remote's wrapped chain unwraps to.
-  None of them is on the secrets allow-list, so each is refused on import and
-  never exported in either direction.
+- `secret`: the `client.key` remote-builder identity, `serve.tls.*` (the
+  server's certificate and key) and every other secret. None has a write stamp,
+  and a revision names a secret and never its value.
 - `session_consent`: one session's own consent answer and last status token,
-  keyed by `(harness_kind, session_id)`. The answer and its time travel, in the
-  `session_consent` document below; the told baseline stays here, because it says
-  what this machine has already shown this session on this host, which is true
-  of no other machine and would tell a peer about a delivery it never made.
+  keyed by `(harness_kind, session_id)`. It is about a session on this host, so
+  it has no write stamp.
 - `ingest_cursor`: an ingest source's byte offset and last hashes, keyed by an
   absolute path.
 - `config_import`: the watch-list of config files already imported, keyed by
   an absolute source path.
-- `sync_outbox`: the local change log the shared tables' triggers append to,
-  keyed by `seq`. The rows are about shared history but they are this
-  machine's own record of it, and the log itself is what another machine
-  receives, so it does not sync: a row travels in the log, not as one.
-- `sync_import_mark`: how far this machine has applied each other
-  installation's entries, one row per origin. It is progress rather than
-  history, so it carries no trigger and stays here; two machines sharing a
-  mark would each believe the other had applied the entries between them.
-- `sync_epoch_cut`: the highest epoch cut this machine has verified for each
-  origin, one row per origin. Like `sync_signed_from`, it records what this
-  machine has checked, so it stays here; another installation sharing the
-  table would take this machine's verification on as its own, and a cut is
-  exactly the fact a remote that lost its key must not be able to hand over.
-- `sync_binding_term`: per-root writer term bounds (`root_id, writer, upto, regrant_origin, regrant_seq`),
-  recording when a writer stopped being the writer of a root so post-term writes
-  are refused. Trigger-free and machine-local.
-- `sync_writer_after`: per-root `After` causal reference (`root_id, after_origin, after_seq`),
-  recording the entry that must be imported before this machine's own writes on a
-  handed-over root. Trigger-free and machine-local.
-- `sync_binding_left`: records roots handed over or taken over from this installation
-  (`root_id, owner, name, to_writer, kind, at`), so local operations refuse to
-  act on them and reconcile skips them. Trigger-free and machine-local.
-- `sync_fenced_change`: local changes that were queued before a takeover flipped
-  the root's writer (`root_id, tbl, pk, at`), tracked locally for status
-  reporting rather than exported or deleted. Trigger-free and machine-local.
+- `config_write_stamp`: when each shared setting, gate and repository answer was
+  last written here, as a stamp of the clock in kv `sync.hybrid_clock.v1`. The
+  clock's saved position only moves forward, and every process of this machine
+  takes its stamps from that one row.
 - the installation file, `<state root>/installation.json`: this installation's
   id, label and creation stamp.
 
 The installation id is the value every shared row's `origin` holds, so it must
-never sync: two machines sharing one id could not tell each other's rows apart,
+never travel: two machines sharing one id could not tell each other's rows apart,
 and a database copy, backup or template would clone the id onto another
 machine. That is why it lives in a file beside the database and not in `kv`.
 
-## Shared documents, synced per key
+## Settings with a write stamp
 
-A document is not a table: it travels as ordinary log entries naming `doc:<name>`
-and one key each, and its newest write per key wins. Every doc's write stamps
-live in `config_write_stamp` under `<doc>/<key>`, so a document stamp can never
-be read as a config section's -- no section below is named after a document.
+Each setting two machines may both hold has a stamp in `config_write_stamp`, so
+the newest write of it can be told from an older one. A config key is stamped
+under its own name, a gate under `gates/<subject>` and a repository's answer
+under `consent/<url>`; no config section is named after either prefix.
 
-| document | what it is | what never leaves |
+| what | one stamp per | what has none |
 |---|---|---|
-| `config` | The shared config layer: one key per candidate, agent, actor, account, policy, role, price, server, hook set and workflow, plus one key per section that has no items. The `hooks` key carries the hook scripts themselves -- each one's contents and executable bit -- beside the argv rows that name them, root-relative, so a peer receives the hook and not only the name of one. A native `agents` key carries each of its kinds' harness file beside the entry that names it, so a peer receives the agent and not only a pointer to a definition it may never have had. | The `sync` section and the machine-local layer: both say what this machine can run, and neither is the owner's answer to hand out. For `hooks` that means an argv row naming a file outside `<config root>/hooks/`: it stays in `config_local`, because a path elsewhere on this filesystem means nothing on another one. A hook script or a native agent definition a person edited on disk is also kept rather than overwritten -- the item lands, the file does not, and `relevo doctor` names the one kept. |
-| `gates` | One key per ledger subject, holding that subject's live rate-limit entries. A rate limit is the provider's quota, so every machine gating that provider gates the same candidates. | `spawn_failed` entries, which are about this host's binaries failing to start; entries whose kind or source this build cannot read; and an expiry that no write has yet pruned. |
-| `consent` | One key per remote URL, holding the repository's answer to "may relevo register this repo's sessions as MasterMinds?". It reads and writes only the row this installation wrote, and the read scopes to it the same way: the `repo` rows themselves sync through the row log, so a machine holding several installations' rows for one URL holds several answers and only its own answers for it. | A repository with no remote URL, which no other machine can be asked about, and an answer that has been cleared: a clear is the key's absence, so it travels as a tombstone rather than as a value. A peer's copy of `mastermind_consent` in its own `repo` row means nothing here -- nothing reads it for the decision. |
-| `session_consent` | One key per `harness_kind/session_id`, holding the answer that session gave on its own rather than inheriting from the repository. A session id is not a repository, so a peer can hand over an answer for a session this machine has never seen and the row is simply created. | The told baseline and its time, which are this machine's own record of what it has already shown the session here; and an answer that has been cleared, which is a tombstone rather than a value. |
-| `secrets` | One key per allow-listed secret name (`client.key`, `r2.endpoint`, `r2.bucket`, `r2.key_id`, `r2.secret`), each value an XChaCha20-Poly1305 envelope sealed under a subkey derived from `sync.key`, with the name as associated data. A cleared secret is a tombstone. The document is always inline in the log, never a `$ref`, because a joiner holds no R2 credentials until it has applied it. | `turso.token`, `sync.key`, `serve.tls.*` and every name off the list, in both directions. A `client.key` nobody stamped (one relevo generated or normalized) is not exported, so a machine's own identity is not replaced by a peer's generated one; only a person's `relevo config secret set` makes one travel. A locked machine neither exports nor applies the document. The value is never printed: a loss record names the key and the reason. |
+| config | candidate, agent, actor, account, policy, role, price, server, hook set and workflow, plus one per section that has no items. The `hooks` item carries the hook scripts themselves -- each one's contents and executable bit -- beside the argv rows that name them, root-relative, so a peer receives the hook and not only the name of one. A native `agents` item carries each of its kinds' harness file beside the entry that names it, so a peer receives the agent and not only a pointer to a definition it may never have had. | The machine-local layer, which says what this machine can run. For `hooks` that means an argv row naming a file outside `<config root>/hooks/`: it stays in `config_local`, because a path elsewhere on this filesystem means nothing on another one. A hook script or a native agent definition a person edited on disk is also kept rather than overwritten -- the item lands, the file does not, and `relevo doctor` names the one kept. |
+| gates | ledger subject with a rate limit. A rate limit is the provider's quota, so every machine gating that provider gates the same candidates. | `spawn_failed` entries, which are about this host's binaries failing to start. |
+| consent | remote URL: the repository's answer to "may relevo register this repo's sessions as MasterMinds?". It reads and writes only the row this installation wrote. | A repository with no remote URL, which no other machine can be asked about. A peer's copy of `mastermind_consent` in its own `repo` row means nothing here -- nothing reads it for the decision. |
 
-## The remote's meta table
-
-The sync remote's `meta` table is remote material every machine reads and
-only a fleet act writes, and no row of it lives in the machine-local file.
-`kdf_salt`, `kdf` and `key_check` describe the newest epoch; `key_epoch` (the
-canonical decimal of that epoch, absent until a rekey writes it) and one
-`key_wrapped.<e>` per older epoch -- the key sealed under the one that
-replaced it -- are the rekey's rows; `signed_from.<origin>` and
-`epoch_cut.<origin>` (the epoch and sequence above which that origin's signed
-entries must verify under a key at least that epoch's) are the fleet's trust
-boundaries, written by a rekey at the head it observed and extended by an
-origin's own unlock; `floor.<origin>` is compaction's. What a machine holds
-of these is its own record, never the rows: the kv facts `sync.remote_epoch`
-and `sync.own_head.v1`, and the `sync_epoch_cut` rows above.
-
-## Per-user config, synced deliberately or not at all
+## Per-user config
 
 Configuration describes what this user's machine can run: its candidates,
 actors, policy, roles, prices and servers name local binaries and harnesses.
-Another machine's are not the same, so a section travels only through the
-`config` document's keys, and only the shared layer of it does.
+Another machine's are not the same, so only the shared layer is stamped.
 
 - `config_doc` rows: one row per section (`candidates`, `actors`, `policy`,
   `roles`, `prices`, `servers`).
@@ -275,8 +202,7 @@ path to the digest, size, modification time and executable bit last seen. The
 capture stats first and reuses the document's bytes for a script the cache
 still vouches for, so an unchanged hook costs one stat per file and no write.
 The stamp is the capture time: it is recorded on the `hooks` item through the
-same write path `relevo config set` uses, so an edited script exports with the
-next attempt rather than with the next tick.
+same write path `relevo config set` uses.
 
 ## Native agent files inside the config document
 
@@ -321,10 +247,8 @@ different trees, and one row for both would make a section's capture rewrite
 the other's entries. The capture stats first and reuses the item's bytes for a
 definition the cache still vouches for, so an unchanged agent costs one stat
 per file and no write. The stamp is the capture time, recorded through the same
-write path `relevo config set` uses, so an edited definition exports with the
-next attempt rather than with the next tick.
+write path `relevo config set` uses.
 
 The re-render reads the config the apply wrote, so it cannot run inside the
-importer's transaction. The apply queues the agent and the pipeline drains the
-queue once the transaction has committed -- after the steady import, after a
-join's drain and after an unlock's drain.
+transaction the item arrives in. The apply queues the agent, and the queue is
+drained once that transaction has committed.

@@ -146,8 +146,8 @@
   commit or discard the work and unbind again, or pass `--force` to archive the binding anyway
   (`--force` goes with a named binding or `--done`). The refusal prints the reason and a
   `next:` line with the `--force` form; for a served binding `relevo serve unbind --force` runs on the server.
-  A binding another machine writes is listed as handed over: `done` or `unbind` takes it
-  off this machine's list and leaves its record, history and files as they are.
+  A binding another machine writes is not listed here: `relevo show` reads this machine's
+  copy of its rounds, and every verb that would write it refuses and names the machine.
 
 - `relevo unbind --done [--dry-run] [--delete] [--force] [--mastermind P | --all-masterminds]` —
   clear the DONE bindings of the calling MasterMind (resolved like every

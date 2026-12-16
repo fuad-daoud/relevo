@@ -13,9 +13,9 @@ import (
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/release"
-	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -373,11 +373,11 @@ func TestContractWriteAdminJSON(t *testing.T) {
 			t.Fatalf("serve init: %v", err)
 		}
 
-		kp, err := remote.Generate()
+		kp, err := keys.Generate()
 		if err != nil {
-			t.Fatalf("remote.Generate: %v", err)
+			t.Fatalf("keys.Generate: %v", err)
 		}
-		line := remote.MarshalPublic(kp.Public, "alice")
+		line := keys.MarshalPublic(kp.Public, "alice")
 		stdout := assertWriteJSON(t, "serve", "enroll", "--label", "alice", "--key", line, "--json")
 		enrolled := decodeAdminDoc[ServeEnrollDoc](t, stdout, "serve enroll")
 		if enrolled.Label != "alice" || enrolled.ID == "" {

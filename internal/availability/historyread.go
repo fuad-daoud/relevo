@@ -11,7 +11,7 @@ import (
 // from the history tables.
 //
 // A read combines every origin's rows inside the retention window, because the
-// file holds a peer's history as soon as it imports it and what a display shows
+// file can hold a peer's history beside this machine's and what a display shows
 // is the window across the fleet. It returns the unchanged History and
 // LatencyHistory shapes, so HourCounts, BlockedDurations, Summary, StatsInputs,
 // formatHistory and peakText need no signature change: they see the same values
@@ -19,9 +19,8 @@ import (
 //
 // What a read must never become is an input to a decision. Nothing here reaches
 // a pick: resolveCandidate and resolveRole read availability.Gates, which is
-// the live ledger, and the gates document carries a rate limit to every machine
-// because a provider's quota is the provider's. A peer's outages and latencies
-// are a display concern and not a scheduling one.
+// the live ledger. A peer's outages and latencies are a display concern and not a
+// scheduling one.
 
 // LoadHistory reads the availability history for display, pruning it to the
 // retention window at d's clock. Every origin's rows inside the window are
@@ -69,9 +68,8 @@ func LoadLatency(d Deps) (LatencyHistory, error) {
 }
 
 // historyCutoffMS is the oldest row the retention window admits, as the integer
-// the tables order and compare by. It is the same conversion the age prune and
-// the importer's arrival window make, so a reader, the prune and the importer
-// cannot disagree about where the window ends.
+// the tables order and compare by. It is the same conversion the age prune
+// makes, so a reader and the prune cannot disagree about where the window ends.
 func historyCutoffMS(now time.Time) int64 {
 	return db.UnixMS(now.Add(-HistoryRetainWindow))
 }
