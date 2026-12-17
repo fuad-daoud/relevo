@@ -49,7 +49,7 @@ var sectionFile = map[Section]string{
 
 func FileName(sec Section) string { return sectionFile[sec] }
 
-const SecretClientKey = "client.key"
+const SecretClientKey = db.ClientKey
 
 const (
 	clientKeyFile = "client.key"
@@ -96,10 +96,12 @@ type Store struct {
 	source  string
 	message string
 	now     func() time.Time
-	// unstamped marks a store whose writes are not a person's edit: an item
-	// that came from a peer, the seed, a migration. Such a write records no
-	// write stamp.
-	unstamped bool
+	// seeding marks a store whose writes are not a person's edit: the settings a
+	// machine begins with, and a change of their form.
+	seeding bool
+	// arrival is the edit a store's writes were on the machine they come from, and nil
+	// on a store whose writes are made here.
+	arrival *Arrival
 	// base is the document this store's writes are edits of, and nil when a
 	// written body replaces what is stored.
 	base Doc

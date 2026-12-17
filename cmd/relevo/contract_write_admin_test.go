@@ -224,7 +224,11 @@ func TestContractWriteAdminJSON(t *testing.T) {
 			t.Errorf("doc = %+v, want the zen entry", doc)
 		}
 		if !strings.Contains(string(stderr), "client id") {
-			t.Errorf("stderr = %q, want the generated key's client-id notice", stderr)
+			t.Errorf("stderr = %q, want the key's client-id notice with the first server", stderr)
+		}
+		if _, stderr := assertWriteJSONNotices(t,
+			"config", "server", "add", "far", "https://far.example.test:7777", "--ca", "system", "--json"); strings.Contains(string(stderr), "client id") {
+			t.Errorf("stderr = %q, want the notice once", stderr)
 		}
 	})
 
@@ -910,7 +914,7 @@ func TestContractWriteAdminOffline(t *testing.T) {
 	docsEnv(t)
 
 	// --ca: no fingerprint to pin the transport to, so the verb records the
-	// entry and returns before any WhoAmI. The generated client key's line is
+	// entry and returns before any WhoAmI. The client key's line is
 	// a notice on stderr under --json.
 	stdout, stderr := assertWriteJSONNotices(t, "config", "server", "add", "offline", "https://offline.example.test:7777", "--ca", "system", "--json")
 	doc := decodeAdminDoc[ConfigServerAddDoc](t, stdout, "config server add --ca")
@@ -918,7 +922,7 @@ func TestContractWriteAdminOffline(t *testing.T) {
 		t.Errorf("doc = %+v, want the recorded entry", doc)
 	}
 	if !strings.Contains(string(stderr), "client id") {
-		t.Errorf("stderr = %q, want the generated key's client-id notice", stderr)
+		t.Errorf("stderr = %q, want the key's client-id notice", stderr)
 	}
 
 	// --check: the fetch is skipped for every kind, so this is a no-network

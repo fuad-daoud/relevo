@@ -24,9 +24,9 @@ const (
 	openAtOnce = 128
 )
 
-// step is called before each action on the disk. A test replaces it to see their
+// Step is called before each action on the disk. A test replaces it to see their
 // order, or to die between two of them.
-var step = func(string) {}
+var Step = func(string) {}
 
 type Saved struct {
 	Hash string
@@ -128,7 +128,7 @@ func (s *Store) write(f *staged, r io.Reader) error {
 	if p, ok := r.(*packedContents); ok {
 		return s.writeFrame(f, p.frame)
 	}
-	step("write")
+	Step("write")
 	var (
 		packed     *os.File
 		saved      Saved
@@ -197,7 +197,7 @@ func (s *Store) place(batch []*staged) error {
 			f.discard()
 			return nil
 		}
-		step("flush file")
+		Step("flush file")
 		if err := f.file.Sync(); err != nil {
 			return err
 		}
@@ -214,7 +214,7 @@ func (s *Store) place(batch []*staged) error {
 		if err := os.Mkdir(s.shard(f.Hash), dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
-		step("rename")
+		Step("rename")
 		if err := os.Rename(f.file.Name(), s.path(f.Hash, f.ext)); err != nil {
 			return err
 		}
@@ -249,7 +249,7 @@ func (s *Store) flushFolders(files []Saved) error {
 		}
 	}
 	return each(len(folders), func(i int) error {
-		step("flush folder")
+		Step("flush folder")
 		return syncDir(folders[i])
 	})
 }

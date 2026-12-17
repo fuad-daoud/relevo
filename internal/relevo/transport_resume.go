@@ -20,7 +20,7 @@ func sameSessionRecovery(ctx context.Context, rt Runtime, tx *store.Tx, b store.
 	}
 	cause, prompt := "", ""
 	if line, ok := availability.MatchTransport(currentBuilderTransportText(rt, b, availability.LimitScanLines)); ok {
-		cause, prompt = "transport error: "+line, transportPrompt(rt, b)
+		cause, prompt = "transport error: "+availability.LimitNote(AvailabilityDeps(rt), line), transportPrompt(rt, b)
 	} else if stalledSince(b, entries) {
 		cause, prompt = "provider stall", stallPrompt(rt, b)
 	} else {

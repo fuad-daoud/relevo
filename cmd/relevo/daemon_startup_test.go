@@ -51,9 +51,6 @@ func TestDaemonStartupNamesThisInstallation(t *testing.T) {
 	if len(list) != 1 || list[0].ID != inst.ID || list[0].Label != inst.Label {
 		t.Fatalf("installation rows = %+v, want the one of %s labelled %q", list, inst.ID, inst.Label)
 	}
-	if !list[0].LastSeen.After(earlier) {
-		t.Errorf("last seen = %s, want the time of this start", list[0].LastSeen)
-	}
 }
 
 func TestDaemonStartupRelabelsAStaleClientKey(t *testing.T) {

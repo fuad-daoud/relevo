@@ -14,7 +14,8 @@ func encodeJSONString(s string) json.RawMessage {
 }
 
 // mapObject applies fn to each member of one JSON object, in order, and
-// re-emits the object with the members' raw text otherwise untouched. ok is
+// re-emits the object with the members' raw text otherwise untouched. A member that fn
+// answers nil for is left out. ok is
 // false when raw is not one object.
 func mapObject(raw []byte, fn func(key string, val json.RawMessage) (json.RawMessage, bool)) (out []byte, changed, ok bool) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -23,7 +24,7 @@ func mapObject(raw []byte, fn func(key string, val json.RawMessage) (json.RawMes
 	}
 	var buf bytes.Buffer
 	buf.WriteByte('{')
-	for first := true; dec.More(); first = false {
+	for dec.More() {
 		keyTok, err := dec.Token()
 		key, isStr := keyTok.(string)
 		if err != nil || !isStr {
@@ -35,7 +36,10 @@ func mapObject(raw []byte, fn func(key string, val json.RawMessage) (json.RawMes
 		}
 		next, did := fn(key, val)
 		changed = changed || did
-		if !first {
+		if next == nil {
+			continue
+		}
+		if buf.Len() > 1 {
 			buf.WriteByte(',')
 		}
 		buf.Write(encodeJSONString(key))

@@ -332,8 +332,18 @@ func (c *comparer) compareInstallations(ctx context.Context) error {
 	}
 	want := expected{}
 	for _, row := range rows {
-		c.add(want, "installation", cellOf(row, "id"), map[string]any{"id": row.cell("id"), "label": row.cell("label"),
-			"first_seen": moment(row.cell("first_seen")), "last_seen": moment(row.cell("last_seen"))})
+		c.dropped["times a machine was last seen, which nothing reads"]++
+		c.add(want, "machine", cellOf(row, "id"), map[string]any{"id": row.cell("id"), "name": row.cell("label"),
+			"first_seen": moment(row.cell("first_seen")), "public_key": "", "introduced_by": nil, "removed_at": nil})
 	}
-	return c.table(ctx, c.shared, "installation", []string{"id"}, want)
+	return c.table(ctx, c.shared, "machine", []string{"id"}, want)
+}
+
+// compareLists holds the lists of changes to be empty: this machine's is opened on stores
+// that were compared, and nothing the old databases held is in one.
+func (c *comparer) compareLists(ctx context.Context) error {
+	if err := c.table(ctx, c.shared, "list", []string{"id"}, expected{}); err != nil {
+		return err
+	}
+	return c.table(ctx, c.shared, "entry", []string{"list", "number"}, expected{})
 }

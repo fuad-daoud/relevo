@@ -127,14 +127,15 @@ func (s *Store) readAll(fn func(tx *Tx) error) error {
 // Save writes a binding, its live fields included, and leaves its row alone when that
 // says the same already. A caller that acts on whether it did uses SaveWithOverlay.
 func (t *Tx) Save(b Binding) error {
-	_, err := t.saveBinding(b, nil)
+	_, _, err := t.saveBinding(b, nil, nil)
 	return err
 }
 
 // SaveWithOverlay is Save that also reports whether the row changed, so a caller that
 // saves on every tick can skip its emit and its count when only live fields moved.
 func (t *Tx) SaveWithOverlay(b Binding) (bool, error) {
-	return t.saveBinding(b, nil)
+	_, changed, err := t.saveBinding(b, nil, nil)
+	return changed, err
 }
 
 // SaveWithLog saves a binding and appends entries to its log in one database
@@ -142,8 +143,17 @@ func (t *Tx) SaveWithOverlay(b Binding) (bool, error) {
 // in which case it is exactly Save. Each entry gets the next seq after the
 // log's current maximum, in argument order.
 func (t *Tx) SaveWithLog(b Binding, entries ...LogEntry) error {
-	_, err := t.saveBinding(b, entries)
+	_, _, err := t.saveBinding(b, entries, nil)
 	return err
+}
+
+// SaveClose is SaveWithLog for the end of a round. bodies, by path, is what is saved of
+// the round's files that their working copies do not say yet: the caller changes those
+// once the close is safe. It returns b as it was saved, for a caller that saves it again
+// with what follows the close: the time of an older save would be a change of its row.
+func (t *Tx) SaveClose(b Binding, bodies map[string][]byte, entries ...LogEntry) (Binding, error) {
+	saved, _, err := t.saveBinding(b, entries, bodies)
+	return saved, err
 }
 
 func (t *Tx) Load(name string) (Binding, error) {

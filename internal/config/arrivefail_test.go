@@ -55,7 +55,7 @@ const (
 func applyOnce(s *Store, key, value string) (refusal, hard error) {
 	errRefused := errors.New("refused")
 	err := s.db.Tx(func(tx *db.Tx) error {
-		refusal, hard = s.Doc().ApplyIn(tx, key, json.RawMessage(value), "peer")
+		refusal, hard = s.Doc().ApplyIn(tx, key, json.RawMessage(value), Arrival{Stamp: 1 << 40, Machine: "01PEER", Label: "peer"})
 		if refusal != nil {
 			return errRefused
 		}
@@ -144,7 +144,7 @@ func TestAFailingStoreIsNeverARefusal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "stores")
-			d, err := db.Open(path, db.Options{})
+			d, err := db.Open(path, db.Options{Machine: thisMachine})
 			if err != nil {
 				t.Fatalf("db.Open: %v", err)
 			}

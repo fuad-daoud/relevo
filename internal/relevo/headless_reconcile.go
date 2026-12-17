@@ -29,7 +29,7 @@ func reconcileHeadless(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 		return b, err
 	}
 	if !store.RoundOpen(entries, b.Round) {
-		return reconcileIdleNoRound(ctx, rt, tx, b)
+		return reconcileIdleNoRound(ctx, rt, tx, recordServedClose(ctx, rt, b, entries))
 	}
 
 	// A queued round has no process and no clocks: nothing to reconcile until
@@ -91,6 +91,20 @@ func reconcileHeadless(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 
 	// The exited builder is reconciled in reconcileExitedBuilder below.
 	return reconcileExitedBuilder(ctx, rt, tx, b, entries, wantVerify, switchable)
+}
+
+// recordServedClose records the last closed round of an owned binding when that is still
+// to do: the close is saved before the facts its owner collects the round by, and git may
+// have refused them or the process may have died in between.
+func recordServedClose(ctx context.Context, rt Runtime, b store.Binding, entries []store.LogEntry) store.Binding {
+	last := b.Round - 1
+	if b.Owner == "" || b.Serve == nil || b.Serve.ClosedRound >= last || rt.CloseServedRound == nil {
+		return b
+	}
+	if !HasEntry(entries, last, store.DirToMasterMind, store.KindReport) {
+		return b
+	}
+	return rt.CloseServedRound(ctx, rt, b)
 }
 
 // reconcileIdleNoRound settles a tick with no open round: a stray process is

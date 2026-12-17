@@ -17,8 +17,19 @@ func scanEvent(s rowScanner) (Event, error) {
 }
 
 func listEvents(ctx context.Context, q queryer, bindingID, where string, args ...any) ([]Event, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+eventCols+` FROM event WHERE binding_id = ? `+where+` ORDER BY seq ASC`,
-		append([]any{bindingID}, args...)...)
+	return readEvents(ctx, q, bindingID, `SELECT `+eventCols+` FROM event WHERE binding_id = ? `+where+` ORDER BY seq ASC`, args...)
+}
+
+// roundEventsQuery reads one round of a binding, which the plus makes SQLite find by the
+// index of the rounds: it would read the whole log of the binding to have it in order.
+const roundEventsQuery = `SELECT ` + eventCols + ` FROM event WHERE binding_id = ? AND round = ? ORDER BY +seq ASC`
+
+func roundEvents(ctx context.Context, q queryer, bindingID string, round int) ([]Event, error) {
+	return readEvents(ctx, q, bindingID, roundEventsQuery, round)
+}
+
+func readEvents(ctx context.Context, q queryer, bindingID, query string, args ...any) ([]Event, error) {
+	rows, err := q.QueryContext(ctx, query, append([]any{bindingID}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("db: events of %s: %w", bindingID, mapBusy(err))
 	}
@@ -34,7 +45,7 @@ func (d *DB) Events(bindingID string, round int) ([]Event, error) {
 	if round == 0 {
 		return listEvents(context.Background(), d.sqlDB, bindingID, "")
 	}
-	return listEvents(context.Background(), d.sqlDB, bindingID, `AND round = ?`, round)
+	return roundEvents(context.Background(), d.sqlDB, bindingID, round)
 }
 
 // EventsAfter returns the entries of a binding's log that follow one of them.
@@ -60,11 +71,16 @@ func (t *Tx) EventsFor(bindingID string, rounds []int, kinds ...string) ([]Event
 func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
 
 func (t *Tx) appendEvent(bindingID string, e Event) error {
+	r, err := t.touchRound(bindingID, e.Round)
+	if err != nil {
+		return err
+	}
 	if _, err := t.exec(`INSERT INTO event (`+eventCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		bindingID, e.Seq, e.Round, formatTime(e.TS), e.Kind, e.Direction, e.Entry, nullIfEmpty(e.Path),
 		e.Confirmed, timeOrNull(e.DeliveredAt), nullIfEmpty(e.Route), timeOrNull(e.AdmittedAt)); err != nil {
 		return fmt.Errorf("db: event %s#%d: %w", bindingID, e.Seq, mapBusy(err))
 	}
+	r.change(true)
 	return nil
 }
 

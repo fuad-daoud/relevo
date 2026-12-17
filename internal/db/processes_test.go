@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
 // The child protocol turns the test binary into another relevo process on one
@@ -38,9 +39,13 @@ const (
 	// childOpens opens the folder as a machine of its own, reads a table of each
 	// file and leaves.
 	childOpens = "opens"
+	// childSettings changes childTxs settings of its own as appenders' one machine, one
+	// transaction each.
+	childSettings = "settings"
 
 	childTxs   = 200
 	counterKey = "counter"
+	appenders  = "machine-1"
 	pairKeyA   = "pair.a"
 	pairKeyB   = "pair.b"
 )
@@ -53,8 +58,11 @@ func runChild(mode string) int {
 		firstBusy = db.RefuseToWaitAtBegin()
 	}
 	o := db.Options{}
-	if mode == childOpens {
+	switch mode {
+	case childOpens:
 		o.Machine = "machine-" + strconv.Itoa(os.Getpid())
+	case childSettings:
+		o.Machine = appenders
 	}
 	d, err := db.Open(os.Getenv(childPathEnv), o)
 	if err != nil {
@@ -79,6 +87,16 @@ func runChild(mode string) int {
 		if err := printStamps(d, childTxs); err != nil {
 			fmt.Fprintln(os.Stderr, "child stamp:", err)
 			return 1
+		}
+	case childSettings:
+		for n := range childTxs {
+			err := d.Tx(func(tx *db.Tx) error {
+				return tx.SettingPut(db.Setting{Key: fmt.Sprintf("k/%d/%d", os.Getpid(), n), Value: []byte(`1`), Machine: appenders})
+			})
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "child setting:", err)
+				return 1
+			}
 		}
 	case childOpens:
 		_, listErr := d.InstallationList()
@@ -334,4 +352,46 @@ func requireWholePair(t *testing.T, d *db.DB) string {
 		t.Fatalf("the pair reads %v, want one value twice: half a transaction is visible", values)
 	}
 	return values[0]
+}
+
+// TestAppendFromEightProcessesHasNoGap lets eight processes change settings at once, in a
+// folder where none has a list or even a key yet. There is one list with one opening, its
+// numbers have no gap, every hash follows the one before it and every change is in it
+// once.
+func TestAppendFromEightProcessesHasNoGap(t *testing.T) {
+	const processes = 8
+	path := filepath.Join(t.TempDir(), "stores")
+	children := make([]*child, processes)
+	for i := range children {
+		children[i] = startChild(t, childSettings, path)
+	}
+	for _, c := range children {
+		_ = c.start.Close()
+	}
+	for i, c := range children {
+		if err := c.wait(); err != nil {
+			t.Fatalf("process %d: %v: %s", i, err, c.errOut)
+		}
+	}
+	d, err := db.Open(path, db.Options{Machine: appenders})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	heads, err := d.ListHeads()
+	if err != nil || len(heads) != 1 {
+		t.Fatalf("lists = %+v, %v, want one", heads, err)
+	}
+	seen := map[string]int{}
+	for _, e := range dbtest.Entries(t, d) {
+		seen[string(e.Kind)+" "+e.Key]++
+	}
+	if len(seen) != processes*childTxs+1 || seen["machine "+appenders] != 1 {
+		t.Errorf("the list tells of %d things and %d times of its machine, want %d and 1", len(seen), seen["machine "+appenders], processes*childTxs+1)
+	}
+	for key, n := range seen {
+		if n != 1 {
+			t.Errorf("%s has %d entries, want 1", key, n)
+		}
+	}
 }

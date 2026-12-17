@@ -201,8 +201,8 @@ func writeReaderOutput(root *os.Root, name, text string) error {
 	return f.Close()
 }
 
-// replaceReaderOutput truncates an existing regular file in place inside root
-// and writes data over it. A close only reaches here for an output it just
+// replaceReaderOutput writes data over an existing regular file in place inside
+// root. A close only reaches here for an output it just
 // read, so a missing path, a symlink, a directory or a fifo is refused rather
 // than followed or recreated. The Lstat is the refusal and O_NOFOLLOW the race
 // backstop behind it; the check also keeps a fifo open from blocking. Without
@@ -216,15 +216,11 @@ func replaceReaderOutput(root *os.Root, name string, data []byte) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("reader output %s is not a regular file", filepath.Join(root.Name(), name))
 	}
-	f, err := root.OpenFile(name, os.O_WRONLY|os.O_TRUNC|housekeep.NoFollow, 0o644)
+	f, err := root.OpenFile(name, os.O_WRONLY|housekeep.NoFollow, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
+	return store.Rewrite(f, data)
 }
 
 // removeReaderScratch takes a reader round's throwaway worktree away. Every

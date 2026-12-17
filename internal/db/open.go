@@ -117,6 +117,12 @@ func Open(dir string, o Options) (*DB, error) {
 		return nil, err
 	}
 	shared.private = private
+	if o.Machine != "" && !o.ReadOnly {
+		if shared.signer, err = newSigner(private); err != nil {
+			_ = shared.Close() // the failed open is the error to report
+			return nil, err
+		}
+	}
 	return shared, nil
 }
 

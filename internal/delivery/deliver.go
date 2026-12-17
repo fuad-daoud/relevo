@@ -29,19 +29,28 @@ type Delivery struct {
 // tx: Reconcile appends inside the same critical section as its round advance,
 // and Go mutexes are not reentrant.
 func Queue(_ context.Context, d Deps, tx *store.Tx, name string, e store.LogEntry) error {
+	e, err := Queued(d, name, e)
+	if err != nil {
+		return err
+	}
+	return tx.AppendLog(name, e)
+}
+
+// Queued is the entry that Queue appends, for a caller that saves it together with the
+// binding it belongs to.
+func Queued(d Deps, name string, e store.LogEntry) (store.LogEntry, error) {
 	if e.Direction != store.DirToMasterMind {
-		return fmt.Errorf("queue expects a mastermind-bound entry, got %q", e.Direction)
+		return e, fmt.Errorf("queue expects a mastermind-bound entry, got %q", e.Direction)
 	}
 	if e.Payload == "" {
-		return fmt.Errorf("queue expects a payload for binding %q", name)
+		return e, fmt.Errorf("queue expects a payload for binding %q", name)
 	}
 	if e.TS.IsZero() {
 		e.TS = d.Now().UTC()
 	}
 	e.Confirmed = false
 	e.Payload = WithOrigin(e.Payload, OriginLine(name, e.Round, e.Direction, e.Kind))
-
-	return tx.AppendLog(name, e)
+	return e, nil
 }
 
 // DeliverPending attempts the oldest pending payload for one binding against

@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// Step is called at each point of a write where a process that dies leaves something else
+// behind. A test replaces it to die there.
+var Step = func(string) {}
+
 // Tx is a locked view of the database inside one BEGIN IMMEDIATE transaction;
 // the *DB forms wrap one Tx each.
 type Tx struct {
@@ -18,6 +22,11 @@ type Tx struct {
 	// machine is the opening DB's installation id; a Tx always scopes and
 	// stamps like the handle it came from.
 	machine string
+	signer  *signer
+	// news is what the transaction has to tell the other machines, nil when its handle
+	// has no list, and own that list once something was added.
+	news *news
+	own  *ownList
 }
 
 // Tx runs fn inside one BEGIN IMMEDIATE transaction on this handle's file:
@@ -28,6 +37,9 @@ type Tx struct {
 // A file whose format is newer than this binary is never written. A binary that
 // was replaced keeps running, and its successor may have moved the format on
 // since the open; inside the transaction nobody can any more.
+//
+// What fn did to the rows every machine may have goes into this machine's list of
+// changes, in the same transaction.
 func (d *DB) Tx(fn func(*Tx) error) error {
 	return d.tx(context.Background(), fn)
 }
@@ -41,7 +53,14 @@ func (d *DB) tx(ctx context.Context, fn func(*Tx) error) error {
 		if err := d.checkFormat(have); err != nil {
 			return err
 		}
-		return fn(&Tx{conn: conn, ctx: ctx, machine: d.machine})
+		t := &Tx{conn: conn, ctx: ctx, machine: d.machine, signer: d.signer}
+		if d.signer != nil {
+			t.news = &news{}
+		}
+		if err := fn(t); err != nil {
+			return err
+		}
+		return t.tell(time.Now())
 	})
 }
 
@@ -85,6 +104,7 @@ func (d *DB) locked(ctx context.Context, fn func(context.Context, *sql.Conn) err
 			_ = rollback(ctx, conn) // the panic is the error to report
 		}
 	}()
+	Step("begun")
 	err = finishTx(ctx, conn, fn(ctx, conn))
 	finished = true
 	return err
@@ -99,11 +119,13 @@ func finishTx(ctx context.Context, conn *sql.Conn, txErr error) error {
 		return txErr
 	}
 
+	Step("commit")
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		// A refused COMMIT can leave the transaction open, and a connection that
 		// went back to the pool inside one would fail every later BEGIN.
 		return fmt.Errorf("db: tx commit: %w", errors.Join(mapBusy(err), rollback(ctx, conn)))
 	}
+	Step("committed")
 	return nil
 }
 
@@ -169,6 +191,7 @@ func beginWithRetry(ctx context.Context, conn *sql.Conn, retryFor time.Duration)
 }
 
 func (t *Tx) exec(query string, args ...any) (sql.Result, error) {
+	Step("write")
 	return t.conn.ExecContext(t.ctx, query, args...)
 }
 

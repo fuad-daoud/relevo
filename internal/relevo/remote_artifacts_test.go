@@ -293,6 +293,13 @@ func TestRemoteReaderCatchUpOverTheCapHalts(t *testing.T) {
 	if !strings.Contains(got.Halt, "artifacts over the cap") {
 		t.Errorf("Halt = %q, want the artifact cap reason", got.Halt)
 	}
+	entries, err := st.ReadLog("api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OwedHalt != nil || !slices.ContainsFunc(entries, func(e store.LogEntry) bool { return e.Kind == store.KindHalt && e.Round == 1 }) {
+		t.Errorf("owed = %+v, want the halt in the log of round 1 with the round", got.OwedHalt)
+	}
 	if n := countCalls(fr, "RoundArtifact:"); n != 1 {
 		t.Errorf("RoundArtifact calls = %d, want the output alone: %v", n, fr.calls)
 	}

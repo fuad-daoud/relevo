@@ -2637,15 +2637,7 @@ func TestCloseKeepsTheRoundsSet(t *testing.T) {
 	closed := store.Binding{Name: "webshop", Round: 1, RoundCPUs: []int{0, 1}}
 	live := store.Binding{Name: "other", Round: 1, RoundCPUs: []int{2}, Builder: store.Endpoint{PID: 4242}}
 
-	var advanced store.Binding
-	err := rt.Store.WithLock(func(tx *store.Tx) error {
-		var err error
-		advanced, err = advanceToNextRound(context.Background(), rt, tx, closed, nil, pathscope.Verdict{}, &queueReportState{})
-		return err
-	})
-	if err != nil {
-		t.Fatalf("advanceToNextRound: %v", err)
-	}
+	advanced := advanceToNextRound(rt, closed, nil, pathscope.Verdict{}, &queueReportState{})
 	if len(advanced.RoundCPUs) != 2 || advanced.RoundCPUs[0] != 0 || advanced.RoundCPUs[1] != 1 {
 		t.Errorf("RoundCPUs after the close = %v, want the round's set [0 1]", advanced.RoundCPUs)
 	}

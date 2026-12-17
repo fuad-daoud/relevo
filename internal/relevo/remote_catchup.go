@@ -240,9 +240,32 @@ func remoteGateRecord(a *closedRound) *store.GateRecord {
 	}
 }
 
-// applyCatchUpReport queues the round's report entry: the client's own diff
-// entry from the server's facts first, then the payload, the stop entry and
-// the idle status, matching the inline path's order.
+// serverLog is what the closed round's log holds of the server's own: the switches of its
+// builder, which the history record reads the round's builders from, and the stop. The
+// payload names the switches from the view itself, so they are not among the entries the
+// close reads: each would be named a second time.
+func serverLog(rt Runtime, view remote.BindingView) []store.LogEntry {
+	var log []store.LogEntry
+	add := func(kind store.Kind, note string) {
+		log = append(log, store.LogEntry{
+			TS: rt.Now().UTC(), Round: view.ClosedRound, Direction: store.DirToMasterMind,
+			Kind: kind, Note: note, Confirmed: true,
+		})
+	}
+	for _, sw := range view.Switches {
+		if sw != "" && sw != nudgeNote {
+			add(store.KindSwitch, sw)
+		}
+	}
+	if view.Stopped != "" {
+		add(store.KindStop, "stopped/"+view.Stopped)
+	}
+	return log
+}
+
+// applyCatchUpReport closes the round here: the client's own diff entry from the server's
+// facts first, then the close with all that the server tells of the round, then the idle
+// status.
 func applyCatchUpReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, a *closedRound) (store.Binding, error) {
 	n := a.View.ClosedRound
 	name := b.Name
@@ -275,36 +298,12 @@ func applyCatchUpReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 		// sent none rather than reading a record the client does not have.
 		u = remoteNoUsage(rt, b, b.RoundStartedAt, rt.Now().UTC())
 	}
-	next, err := queueReport(ctx, rt, tx, b, entries, reportPathFor(rt, b), payload, note, remoteGateRecord(a), u, a.View.Rusage, a.View.PriorTokens, a.View.ReportOutcome, a.View.Stopped != "", a.View.DirtyCommit, pathscope.Verdict{})
+	// Only the report is fetched of a round over the limit, so the close cannot count
+	// the files itself.
+	extra := closeExtra{log: serverLog(rt, a.View), over: a.Over}
+	next, err := queueReportWith(ctx, rt, tx, b, entries, reportPathFor(rt, b), payload, note, remoteGateRecord(a), u, a.View.Rusage, a.View.PriorTokens, a.View.ReportOutcome, a.View.Stopped != "", a.View.DirtyCommit, pathscope.Verdict{}, extra)
 	if err != nil {
 		return b, err
-	}
-	// After queueReport, which names the switches in the payload from the view
-	// itself: logged before it, each would be named a second time. The log is
-	// where the history record reads the round's builders from.
-	for _, sw := range a.View.Switches {
-		if sw == "" || sw == nudgeNote {
-			continue
-		}
-		if err := tx.AppendLog(name, store.LogEntry{
-			TS: rt.Now().UTC(), Round: n, Direction: store.DirToMasterMind,
-			Kind: store.KindSwitch, Note: sw, Confirmed: true,
-		}); err != nil {
-			return next, err
-		}
-	}
-	if a.View.Stopped != "" {
-		// After queueReport, so the entry is filed under the stopped round.
-		if err := tx.AppendLog(name, store.LogEntry{
-			TS: rt.Now().UTC(), Round: n, Direction: store.DirToMasterMind,
-			Kind: store.KindStop, Note: "stopped/" + a.View.Stopped, Confirmed: true,
-		}); err != nil {
-			return next, err
-		}
-	}
-	if a.Over != "" && next.Halt == "" {
-		// Only the report was fetched, so the close could not count the files itself.
-		next = closeHaltOrOwe(ctx, rt, tx, next, n, a.Over)
 	}
 	// The caller (reconcileRemote or SyncRemote) decides whether to deliver.
 	next.Builder.RemoteStatus = "idle"

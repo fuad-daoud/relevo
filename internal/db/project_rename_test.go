@@ -58,9 +58,15 @@ func (f renameFixture) add(t *testing.T, name, ticket string) string {
 
 func insertChain(t *testing.T, d *DB, name, origin, ticket string) {
 	t.Helper()
-	execRaw(t, d, `INSERT INTO chain (id, machine, name, status, phase, step, plan, plans, plan_paths, builder, ticket, created_at, updated_at)
-		VALUES (?, ?, ?, 'running', 'p', 's', 1, 1, '[]', 'b', ?, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')`,
-		NewID(), origin, name, ticket)
+	if origin != d.Machine() {
+		execRaw(t, d, `INSERT INTO chain (id, machine, name, status, phase, step, plan, plans, plan_paths, builder, ticket, created_at, updated_at)
+			VALUES (?, ?, ?, 'running', 'p', 's', 1, 1, '[]', 'b', ?, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')`,
+			NewID(), origin, name, ticket)
+		return
+	}
+	inTx(t, d, func(tx *Tx) error {
+		return tx.ChainPut(ChainRow{ID: NewID(), Name: name, Status: "running", Phase: "p", Step: "s", Plan: 1, Plans: 1, Builder: "b", Ticket: ticket})
+	})
 }
 
 func TestProjectRenameMergesAndRepointsBindings(t *testing.T) {

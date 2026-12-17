@@ -30,7 +30,7 @@ var _ KV = (*DB)(nil)
 // KVGet returns the JSON document stored for key; ok is false when the row is
 // absent.
 func (d *DB) KVGet(key string) ([]byte, bool, error) {
-	return kvGet(context.Background(), d.Private().sqlDB, key)
+	return kvGet(context.Background(), d.privateHalf().sqlDB, key)
 }
 
 func (t *Tx) KVGet(key string) ([]byte, bool, error) { return kvGet(t.ctx, t.conn, key) }
@@ -50,7 +50,7 @@ func kvGet(ctx context.Context, q queryer, key string) ([]byte, bool, error) {
 // KVPut upserts key's whole document in one short transaction. value must be
 // valid JSON, else ErrInvalid: the row's contract is one exact JSON document.
 func (d *DB) KVPut(key string, value []byte) error {
-	return d.Private().Tx(func(t *Tx) error { return t.KVPut(key, value) })
+	return d.privateHalf().Tx(func(t *Tx) error { return t.KVPut(key, value) })
 }
 
 func (t *Tx) KVPut(key string, value []byte) error {
@@ -65,7 +65,7 @@ func (t *Tx) KVPut(key string, value []byte) error {
 }
 
 func (d *DB) KVDelete(key string) error {
-	return d.Private().Tx(func(t *Tx) error { return t.KVDelete(key) })
+	return d.privateHalf().Tx(func(t *Tx) error { return t.KVDelete(key) })
 }
 
 func (t *Tx) KVDelete(key string) error {
@@ -77,7 +77,7 @@ func (t *Tx) KVDelete(key string) error {
 
 // KVKeys returns every key with the given prefix, sorted.
 func (d *DB) KVKeys(prefix string) ([]string, error) {
-	return kvKeys(context.Background(), d.Private().sqlDB, prefix)
+	return kvKeys(context.Background(), d.privateHalf().sqlDB, prefix)
 }
 
 func (t *Tx) KVKeys(prefix string) ([]string, error) { return kvKeys(t.ctx, t.conn, prefix) }
@@ -168,7 +168,7 @@ func (a TxKV) KVDelete(key string) error { return a.DB.KVDelete(key) }
 func (a TxKV) KVKeys(prefix string) ([]string, error) { return a.DB.KVKeys(prefix) }
 
 func (a TxKV) Tx(fn func(KVTx) error) error {
-	return a.DB.Private().Tx(func(t *Tx) error { return fn(t) })
+	return a.DB.privateHalf().Tx(func(t *Tx) error { return fn(t) })
 }
 
 // SessionSeen records a session's registration in the shared database.

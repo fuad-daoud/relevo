@@ -155,7 +155,24 @@ func closeMarkedWithoutReport(ctx context.Context, rt Runtime, tx *store.Tx, b s
 	return next, true, false, rec, nil
 }
 
+// closeExtra is what a caller knows of a close that queueReport cannot find out itself.
+type closeExtra struct {
+	log []store.LogEntry // saved after the close's own entries
+	// over is the halt of a reader round whose files are over the limit, "" for none.
+	over string
+}
+
+// queueReport is queueReportWith for a caller that has nothing to add.
 func queueReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, path, payload, note string, gate *store.GateRecord, usage *usage.Usage, rusage *store.Rusage, prior *usage.Tokens, fallbackOutcome string, stopped bool, dirtyCommit string, verdict pathscope.Verdict) (store.Binding, error) {
+	return queueReportWith(ctx, rt, tx, b, entries, path, payload, note, gate, usage, rusage, prior, fallbackOutcome, stopped, dirtyCommit, verdict, closeExtra{})
+}
+
+// queueReportWith closes b's round and returns b on the next one. The entries of the
+// close, extra's too, and the binding on its next round with the halt it owes are saved
+// as one, so the round is either closed or still open whenever the process dies. An entry
+// that a caller writes itself after this can be lost for good: no later tick closes the
+// round again.
+func queueReportWith(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, path, payload, note string, gate *store.GateRecord, usage *usage.Usage, rusage *store.Rusage, prior *usage.Tokens, fallbackOutcome string, stopped bool, dirtyCommit string, verdict pathscope.Verdict, extra closeExtra) (store.Binding, error) {
 	// The round this close is closing: the cap check below sizes that round's
 	// artifact directory after b.Round has advanced.
 	st := &queueReportState{
@@ -163,6 +180,7 @@ func queueReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 		path:        path,
 		note:        note,
 		payload:     payload,
+		over:        extra.over,
 	}
 	// The chain this close belongs to, when it belongs to one. It is read
 	// before the round advances, so the event names the round that closed;
@@ -174,11 +192,22 @@ func queueReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 		st.chainName = chainRow.Name
 	}
 	parseReportOutcome(ctx, rt, tx, b, fallbackOutcome, stopped, dirtyCommit, verdict, chainErr, st)
-	if err := appendDiffAndSwitchLines(ctx, rt, tx, b, entries, verdict, st); err != nil {
+	appendDiffAndSwitchLines(ctx, rt, tx, b, entries, verdict, st)
+	if err := addReportEntry(ctx, rt, b, gate, usage, rusage, prior, st); err != nil {
 		return b, err
 	}
-	if err := queueReportEntry(ctx, rt, tx, b, gate, usage, rusage, prior, st); err != nil {
+	if st.stopRequested {
+		st.log = append(st.log, store.LogEntry{
+			TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind,
+			Kind: store.KindStop, Note: "stopped/graceful", Confirmed: true,
+		})
+	}
+	next := advanceToNextRound(rt, b, gate, verdict, st)
+	stripped := strippedOutput(rt, b, st.path)
+	next, err := tx.SaveClose(next, stripped, append(st.log, extra.log...)...)
+	if err != nil {
 		return b, err
 	}
-	return advanceToNextRound(ctx, rt, tx, b, gate, verdict, st)
+	writeStripped(rt, b, stripped)
+	return afterClose(ctx, rt, tx, next, st)
 }

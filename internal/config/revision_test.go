@@ -230,7 +230,7 @@ func TestAFailedHistoryLineRollsBackTheWrite(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "stores")
-	d, err := db.Open(path, db.Options{})
+	d, err := db.Open(path, db.Options{Machine: thisMachine})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

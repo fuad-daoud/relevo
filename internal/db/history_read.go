@@ -22,7 +22,7 @@ func (d *DB) LimitEvents(cutoffMS int64) ([]LimitEvent, error) {
 	if err != nil {
 		return nil, err
 	}
-	local, err := limitEvents(d.Private().sqlDB, localLimitEventTable, cutoffMS)
+	local, err := limitEvents(d.privateHalf().sqlDB, localLimitEventTable, cutoffMS)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ const latencySamplesQuery = `SELECT id, at_ms, token, host, ttft_ms, total_ms, e
 // LatencySamples returns every latency_sample row no older than cutoffMS, for
 // every machine, oldest first.
 func (d *DB) LatencySamples(cutoffMS int64) ([]LatencySample, error) {
-	rows, err := d.Private().sqlDB.QueryContext(context.Background(), latencySamplesQuery, cutoffMS)
+	rows, err := d.privateHalf().sqlDB.QueryContext(context.Background(), latencySamplesQuery, cutoffMS)
 	if err != nil {
 		return nil, fmt.Errorf("db: read latency_sample: %w", mapBusy(err))
 	}

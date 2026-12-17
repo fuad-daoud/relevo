@@ -214,6 +214,9 @@ func (t *Tx) applyRename(pl renamePlan) error {
 		}
 	}
 	for _, w := range pl.chains {
+		if err := t.touchChain(w.id); err != nil {
+			return err
+		}
 		if _, err := t.exec(`UPDATE chain SET ticket = ? WHERE id = ?`, *w.ticket, w.id); err != nil {
 			return fmt.Errorf("db: rename: chain %s: %w", w.id, mapBusy(err))
 		}

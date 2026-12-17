@@ -23,8 +23,8 @@ const (
 //
 // It needs the entries of round n and every pick and switch of the binding, so log
 // may leave out the rest. A round whose entries name no login has none in its row:
-// that is unknown, and never the binding's login of today. What a round waits for is
-// the binding's halt, which is one only while the binding needs its owner.
+// that is unknown, and never the binding's login of today. A round waits for its owner
+// only while the binding does.
 func RoundRow(b Binding, log []LogEntry, n int, members map[string]bool) db.Round {
 	r := roundFacts(log, n, b.Builder.Mode == ModeRemote)
 	r.Number = n
@@ -32,7 +32,7 @@ func RoundRow(b Binding, log []LogEntry, n int, members map[string]bool) db.Roun
 	r.Switches = switchesForRound(log, n)
 	r.Actor = b.WriterRole()
 	if b.State == StateNeedsYou && n == b.Round {
-		r.NeedsOwner = nonEmpty(b.Halt)
+		r.NeedsOwner = ownersReason(b)
 	}
 	if acct, ok := accountForRound(log, n, b); ok {
 		r.Account = &acct
@@ -43,6 +43,15 @@ func RoundRow(b Binding, log []LogEntry, n int, members map[string]bool) db.Roun
 		r.Harness, r.Provider, r.Model = nonEmpty(ref.Harness), nonEmpty(ref.Provider), nonEmpty(ref.Model)
 	}
 	return r
+}
+
+// ownersReason is why b waits for its owner. One that gives none still says that it does.
+func ownersReason(b Binding) *string {
+	why := b.Halt
+	if why == "" {
+		why = string(StateNeedsYou)
+	}
+	return &why
 }
 
 // roundModeOf defaults a missing mode to "pane", which is what a binding without

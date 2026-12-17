@@ -33,7 +33,8 @@ func roundValues(r Round) []any {
 }
 
 // RoundColumns is what r says by the name of the column that keeps it, without the
-// columns that name the round or repeat its binding's.
+// columns that name the round or repeat its binding's, and without owes_entry, which is
+// no fact of a round.
 func RoundColumns(r Round) map[string]any {
 	out := make(map[string]any, len(roundFacts))
 	for i, v := range roundValues(r) {
@@ -92,6 +93,10 @@ func (t *Tx) putRound(bindingID string, r Round) (written bool, err error) {
 	if r.Actor == "" {
 		r.Actor = "builder"
 	}
+	news, err := t.touchRound(bindingID, r.Number)
+	if err != nil {
+		return false, err
+	}
 	began := !r.StartedAt.IsZero()
 	if !began {
 		r.StartedAt = time.Now()
@@ -102,7 +107,41 @@ func (t *Tx) putRound(bindingID string, r Round) (written bool, err error) {
 		return false, fmt.Errorf("db: round %d of %s: %w", r.Number, bindingID, mapBusy(err))
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, fmt.Errorf("db: round %d of %s: %w", r.Number, bindingID, err)
+	}
+	news.change(n > 0)
+	return n > 0, nil
+}
+
+// RoundsOwing returns the rounds of a binding that news is owed of, in order.
+func (d *DB) RoundsOwing(bindingID string) ([]int, error) {
+	rows, err := d.sqlDB.QueryContext(context.Background(),
+		`SELECT number FROM round WHERE binding_id = ? AND owes_entry = 1 ORDER BY number`, bindingID)
+	if err != nil {
+		return nil, fmt.Errorf("db: rounds owing of %s: %w", bindingID, mapBusy(err))
+	}
+	out, err := collectRows(rows, scanInt)
+	if err != nil {
+		return nil, fmt.Errorf("db: rounds owing of %s: %w", bindingID, mapBusy(err))
+	}
+	return out, nil
+}
+
+func (t *Tx) round(bindingID string, n int) (Round, error) {
+	r, err := scanRound(t.queryRow(`SELECT `+roundCols+` FROM round WHERE binding_id = ? AND number = ?`, bindingID, n))
+	if err != nil {
+		return Round{}, fmt.Errorf("db: round %d of %s: %w", n, bindingID, mapBusy(err))
+	}
+	return r, nil
+}
+
+var roundCols = `binding_id, number, ` + strings.Join(roundFacts, ", ")
+
+func scanRound(s rowScanner) (Round, error) {
+	var r Round
+	err := s.Scan(append([]any{&r.BindingID, &r.Number}, roundTargets(&r)...)...)
+	return r, err
 }
 
 // Rounds returns a binding's rounds in order.
@@ -114,15 +153,11 @@ func (t *Tx) Rounds(bindingID string) ([]Round, error) { return listRounds(t.ctx
 
 func listRounds(ctx context.Context, q queryer, bindingID string) ([]Round, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT binding_id, number, `+strings.Join(roundFacts, ", ")+` FROM round WHERE binding_id = ? ORDER BY number ASC`, bindingID)
+		`SELECT `+roundCols+` FROM round WHERE binding_id = ? ORDER BY number ASC`, bindingID)
 	if err != nil {
 		return nil, fmt.Errorf("db: rounds: %w", mapBusy(err))
 	}
-	out, err := collectRows(rows, func(s rowScanner) (Round, error) {
-		var r Round
-		err := s.Scan(append([]any{&r.BindingID, &r.Number}, roundTargets(&r)...)...)
-		return r, err
-	})
+	out, err := collectRows(rows, scanRound)
 	if err != nil {
 		return nil, fmt.Errorf("db: rounds: %w", mapBusy(err))
 	}
@@ -135,10 +170,7 @@ func (t *Tx) RoundNumbers(bindingID string) ([]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("db: rounds: %w", mapBusy(err))
 	}
-	out, err := collectRows(rows, func(s rowScanner) (n int, err error) {
-		err = s.Scan(&n)
-		return n, err
-	})
+	out, err := collectRows(rows, scanInt)
 	if err != nil {
 		return nil, fmt.Errorf("db: rounds: %w", mapBusy(err))
 	}

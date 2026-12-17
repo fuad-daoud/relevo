@@ -88,7 +88,7 @@ func (t *Tx) limitEventAdd(table string, e LimitEvent) error {
 // InsertLatencySample writes one probe result of machine. A second write of the
 // same id is refused.
 func (d *DB) InsertLatencySample(machine string, s LatencySample) error {
-	return d.Private().Tx(func(t *Tx) error {
+	return d.privateHalf().Tx(func(t *Tx) error {
 		if _, err := t.exec(`INSERT INTO latency_sample
 			(id, at_ms, token, host, ttft_ms, total_ms, err, machine)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, s.ID, s.AtMS, s.Token, s.Host, s.TTFTMS, s.TotalMS, s.Err, machine); err != nil {

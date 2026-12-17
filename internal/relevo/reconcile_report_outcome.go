@@ -39,6 +39,11 @@ type queueReportState struct {
 	chainName     string
 	closedTree    string
 	stopRequested bool
+	over          string // closeExtra's
+	// log is what the close says in the binding's log. It is saved with the binding on
+	// its next round: a close that is half there would be neither an open round, which
+	// the next tick closes, nor a closed one.
+	log []store.LogEntry
 }
 
 // joinTrailerNote carries an ignored trailer into the report note: a block
@@ -162,7 +167,7 @@ func parseReportOutcome(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 // appendDiffAndSwitchLines annotates the payload's first line with the outcome
 // and the scan caveat, then appends the diff and the switch lines the report
 // entry carries.
-func appendDiffAndSwitchLines(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, verdict pathscope.Verdict, st *queueReportState) error {
+func appendDiffAndSwitchLines(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, verdict pathscope.Verdict, st *queueReportState) {
 	pFirst := st.pFirst
 	if st.outcome != reporttail.OutcomeDone && st.outcome != reporttail.OutcomeUnstructured {
 		// The prefix match accepts either wording, so a payload carrying
@@ -224,9 +229,7 @@ func appendDiffAndSwitchLines(ctx context.Context, rt Runtime, tx *store.Tx, b s
 				diffEntry.Tree = "dirty"
 			}
 		}
-		if err := tx.AppendLog(b.Name, diffEntry); err != nil {
-			return err
-		}
+		st.log = append(st.log, diffEntry)
 		if line := capture.DiffLine(result, facts, b.Branch, b.Name, b.Round); line != "" {
 			st.payload = st.payload + "\n" + line
 		}
@@ -244,7 +247,6 @@ func appendDiffAndSwitchLines(ctx context.Context, rt Runtime, tx *store.Tx, b s
 	for _, line := range switchLines(entries, st.closedRound, payloadNamesSwitches(st.payload)) {
 		st.payload = st.payload + "\n" + line
 	}
-	return nil
 }
 
 // reportRusage is the closed round's cgroup measurement: the rusage the
@@ -264,9 +266,9 @@ func reportRusage(ctx context.Context, rt Runtime, b store.Binding, rusage *stor
 	return nil
 }
 
-// queueReportEntry queues the report entry itself: the closed round's usage
-// and cgroup measurement, then the delivery, then the reader output strip.
-func queueReportEntry(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, gate *store.GateRecord, usage *usage.Usage, rusage *store.Rusage, prior *usage.Tokens, st *queueReportState) error {
+// addReportEntry adds the report entry itself: the closed round's usage and
+// cgroup measurement, then the delivery.
+func addReportEntry(ctx context.Context, rt Runtime, b store.Binding, gate *store.GateRecord, usage *usage.Usage, rusage *store.Rusage, prior *usage.Tokens, st *queueReportState) error {
 	now := rt.Now().UTC()
 	roundStart := b.RoundStartedAt
 
@@ -317,51 +319,55 @@ func queueReportEntry(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bin
 		// A chain member's close is consumed by the chain: the mastermind gets
 		// the chain's own end delivery when the chain ends, so the member's
 		// report is recorded confirmed with the chain's name rather than
-		// queued. delivery.Queue would force Confirmed=false.
+		// queued. delivery.Queued would force Confirmed=false.
 		entry.Confirmed = true
 		entry.Note = joinNotes(entry.Note, "consumed by chain "+st.chainName)
-		if err := tx.AppendLog(b.Name, entry); err != nil {
-			return err
-		}
-	} else if err := delivery.Queue(ctx, deliveryDeps(rt), tx, b.Name, entry); err != nil {
+		st.log = append(st.log, entry)
+		return nil
+	}
+	entry, err := delivery.Queued(deliveryDeps(rt), b.Name, entry)
+	if err != nil {
 		return err
 	}
-
-	// Strip the relevo block from a reader's output file. The parse above is
-	// the only reader of the block, and the file the mastermind reads must not
-	// carry it. Stripping here, after the entry is queued, means the outcome
-	// survives a close that fails later and is retried on the next tick.
-	if b.Shape == store.ShapeReader {
-		body, _ := rt.Store.ReadFile(st.path)
-		if stripped := reporttail.StripTail(body); !bytes.Equal(stripped, body) {
-			if root, rel, err := readerOutputRoot(rt.Store, b, st.path); err != nil {
-				slog.Warn("reader output not stripped", "binding", b.Name, "round", b.Round, "err", err)
-			} else {
-				err := replaceReaderOutput(root, rel, stripped)
-				_ = root.Close()
-				if err != nil {
-					slog.Warn("reader output not stripped", "binding", b.Name, "round", b.Round, "err", err)
-				}
-			}
-		}
-	}
+	st.log = append(st.log, entry)
 	return nil
 }
 
-// advanceToNextRound advances the binding past the closed round: the filed
-// stop entry, the cleared clocks and baselines, the reader artifact cap and
-// scope halts, and the chain move last.
-func advanceToNextRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, gate *store.GateRecord, verdict pathscope.Verdict, st *queueReportState) (store.Binding, error) {
-	if st.stopRequested {
-		// Filed under the round that was stopped: b.Round advances below.
-		if err := tx.AppendLog(b.Name, store.LogEntry{
-			TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind,
-			Kind: store.KindStop, Note: "stopped/graceful", Confirmed: true,
-		}); err != nil {
-			return b, err
+// strippedOutput is a reader's output file without its relevo block, by its path, and
+// nil when it has none. The close's parse is the only reader of the block, and the file
+// the mastermind reads must not carry it.
+func strippedOutput(rt Runtime, b store.Binding, path string) map[string][]byte {
+	if b.Shape != store.ShapeReader {
+		return nil
+	}
+	body, _ := rt.Store.ReadFile(path)
+	stripped := reporttail.StripTail(body)
+	if bytes.Equal(stripped, body) {
+		return nil
+	}
+	return map[string][]byte{path: stripped}
+}
+
+// writeStripped writes strippedOutput's file, b still being on the round that closed. It
+// comes after the close is saved, so the outcome survives a close that fails and is
+// retried on the next tick. Where the process dies before it, the store does the same
+// when it next saves the round.
+func writeStripped(rt Runtime, b store.Binding, bodies map[string][]byte) {
+	for path, body := range bodies {
+		root, rel, err := readerOutputRoot(rt.Store, b, path)
+		if err == nil {
+			err = store.RewriteSaved(root, rel, body)
+			_ = root.Close()
+		}
+		if err != nil {
+			slog.Warn("reader output not stripped", "binding", b.Name, "round", b.Round, "err", err)
 		}
 	}
+}
 
+// advanceToNextRound is the binding past the round that closed: its clocks and
+// baselines are cleared, and a close that asks for a human leaves it halted.
+func advanceToNextRound(rt Runtime, b store.Binding, gate *store.GateRecord, verdict pathscope.Verdict, st *queueReportState) store.Binding {
 	b.Round++
 	b.State = store.StateActive
 
@@ -401,6 +407,11 @@ func advanceToNextRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 	// The stream id was the closed round's; the next round's process
 	// announces its own (a pane builder has none).
 	b.Builder.StreamSessionID = ""
+	// Nothing reads the closed round's process any more: one that wrote its marker ends
+	// on its own. It is forgotten in the save of the close, or a second save would do it.
+	if b.Builder.Headless() {
+		b.Builder = clearProcess(b.Builder)
+	}
 	b.GateRun = nil
 	// A passing gate clears the repair bookkeeping: the next
 	// failing gate gets a fresh budget and a fresh stall comparison, whatever
@@ -425,48 +436,38 @@ func advanceToNextRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 	// policy.artifact_max_mb closes as usual -- the summary is written and
 	// the report is queued, and its files are saved like any other round's --
 	// but the binding asks for a human.
-	//
-	// The entry is filed under closedRound, not the round the binding has
-	// already advanced to: the cause is this round's artifact size, and a
-	// default wait still sitting on this round would never pull an N+1 entry
-	// (closedRoundHalt).
-	//
-	// A halt whose entry cannot be written is owed to a later tick, not
-	// returned: the report entry above is already on disk whatever this
-	// returns, so returning the error would leave the tick unsaved with the
-	// binding still at N -- and the next tick would find the round closed,
-	// take the idle branch, never halt again, and refuse every send with
-	// ErrReportPending.
 	if b.Shape == store.ShapeReader {
 		if over, total := view.ArtifactCapExceeded(rt.Store, b, st.closedRound, rt.Policy.ArtifactMaxBytes()); over {
-			b = closeHaltOrOwe(ctx, rt, tx, b, st.closedRound, view.ArtifactCapReason(total, rt.Policy.ArtifactMaxBytes()))
+			b = oweCloseHalt(rt, b, st.closedRound, view.ArtifactCapReason(total, rt.Policy.ArtifactMaxBytes()))
+		} else if st.over != "" {
+			b = oweCloseHalt(rt, b, st.closedRound, st.over)
 		}
 	}
 
 	// A scope refusal asks for a human, exactly where the reader artifact
-	// cap does: after the round has advanced, naming the offending file.
-	// Filed under closedRound, and its failed queue owed, for the
-	// reasons the cap halt above gives.
+	// cap does, naming the offending file.
 	if verdict.Refused {
-		b = closeHaltOrOwe(ctx, rt, tx, b, st.closedRound, pathscope.HaltText(b.Name, b.WriterRole(), st.closedRound, verdict))
+		b = oweCloseHalt(rt, b, st.closedRound, pathscope.HaltText(b.Name, b.WriterRole(), st.closedRound, verdict))
 	}
+	return b
+}
+
+// afterClose does what follows a saved close: the halt it owes is queued, and the
+// chain moves last.
+func afterClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, st *queueReportState) (store.Binding, error) {
+	b = tellCloseHalt(ctx, rt, tx, b)
 
 	// The round has advanced, so the chain may now move: the close is mapped
 	// to an event, the pure transition decides, and the action (seed the next
 	// member, halt, stop, finish) runs on the chain's own sender in this same
 	// critical section. A close that did not advance the chain writes no
 	// trace row.
-	if st.closeWF != nil {
-		// chainApply returns the binding its action wrote: a remote member's
-		// staged repair carries the chain's own bookkeeping (RepairCount,
-		// LastGateSig, the staged round's baseline head), and the caller saves
-		// what it returns.
-		next, cerr := chainApply(ctx, rt, tx, b, st.closeWF)
-		b = next
-		if cerr != nil {
-			return b, cerr
-		}
+	if st.closeWF == nil {
+		return b, nil
 	}
-
-	return b, nil
+	// chainApply returns the binding its action wrote: a remote member's
+	// staged repair carries the chain's own bookkeeping (RepairCount,
+	// LastGateSig, the staged round's baseline head), and the caller saves
+	// what it returns.
+	return chainApply(ctx, rt, tx, b, st.closeWF)
 }

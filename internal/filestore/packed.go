@@ -40,7 +40,7 @@ func (s *Store) writeFrame(f *staged, frame []byte) error {
 	if int64(len(frame)) >= size {
 		return s.write(f, unpacked())
 	}
-	step("write")
+	Step("write")
 	file, err := os.CreateTemp(s.temp(), "put-*")
 	if err != nil {
 		return err

@@ -8,7 +8,7 @@ import (
 )
 
 // A writer of round rows that goes round this package takes their columns from here,
-// so every column but the key and the binding's own must be there, as it is stored.
+// so every fact of the round must be there, as it is stored.
 func TestRoundColumnsHasEveryColumn(t *testing.T) {
 	d := openTestDB(t)
 	at := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
@@ -17,7 +17,7 @@ func TestRoundColumnsHasEveryColumn(t *testing.T) {
 	if got["started_at"] != "2026-10-01T09:00:00.000Z" || got["model"] != "m" || got["cost_usd"] != 0.25 || got["tier"] != nil && got["tier"] != "" {
 		t.Errorf("the columns are %v", got)
 	}
-	ofTheBinding := strings.Fields(`machine owner binding_name project project_url feature ticket mastermind_id server`)
+	notOfTheRound := strings.Fields(`machine owner binding_name project project_url feature ticket mastermind_id server owes_entry`)
 	rows, err := d.sqlDB.Query(`SELECT name FROM pragma_table_info('round') WHERE pk = 0`)
 	if err != nil {
 		t.Fatal(err)
@@ -28,8 +28,8 @@ func TestRoundColumnsHasEveryColumn(t *testing.T) {
 		if err := rows.Scan(&name); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := got[name]; ok == slices.Contains(ofTheBinding, name) {
-			t.Errorf("round.%s is missing, or is the binding's", name)
+		if _, ok := got[name]; ok == slices.Contains(notOfTheRound, name) {
+			t.Errorf("round.%s is missing, or is no fact of the round", name)
 		}
 	}
 	if err := rows.Err(); err != nil {

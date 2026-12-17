@@ -201,7 +201,18 @@ func doneSettleWorktree(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 		}
 	}
 
-	if err := tx.Save(b); err != nil {
+	// The stop is recorded in the ledger in the same shape relevo stop
+	// uses (closeStopped), with no log marker: the round's own record of
+	// why the process went away is here. It is one save with the state, because the round
+	// ends by it and what is told of a finished round should be all of it.
+	var stopped []store.LogEntry
+	if stopErr == nil && oldState != store.StateDone && (pid != 0 || roundOpen) {
+		stopped = append(stopped, store.LogEntry{
+			TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind,
+			Kind: store.KindStop, Note: "stopped/done", Confirmed: true,
+		})
+	}
+	if err := tx.SaveWithLog(b, stopped...); err != nil {
 		return DoneResult{}, err
 	}
 
@@ -209,18 +220,6 @@ func doneSettleWorktree(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 	// human's "this binding is finished", so nothing of it is left behind.
 	removeReaderScratch(ctx, rt, b, b.Round)
 	housekeep.RemoveRoundTmp(HousekeepDeps(rt), b, b.Round)
-
-	// The stop is recorded in the ledger in the same shape relevo stop
-	// uses (closeStopped), with no log marker: the round's own record of
-	// why the process went away is here.
-	if stopErr == nil && oldState != store.StateDone && (pid != 0 || roundOpen) {
-		if err := tx.AppendLog(b.Name, store.LogEntry{
-			TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind,
-			Kind: store.KindStop, Note: "stopped/done", Confirmed: true,
-		}); err != nil {
-			return DoneResult{}, err
-		}
-	}
 
 	out.Branch = b.Branch
 	switch {

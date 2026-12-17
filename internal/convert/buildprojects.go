@@ -302,13 +302,14 @@ func (b *builder) buildSessions(ctx context.Context) error {
 func (b *builder) buildInstallations(ctx context.Context) error {
 	_, err := b.old.each(ctx, "installation", func(row oldRow) error {
 		c := cellReader{row: row}
-		v := rawOf(row, "id", "label")
-		v["first_seen"], v["last_seen"] = b.shared.timed(&c, "first_seen"), b.shared.timed(&c, "last_seen")
+		v := rawOf(row, "id")
+		v["name"], v["first_seen"] = row.cell("label"), b.shared.timed(&c, "first_seen")
 		if c.err != nil {
 			return c.err
 		}
 		b.rep.Counts["machines"]++
-		return b.shared.put(ctx, "installation", v)
+		b.rep.Dropped["times a machine was last seen, which nothing reads"]++
+		return b.shared.put(ctx, "machine", v)
 	})
 	return err
 }

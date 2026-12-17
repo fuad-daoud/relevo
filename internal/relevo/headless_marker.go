@@ -218,7 +218,6 @@ func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	if next.Owner != "" && rt.CloseServedRound != nil {
 		next = rt.CloseServedRound(ctx, rt, next)
 	}
-	next.Builder = clearProcess(next.Builder)
 	// A runner that wrote its marker and died inside the same tick is gone;
 	// end its scope now, best effort. A live runner is left to its own
 	// supervisor, and the scope check leads so a scopes-off close pays for no

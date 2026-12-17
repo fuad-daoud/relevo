@@ -179,7 +179,7 @@ func (d *DB) HasArchived(owner, name string) (bool, error) {
 func (d *DB) OtherMachinesBinding(label, name string) (Binding, bool, error) {
 	return findBinding(context.Background(), d.sqlDB, "binding "+label+"/"+name,
 		`machine <> ? AND owner = '' AND name = ?
-			AND (machine = ? OR machine IN (SELECT id FROM installation WHERE label = ?))
+			AND (machine = ? OR machine IN (SELECT id FROM machine WHERE name = ?))
 			ORDER BY removed_at IS NULL DESC, created_at DESC LIMIT 1`, d.machine, name, label, label)
 }
 
@@ -208,6 +208,8 @@ type BindingRevision struct {
 	// settle needs the count beside them. 'to_planner' is store.DirToMasterMind's
 	// persisted value: both copies must agree.
 	AdmitsOpen int
+	// RoundsOwing is how many rounds owe an entry that waits for a file.
+	RoundsOwing int
 }
 
 // BindingRevision reads owner's live binding of this name in one query. ok is false
@@ -221,10 +223,12 @@ func (d *DB) BindingRevision(owner, name string) (r BindingRevision, ok bool, er
 			(SELECT COUNT(*) FROM round_file WHERE binding_id = binding.id),
 			(SELECT MAX(name) FROM round_file WHERE binding_id = binding.id),
 			(SELECT COUNT(*) FROM event WHERE binding_id = binding.id AND confirmed = 0
-				AND direction = 'to_planner' AND admitted_at IS NOT NULL)
+				AND direction = 'to_planner' AND admitted_at IS NOT NULL),
+			(SELECT COUNT(*) FROM round WHERE binding_id = binding.id AND owes_entry = 1)
 		FROM binding WHERE `+machineScope+` AND owner = ? AND name = ? AND removed_at IS NULL`,
 		d.machine, owner, name).Scan(&r.Doc, &r.LocalDoc, orZero[int]{&r.ServedClosed}, orZero[int]{&r.ServedConfirmed},
-		&r.EventCount, orZero[int]{&r.EventMaxSeq}, &r.FileCount, orEmpty{&r.FileMaxName}, &r.AdmitsOpen)
+		&r.EventCount, orZero[int]{&r.EventMaxSeq}, &r.FileCount, orEmpty{&r.FileMaxName}, &r.AdmitsOpen,
+		&r.RoundsOwing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BindingRevision{}, false, nil
 	}

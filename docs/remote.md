@@ -48,9 +48,10 @@ history alongside the prompt, and the daemon polls the server for the round's
 state the same way it polls a local builder.
 
 Set up once per machine:
-1. `relevo config server key` generates this client's ed25519 keypair (stored
-   in `private.db`) and prints two lines: the client's id, and an enrollment line
-   (`ed25519 <base64> <user>@<host>`) to hand the server admin.
+1. `relevo config server key` prints two lines about this client's ed25519 key,
+   which relevo made at its first start and keeps in `private.db`: the client's
+   id, and an enrollment line (`ed25519 <base64> <user>@<host>`) to hand the
+   server admin.
 2. The admin runs `relevo serve enroll --label <you> --key "<enrollment
    line>"` on the server, and shares back that server's certificate
    fingerprint (printed by `relevo serve init` there).

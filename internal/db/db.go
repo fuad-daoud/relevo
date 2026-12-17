@@ -8,19 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/entry"
 )
 
-// rfc3339Milli is the text encoding every timestamp uses in the db.
-const rfc3339Milli = "2006-01-02T15:04:05.000Z"
-
-func formatTime(t time.Time) string { return t.UTC().Format(rfc3339Milli) }
+func formatTime(t time.Time) string { return entry.FormatTime(t) }
 
 func parseTime(s string) (time.Time, error) {
-	t, err := time.Parse(rfc3339Milli, s)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return t, nil
+	return entry.ParseTime(s)
 }
 
 // busyTimeoutMS is the busy_timeout pragma every connection opens with, in
@@ -64,12 +59,17 @@ type DB struct {
 	// private is the private database beside a shared one, and nil on the private
 	// one itself.
 	private *DB
+	// sharedOnly is a handle that SharedOnly made.
+	sharedOnly bool
+	// signer signs the entries this handle adds to the machine's list. It is nil on a
+	// handle that adds none.
+	signer *signer
 }
 
 // Private is the private database beside this one, and the handle itself when it
 // is the private one already.
 func (d *DB) Private() *DB {
-	if d.private != nil {
+	if d.private != nil || d.sharedOnly {
 		return d.private
 	}
 	return d
@@ -90,11 +90,24 @@ func (d *DB) Dir() string {
 	return filepath.Dir(d.path)
 }
 
+// closeObserver sees every handle on the shared database that is about to be closed.
+var closeObserver func(*DB)
+
+// SetCloseObserver installs fn to see each handle on the shared database before it is closed. It is for a test
+// binary that checks what its tests wrote, and must be set before the tests run.
+func SetCloseObserver(fn func(*DB)) { closeObserver = fn }
+
 // Close closes the handle's pools. SQLite folds the
 // write-ahead log into the file when the last connection on it closes; asking
 // for that here would wait out every reader another process has. A second Close
 // is a no-op.
 func (d *DB) Close() error {
+	if d.sharedOnly {
+		return nil
+	}
+	if closeObserver != nil && d.private != nil && d.path != "" {
+		closeObserver(d)
+	}
 	var privateErr error
 	if d.private != nil {
 		privateErr = d.private.Close()

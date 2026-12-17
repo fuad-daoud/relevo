@@ -366,7 +366,7 @@ func TestConvertEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log(out.String())
-	want := map[string]int{changeSameName: 2, changeName: 1, changeNoTime: 8, changeNumber: 5, changeLocal: 2, changeHash: 10, changeSameFile: 2,
+	want := map[string]int{changeSameName: 2, changeName: 1, changeNoTime: 7, changeNumber: 5, changeLocal: 2, changeHash: 10, changeSameFile: 2,
 		changeClash: 4, changeNote: 2, changeMerged: 2, changeText: 2, changeFiner: 1}
 	if !maps.Equal(rep.Changed, want) {
 		t.Errorf("changed on the way: %v, want %v", rep.Changed, want)

@@ -79,7 +79,8 @@ func (c *Client) Identity(ctx context.Context, dir string) (name, email string, 
 //	http://...                      stays http://
 //
 // The host is lowercased; the path keeps its case. Trailing "/" and ".git" are
-// removed. Anything else is returned trimmed and otherwise unchanged.
+// removed, and so is a login: it says who asks and not which repository it is, and it
+// may hold a token. Anything else is returned trimmed and otherwise unchanged.
 func NormalizeOriginURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -102,13 +103,8 @@ func NormalizeOriginURL(raw string) string {
 	}
 
 	if rest, ok := strings.CutPrefix(s, "ssh://"); ok {
-		if at := strings.Index(rest, "@"); at >= 0 {
-			rest = rest[at+1:]
-		}
-		if slash := strings.Index(rest, "/"); slash >= 0 {
-			host := rest[:slash]
-			path := rest[slash+1:]
-			return "https://" + strings.ToLower(host) + "/" + trimRepoPath(path)
+		if host, path, ok := strings.Cut(rest, "/"); ok {
+			return "https://" + hostOf(host) + "/" + trimRepoPath(path)
 		}
 	}
 
@@ -117,16 +113,19 @@ func NormalizeOriginURL(raw string) string {
 		if !ok {
 			continue
 		}
-		slash := strings.Index(rest, "/")
-		if slash < 0 {
-			return scheme + strings.ToLower(rest)
+		host, path, ok := strings.Cut(rest, "/")
+		if !ok {
+			return scheme + hostOf(host)
 		}
-		host := rest[:slash]
-		path := rest[slash+1:]
-		return scheme + strings.ToLower(host) + "/" + trimRepoPath(path)
+		return scheme + hostOf(host) + "/" + trimRepoPath(path)
 	}
 
 	return s
+}
+
+// hostOf is the host and port of a URL's [login@]host part.
+func hostOf(authority string) string {
+	return strings.ToLower(authority[strings.LastIndexByte(authority, '@')+1:])
 }
 
 // trimRepoPath strips a trailing "/" and then a trailing ".git" (in that order,

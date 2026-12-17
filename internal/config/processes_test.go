@@ -40,7 +40,7 @@ func runChild(mode string) int {
 }
 
 func childWork(mode, arg string) error {
-	d, err := db.Open(os.Getenv(childPathEnv), db.Options{})
+	d, err := db.Open(os.Getenv(childPathEnv), db.Options{Machine: thisMachine})
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func startChild(t *testing.T, mode, path, arg string) *child {
 
 func openStoreAt(t *testing.T, path string) *Store {
 	t.Helper()
-	d, err := db.Open(path, db.Options{})
+	d, err := db.Open(path, db.Options{Machine: thisMachine})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

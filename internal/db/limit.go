@@ -28,6 +28,8 @@ type Limit struct {
 	UpdatedAt time.Time
 }
 
+const limitCols = `scope, subject, value, stamp, machine, updated_at`
+
 // LimitPut writes one whole row unless the one that is there is newer, and reports
 // whether it did; an empty Machine is this one. A limit read before it was cleared
 // must not come back, whoever brings it.
@@ -42,7 +44,7 @@ func (t *Tx) LimitPut(l Limit) (bool, error) {
 	if l.Value != nil {
 		value = string(l.Value)
 	}
-	res, err := t.exec(`INSERT INTO usage_limit (scope, subject, value, stamp, machine, updated_at)
+	res, err := t.exec(`INSERT INTO usage_limit (`+limitCols+`)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (scope, subject) DO UPDATE SET value = excluded.value, stamp = excluded.stamp,
 			machine = excluded.machine, updated_at = excluded.updated_at
@@ -54,6 +56,9 @@ func (t *Tx) LimitPut(l Limit) (bool, error) {
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("db: limit of %s: %w", l.Subject, err)
+	}
+	if n > 0 {
+		t.touchLimit(l.Scope, l.Subject)
 	}
 	return n > 0, nil
 }
@@ -67,7 +72,7 @@ func (d *DB) Limits(scope string) ([]Limit, error) {
 func (t *Tx) Limits(scope string) ([]Limit, error) { return limits(t.ctx, t.conn, scope) }
 
 func limits(ctx context.Context, q queryer, scope string) ([]Limit, error) {
-	rows, err := q.QueryContext(ctx, `SELECT scope, subject, value, stamp, machine, updated_at
+	rows, err := q.QueryContext(ctx, `SELECT `+limitCols+`
 		FROM usage_limit WHERE scope = ? ORDER BY stamp, subject`, scope)
 	if err != nil {
 		return nil, fmt.Errorf("db: limits: %w", mapBusy(err))
@@ -118,7 +123,7 @@ func (t *Tx) LocalLimitValue(scope, subject string) (json.RawMessage, error) {
 // LocalLimits returns a scope's rows, of which only the subject and the value are
 // set.
 func (d *DB) LocalLimits(scope string) ([]Limit, error) {
-	rows, err := d.Private().sqlDB.QueryContext(context.Background(),
+	rows, err := d.privateHalf().sqlDB.QueryContext(context.Background(),
 		`SELECT subject, value FROM local_limit WHERE scope = ? ORDER BY subject`, scope)
 	if err != nil {
 		return nil, fmt.Errorf("db: local limits: %w", mapBusy(err))

@@ -243,3 +243,70 @@ func TestAnAnswerWithoutARemoteMovesByItsTime(t *testing.T) {
 		}
 	}
 }
+
+// TestAnAnswerWithoutARemoteIsStampedWithItsTime pins the stamp that such an answer gets
+// with the first remote: of the time it was given, so that one given since on another
+// machine wins over it. This also holds where the project of the remote has the later stamp
+// of nothing, of an answer that was taken back before.
+func TestAnAnswerWithoutARemoteIsStampedWithItsTime(t *testing.T) {
+	t.Parallel()
+	const dir = "/repo/.git"
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d).Truncate(time.Millisecond) }
+	for _, takenBack := range []bool{false, true} {
+		d := openConsentDB(t, filepath.Join(t.TempDir(), "stores"), "01HQ0000000000000000000000")
+		given, since := ago(48*time.Hour), hlc.At(ago(24*time.Hour))
+		if takenBack {
+			id := seeProject(t, d, consentURL, "")
+			if _, err := d.sqlDB.Exec(`UPDATE project SET stamp = ?, machine = '01PEER' WHERE id = ?`, int64(hlc.At(ago(72*time.Hour))), id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := d.SetRepoConsent(Repo{CommonDir: ptr(dir)}, ConsentNo, given); err != nil {
+			t.Fatalf("SetRepoConsent: %v", err)
+		}
+		id := seeProject(t, d, consentURL, dir)
+		got := answerStamps(t, d)["o/r"]
+		if !got.Time().Equal(given) || got >= since {
+			t.Errorf("taken back before: %v: the stamp is of %v, want %v, before one of %v", takenBack, got.Time(), given, since.Time())
+		}
+		if row := queryStrings(t, d, `SELECT consent || ' ' || machine FROM project WHERE id = '`+id+`'`); len(row) != 1 || row[0] != "no "+d.Machine() {
+			t.Errorf("taken back before: %v: the project has %q, want this machine's answer", takenBack, row)
+		}
+	}
+}
+
+// TestTheClockIsPastTheStampOfAnAnswer: the stamp of a time is not one the clock gave out,
+// so the clock must learn of it.
+func TestTheClockIsPastTheStampOfAnAnswer(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	ahead := time.Now().Add(time.Hour)
+	if _, err := d.SetRepoConsent(Repo{CommonDir: ptr("/repo/.git")}, ConsentNo, ahead); err != nil {
+		t.Fatalf("SetRepoConsent: %v", err)
+	}
+	seeProject(t, d, consentURL, "/repo/.git")
+	first := answerStamps(t, d)["o/r"]
+	if _, err := d.SetRepoConsent(Repo{OriginURL: ptr(consentURL)}, ConsentYes, time.Now()); err != nil {
+		t.Fatalf("SetRepoConsent: %v", err)
+	}
+	if next := answerStamps(t, d)["o/r"]; next <= first {
+		t.Errorf("the next answer has the stamp %d, want one after %d", next, first)
+	}
+}
+
+// TestAnAnswerOfAnUnknownTimeGetsNoStamp: nothing says whether another one is newer.
+func TestAnAnswerOfAnUnknownTimeGetsNoStamp(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	id := seeProject(t, d, consentURL, "")
+	if _, err := d.sqlDB.Exec(`UPDATE project SET consent = 'yes' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	seeProject(t, d, "", "/repo/.git")
+	if got := seeProject(t, d, consentURL, "/repo/.git"); got != id {
+		t.Fatalf("the directory is in %s, want %s", got, id)
+	}
+	if got := answerStamps(t, d); len(got) != 0 {
+		t.Errorf("stamps = %v, want none", got)
+	}
+}

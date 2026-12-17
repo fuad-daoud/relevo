@@ -13,7 +13,7 @@ import (
 
 // SecretGet returns name's value; ok is false when it is absent.
 func (d *DB) SecretGet(name string) ([]byte, bool, error) {
-	return secretGet(context.Background(), d.Private().sqlDB, name)
+	return secretGet(context.Background(), d.privateHalf().sqlDB, name)
 }
 
 func (t *Tx) SecretGet(name string) ([]byte, bool, error) {
@@ -51,7 +51,7 @@ func (t *Tx) SecretDelete(name string) error {
 }
 
 func (d *DB) SecretNames() ([]string, error) {
-	rows, err := d.Private().sqlDB.QueryContext(context.Background(), `SELECT name FROM secret ORDER BY name`)
+	rows, err := d.privateHalf().sqlDB.QueryContext(context.Background(), `SELECT name FROM secret ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("db: secret names: %w", mapBusy(err))
 	}
@@ -69,11 +69,11 @@ type SecretStore struct{ DB *DB }
 func (s SecretStore) SecretGet(name string) ([]byte, bool, error) { return s.DB.SecretGet(name) }
 
 func (s SecretStore) SecretPut(name string, value []byte, now time.Time) error {
-	return s.DB.Private().Tx(func(t *Tx) error { return t.SecretPut(name, value, now) })
+	return s.DB.privateHalf().Tx(func(t *Tx) error { return t.SecretPut(name, value, now) })
 }
 
 func (s SecretStore) SecretDelete(name string) error {
-	return s.DB.Private().Tx(func(t *Tx) error { return t.SecretDelete(name) })
+	return s.DB.privateHalf().Tx(func(t *Tx) error { return t.SecretDelete(name) })
 }
 
 func (s SecretStore) SecretNames() ([]string, error) { return s.DB.SecretNames() }

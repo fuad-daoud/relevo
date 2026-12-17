@@ -38,6 +38,9 @@ func (t *Tx) ChainCheckPut(c ChainCheckRow) error {
 	if createdAt.IsZero() {
 		createdAt = time.Now()
 	}
+	if err := t.touchChain(c.ChainID); err != nil {
+		return err
+	}
 	if _, err := t.exec(`INSERT OR REPLACE INTO chain_check
 			(chain_id, run, step, visit, command, pid, started_at, attempt, result, exit_code, duration_ms, log, note, created_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -78,6 +81,19 @@ func (d *DB) ChainCheckOpen(owner string) ([]ChainCheckRow, error) {
 	out, err := collectRows(rows, scanChainCheck)
 	if err != nil {
 		return nil, fmt.Errorf("db: chain check open %s: %w", owner, mapBusy(err))
+	}
+	return out, nil
+}
+
+// chainChecks returns every run of a chain in order.
+func chainChecks(ctx context.Context, q queryer, id string) ([]ChainCheckRow, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+chainCheckCols+` FROM chain_check WHERE chain_id = ? ORDER BY run`, id)
+	if err != nil {
+		return nil, fmt.Errorf("db: chain checks %s: %w", id, mapBusy(err))
+	}
+	out, err := collectRows(rows, scanChainCheck)
+	if err != nil {
+		return nil, fmt.Errorf("db: chain checks %s: %w", id, mapBusy(err))
 	}
 	return out, nil
 }

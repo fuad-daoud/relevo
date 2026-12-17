@@ -104,8 +104,8 @@ func change(t testing.TB, path, statement string, args ...any) {
 	}
 }
 
-// alwaysEmpty is filled by machines that exchange settings, which no old one did.
-const alwaysEmpty = "setting_conflict"
+// alwaysEmpty are filled by machines that exchange changes, which no old one did.
+var alwaysEmpty = []string{"setting_conflict", "list", "entry"}
 
 func damages(t *testing.T, dir string) []damage {
 	t.Helper()
@@ -120,7 +120,7 @@ func damages(t *testing.T, dir string) []damage {
 			t.Fatal(err)
 		}
 		for _, table := range tables {
-			if name := table.text("name"); name != alwaysEmpty {
+			if name := table.text("name"); !slices.Contains(alwaysEmpty, name) {
 				out = append(out, tableDamages(t, pool, filepath.Base(path), name)...)
 			}
 		}
@@ -208,6 +208,9 @@ func craftedDamages(t *testing.T) []damage {
 	shared := func(name, table, key, statement string) {
 		out = append(out, damage{name: name, table: table, key: key, do: func(t *testing.T, dir string) { change(t, db.SharedPath(dir), statement) }})
 	}
+	shared("list/one of nobody", "list", "l1", `INSERT INTO list (id, machine, public_key) VALUES ('l1', 'm1', 'k')`)
+	shared("entry/one of nobody", "entry", "", `INSERT INTO entry (list, number, at, kind, key, value, files, hash, signature, applied)
+		VALUES ('l1', 1, '', 'setting', 'k', x'00', '[]', x'00', x'00', 1)`)
 	binding := func(name, set, id string) {
 		shared("binding/"+name, "binding", id, `UPDATE binding SET `+set+` WHERE id = '`+id+`'`)
 	}
@@ -302,7 +305,7 @@ func craftedDamages(t *testing.T) []damage {
 }
 
 // neverSaid are the columns nothing in an old database speaks of.
-var neverSaid = []string{"served_round.confirmed_at", "served_round.confirmed_by"}
+var neverSaid = []string{"machine.introduced_by", "machine.removed_at", "served_round.confirmed_at", "served_round.confirmed_by"}
 
 // another is a value of the same kind that is not v.
 func another(v any, kind string) any {

@@ -45,7 +45,7 @@ func (c *comparer) compareRounds(ctx context.Context, subjects []*subject, lives
 			for col, v := range labels {
 				row[col] = v
 			}
-			row["number"] = int64(number)
+			row["number"], row["owes_entry"] = int64(number), int64(0)
 			closed[number] = row["closed_at"]
 			c.add(want, "round", rowText(s.id, number), row)
 		}

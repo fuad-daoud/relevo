@@ -75,7 +75,7 @@ func assertFullConfig(t *testing.T, s *Store) {
 // shared database, every secret in the private one and nowhere else.
 func TestSectionsAreSharedAndSecretsArePrivate(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "stores")
-	d, err := db.Open(dir, db.Options{Machine: "01MACHINE"})
+	d, err := db.Open(dir, db.Options{Machine: thisMachine})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

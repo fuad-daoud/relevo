@@ -175,9 +175,10 @@ func TestRemovedSettingKeepsItsStamp(t *testing.T) {
 	requireOrder(t, s, Candidates, "a", "b")
 }
 
-// TestAnImportDropsAnItemWithoutAStampOfItsOwn pins that the files a machine is set
-// up from never outrank an edit a person made elsewhere, a removal neither.
-func TestAnImportDropsAnItemWithoutAStampOfItsOwn(t *testing.T) {
+// TestAnImportStampsWhatItChanges pins that files a person drops in are an edit of every
+// item they change or drop and of no other, so that the import reaches the other machines
+// and is not undone by what they hold.
+func TestAnImportStampsWhatItChanges(t *testing.T) {
 	t.Parallel()
 	s := openStore(t)
 	a, b := candidateNamed("a", "one"), candidateNamed("b", "one")
@@ -187,19 +188,38 @@ func TestAnImportDropsAnItemWithoutAStampOfItsOwn(t *testing.T) {
 	importFile(t, s, "candidates.json", listOf(a, candidateNamed("c", "one")))
 	after := settingRows(t, s)
 	requireChanged(t, before, after, "candidates/b", "candidates/c")
-	if got := after["candidates/b"]; !got.Removed || got.Stamp != before["candidates/b"].Stamp {
-		t.Errorf("the dropped item = %+v, want it removed with the stamp of its last edit", got)
+	if got := after["candidates/b"]; !got.Removed || got.Stamp <= before["candidates/b"].Stamp {
+		t.Errorf("the dropped item = %+v, want it removed with a later stamp than its last edit's", got)
 	}
-	if got := after["candidates/c"]; got.Stamp != 0 {
-		t.Errorf("the imported item = %+v, want no stamp", got)
+	if got := after["candidates/c"]; got.Stamp == 0 {
+		t.Errorf("the imported item = %+v, want a stamp", got)
 	}
 }
 
+// TestWhatAMachineIsSetUpWithHasNoStamp pins the writes that are nobody's edit: what is
+// there for the first time never outranks an edit made elsewhere. A value that replaces
+// one gets a stamp also there, because two values of one stamp would stay different.
+func TestWhatAMachineIsSetUpWithHasNoStamp(t *testing.T) {
+	t.Parallel()
+	s := openStore(t)
+	for _, source := range []string{"init", "migration"} {
+		mustPut(t, s.As(source, ""), Candidates, listOf(candidateNamed(source, "one")))
+		if got := settingRows(t, s)["candidates/"+source]; got.Stamp != 0 {
+			t.Errorf("%s: the new item = %+v, want no stamp", source, got)
+		}
+		mustPut(t, s.As(source, ""), Candidates, listOf(candidateNamed(source, "two")))
+		if got := settingRows(t, s)["candidates/"+source]; got.Stamp == 0 {
+			t.Errorf("%s: the replaced item = %+v, want a stamp", source, got)
+		}
+	}
+}
+
+// importFile imports as the program does: the label decides whether it is an edit.
 func importFile(t *testing.T, s *Store, name, body string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "config")
 	writeFile(t, filepath.Join(dir, name), body, 0o644)
-	if _, err := s.ImportFiles(dir, revAt); err != nil {
+	if _, err := s.As("import", "").ImportFiles(dir, revAt); err != nil {
 		t.Fatalf("ImportFiles(%s): %v", name, err)
 	}
 }

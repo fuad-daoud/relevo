@@ -41,7 +41,7 @@ func testHistoryDB(t *testing.T) *db.DB {
 // secret store and the run log live in.
 func testSecretDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01MACHINE"})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

@@ -81,6 +81,19 @@ type item struct {
 // itemList is the items of one section in their order.
 type itemList []item
 
+// arranged is the list in the order of names.
+func (l itemList) arranged(order []string) itemList {
+	names := make([]string, len(l))
+	for i, it := range l {
+		names[i] = it.name
+	}
+	out := make(itemList, 0, len(l))
+	for _, name := range arranged(order, names) {
+		out = append(out, l[l.index(name)])
+	}
+	return out
+}
+
 func (l itemList) index(name string) int {
 	return slices.IndexFunc(l, func(it item) bool { return it.name == name })
 }

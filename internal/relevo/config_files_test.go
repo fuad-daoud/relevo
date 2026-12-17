@@ -68,7 +68,7 @@ func (m *filesMachine) apply(t *testing.T, from *filesMachine, key string) {
 	}
 	m.use(t)
 	if err := m.d.Tx(func(tx *db.Tx) error {
-		refusal, err := m.cfg.Doc().ApplyIn(tx, key, value, "other")
+		refusal, err := m.cfg.Doc().ApplyIn(tx, key, value, config.Arrival{Stamp: 1 << 40, Machine: "01PEER", Label: "other"})
 		if refusal != nil {
 			t.Errorf("ApplyIn(%s) refused: %v", key, refusal)
 		}

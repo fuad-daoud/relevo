@@ -19,6 +19,14 @@ configuration history, which names the secret and never shows it. relevo never
 reads or records the MasterMind's own harness transcript. Nothing else is a source
 of truth, and no verb needs the databases closed.
 
+`shared.db` also has this machine's list of changes: one numbered entry for a
+setting, limit, repository, binding, round or chain that began, ended or was
+edited, with its whole new value. It commits with the change or not at all, each
+entry's hash covers the one before it, and this machine's key signs it. Progress, a
+status call and a delivery make none, nor do a client's rows on a server. The key
+is the secret `client.key`, which relevo makes on the first start. Nothing of the
+list is sent anywhere yet.
+
 The files themselves are in `.stores/files`, mode 0700, each once under the
 SHA-256 of its contents and packed with zstd where that makes it smaller. A file
 is never changed there, and it is on the disk before the row that names it, so a

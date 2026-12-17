@@ -6,19 +6,21 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
 // Main runs the tests and returns their exit code, failing a binary that left a
-// database open, took its locks in the wrong order or left the process inside a
-// write transaction. A binary's TestMain is os.Exit(dbtest.Main(m)).
+// database open, took its locks in the wrong order, left the process inside a write
+// transaction or wrote a shared row that the list of changes does not tell of. A binary's TestMain is os.Exit(dbtest.Main(m)).
 func Main(m *testing.M) int {
 	watchLockOrder()
+	watchTold()
 	code := m.Run()
 	if code == 0 {
-		code = max(checkNoOpenHandles(), lockOrder.check(), outside.check())
+		code = max(checkNoOpenHandles(), lockOrder.check(), outside.check(), untold.check())
 	}
 	return code
 }
@@ -39,9 +41,11 @@ func checkNoOpenHandles() int {
 }
 
 // RawOpen opens one database file with the package's engine and no schema, so a
-// test can drive the raw driver directly. It registers a cleanup that closes the pool.
+// test can drive the raw driver directly. It registers a cleanup that closes the pool. What
+// is written this way is in no list, so nobody checks that such a database tells of it.
 func RawOpen(t testing.TB, path string) *sql.DB {
 	t.Helper()
+	handWritten.Store(filepath.Dir(path), true)
 	pool, err := db.OpenRaw(path)
 	if err != nil {
 		t.Fatalf("OpenRaw: %v", err)

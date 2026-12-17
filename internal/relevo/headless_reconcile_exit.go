@@ -93,7 +93,6 @@ func exitUnmarkedReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 				// never fetches the report.
 				next = rt.CloseServedRound(ctx, rt, next)
 			}
-			next.Builder = clearProcess(next.Builder)
 			next.StalledSince = time.Time{}
 			delivered, derr := deliverAndSettle(ctx, rt, tx, next)
 			return delivered, true, derr

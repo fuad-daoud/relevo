@@ -28,6 +28,9 @@ type TickState struct {
 	// clock and no store write, so while one stands the directory may change
 	// without anything else moving, and the pass that retries the seal must run.
 	RoundsOnDisk int
+	// RoundsOwing is how many rounds have news that waited for a file. Only a pass tells
+	// of them once it is there.
+	RoundsOwing int
 }
 
 // TickState reads one row and walks the binding directory, so it is far cheaper than
@@ -52,7 +55,7 @@ func (s *Store) TickState(name string) (TickState, error) {
 	if err != nil {
 		return TickState{}, err
 	}
-	return TickState{Rev: s.digest(name, r), AdmitsOpen: r.AdmitsOpen, RoundsOnDisk: len(rounds)}, nil
+	return TickState{Rev: s.digest(name, r), AdmitsOpen: r.AdmitsOpen, RoundsOnDisk: len(rounds), RoundsOwing: r.RoundsOwing}, nil
 }
 
 func (s *Store) digest(name string, r db.BindingRevision) string {

@@ -60,8 +60,7 @@ func configServerKeyFlagSet(fs *flag.FlagSet) *configServerKeyFlagValues {
 	return v
 }
 
-// configServerKey prints the client id and the enrolment line, generating the
-// key when absent.
+// configServerKey prints the client id and the enrolment line.
 func configServerKey(args []string) error {
 	fs := flag.NewFlagSet("relevo config server key", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -78,7 +77,7 @@ func configServerKey(args []string) error {
 	if err != nil {
 		return err
 	}
-	pem, _, err := ensureClientKey(rt)
+	pem, err := clientKey(rt)
 	if err != nil {
 		return fail(codeInternal, "%v", err)
 	}
@@ -274,27 +273,16 @@ func configSecretList(args []string) error {
 	return nil
 }
 
-// ensureClientKey returns the stored client key, generating and storing one
-// when absent.
-func ensureClientKey(rt relevo.Runtime) (pem []byte, generated bool, err error) {
-	if stored, ok, err := rt.Config.Secret(config.SecretClientKey); err != nil {
-		return nil, false, err
-	} else if ok {
-		return stored, false, nil
-	}
-
-	kp, err := keys.Generate()
+// clientKey returns this machine's key, which the stores make when they are opened.
+func clientKey(rt relevo.Runtime) ([]byte, error) {
+	stored, ok, err := rt.Config.Secret(config.SecretClientKey)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	pem, err = keys.MarshalPrivate(kp)
-	if err != nil {
-		return nil, false, err
+	if !ok {
+		return nil, relevo.ErrNoClientKey
 	}
-	if err := rt.Config.As("cli", "config server key").PutSecret(config.SecretClientKey, pem); err != nil {
-		return nil, false, err
-	}
-	return pem, true, nil
+	return stored, nil
 }
 
 // printClientKey prints the client id and the enrolment line to w. The

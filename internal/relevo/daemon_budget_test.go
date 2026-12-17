@@ -54,7 +54,7 @@ func idleTickFixture(t *testing.T) (Runtime, *fakeGit, []string) {
 	fg := &fakeGit{}
 	rt.Git = fg
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01MACHINE"})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

@@ -94,16 +94,13 @@ func chainPullInstallRound(ctx context.Context, rt Runtime, tx *store.Tx, mv rem
 //
 // With a round's file missing too, only the file is counted: the pull tells of one
 // reason at a time, and the file holds the round back on its own.
-func chainPullBranch(ctx context.Context, rt Runtime, tx *store.Tx, cur store.Binding, view remote.BindingView, bcf *catchUpFetch, fileFailed bool) (store.Binding, error) {
+func chainPullBranch(ctx context.Context, rt Runtime, tx *store.Tx, cur store.Binding, view remote.BindingView, bcf *catchUpFetch, fileFailed bool) store.Binding {
 	if bcf == nil || bcf.CheckedOut {
-		return clearAbsorbHalt(cur), nil
-	}
-	if bcf.Fatal != nil {
-		return cur, bcf.Fatal
+		return clearAbsorbHalt(cur)
 	}
 	missed := bcf.Abort || bcf.AbsorbErr != nil
 	if missed && fileFailed {
-		return cur, nil
+		return cur
 	}
 	var stop bool
 	var err error
@@ -122,7 +119,7 @@ func chainPullBranch(ctx context.Context, rt Runtime, tx *store.Tx, cur store.Bi
 		cur.Builder.LastKnown = view.ResultCommit
 		cur.RoundClosedTree = view.ResultCommit
 	}
-	return cur, nil
+	return cur
 }
 
 // chainPullPrompt fetches one round's prompt: the staged prompt the server

@@ -408,7 +408,7 @@ func (t *Tx) appendLog(name string, e LogEntry) error {
 		return fmt.Errorf("create binding dir: %w", err)
 	}
 	save := bindingSave{s: s, id: cur.row.ID, cur: cur, b: cur.b, entries: []LogEntry{e}}
-	return d.Tx(save.commit)
+	return t.commitSave(d, &save)
 }
 
 // readLog returns every entry in order; a binding with no record yields nil,

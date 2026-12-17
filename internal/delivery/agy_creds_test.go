@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,8 +164,8 @@ func TestAgyCaptureWritesNothingWithoutAllThree(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SecretNames: %v", err)
 			}
-			if len(names) != 0 {
-				t.Errorf("stored %v; want nothing", names)
+			if !slices.Equal(names, []string{"client.key"}) {
+				t.Errorf("stored %v; want nothing beside the key every store has", names)
 			}
 		})
 	}

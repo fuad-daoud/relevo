@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -158,6 +160,41 @@ func TestIdleTickSettlesAnAdmittedPayload(t *testing.T) {
 	if reads2["admitd"] != 0 {
 		t.Errorf("a settled done binding decoded its log %d times, want the skip back", reads2["admitd"])
 	}
+}
+
+// TestIdleTickTellsWhatAPassCouldNot pins a done binding that owes news: a pass that fails
+// to add the entry changes nothing the revision reads, so only the round that still owes it
+// brings the next pass.
+func TestIdleTickTellsWhatAPassCouldNot(t *testing.T) {
+	t.Parallel()
+	w := newToldWorld(t)
+	b := w.bindAndSend(t, "")
+	w.closeRound(t, "webshop", "it is done")
+	w.exit(t, b.Builder.PID, w.rt.Store.StreamPath("webshop", 1))
+	w.now = w.now.Add(markerRusageGrace)
+	w.ticks(t, 3)
+	if _, err := Done(context.Background(), w.rt, "webshop"); err != nil {
+		t.Fatalf("Done: %v", err)
+	}
+	w.ticks(t, 5)
+	w.seen = len(dbtest.Entries(t, w.db))
+
+	raw := dbtest.RawOpen(t, db.SharedPath(w.db.Dir()))
+	if _, err := raw.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON entry BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.rt.Store.AppendLog("webshop", store.LogEntry{Round: 1, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Note: "late"}); err != nil {
+		t.Fatalf("AppendLog: %v", err)
+	}
+	w.ticks(t, 3)
+	if st, err := w.rt.Store.TickState("webshop"); err != nil || st.RoundsOwing != 1 || st.RoundsOnDisk != 0 || w.daemon.tickPassed["webshop"] != st.Rev {
+		t.Fatalf("TickState = %+v, %v after a pass at %q, want a round that owes and nothing else to do", st, err, w.daemon.tickPassed["webshop"])
+	}
+	if _, err := raw.Exec(`DROP TRIGGER refuse`); err != nil {
+		t.Fatal(err)
+	}
+	w.ticks(t, 1)
+	w.want(t, "a pass that can", "round webshop 1 later")
 }
 
 // TestDeadBuilderWithStillRevisionIsStillReconciled pins the amendment's

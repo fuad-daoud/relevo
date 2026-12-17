@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,18 @@ func TestACloseThatFailsNamesNoFile(t *testing.T) {
 	if _, ok := savedAs(t, s, "001-report.md"); ok {
 		t.Error("the failed close named the round's file")
 	}
+}
+
+// TestTheSaveThatFinishesABindingSavesTheFilesOfItsRound: a binding that is done is through
+// with the round it is on, and its end is told with what the round left.
+func TestTheSaveThatFinishesABindingSavesTheFilesOfItsRound(t *testing.T) {
+	s, b := sentRound(t)
+	write(t, s.ReportPath("webshop", 1), "the report\n")
+	b.State = StateDone
+	save(t, s, b)
+	wantSaved(t, s, "001-report.md", "the report\n")
+	saveSettled(t, s, b)
+	wantToldRounds(t, s, "the end of the binding", "started", "finished")
 }
 
 // TestARoundClosesWhenItsFilesCannotBeSaved pins which of the two gives way: the round
@@ -365,8 +378,9 @@ func TestLateGateLogIsSavedOnce(t *testing.T) {
 		saveSettled(t, s, b)
 	}
 	wantSaved(t, s, "001-gate.log", "running\nok\n")
-	// The round is one transaction, so its report's row is written once more with it.
-	if got := writes.Rows(t); len(got) != 2 || got[0] != "INSERT round_file" || got[1] != "UPDATE round_file" {
+	// The round is one transaction, so its report's row is written once more with it, and
+	// the other machines are told of the round once.
+	if got := writes.Rows(t); !slices.Equal(got, []string{"INSERT round_file", "UPDATE round_file", "INSERT entry"}) {
 		t.Errorf("three passes wrote %v, want one save of the round", got)
 	}
 	if _, err := os.Stat(gate); err != nil {

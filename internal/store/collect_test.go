@@ -142,6 +142,27 @@ func TestTakeRoundKeepsThisMachinesOwnFiles(t *testing.T) {
 	}
 }
 
+// TestACollectedRoundIsToldOnce: the files of it that this machine had not saved yet and
+// those that came from the server are one piece of news, and the same once more is none.
+func TestACollectedRoundIsToldOnce(t *testing.T) {
+	s, b := sentRound(t)
+	b.Round = 2
+	save(t, s, b)
+	write(t, s.ReportPath("webshop", 1), "mine")
+	id, err := s.RecordID("webshop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := arrive(t, s, "log")
+	log.Name = "001-builder.log"
+	for range 2 {
+		if err := take(s, CollectedRound{RecordID: id, Round: 1, Manifest: []byte(`{"round":1}`), Files: []db.RoundFile{log}}); err != nil {
+			t.Fatalf("TakeRound: %v", err)
+		}
+		wantToldRounds(t, s, "the collection", "started", "finished", "later")
+	}
+}
+
 // TestTakeRoundSavesAllOrNothing pins a round of which one file has not arrived whole, a
 // name that leads out, and a round this machine still writes.
 func TestTakeRoundSavesAllOrNothing(t *testing.T) {

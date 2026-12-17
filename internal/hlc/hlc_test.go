@@ -43,8 +43,8 @@ func mustNext(t *testing.T, p Position, now time.Time) Stamp {
 func TestNextNeverRunsBackwards(t *testing.T) {
 	p := &memory{}
 	last := mustNext(t, p, wall)
-	if last != at(wall) {
-		t.Errorf("first stamp = %d, want the wall clock's %d", last, at(wall))
+	if last != At(wall) {
+		t.Errorf("first stamp = %d, want the wall clock's %d", last, At(wall))
 	}
 	for i := range 8 {
 		next := mustNext(t, p, wall.Add(-time.Minute))
@@ -53,7 +53,7 @@ func TestNextNeverRunsBackwards(t *testing.T) {
 		}
 		last = next
 	}
-	if next := mustNext(t, p, wall.Add(time.Millisecond)); next != at(wall.Add(time.Millisecond)) {
+	if next := mustNext(t, p, wall.Add(time.Millisecond)); next != At(wall.Add(time.Millisecond)) {
 		t.Errorf("stamp once the clock moved on = %d, want the new millisecond's first", next)
 	}
 }
@@ -61,9 +61,9 @@ func TestNextNeverRunsBackwards(t *testing.T) {
 // TestNextCountsIntoTheNextMillisecond pins the 65537th stamp of one
 // millisecond: it is still above the one before it.
 func TestNextCountsIntoTheNextMillisecond(t *testing.T) {
-	full := at(wall) + 1<<counterBits - 1
+	full := At(wall) + 1<<counterBits - 1
 	p := &memory{text: full.String(), saved: true}
-	if got := mustNext(t, p, wall); got != full+1 || got != at(wall.Add(time.Millisecond)) {
+	if got := mustNext(t, p, wall); got != full+1 || got != At(wall.Add(time.Millisecond)) {
 		t.Errorf("stamp after a full millisecond = %d, want %d", got, full+1)
 	}
 	if got := mustNext(t, p, wall.Add(time.Millisecond)); got != full+2 {
@@ -96,7 +96,7 @@ func TestNextRefusesAtTheTop(t *testing.T) {
 // ahead pushes this machine's own stamps above it.
 func TestObserveMovesPast(t *testing.T) {
 	p := &memory{}
-	seen := at(wall.Add(time.Hour))
+	seen := At(wall.Add(time.Hour))
 	if err := Observe(p, seen); err != nil {
 		t.Fatalf("Observe: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestAnUnreadablePositionIsAnError(t *testing.T) {
 			if _, err := Next(&p, wall); !errors.Is(err, tc.want) {
 				t.Errorf("Next = %v, want %v", err, tc.want)
 			}
-			if err := Observe(&p, at(wall)); !errors.Is(err, tc.want) {
+			if err := Observe(&p, At(wall)); !errors.Is(err, tc.want) {
 				t.Errorf("Observe = %v, want %v", err, tc.want)
 			}
 			if p != tc.position {
@@ -158,13 +158,13 @@ func TestAnUnsavedStampIsAnError(t *testing.T) {
 	if _, err := Next(p, wall); !errors.Is(err, failed) {
 		t.Errorf("Next = %v, want %v", err, failed)
 	}
-	if err := Observe(p, at(wall)); !errors.Is(err, failed) {
+	if err := Observe(p, At(wall)); !errors.Is(err, failed) {
 		t.Errorf("Observe = %v, want %v", err, failed)
 	}
 }
 
 func TestParseStampTakesOneForm(t *testing.T) {
-	for _, s := range []Stamp{0, 7, at(wall), math.MaxUint64} {
+	for _, s := range []Stamp{0, 7, At(wall), math.MaxUint64} {
 		if got, err := ParseStamp(s.String()); err != nil || got != s {
 			t.Errorf("ParseStamp(%q) = %d, %v, want %d", s.String(), got, err, s)
 		}

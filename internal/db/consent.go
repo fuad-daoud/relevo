@@ -98,6 +98,9 @@ func (d *DB) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) 
 }
 
 func (t *Tx) answerProject(p Project, c Consent, now time.Time) error {
+	if err := t.touchProject(p.ID); err != nil {
+		return err
+	}
 	var stamp hlc.Stamp
 	if p.OriginURL != "" {
 		var err error
@@ -128,7 +131,7 @@ func textOf(s *string) string {
 // all. The repository's answer is not consulted here: the row is this
 // machine's, and it says nothing about a session of the same id elsewhere.
 func (d *DB) SessionConsent(kind, sessionID string) (Consent, error) {
-	return sessionConsent(context.Background(), d.Private().sqlDB, kind, sessionID)
+	return sessionConsent(context.Background(), d.privateHalf().sqlDB, kind, sessionID)
 }
 
 func sessionConsent(ctx context.Context, q queryer, kind, sessionID string) (Consent, error) {
@@ -159,7 +162,7 @@ func (d *DB) SetSessionConsent(kind, sessionID string, c Consent, now time.Time)
 	if kind == "" || sessionID == "" {
 		return fmt.Errorf("db: session consent: a session needs both a kind and an id: %w", ErrInvalid)
 	}
-	return d.Private().Tx(func(t *Tx) error {
+	return d.privateHalf().Tx(func(t *Tx) error {
 		return t.setSessionConsent(kind, sessionID, c, now)
 	})
 }
@@ -194,7 +197,7 @@ func (t *Tx) setSessionConsent(kind, sessionID string, c Consent, now time.Time)
 // when no baseline was ever written. The baseline is this machine's and lives
 // with the consent beside it.
 func (d *DB) SessionTold(kind, sessionID string) (told string, ok bool, err error) {
-	return sessionTold(context.Background(), d.Private().sqlDB, kind, sessionID)
+	return sessionTold(context.Background(), d.privateHalf().sqlDB, kind, sessionID)
 }
 
 func sessionTold(ctx context.Context, q queryer, kind, sessionID string) (string, bool, error) {
@@ -221,7 +224,7 @@ func (d *DB) SetSessionTold(kind, sessionID, told string, now time.Time) error {
 	if told != "" {
 		val, at = told, formatTime(now)
 	}
-	return d.Private().Tx(func(t *Tx) error {
+	return d.privateHalf().Tx(func(t *Tx) error {
 		res, err := t.exec(
 			`UPDATE session_consent SET told = ?, told_at = ? WHERE harness_kind = ? AND session_id = ?`,
 			val, at, kind, sessionID)
@@ -248,7 +251,7 @@ func (d *DB) SetSessionTold(kind, sessionID, told string, now time.Time) error {
 // one write, so reset returns the session to the repository's answer and the
 // next status read becomes a fresh baseline.
 func (d *DB) ClearSessionConsent(kind, sessionID string) error {
-	return d.Private().Tx(func(t *Tx) error {
+	return d.privateHalf().Tx(func(t *Tx) error {
 		if _, err := t.exec(
 			`UPDATE session_consent SET answer = NULL, answer_at = NULL, told = NULL, told_at = NULL WHERE harness_kind = ? AND session_id = ?`,
 			kind, sessionID); err != nil {

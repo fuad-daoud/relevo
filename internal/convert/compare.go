@@ -125,7 +125,7 @@ func compareAll(ctx context.Context, old *oldReader, dir, serveRoot string, prog
 	}
 	defer func() { _ = c.private.Close() }()
 	for _, part := range []func(context.Context) error{
-		c.soundFiles, c.readOwn, c.compareProjects, c.compareSessions, c.compareInstallations, c.compareBindings,
+		c.soundFiles, c.readOwn, c.compareProjects, c.compareSessions, c.compareInstallations, c.compareLists, c.compareBindings,
 		c.compareFiles, c.compareChains, c.compareSettings, c.compareLimits, c.comparePrivate, c.compareMeta,
 		c.countOldRest, c.everyTable,
 	} {

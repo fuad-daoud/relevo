@@ -102,10 +102,11 @@ func textColumns(ctx context.Context, conn *sql.Conn) ([]textColumn, error) {
 }
 
 // tableNames reads the ordinary tables from sqlite_master; sqlite_'s own tables
-// carry no application text.
+// carry no application text. The entries of the lists of changes are left out: each is
+// hashed and signed as it is, so one that was repaired would no longer be genuine.
 func tableNames(ctx context.Context, conn *sql.Conn) ([]string, error) {
 	rows, err := conn.QueryContext(ctx,
-		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'entry' ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("db: repair text: tables: %w", err)
 	}

@@ -40,7 +40,7 @@ func seedSyncedRevisions(t *testing.T) {
 	}
 	doc := config.Open(d).Doc()
 	if err := d.Tx(func(tx *db.Tx) error {
-		refusal, err := doc.ApplyIn(tx, "servers/zen", json.RawMessage(syncZenB), "laptop")
+		refusal, err := doc.ApplyIn(tx, "servers/zen", json.RawMessage(syncZenB), config.Arrival{Stamp: 1 << 40, Machine: "01PEER", Label: "laptop"})
 		if err != nil || refusal != nil {
 			t.Fatalf("ApplyIn: refusal %v, err %v", refusal, err)
 		}

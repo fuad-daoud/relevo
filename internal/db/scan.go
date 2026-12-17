@@ -101,3 +101,8 @@ func scanString(s rowScanner) (string, error) {
 	}
 	return v, nil
 }
+
+func scanInt(s rowScanner) (n int, err error) {
+	err = s.Scan(&n)
+	return n, err
+}

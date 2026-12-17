@@ -39,7 +39,7 @@ const testAudience = "host:test"
 
 func testServeDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01SERVER"})
 	if err != nil {
 		t.Fatalf("open test machine db: %v", err)
 	}

@@ -276,11 +276,12 @@ func (t *Tx) sealFiles(name string, round int, files []diskRoundFile, all bool) 
 		return 0, err
 	}
 
+	t.stripAgain(d, cur, round)
 	rows, err := t.putDisk(name, files, all)
 	if err != nil {
 		return 0, fmt.Errorf("seal %q: %w", name, err)
 	}
-	if err := t.saveFiles(d, cur, rows); err != nil {
+	if err := t.saveFiles(d, cur, rows, true); err != nil {
 		return 0, err
 	}
 	t.removeSaved(d, cur.row.ID, name, files)

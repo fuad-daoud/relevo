@@ -7,6 +7,7 @@ github.com/fuad-daoud/relevo/internal/bugreport 91.0
 github.com/fuad-daoud/relevo/internal/candidate 96.3
 github.com/fuad-daoud/relevo/internal/capture 95.5
 github.com/fuad-daoud/relevo/internal/chain 97.5
+github.com/fuad-daoud/relevo/internal/changes 100.0
 github.com/fuad-daoud/relevo/internal/chatlabel 94.7
 github.com/fuad-daoud/relevo/internal/config 82.2
 github.com/fuad-daoud/relevo/internal/consult 20.9
@@ -15,6 +16,7 @@ github.com/fuad-daoud/relevo/internal/db 79.8
 github.com/fuad-daoud/relevo/internal/db/dbtest 68.9
 github.com/fuad-daoud/relevo/internal/delivery 86.0
 github.com/fuad-daoud/relevo/internal/doctor 78.9
+github.com/fuad-daoud/relevo/internal/entry 98.9
 github.com/fuad-daoud/relevo/internal/filestore 100.0
 github.com/fuad-daoud/relevo/internal/flock 87.5
 github.com/fuad-daoud/relevo/internal/git 83.2

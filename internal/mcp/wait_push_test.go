@@ -84,7 +84,7 @@ func TestWaitUnderPushClaimWhileHolderDrains(t *testing.T) {
 	// (a builder running this suite) must not leak its entrypoint in.
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01MACHINE"})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

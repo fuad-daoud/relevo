@@ -65,7 +65,7 @@ func Next(p Position, now time.Time) (Stamp, error) {
 	if err != nil {
 		return 0, err
 	}
-	next := max(at(now), saved+1)
+	next := max(At(now), saved+1)
 	if next <= saved {
 		return 0, fmt.Errorf("hlc: after %s: %w", saved, ErrExhausted)
 	}
@@ -83,9 +83,10 @@ func Observe(p Position, seen Stamp) error {
 	return write(p, seen)
 }
 
-// at is the first stamp of now's millisecond. A wall clock before 1970 counts as
-// 1970: its negative milliseconds would read as the far future.
-func at(now time.Time) Stamp {
+// At is the first stamp of now's millisecond, for a change that is stamped later than it was
+// made. No clock issued it, so whoever stores it observes it too. A wall clock before 1970
+// counts as 1970: its negative milliseconds would read as the far future.
+func At(now time.Time) Stamp {
 	return Stamp(uint64(max(now.UnixMilli(), 0)) << counterBits)
 }
 

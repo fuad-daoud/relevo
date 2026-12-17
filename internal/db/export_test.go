@@ -28,3 +28,6 @@ func RefuseToWaitAtBegin() (firstBusy func() error) {
 	}
 	return func() error { return first }
 }
+
+// CanSign reports whether the handle holds this machine's key.
+func (d *DB) CanSign() bool { return d.signer != nil }

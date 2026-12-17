@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/entry"
 )
 
 // BindingWrite is one save of a binding: its row, and the rounds, log entries and
@@ -18,6 +20,10 @@ type BindingWrite struct {
 	Events  []Event
 	// Files name contents that are in the files folder already, flushed and held.
 	Files []RoundFile
+	// Unsettled are the closed rounds with a file that is still being written, and Settled
+	// those whose last one is done. News of a round that closed before waits for its last
+	// file, so that it is told once.
+	Unsettled, Settled []int
 }
 
 // BindingSave writes w. A round's columns that repeat the binding's come from the
@@ -26,6 +32,16 @@ func (t *Tx) BindingSave(w BindingWrite) error {
 	id := w.Binding.ID
 	if id == "" {
 		return fmt.Errorf("db: save binding %q: it has no id: %w", w.Binding.Name, ErrInvalid)
+	}
+	b, err := t.touchBinding(id)
+	if err != nil {
+		return err
+	}
+	b.unsettled = append(b.unsettled, w.Unsettled...)
+	for _, n := range w.Settled {
+		if _, err := t.touchRound(id, n); err != nil {
+			return err
+		}
 	}
 	if w.Session != nil {
 		if err := t.sessionKnown(*w.Session); err != nil {
@@ -144,6 +160,9 @@ func (t *Tx) relabelRounds(id string) error {
 // BindingRemove takes a binding off the live list, which frees its name. Every row
 // stays. One that is not live on this machine is left as it is.
 func (t *Tx) BindingRemove(id string, at time.Time) error {
+	if _, err := t.touchBinding(id); err != nil {
+		return err
+	}
 	if _, err := t.exec(`UPDATE binding SET removed_at = ? WHERE id = ? AND `+machineScope+` AND removed_at IS NULL`,
 		formatTime(at), id, t.machine); err != nil {
 		return fmt.Errorf("db: remove binding %s: %w", id, mapBusy(err))
@@ -157,7 +176,8 @@ var ErrNotPurgeable = errors.New("only a removed binding a server held for a cli
 // BindingPurge deletes a binding and everything that belongs to it. It is for a server
 // alone, where the client's machine has the history: a binding without an owner, one
 // that is still live and one with any round not confirmed, or not even waited for, are
-// refused. Its files stay in the files folder, where another row may name them.
+// refused. Its files stay in the files folder, where another row may name them, and its
+// project where something else is of it.
 func (t *Tx) BindingPurge(id string) error {
 	var may bool
 	if err := t.queryRow(`SELECT EXISTS (SELECT 1 FROM binding WHERE id = ?1 AND machine = ?2 AND owner <> '' AND removed_at IS NOT NULL
@@ -170,6 +190,10 @@ func (t *Tx) BindingPurge(id string) error {
 	if !may {
 		return fmt.Errorf("db: purge binding %s: %w", id, ErrNotPurgeable)
 	}
+	var project string
+	if err := t.queryRow(`SELECT COALESCE(project, '') FROM binding WHERE id = ?`, id).Scan(&project); err != nil {
+		return fmt.Errorf("db: purge binding %s: %w", id, mapBusy(err))
+	}
 	for _, stmt := range []string{
 		`DELETE FROM served_round WHERE binding_id = ?`,
 		`DELETE FROM round_file WHERE binding_id = ?`,
@@ -181,6 +205,29 @@ func (t *Tx) BindingPurge(id string) error {
 			return fmt.Errorf("db: purge binding %s: %w", id, mapBusy(err))
 		}
 	}
+	return t.projectPurge(project)
+}
+
+// projectPurge deletes a project that only the bindings of clients had, once the last of
+// them is gone. Without a binding nothing says any more whose it was, and it would be told
+// of as this machine's own.
+//
+// One that was told of stays, and so does one with a remote: a rename can put a client's
+// binding there, and the row and its answer are then of whoever else has that repository.
+func (t *Tx) projectPurge(id string) error {
+	if told, err := t.told(entry.KindProject, id); err != nil || told {
+		return err
+	}
+	for _, stmt := range []string{
+		`DELETE FROM project_dir WHERE project_id = (SELECT id FROM project WHERE id = ?1 AND origin_url IS NULL)
+			AND NOT EXISTS (SELECT 1 FROM binding WHERE project = ?1)`,
+		`DELETE FROM project WHERE id = ?1 AND origin_url IS NULL
+			AND NOT EXISTS (SELECT 1 FROM binding WHERE project = ?1)`,
+	} {
+		if _, err := t.exec(stmt, id); err != nil {
+			return fmt.Errorf("db: purge project %s: %w", id, mapBusy(err))
+		}
+	}
 	return nil
 }
 
@@ -190,6 +237,9 @@ func (t *Tx) BindingRelabel(id string, project, url, feature, ticket *string) er
 	var doc string
 	if err := t.queryRow(`SELECT doc FROM binding WHERE id = ? AND `+machineScope, id, t.machine).Scan(&doc); err != nil {
 		return fmt.Errorf("db: relabel binding %s: %w", id, mapBusy(err))
+	}
+	if _, err := t.touchBinding(id); err != nil {
+		return err
 	}
 	next := relabelDoc([]byte(doc), url, feature, ticket)
 	if _, err := t.exec(`UPDATE binding SET doc = ?2,

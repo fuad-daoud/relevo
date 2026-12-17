@@ -268,8 +268,8 @@ func stopPayload(how, name string, round int, where string, haveReport bool, cla
 // closeStopped closes an open round whose builder was stopped: the report is
 // queued if one is on disk, and the round closes without the switch a
 // builder's own exit-without-report would trigger -- a stop is not a failure.
-// queueReport does the round advance and clears the stop bookkeeping, so the
-// entry appended after it is filed under the round that was stopped.
+// queueReport does the round advance, clears the stop bookkeeping and saves the
+// stop's entry, filed under the round that was stopped, with the close.
 func closeStopped(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, how string) (store.Binding, error) {
 	stoppedRound := b.Round
 	reportPath, fellBack, serr := writeReaderSummary(rt, b)
@@ -291,16 +291,12 @@ func closeStopped(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 		note = joinNotes(note, view.ReaderFallbackNote)
 	}
 
-	next, err := queueReport(ctx, rt, tx, b, entries, reportPath, payload, note, nil, nil, nil, nil, "", true, "", pathscope.Verdict{})
-	if err != nil {
-		return b, err
-	}
-
-	if err := tx.AppendLog(b.Name, store.LogEntry{
+	next, err := queueReportWith(ctx, rt, tx, b, entries, reportPath, payload, note, nil, nil, nil, nil, "", true, "", pathscope.Verdict{}, closeExtra{log: []store.LogEntry{{
 		TS: rt.Now().UTC(), Round: stoppedRound, Direction: store.DirToMasterMind,
 		Kind: store.KindStop, Note: "stopped/" + how, Confirmed: true,
-	}); err != nil {
-		return next, err
+	}}})
+	if err != nil {
+		return b, err
 	}
 	return next, nil
 }

@@ -11,7 +11,7 @@ import (
 // is in the private file.
 func (d *DB) LiveGet(bindingID string) (string, error) {
 	var doc string
-	err := d.Private().sqlDB.QueryRowContext(context.Background(),
+	err := d.privateHalf().sqlDB.QueryRowContext(context.Background(),
 		`SELECT doc FROM live WHERE binding_id = ?`, bindingID).Scan(&doc)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("db: live document of %s: %w", bindingID, mapBusy(err))
@@ -21,7 +21,7 @@ func (d *DB) LiveGet(bindingID string) (string, error) {
 
 // LiveList returns the fast-moving documents of every binding, by binding id.
 func (d *DB) LiveList() (map[string]string, error) {
-	rows, err := d.Private().sqlDB.QueryContext(context.Background(), `SELECT binding_id, doc FROM live`)
+	rows, err := d.privateHalf().sqlDB.QueryContext(context.Background(), `SELECT binding_id, doc FROM live`)
 	if err != nil {
 		return nil, fmt.Errorf("db: live documents: %w", mapBusy(err))
 	}
@@ -41,7 +41,7 @@ func (d *DB) LiveList() (map[string]string, error) {
 // LiveUpdate replaces one binding's fast-moving document by what next makes of it,
 // in one transaction. next gets the stored one, empty when there is none.
 func (d *DB) LiveUpdate(bindingID string, next func(old string) (string, error)) error {
-	return d.Private().Tx(func(t *Tx) error {
+	return d.privateHalf().Tx(func(t *Tx) error {
 		var old string
 		err := t.queryRow(`SELECT doc FROM live WHERE binding_id = ?`, bindingID).Scan(&old)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -61,7 +61,7 @@ func (d *DB) LiveUpdate(bindingID string, next func(old string) (string, error))
 
 // LiveDelete forgets a binding's fast-moving document.
 func (d *DB) LiveDelete(bindingID string) error {
-	return d.Private().Tx(func(t *Tx) error {
+	return d.privateHalf().Tx(func(t *Tx) error {
 		if _, err := t.exec(`DELETE FROM live WHERE binding_id = ?`, bindingID); err != nil {
 			return fmt.Errorf("db: live document of %s: %w", bindingID, mapBusy(err))
 		}

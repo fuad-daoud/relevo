@@ -38,8 +38,7 @@ func clientAddServerFlagSet(fs *flag.FlagSet) *clientAddServerFlagValues {
 }
 
 // cmdClientAddServer records a server entry, checking enrollment once when
-// --fingerprint pins it. A 401 is not an error, and a missing client key is
-// generated first, since the check cannot succeed without it.
+// --fingerprint pins it. A 401 is not an error.
 func cmdClientAddServer(args []string) error {
 	return outcomeError(cmdClientAddServerRun(args))
 }
@@ -122,23 +121,24 @@ func cmdClientAddServerRun(args []string) error {
 		return err
 	}
 
-	// The key comes first: the enrollment line printed once is the one the
-	// server admin needs before the enrollment check below can succeed.
-	pem, generated, err := ensureClientKey(rt)
-	if err != nil {
-		return err
-	}
-	if generated {
-		if err := printClientKey(w, pem, false); err != nil {
-			return err
-		}
-	}
-
 	L, err := rt.Config.Load()
 	if err != nil {
 		return err
 	}
 	servers := L.Servers
+
+	// The enrollment line comes first: the server admin needs it before the
+	// enrollment check below can succeed. It is shown with the first server, when
+	// nobody can have seen it yet; config server key prints it again.
+	pem, err := clientKey(rt)
+	if err != nil {
+		return err
+	}
+	if len(servers) == 0 {
+		if err := printClientKey(w, pem, false); err != nil {
+			return err
+		}
+	}
 	if err := editServers(rt, "config server add "+name, servers, func() { servers[name] = entry }); err != nil {
 		return err
 	}

@@ -96,7 +96,7 @@ func (s *Store) makeFolders() error {
 	}
 	slices.Reverse(missing)
 	for i, dir := range missing {
-		step("flush folder")
+		Step("flush folder")
 		err := syncDir(filepath.Dir(filepath.Dir(dir)))
 		// The first is the name of a folder that was there already. That can be a home
 		// folder inside one that only root may read, and then it needs no flush.

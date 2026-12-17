@@ -129,6 +129,29 @@ func scanChain(s rowScanner) (ChainRow, error) {
 	return c, nil
 }
 
+// chainRecord is a chain's row with the columns that only its entry needs.
+type chainRecord struct {
+	ChainRow
+	project, removedAt string
+}
+
+// chainByID returns a chain, live or not and whoever's it is.
+func (t *Tx) chainByID(id string) (chainRecord, bool, error) {
+	var c chainRecord
+	row, err := scanChain(t.queryRow(`SELECT `+chainCols+` FROM chain WHERE id = ?`, id))
+	if err == nil {
+		c.ChainRow = row
+		err = t.queryRow(`SELECT project, removed_at FROM chain WHERE id = ?`, id).Scan(orEmpty{&c.project}, orEmpty{&c.removedAt})
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return chainRecord{}, false, nil
+	}
+	if err != nil {
+		return chainRecord{}, false, fmt.Errorf("db: chain %s: %w", id, mapBusy(err))
+	}
+	return c, true, nil
+}
+
 // ChainGet returns owner's chain named name of this handle's machine, and
 // whether it was found.
 func (d *DB) ChainGet(owner, name string) (ChainRow, bool, error) {
@@ -201,7 +224,11 @@ const chainEventCols = `chain_id, seq, ts, phase, step, member, round, event, ac
 
 // ChainEvents returns chain id's trace rows in seq order.
 func (d *DB) ChainEvents(id string) ([]ChainEventRow, error) {
-	rows, err := d.sqlDB.QueryContext(context.Background(),
+	return chainEvents(context.Background(), d.sqlDB, id)
+}
+
+func chainEvents(ctx context.Context, q queryer, id string) ([]ChainEventRow, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+chainEventCols+` FROM chain_event WHERE chain_id = ? ORDER BY seq ASC`, id)
 	if err != nil {
 		return nil, fmt.Errorf("db: chain events %s: %w", id, mapBusy(err))
@@ -254,6 +281,9 @@ func (t *Tx) ChainPut(c ChainRow) error {
 const chainProject = `(SELECT project FROM binding WHERE machine = ? AND owner = ? AND name = ? AND removed_at IS NULL)`
 
 func (t *Tx) updateChain(id string, c ChainRow, updatedAt time.Time) error {
+	if err := t.touchChain(id); err != nil {
+		return err
+	}
 	if _, err := t.exec(`UPDATE chain SET owner = ?, status = ?, reason = ?, phase = ?, step = ?,
 			plan = ?, plans = ?, plan_paths = ?, corrections = ?, awaiting_member = ?, awaiting_round = ?, settings = ?,
 			builder = ?, reviewer = ?, planner = ?, security = ?, base = ?, branch = ?, repo = ?, worktree = ?,
@@ -272,6 +302,9 @@ func (t *Tx) updateChain(id string, c ChainRow, updatedAt time.Time) error {
 }
 
 func (t *Tx) insertChain(c ChainRow, createdAt, updatedAt time.Time) error {
+	if err := t.touchChain(c.ID); err != nil {
+		return err
+	}
 	if _, err := t.exec(`INSERT INTO chain (`+chainCols+`, project)
 		VALUES (`+marks(34)+`, `+chainProject+`)`,
 		c.ID, t.machine, c.Owner, c.Name, c.Status, c.Reason, c.Phase, c.Step, c.Plan, c.Plans,
@@ -288,8 +321,18 @@ func (t *Tx) insertChain(c ChainRow, createdAt, updatedAt time.Time) error {
 // ChainDelete takes owner's chain of this name off the live list, which frees the
 // name. Its members, checks and trace stay with it.
 func (t *Tx) ChainDelete(owner, name string) error {
-	if _, err := t.exec(`UPDATE chain SET removed_at = ? WHERE `+liveChain+` AND name = ?`,
-		formatTime(time.Now()), t.machine, owner, name); err != nil {
+	var id string
+	err := t.queryRow(`SELECT id FROM chain WHERE `+liveChain+` AND name = ?`, t.machine, owner, name).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("db: chain delete %q: %w", name, mapBusy(err))
+	}
+	if err := t.touchChain(id); err != nil {
+		return err
+	}
+	if _, err := t.exec(`UPDATE chain SET removed_at = ? WHERE id = ?`, formatTime(time.Now()), id); err != nil {
 		return fmt.Errorf("db: chain delete %q: %w", name, mapBusy(err))
 	}
 	return nil
@@ -300,6 +343,9 @@ func (t *Tx) ChainDelete(owner, name string) error {
 // be allocated here; a seq already stored is left as it is, which is what
 // makes a re-copy a no-op.
 func (t *Tx) ChainEventPut(id string, e ChainEventRow) (bool, error) {
+	if err := t.touchChain(id); err != nil {
+		return false, err
+	}
 	res, err := t.exec(`INSERT OR IGNORE INTO chain_event (chain_id, seq, ts, phase, step, member, round, event, action, reason, plan)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, e.Seq, formatTime(e.TS), e.Phase, e.Step, e.Member, e.Round, e.Event, e.Action, e.Reason, e.Plan)
@@ -316,6 +362,9 @@ func (t *Tx) ChainEventPut(id string, e ChainEventRow) (bool, error) {
 // ChainEventAppend appends one trace row for chain id under the next seq after
 // the chain's current maximum.
 func (t *Tx) ChainEventAppend(id string, e ChainEventRow) error {
+	if err := t.touchChain(id); err != nil {
+		return err
+	}
 	if _, err := t.exec(`INSERT INTO chain_event (chain_id, seq, ts, phase, step, member, round, event, action, reason, plan)
 		SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM chain_event WHERE chain_id = ?`,
 		id, formatTime(e.TS), e.Phase, e.Step, e.Member, e.Round, e.Event, e.Action, e.Reason, e.Plan, id); err != nil {

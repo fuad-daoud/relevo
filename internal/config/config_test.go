@@ -218,13 +218,13 @@ func TestATypesafeKeyFileIsNeverRead(t *testing.T) {
 	}
 
 	// The dir holds no client key either, so an import that stored a secret from
-	// a file it does not read would show up here as a name with nothing behind it.
+	// a file it does not read would show up here beside the store's own key.
 	names, err := s.SecretNames()
 	if err != nil {
 		t.Fatalf("SecretNames: %v", err)
 	}
-	if len(names) != 0 {
-		t.Errorf("stored secrets = %v, want none", names)
+	if !reflect.DeepEqual(names, []string{SecretClientKey}) {
+		t.Errorf("stored secrets = %v, want only the key every store has", names)
 	}
 }
 
@@ -476,8 +476,8 @@ func TestSecretDeleteAndNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SecretNames: %v", err)
 	}
-	if !reflect.DeepEqual(names, []string{otherSecret}) {
-		t.Errorf("SecretNames = %v, want [%s]", names, otherSecret)
+	if want := []string{SecretClientKey, otherSecret}; !reflect.DeepEqual(names, want) {
+		t.Errorf("SecretNames = %v, want %v", names, want)
 	}
 
 	if err := s.SecretDelete(otherSecret); err != nil {

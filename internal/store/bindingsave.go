@@ -23,34 +23,45 @@ type bindingSave struct {
 	b       Binding
 	entries []LogEntry
 	files   []db.RoundFile
+	// unsettled and settled are db.BindingWrite's.
+	unsettled, settled []int
+	// pass is whether the daemon's pass over the closed rounds saves this.
+	pass bool
 }
 
-// saveBinding writes a binding with the entries that belong to the save, and reports
-// whether its row changed. A save that changes none of the row's fields and brings no
-// entry writes at most the live document: a tick that advanced the cursor, a progress
-// sample, and a served poll that gave the same view again are such saves. What decides
-// is the content and not what the caller believes.
+// saveBinding writes a binding with the entries that belong to the save, and returns it as
+// it is stored and whether its row changed. A save that changes none of the row's fields
+// and brings no entry writes at most the live document: a tick that advanced the cursor, a
+// progress sample, and a served poll that gave the same view again are such saves. What
+// decides is the content and not what the caller believes.
 //
-// A save that closes a round commits the rows of its files with it.
-func (t *Tx) saveBinding(b Binding, entries []LogEntry) (changed bool, err error) {
+// A save that closes a round commits the rows of its files with it. bodies is
+// SaveClose's.
+func (t *Tx) saveBinding(b Binding, entries []LogEntry, bodies map[string][]byte) (saved Binding, changed bool, err error) {
 	d, err := t.s.dbForWrite()
 	if err != nil {
-		return false, err
+		return b, false, err
 	}
 	cur, err := t.s.live(d, b.Name)
 	if err != nil {
-		return false, err
+		return b, false, err
 	}
 	if cur != nil && len(entries) == 0 && cur.keeps(b) {
 		_, err := putLive(d, cur.row.ID, cur, b, false)
-		return false, err
+		return b, false, err
 	}
 	save, err := t.prepareSave(d, cur, b, nil)
 	if err != nil {
-		return false, err
+		return b, false, err
 	}
 	save.entries = entries
-	return true, d.Tx(save.commit)
+	if err := t.putBodies(b.Name, save.files, bodies); err != nil {
+		return b, false, err
+	}
+	if err := t.commitSave(d, save); err != nil {
+		return b, false, err
+	}
+	return save.b, true, nil
 }
 
 // keeps reports whether the row of b is the stored one.
@@ -170,7 +181,7 @@ func (s *Store) rowOf(id string, b Binding, version uint64) (db.Binding, error) 
 // commit writes the save: the row, the entries, the files and the rows of the rounds
 // that any of them is about, which are computed here, from the log they commit with.
 func (v *bindingSave) commit(tx *db.Tx) error {
-	w := db.BindingWrite{Binding: db.Binding{ID: v.id}, Files: v.files}
+	w := db.BindingWrite{Binding: db.Binding{ID: v.id}, Files: v.files, Unsettled: v.unsettled, Settled: v.settled}
 	if v.row != nil {
 		w.Binding = *v.row
 		if err := v.placeIn(tx, &w); err != nil {
@@ -298,12 +309,12 @@ func (r txRounds) hasDone(round int) (bool, error) {
 
 // saveFiles commits the rows of files that were saved already, with the rows of their
 // rounds.
-func (t *Tx) saveFiles(d *db.DB, cur *stored, files []db.RoundFile) error {
+func (t *Tx) saveFiles(d *db.DB, cur *stored, files []db.RoundFile, pass bool) error {
 	if len(files) == 0 {
 		return nil
 	}
-	save := bindingSave{s: t.s, id: cur.row.ID, cur: cur, b: cur.b, files: files}
-	return d.Tx(save.commit)
+	save := bindingSave{s: t.s, id: cur.row.ID, cur: cur, b: cur.b, files: files, pass: pass}
+	return t.commitSave(d, &save)
 }
 
 // clearLeftover finishes the removal of a binding that had this name before, when a

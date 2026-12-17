@@ -91,16 +91,28 @@ func (t *Tx) ChainPut(c db.ChainRow) error {
 	return t.withDB(func(dtx *db.Tx) error { return dtx.ChainPut(c) })
 }
 
-func (t *Tx) ChainEventPut(name string, e db.ChainEventRow) (bool, error) {
+// ChainEventsPut stores trace rows under the seqs they name, in one transaction, and
+// returns how many were new.
+func (t *Tx) ChainEventsPut(name string, rows []db.ChainEventRow) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
 	c, err := t.s.chain(name)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	var added bool
+	added := 0
 	err = t.withDB(func(dtx *db.Tx) error {
-		var perr error
-		added, perr = dtx.ChainEventPut(c.ID, e)
-		return perr
+		for _, e := range rows {
+			isNew, err := dtx.ChainEventPut(c.ID, e)
+			if err != nil {
+				return err
+			}
+			if isNew {
+				added++
+			}
+		}
+		return nil
 	})
 	return added, err
 }

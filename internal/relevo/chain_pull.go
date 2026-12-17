@@ -330,10 +330,13 @@ func chainPullFetchRounds(ctx context.Context, rt Runtime, b store.Binding, mv r
 	return fs, bcf, failed
 }
 
-// chainPullInstallRounds installs fetched rounds in one lock: every round in
-// that one critical section, so a pass either lands a whole run or leaves the
-// member where it was.
+// chainPullInstallRounds installs fetched rounds in one lock. Each is saved as it closes,
+// so a pass that git already refused the branch of installs none, and one that fails at a
+// round leaves the member after the round before it.
 func chainPullInstallRounds(ctx context.Context, rt Runtime, mv remote.ChainMemberView, b store.Binding, fs []chainPulledRound, bcf *catchUpFetch, failed error) error {
+	if bcf != nil && bcf.Fatal != nil {
+		return bcf.Fatal
+	}
 	name := b.Name
 	return rt.Store.WithLock(func(tx *store.Tx) error {
 		cur, err := tx.Load(name)
@@ -361,9 +364,7 @@ func chainPullInstallRounds(ctx context.Context, rt Runtime, mv remote.ChainMemb
 			}
 			cur = next
 		}
-		if cur, err = chainPullBranch(ctx, rt, tx, cur, mv.View, bcf, failed != nil); err != nil {
-			return err
-		}
+		cur = chainPullBranch(ctx, rt, tx, cur, mv.View, bcf, failed != nil)
 		if failed != nil {
 			// The rounds before it are in the log already, so they are saved whatever
 			// comes of telling this.
@@ -410,10 +411,12 @@ func chainPullFinish(ctx context.Context, rt Runtime, c db.ChainRow, view remote
 		default:
 			row.Status = before
 		}
-		if err := chainPullPutIfChanged(tx, snap, row); err != nil {
+		// The trace first, as the row is what ends the chain here: what the other
+		// machines are told of an ended chain has every step then.
+		if err := chainPullTrace(tx, c.Name, view.Trace); err != nil {
 			return err
 		}
-		if err := chainPullTrace(tx, c.Name, view.Trace); err != nil {
+		if err := chainPullPutIfChanged(tx, snap, row); err != nil {
 			return err
 		}
 		if before != string(chain.StatusRunning) || !chain.StatusTerminal(row.Status) {

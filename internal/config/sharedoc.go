@@ -73,8 +73,8 @@ func itemsOf(shared Doc) (map[string]json.RawMessage, error) {
 }
 
 // ItemWriteStampIn is the stamp recorded when key was last written on this
-// machine, which is what an arriving item is weighed against. An item that arrived
-// from a peer records none.
+// machine, or on the one it arrived from, which is what an arriving item is weighed
+// against.
 func (d *SharedDoc) ItemWriteStampIn(t *db.Tx, key string) (hlc.Stamp, bool, error) {
 	rows, err := t.Settings(true)
 	if err != nil {
@@ -96,10 +96,10 @@ func (d *SharedDoc) ItemWriteStampIn(t *db.Tx, key string) (hlc.Stamp, bool, err
 // refused here. The caller decides whether a refused item is lost or retried once its
 // dependencies land. The second result is a failure of the store or the disk, which
 // says nothing about the item.
-func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMessage) (refusal error, hard error) {
-	unstamped := *s
-	unstamped.unstamped = true
-	s = &unstamped
+func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMessage, from Arrival) (refusal error, hard error) {
+	arriving := *s
+	arriving.arrival = &from
+	s = &arriving
 	if err := validateArrivingItem(sec, name, value); err != nil {
 		return err, nil
 	}

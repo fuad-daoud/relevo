@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,12 +35,12 @@ func (t *Tx) saveRound(b Binding, round int) ([]db.RoundFile, error) {
 }
 
 // closingRows saves the files of the rounds that saving b closes, which are those
-// from round, the stored one, up to b's, and returns their rows.
+// from round, the stored one, that b is through with, and returns their rows.
 //
 // A file that cannot be saved does not keep the round open: its working copy stays,
 // and SaveSettled tries again.
 func (t *Tx) closingRows(round int, b Binding) []db.RoundFile {
-	if round >= b.Round {
+	if !b.closedRound(round) {
 		return nil
 	}
 	onDisk, err := t.s.RoundsOnDisk(b.Name)
@@ -49,7 +50,7 @@ func (t *Tx) closingRows(round int, b Binding) []db.RoundFile {
 	}
 	var rows []db.RoundFile
 	for _, r := range onDisk {
-		if r < round || r >= b.Round {
+		if r < round || !b.closedRound(r) {
 			continue
 		}
 		saved, err := t.saveRound(b, r)
@@ -62,9 +63,32 @@ func (t *Tx) closingRows(round int, b Binding) []db.RoundFile {
 	return rows
 }
 
+// putBodies makes the rows of the files that bodies names, by path, say that instead of
+// what was read from the disk. A row keeps its working copy's mtime, so the copy is
+// compared again once it changes. A file without a row is one that has not settled, which
+// SaveSettled reads later.
+func (t *Tx) putBodies(name string, rows []db.RoundFile, bodies map[string][]byte) error {
+	for path, body := range bodies {
+		file, _ := roundFileRel(t.s.Dir(name), path)
+		i := slices.IndexFunc(rows, func(f db.RoundFile) bool { return f.Name == file })
+		if i < 0 {
+			continue
+		}
+		files, err := t.files()
+		if err != nil {
+			return err
+		}
+		if rows[i].Hash, rows[i].Bytes, err = files.Put(bytes.NewReader(body)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SaveSettled saves what settled or changed in b's closed rounds since they were last
 // saved, in one transaction for each round, and returns how many rounds that were.
-// Working copies stay. One round that fails does not keep the others.
+// Working copies stay. One round that fails does not keep the others. A round whose last
+// file was saved before is told of here, if that is still owed.
 func (t *Tx) SaveSettled(b Binding) (int, error) {
 	d, err := t.s.dbForWrite()
 	if err != nil {
@@ -81,9 +105,10 @@ func (t *Tx) SaveSettled(b Binding) (int, error) {
 	saved := 0
 	var failed []error
 	for _, round := range rounds {
+		t.stripAgain(d, cur, round)
 		rows, err := t.SaveRoundFiles(b.Name, round)
 		if err == nil {
-			err = t.saveFiles(d, cur, rows)
+			err = t.saveFiles(d, cur, rows, true)
 		}
 		if err != nil {
 			failed = append(failed, fmt.Errorf("round %d: %w", round, err))
@@ -91,6 +116,7 @@ func (t *Tx) SaveSettled(b Binding) (int, error) {
 		}
 		saved++
 	}
+	failed = append(failed, t.tellSettled(d, cur))
 	return saved, errors.Join(failed...)
 }
 
@@ -101,7 +127,7 @@ func (t *Tx) roundsToSave(d *db.DB, recordID string, b Binding) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	onDisk = slices.DeleteFunc(onDisk, func(round int) bool { return round >= b.Round })
+	onDisk = slices.DeleteFunc(onDisk, func(round int) bool { return !b.closedRound(round) })
 	if len(onDisk) == 0 {
 		return nil, nil
 	}
@@ -142,8 +168,10 @@ func (s *Store) unsaved(binding string, f diskRoundFile, rows map[string]db.Roun
 	}
 	row, known := rows[f.name]
 	if known {
-		same := row.Bytes == info.Size() && row.MTime.Equal(info.ModTime())
-		if same || time.Since(info.ModTime()) < quietAfter {
+		touched, same := !row.MTime.Equal(info.ModTime()), row.Bytes == info.Size()
+		// One that differs and that nobody wrote to is for stripAgain, and nothing to
+		// wait for.
+		if (!touched && same) || (touched && time.Since(info.ModTime()) < quietAfter) {
 			return false
 		}
 	}

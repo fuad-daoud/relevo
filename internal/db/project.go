@@ -99,6 +99,9 @@ func (t *Tx) projectMake(p Project, commonDir string, at time.Time) (bool, error
 	if at.IsZero() {
 		at = time.Now()
 	}
+	if err := t.touchProject(p.ID); err != nil {
+		return false, err
+	}
 	res, err := t.exec(`INSERT INTO project (id, origin_url, label, first_seen, machine) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO NOTHING`,
 		p.ID, nullIfEmpty(p.OriginURL), ProjectLabel(p.OriginURL, commonDir), formatTime(at), t.machine)
@@ -142,7 +145,19 @@ func (t *Tx) findProject(where string, arg string) (Project, error) {
 
 // projectMove gives a project's directories, its answer, and what this machine wrote of
 // it to another one, and forgets it unless another machine still names it.
+//
+// The moved answer keeps its stamp and becomes this machine's, which is the one that
+// tells of it under the new project.
 func (t *Tx) projectMove(from, to Project) error {
+	if err := t.touchProject(to.ID); err != nil {
+		return err
+	}
+	if err := t.touchRowsOf("binding", from.ID, func(id string) error { _, err := t.touchBinding(id); return err }); err != nil {
+		return err
+	}
+	if err := t.touchRowsOf("chain", from.ID, t.touchChain); err != nil {
+		return err
+	}
 	answers, err := t.answerMoves(from, to)
 	if err != nil {
 		return err
@@ -151,8 +166,8 @@ func (t *Tx) projectMove(from, to Project) error {
 		what, stmt string
 		args       []any
 	}{
-		{"answer", `UPDATE project SET (consent, consent_at, stamp, machine) = (was.consent, was.consent_at, was.stamp, was.machine)
-			FROM project AS was WHERE project.id = ?1 AND was.id = ?2 AND ?3`, []any{to.ID, from.ID, answers}},
+		{"answer", `UPDATE project SET (consent, consent_at, stamp, machine) = (was.consent, was.consent_at, was.stamp, ?4)
+			FROM project AS was WHERE project.id = ?1 AND was.id = ?2 AND ?3`, []any{to.ID, from.ID, answers, t.machine}},
 		{"directories", `UPDATE project_dir SET project_id = ?1 WHERE project_id = ?2`, []any{to.ID, from.ID}},
 		{"bindings", `UPDATE binding SET project = ?1, project_url = ?3 WHERE project = ?2 AND machine = ?4`,
 			[]any{to.ID, from.ID, nullIfEmpty(to.OriginURL), t.machine}},
@@ -165,6 +180,32 @@ func (t *Tx) projectMove(from, to Project) error {
 		if _, err := t.exec(w.stmt, w.args...); err != nil {
 			return fmt.Errorf("db: move project %s to %s: %s: %w", from.ID, to.ID, w.what, mapBusy(err))
 		}
+	}
+	return t.stampAnswer(to)
+}
+
+// stampAnswer dates an answer that was given while the repository had no remote. Such an
+// answer has no stamp, since no other machine could name the repository, and without one
+// every other answer would win over it. Its stamp is of the time it was given: one of now
+// would win over a newer answer from another machine.
+func (t *Tx) stampAnswer(p Project) error {
+	if p.OriginURL == "" {
+		return nil
+	}
+	row, err := t.projectFacts(p.ID)
+	if err != nil || row == nil || row.consent == "" || row.stamp != 0 {
+		return err
+	}
+	given, err := parseTime(row.consentAt)
+	if err != nil {
+		return nil // an answer of an unknown time: nothing says which other one is newer
+	}
+	stamp := hlc.At(given)
+	if err := hlc.Observe(t.Clock(), stamp); err != nil {
+		return fmt.Errorf("db: stamp the answer of %s: %w", p.ID, err)
+	}
+	if _, err := t.exec(`UPDATE project SET stamp = ?, machine = ? WHERE id = ?`, int64(stamp), t.machine, p.ID); err != nil {
+		return fmt.Errorf("db: stamp the answer of %s: %w", p.ID, mapBusy(err))
 	}
 	return nil
 }

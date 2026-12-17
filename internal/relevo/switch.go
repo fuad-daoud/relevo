@@ -493,6 +493,8 @@ func gateOnLimit(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 		}
 	}
 
+	// The line goes into the round's log, which every machine of the owner keeps.
+	m.Line = availability.LimitNote(deps, m.Line)
 	entry := limitEntry(deps, b, now, m)
 	what, reason := "provider rate-limited", "rate-limited: "+m.Line
 	if credit {
@@ -537,6 +539,7 @@ func gateOnOutage(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 	}
 
 	deps := AvailabilityDeps(rt)
+	m.Line = availability.LimitNote(deps, m.Line)
 	match := availability.LimitMatch(m)
 	recordLimit(tx, deps, b, limitEntry(deps, b, now, match), "provider outage", match)
 

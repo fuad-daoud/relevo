@@ -24,8 +24,8 @@ func openTwoMachines(t *testing.T, path string) (*DB, *DB) {
 }
 
 // TestInstallationTouchUpserts pins the directory row the daemon writes: the
-// first touch starts it, a later touch keeps first_seen and moves the label and
-// last_seen, and an empty id is refused rather than written.
+// first touch starts it, a later touch keeps first_seen and moves the name, and an
+// empty id is refused rather than written.
 func TestInstallationTouchUpserts(t *testing.T) {
 	d := openTestDB(t)
 	first := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
@@ -42,19 +42,16 @@ func TestInstallationTouchUpserts(t *testing.T) {
 		t.Fatalf("second InstallationTouch: %v", err)
 	}
 
-	var label, firstSeen, lastSeen string
-	if err := d.sqlDB.QueryRow(`SELECT label, first_seen, last_seen FROM installation WHERE id = ?`, "01INSTALLATION").
-		Scan(&label, &firstSeen, &lastSeen); err != nil {
-		t.Fatalf("select installation: %v", err)
+	var label, firstSeen string
+	if err := d.sqlDB.QueryRow(`SELECT name, first_seen FROM machine WHERE id = ?`, "01INSTALLATION").
+		Scan(&label, &firstSeen); err != nil {
+		t.Fatalf("select machine: %v", err)
 	}
 	if label != "zen" {
 		t.Errorf("label = %q, want zen", label)
 	}
 	if firstSeen != formatTime(first) {
 		t.Errorf("first_seen = %q, want %q (kept)", firstSeen, formatTime(first))
-	}
-	if lastSeen != formatTime(second) {
-		t.Errorf("last_seen = %q, want %q", lastSeen, formatTime(second))
 	}
 
 	if err := touch("", "laptop", first); !errors.Is(err, ErrInvalid) {

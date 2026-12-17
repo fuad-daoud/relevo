@@ -2,8 +2,8 @@
 
 -- store_meta holds the facts about this file that must change in the same
 -- transaction as the rows they describe: the hybrid clock's position, the
--- settings' version and which of their sections are there but empty, and what was
--- last captured from the settings files.
+-- settings' version and which of their sections are there but empty, what was last
+-- captured from the settings files, and which list of changes is this machine's.
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 -- One row per item of the settings: "candidates/sonnet", "actors/builder", or
@@ -63,13 +63,6 @@ CREATE TABLE usage_limit (
     machine TEXT NOT NULL,         -- which machine that edit was made on
     updated_at TEXT NOT NULL,
     PRIMARY KEY (scope, subject)
-);
-
-CREATE TABLE installation (
-    id TEXT PRIMARY KEY,
-    label TEXT NOT NULL,
-    first_seen TEXT NOT NULL,
-    last_seen TEXT NOT NULL
 );
 
 -- Every usage limit that was hit or cleared. Nothing deletes a row; what reads
@@ -207,8 +200,11 @@ CREATE TABLE round (
     rusage_ev_high INTEGER,
     rusage_ev_max INTEGER,
     rusage_ev_oom_kill INTEGER,
+    -- local
+    owes_entry INTEGER NOT NULL DEFAULT 0,  -- 1 while news of it waits for its last file
     PRIMARY KEY (binding_id, number)
 );
+CREATE INDEX round_owes_entry ON round(binding_id) WHERE owes_entry = 1;
 CREATE INDEX round_started ON round(started_at);
 CREATE INDEX round_open ON round(machine) WHERE closed_at IS NULL;
 
@@ -341,3 +337,39 @@ CREATE TABLE chain_check (
     log TEXT,
     PRIMARY KEY (chain_id, run)
 );
+
+-- The machines of the owner. One with no public key is known only from rows it wrote.
+CREATE TABLE machine (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    public_key TEXT NOT NULL DEFAULT '',
+    first_seen TEXT NOT NULL,
+    introduced_by TEXT,
+    removed_at TEXT
+);
+
+-- The lists of changes: this machine's own, which store_meta names, and the others'. A
+-- machine whose key was replaced goes on in another list, because one key signs a list.
+CREATE TABLE list (
+    id TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    ends_at INTEGER                -- the last number accepted, once it was removed or replaced
+);
+
+-- An entry is written in the transaction of the change it tells of and never changes.
+CREATE TABLE entry (
+    list TEXT NOT NULL REFERENCES list(id),
+    number INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value BLOB NOT NULL,           -- zstd of the JSON value
+    files TEXT NOT NULL,           -- JSON array of hashes, sorted
+    hash BLOB NOT NULL,
+    signature BLOB NOT NULL,
+    applied INTEGER NOT NULL,      -- 0: a kind this version does not know
+    PRIMARY KEY (list, number)
+) WITHOUT ROWID;
+CREATE INDEX entry_unapplied ON entry(list, number) WHERE applied = 0;
+CREATE INDEX entry_key ON entry(kind, key);

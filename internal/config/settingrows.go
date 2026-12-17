@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -82,12 +83,49 @@ func readDoc(t docReader) (Doc, error) {
 //
 // An item that changed or went away gets a stamp of its own, so that an old edit
 // of one item can never ride on a later edit of another. An unchanged one keeps
-// its row as it is, also when it is only moved in its list.
+// its row as it is, also when it is only moved in its list: the order of a list is a
+// setting by itself.
 func (s *Store) storeItems(t *db.Tx, sec Section, items itemList, present bool) error {
-	held, err := heldRows(t, sec)
+	rows, err := settingsByKey(t)
 	if err != nil {
 		return err
 	}
+	held := maps.Clone(rows)
+	maps.DeleteFunc(held, func(key string, _ db.Setting) bool {
+		of, _, ok := rowKey(key)
+		return !ok || of != sec
+	})
+	var order []string
+	if namedArraySection(sec) {
+		if order, err = orderOf(sec, rows); err != nil {
+			return invalidValueOf(fmt.Errorf("the order of %s: %w", sec, err))
+		}
+		if s.arrival != nil {
+			items = items.arranged(order)
+		}
+	}
+	if err := s.putItems(t, sec, items, held); err != nil {
+		return err
+	}
+	if err := s.removeRows(t, held); err != nil {
+		return err
+	}
+	if s.arrival == nil && namedArraySection(sec) {
+		// An item that arrives says nothing about the order, which arrives by itself.
+		if err := s.keepOrder(t, sec, order); err != nil {
+			return err
+		}
+	}
+	if perItemSections[sec] {
+		if err := markEmpty(t, sec, present && len(items) == 0); err != nil {
+			return err
+		}
+	}
+	return t.ConfigVersionBump()
+}
+
+// putItems writes the items whose row in held differs, and takes every item out of held.
+func (s *Store) putItems(t *db.Tx, sec Section, items itemList, held map[string]db.Setting) error {
 	var last int64
 	for _, it := range items {
 		key := docKeyOf(sec, it.name)
@@ -118,30 +156,7 @@ func (s *Store) storeItems(t *db.Tx, sec Section, items itemList, present bool) 
 			return err
 		}
 	}
-	if err := s.removeRows(t, held); err != nil {
-		return err
-	}
-	if perItemSections[sec] {
-		if err := markEmpty(t, sec, present && len(items) == 0); err != nil {
-			return err
-		}
-	}
-	return t.ConfigVersionBump()
-}
-
-// heldRows is every stored row of sec by its key, the removed ones too.
-func heldRows(t *db.Tx, sec Section) (map[string]db.Setting, error) {
-	rows, err := t.Settings(true)
-	if err != nil {
-		return nil, err
-	}
-	held := map[string]db.Setting{}
-	for _, row := range rows {
-		if of, _, ok := rowKey(row.Key); ok && of == sec {
-			held[row.Key] = row
-		}
-	}
-	return held, nil
+	return nil
 }
 
 // removeRows marks rows as removed. The row stays, because its stamp is what tells
@@ -163,11 +178,20 @@ func (s *Store) removeRows(t *db.Tx, rows map[string]db.Setting) error {
 	return nil
 }
 
-// edited dates a row whose value changed. A write that is not a person's edit
-// leaves the stamp of the last one, with the machine that made it.
+// edited dates a row whose value changed: with a new stamp, or with the one it came with
+// when another machine made the edit.
+//
+// What a machine is set up with is nobody's edit and has no stamp, so that it never
+// outranks one. That goes for a new row alone: a row that had another value before may be
+// on other machines with it, and two values of one stamp would stay different for good.
 func (s *Store) edited(t *db.Tx, row *db.Setting) error {
+	isNew := row.UpdatedAt.IsZero()
 	row.UpdatedAt = s.now().UTC()
-	if s.unstamped {
+	if s.arrival != nil {
+		row.Stamp, row.Machine = s.arrival.Stamp, s.arrival.Machine
+		return nil
+	}
+	if s.seeding && isNew {
 		return nil
 	}
 	stamp, err := hlc.Next(t.Clock(), s.now())

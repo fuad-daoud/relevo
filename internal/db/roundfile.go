@@ -39,6 +39,10 @@ func (t *Tx) RoundFilePut(bindingID string, f RoundFile) (changed bool, err erro
 // roundFilePut is RoundFilePut that also tells whether the row says anything else than
 // it did, which a touch alone makes it do.
 func (t *Tx) roundFilePut(bindingID string, f RoundFile) (changed, differs bool, err error) {
+	news, err := t.touchRound(bindingID, f.Round)
+	if err != nil {
+		return false, false, err
+	}
 	was, known, err := t.RoundFileGet(bindingID, f.Name)
 	if err != nil {
 		return false, false, err
@@ -49,8 +53,10 @@ func (t *Tx) roundFilePut(bindingID string, f RoundFile) (changed, differs bool,
 		bindingID, f.Name, f.Round, f.Hash, f.Bytes, formatMTime(f.MTime)); err != nil {
 		return false, false, fmt.Errorf("db: round file put %s/%s: %w", bindingID, f.Name, mapBusy(err))
 	}
+	changed = was.Hash != f.Hash
+	news.change(changed)
 	same := known && was.Round == f.Round && was.Hash == f.Hash && was.Bytes == f.Bytes && was.MTime.Equal(f.MTime)
-	return was.Hash != f.Hash, !same, nil
+	return changed, !same, nil
 }
 
 const roundFileCols = `name, round, hash, bytes, mtime`
@@ -89,8 +95,24 @@ func roundFileGet(ctx context.Context, q queryer, bindingID, name string) (f Rou
 
 // RoundFileList returns every file of a binding, by name.
 func (d *DB) RoundFileList(bindingID string) ([]RoundFile, error) {
-	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT `+roundFileCols+` FROM round_file WHERE binding_id = ? ORDER BY name ASC`, bindingID)
+	return readRoundFiles(context.Background(), d.sqlDB, bindingID,
+		`SELECT `+roundFileCols+` FROM round_file WHERE binding_id = ? ORDER BY name ASC`)
+}
+
+// RoundFilesOf returns the files of one round by name.
+func (d *DB) RoundFilesOf(bindingID string, round int) ([]RoundFile, error) {
+	return roundFiles(context.Background(), d.sqlDB, bindingID, round)
+}
+
+// roundFilesQuery has its plus for the reason that roundEventsQuery has one.
+const roundFilesQuery = `SELECT ` + roundFileCols + ` FROM round_file WHERE binding_id = ? AND round = ? ORDER BY +name ASC`
+
+func roundFiles(ctx context.Context, q queryer, bindingID string, round int) ([]RoundFile, error) {
+	return readRoundFiles(ctx, q, bindingID, roundFilesQuery, round)
+}
+
+func readRoundFiles(ctx context.Context, q queryer, bindingID, query string, args ...any) ([]RoundFile, error) {
+	rows, err := q.QueryContext(ctx, query, append([]any{bindingID}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("db: round file list %s: %w", bindingID, mapBusy(err))
 	}

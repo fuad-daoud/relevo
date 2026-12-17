@@ -30,8 +30,8 @@ func TestInstallationListIsUnscoped(t *testing.T) {
 		if in.Label != want[i] {
 			t.Errorf("row %d is %q, want %q", i, in.Label, want[i])
 		}
-		if in.LastSeen.IsZero() {
-			t.Errorf("%s has no last_seen", in.Label)
+		if !in.FirstSeen.Equal(at) {
+			t.Errorf("%s was first seen at %s, want %s", in.Label, in.FirstSeen, at)
 		}
 	}
 }

@@ -59,5 +59,5 @@ func (t *Tx) PutRoundFileFrom(name string, round int, path string, body io.Reade
 	if err != nil {
 		return err
 	}
-	return t.saveFiles(d, cur, []db.RoundFile{{Name: file, Round: round, Hash: hash, Bytes: size, MTime: time.Now()}})
+	return t.saveFiles(d, cur, []db.RoundFile{{Name: file, Round: round, Hash: hash, Bytes: size, MTime: time.Now()}}, false)
 }

@@ -30,6 +30,8 @@ type Setting struct {
 	Removed  bool
 }
 
+const settingCols = `key, value, stamp, machine, updated_at, position, removed`
+
 // SettingPut writes one whole row; an empty Machine is this one. It does not move
 // ConfigVersion, because one write of a section can be many rows: the writer
 // calls ConfigVersionBump once, or a running daemon never reads the change.
@@ -47,7 +49,10 @@ func (t *Tx) SettingPut(s Setting) error {
 	if s.Machine == "" {
 		s.Machine = t.machine
 	}
-	if _, err := t.exec(`INSERT OR REPLACE INTO setting (key, value, stamp, machine, updated_at, position, removed)
+	if err := t.touchSetting(s.Key); err != nil {
+		return err
+	}
+	if _, err := t.exec(`INSERT OR REPLACE INTO setting (`+settingCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		s.Key, value, int64(s.Stamp), s.Machine, formatTime(s.UpdatedAt), s.Position, s.Removed); err != nil {
 		return fmt.Errorf("db: setting put %s: %w", s.Key, mapBusy(err))
@@ -71,7 +76,7 @@ func (t *ReadTx) Settings(includeRemoved bool) ([]Setting, error) {
 }
 
 func settings(ctx context.Context, q queryer, includeRemoved bool) ([]Setting, error) {
-	rows, err := q.QueryContext(ctx, `SELECT key, value, stamp, machine, updated_at, position, removed
+	rows, err := q.QueryContext(ctx, `SELECT `+settingCols+`
 		FROM setting WHERE ? OR removed = 0 ORDER BY position, key`, includeRemoved)
 	if err != nil {
 		return nil, fmt.Errorf("db: settings: %w", mapBusy(err))

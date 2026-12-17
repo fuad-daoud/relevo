@@ -24,7 +24,7 @@ func arrive(d *SharedDoc, key string, value json.RawMessage) error {
 	var refusal error
 	if err := d.store.db.Tx(func(t *db.Tx) error {
 		var err error
-		if refusal, err = d.ApplyIn(t, key, value, "peer"); refusal == nil || err != nil {
+		if refusal, err = d.ApplyIn(t, key, value, Arrival{Stamp: 1 << 40, Machine: "01PEER", Label: "peer"}); refusal == nil || err != nil {
 			return err
 		}
 		return d.SupersedeIn(t, key, value, "peer", refusal.Error())
@@ -95,8 +95,8 @@ func stampOf(t *testing.T, s *Store, key string) (hlc.Stamp, bool) {
 
 // TestAnArrivingItemLandsLikeALocalWrite pins what a peer's item does: the value
 // this machine serves becomes the peer's, the version moves so a running reader
-// reloads, the revision names the peer, and the item gains no stamp here, because
-// this machine did not write it.
+// reloads, the revision names the peer, and the item keeps the stamp and the machine it
+// came with, because this machine did not write it.
 func TestAnArrivingItemLandsLikeALocalWrite(t *testing.T) {
 	t.Parallel()
 
@@ -126,8 +126,8 @@ func TestAnArrivingItemLandsLikeALocalWrite(t *testing.T) {
 	if got := sources(t, to); got != "sync:peer" {
 		t.Errorf("sources = %q, want the arrival alone", got)
 	}
-	if stamp, ok := stampOf(t, to, key); ok {
-		t.Errorf("the arriving item was stamped %d here, so it would be sent back as this machine's edit", stamp)
+	if got := settingRows(t, to)[key]; got.Stamp != 1<<40 || got.Machine != "01PEER" {
+		t.Errorf("the item is an edit of %q at %d here, so it would be sent back as this machine's", got.Machine, got.Stamp)
 	}
 }
 
@@ -216,7 +216,7 @@ func TestApplyInRefusesWhatThisMachineCannotHold(t *testing.T) {
 			var refusal error
 			if err := s.db.Tx(func(tx *db.Tx) error {
 				var err error
-				refusal, err = s.Doc().ApplyIn(tx, tc.key, json.RawMessage(tc.value), "peer")
+				refusal, err = s.Doc().ApplyIn(tx, tc.key, json.RawMessage(tc.value), Arrival{Stamp: 1 << 40, Machine: "01PEER", Label: "peer"})
 				return err
 			}); err != nil {
 				t.Fatalf("ApplyIn reported a store failure: %v", err)

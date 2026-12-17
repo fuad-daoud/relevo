@@ -105,6 +105,7 @@ func (t *Tx) settle(d *db.DB, b ArchivedBinding, round int, all bool) error {
 	if what != "" {
 		return fmt.Errorf("round %d of %q: %s: %w", round, cur.b.Name, what, ErrRoundNotSettled)
 	}
+	t.stripAgain(d, cur, round)
 	files, err := t.s.roundFilesOfDir(cur.b.Name, round)
 	if err != nil {
 		return err
@@ -125,7 +126,7 @@ func (t *Tx) settle(d *db.DB, b ArchivedBinding, round int, all bool) error {
 	if err != nil {
 		return err
 	}
-	return t.saveFiles(d, cur, saved)
+	return t.saveFiles(d, cur, saved, false)
 }
 
 // leftToSave returns the files that are not what their rows tell. One that was saved and

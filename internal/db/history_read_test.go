@@ -174,6 +174,23 @@ func TestAWindowIsReadThroughItsIndex(t *testing.T) {
 	}
 }
 
+// TestARoundIsReadThroughItsIndex pins that telling of a round costs the round: it is done
+// in the save of each, which must not get slower as its binding gets longer.
+func TestARoundIsReadThroughItsIndex(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	for index, query := range map[string]string{"event_round": roundEventsQuery, "round_file_round": roundFilesQuery} {
+		var id, parent, unused int
+		var detail string
+		if err := d.sqlDB.QueryRow("EXPLAIN QUERY PLAN "+query, "b1", 1).Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatalf("explain: %v", err)
+		}
+		if !strings.Contains(detail, "SEARCH") || !strings.Contains(detail, index) {
+			t.Errorf("plan = %q, want a search of %s", detail, index)
+		}
+	}
+}
+
 // TestAHistoryReadNamesTheTableThatFailed pins that a table that cannot be read is an
 // error and never a shorter history.
 func TestAHistoryReadNamesTheTableThatFailed(t *testing.T) {

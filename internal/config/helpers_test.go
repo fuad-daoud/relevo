@@ -12,9 +12,13 @@ import (
 	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
+// thisMachine is the id a store is opened with. Without one it writes no list of changes,
+// and nothing would check that each edit is in it.
+const thisMachine = "01MACHINE"
+
 func openStore(t *testing.T) *Store {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: thisMachine})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -34,6 +38,7 @@ func openBoundStore(t *testing.T) *Store {
 // options, for a test that must not wait out the defaults.
 func openStoreWith(t *testing.T, o db.Options) *Store {
 	t.Helper()
+	o.Machine = thisMachine
 	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), o)
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)

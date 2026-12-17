@@ -43,7 +43,7 @@ func (c *countingGates) Ledger() (availability.Ledger, error) {
 // one prompt entry in its log, so no row reads an empty log.
 func bulkRuntime(t *testing.T, names ...string) (Runtime, *countingGates) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01MACHINE"})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

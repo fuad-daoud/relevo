@@ -21,7 +21,7 @@ import (
 func openImpatientStore(t *testing.T) (*Store, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "stores")
-	d, err := db.Open(dir, db.Options{Busy: 50 * time.Millisecond})
+	d, err := db.Open(dir, db.Options{Machine: thisMachine, Busy: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -199,16 +199,20 @@ func TestRemovingAnAbsentSecretRecordsNothing(t *testing.T) {
 }
 
 // TestAMalformedClientKeyIsNotStored pins that a client key is parsed before it is
-// written: a value that is no key leaves nothing stored and no revision.
+// written: a value that is no key leaves the stored one as it is and no revision.
 func TestAMalformedClientKeyIsNotStored(t *testing.T) {
 	t.Parallel()
 
 	s := openStore(t)
+	own, ok, err := s.db.SecretGet(SecretClientKey)
+	if err != nil || !ok {
+		t.Fatalf("the store's own key: %v, %v", ok, err)
+	}
 	if err := s.PutSecret(SecretClientKey, []byte("not a key")); err == nil {
 		t.Error("PutSecret stored a client key that does not parse")
 	}
-	if _, ok, err := s.db.SecretGet(SecretClientKey); err != nil || ok {
-		t.Errorf("the key is present %v (%v), want nothing stored", ok, err)
+	if got, ok, err := s.db.SecretGet(SecretClientKey); err != nil || !ok || !bytes.Equal(got, own) {
+		t.Errorf("the key is another one (present %v, %v), want it kept", ok, err)
 	}
 	if rows, err := s.Log(0); err != nil || len(rows) != 0 {
 		t.Errorf("Log = %d revisions, %v, want none", len(rows), err)

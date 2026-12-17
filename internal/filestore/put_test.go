@@ -32,9 +32,9 @@ func again(t *testing.T, dir string, env ...string) *exec.Cmd {
 
 func onStep(t *testing.T, fn func(name string)) {
 	t.Helper()
-	before := step
-	t.Cleanup(func() { step = before })
-	step = fn
+	before := Step
+	t.Cleanup(func() { Step = before })
+	Step = fn
 }
 
 // batchToKill holds every kind of file, one of them twice.
@@ -51,7 +51,7 @@ type halfway struct {
 func (h *halfway) Read(p []byte) (int, error) {
 	for h.turn < 2 && len(h.halves[h.turn]) == 0 {
 		if h.turn == 0 {
-			step("half written")
+			Step("half written")
 		}
 		h.turn++
 	}

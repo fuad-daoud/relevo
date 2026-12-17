@@ -433,7 +433,7 @@ func (s *Store) applyAgent(t *testing.T, name, item string) (bool, error) {
 	t.Helper()
 	var landed bool
 	err := s.db.Tx(func(tx *db.Tx) error {
-		refusal, err := s.applyKeyIn(tx, Agents, name, json.RawMessage(item))
+		refusal, err := s.applyKeyIn(tx, Agents, name, json.RawMessage(item), Arrival{Stamp: 1 << 40, Machine: "01PEER"})
 		landed = refusal == nil && err == nil
 		if refusal != nil {
 			return nil

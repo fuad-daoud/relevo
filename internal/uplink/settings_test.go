@@ -54,7 +54,7 @@ func ownAgents(helper string) string {
 func configuredRT(t *testing.T, fr *fakeRemote) (relevo.Runtime, *config.Store) {
 	t.Helper()
 	rt, st, _ := remoteBuilderRT(t, fr)
-	d, err := db.Open(filepath.Join(t.TempDir(), "config"), db.Options{})
+	d, err := db.Open(filepath.Join(t.TempDir(), "config"), db.Options{Machine: "01MACHINE"})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestTheActorsTierIsSentForABindingWithoutOne(t *testing.T) {
 func TestAConfigWithoutActorsSendsTheBuiltInOne(t *testing.T) {
 	t.Parallel()
 	rt, _, _ := remoteBuilderRT(t, &fakeRemote{})
-	d, err := db.Open(filepath.Join(t.TempDir(), "config"), db.Options{})
+	d, err := db.Open(filepath.Join(t.TempDir(), "config"), db.Options{Machine: "01MACHINE"})
 	if err != nil {
 		t.Fatal(err)
 	}
