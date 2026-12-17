@@ -249,7 +249,7 @@ func filledBindingView() BindingView {
 		DiffNote:       "refactored remote wire",
 		DiffCommits:    2,
 		DiffTree:       "5555666677778888999900001111222233334444",
-		AckedRound:     1,
+		Rounds:         []ClosedRoundView{{Round: 1, ReportOutcome: "completed"}},
 		Candidate:      "agy/openai/gpt-4",
 		Account:        "work",
 		RoundStartedAt: fixedTime,
@@ -489,6 +489,28 @@ func filledUnbindResponse() UnbindResponse {
 	}
 }
 
+func filledManifest() Manifest {
+	return Manifest{
+		Binding:  "01BINDING00000000000000000",
+		Round:    2,
+		ClosedAt: fixedTime,
+		Row:      json.RawMessage(`{"number":2}`),
+		Events:   []json.RawMessage{json.RawMessage(`{"kind":"report"}`)},
+		Files: []ManifestFile{{
+			Name: "002-report.md", Hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", MTime: fixedTime,
+		}},
+		Commits:     []string{"3333444455556666777788889999000011112222"},
+		DirtyCommit: "4444555566667777888899990000111122223333",
+	}
+}
+
+func filledUnconfirmedRounds() UnconfirmedRounds {
+	return UnconfirmedRounds{Rounds: []UnconfirmedRound{{
+		Binding: "01BINDING00000000000000000", Name: "test-binding", Round: 2, ClosedAt: fixedTime,
+		ClientInstallation: "01MACHINE00000000000000000", ClientBindingID: "01COPY00000000000000000000",
+	}}}
+}
+
 type protoTypeCase struct {
 	name string
 	val  any
@@ -527,6 +549,13 @@ var protoCases = []protoTypeCase{
 	{"SetGateRequest", filledSetGateRequest(), func() any { return new(SetGateRequest) }},
 	{"ErrorBody", filledErrorBody(), func() any { return new(ErrorBody) }},
 	{"UnbindResponse", filledUnbindResponse(), func() any { return new(UnbindResponse) }},
+	{"Manifest", filledManifest(), func() any { return new(Manifest) }},
+	{"ManifestFile", filledManifest().Files[0], func() any { return new(ManifestFile) }},
+	{"UnconfirmedRound", filledUnconfirmedRounds().Rounds[0], func() any { return new(UnconfirmedRound) }},
+	{"UnconfirmedRounds", filledUnconfirmedRounds(), func() any { return new(UnconfirmedRounds) }},
+	{"ConfirmRequest", ConfirmRequest{
+		Manifest: filledManifest().Files[0].Hash, HeldBy: []string{"01MACHINE00000000000000000"}, Machines: 1,
+	}, func() any { return new(ConfirmRequest) }},
 }
 
 func TestContractProtoShapes(t *testing.T) {
@@ -709,7 +738,7 @@ func TestContractProtoTypesComplete(t *testing.T) {
 	fset := token.NewFileSet()
 
 	var exportedStructs []string
-	for _, file := range []string{"proto.go", "chain.go", "settings.go"} {
+	for _, file := range []string{"proto.go", "chain.go", "settings.go", "manifest.go"} {
 		node, err := parser.ParseFile(fset, file, nil, 0)
 		if err != nil {
 			t.Fatalf("ParseFile %s: %v", file, err)
@@ -743,7 +772,7 @@ func TestContractProtoTypesComplete(t *testing.T) {
 	sort.Strings(pinnedNames)
 
 	if !reflect.DeepEqual(exportedStructs, pinnedNames) {
-		t.Fatalf("wire exported struct types do not match pinned types in contract_test.go:\nfound in proto.go, chain.go and settings.go: %v\npinned in test:   %v", exportedStructs, pinnedNames)
+		t.Fatalf("wire exported struct types do not match pinned types in contract_test.go:\nfound in proto.go, chain.go, settings.go and manifest.go: %v\npinned in test:   %v", exportedStructs, pinnedNames)
 	}
 }
 

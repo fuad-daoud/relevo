@@ -398,8 +398,8 @@ func TestRemoteRoundEndToEnd(t *testing.T) {
 	// Assert: the round's report waits as exactly one pending mastermind entry
 	// whose payload contains Report: and Diff: 1 file and 1 commit on
 	// relevo/api; the client repo's relevo/api is one commit ahead of init with
-	// hello.txt; the server view (via rt.Remote.GetBinding) has acked_round
-	// == 1 and round_state == idle; client Builder.RemoteStatus == "idle";
+	// hello.txt; the server view (via rt.Remote.GetBinding) has
+	// round_state == idle once the rest of the round was collected; client Builder.RemoteStatus == "idle";
 	// BuilderCandidate equals the server's candidate token.
 	pending, pText := pendingReports(t, rt, "api")
 	if pending != 1 {
@@ -420,12 +420,10 @@ func TestRemoteRoundEndToEnd(t *testing.T) {
 		t.Fatalf("step 3: commits ahead = %s, want 1", revCount)
 	}
 
+	collectAll(t, rt, 1)
 	sv, err := rt.Remote.GetBinding(ctx, "zen", "api")
 	if err != nil {
 		t.Fatalf("step 3: GetBinding: %v", err)
-	}
-	if sv.AckedRound != 1 {
-		t.Fatalf("step 3: server AckedRound = %d, want 1", sv.AckedRound)
 	}
 	if sv.RoundState != "idle" {
 		t.Fatalf("step 3: server RoundState = %q, want idle", sv.RoundState)
@@ -459,6 +457,19 @@ func TestRemoteRoundEndToEnd(t *testing.T) {
 	}
 	if cb.State != store.StateDone {
 		t.Fatalf("step 4: client binding state = %q, want done", cb.State)
+	}
+}
+
+// collectAll takes in everything the server still keeps, and checks that it was want
+// rounds and that the server then waits for nothing.
+func collectAll(t *testing.T, rt relevo.Runtime, want int) {
+	t.Helper()
+	got, err := relevo.CollectServer(context.Background(), rt, "zen")
+	if err != nil || got != want {
+		t.Fatalf("CollectServer = %d, %v, want %d rounds", got, err, want)
+	}
+	if left, err := rt.Remote.Unconfirmed(context.Background(), "zen"); err != nil || len(left) != 0 {
+		t.Fatalf("the server still waits for %+v, %v", left, err)
 	}
 }
 
@@ -505,7 +516,7 @@ func TestRemoteRoundCollectedAfterClientWasAway(t *testing.T) {
 		}
 	}
 
-	// Assert the server view is closed with acked_round 0
+	// Assert the server view is closed and the server waits for this client
 	sv, err := rt.Remote.GetBinding(ctx, "zen", "api")
 	if err != nil {
 		t.Fatalf("step 3: GetBinding: %v", err)
@@ -513,8 +524,8 @@ func TestRemoteRoundCollectedAfterClientWasAway(t *testing.T) {
 	if sv.RoundState != "closed" {
 		t.Fatalf("step 3: server RoundState = %q, want closed", sv.RoundState)
 	}
-	if sv.AckedRound != 0 {
-		t.Fatalf("step 3: server AckedRound = %d, want 0", sv.AckedRound)
+	if left, err := rt.Remote.Unconfirmed(ctx, "zen"); err != nil || len(left) != 1 || left[0].Round != 1 {
+		t.Fatalf("step 3: the server waits for %+v, %v, want round 1", left, err)
 	}
 
 	// Then client ticks:
@@ -533,18 +544,12 @@ func TestRemoteRoundCollectedAfterClientWasAway(t *testing.T) {
 		return false
 	})
 
-	// exactly one pending report for the mastermind, acked_round == 1
+	// exactly one pending report for the mastermind, and the rest of the round after it
 	if pending, _ := pendingReports(t, rt, "api"); pending != 1 {
 		t.Fatalf("step 3: pending reports = %d, want 1", pending)
 	}
 
-	sv, err = rt.Remote.GetBinding(ctx, "zen", "api")
-	if err != nil {
-		t.Fatalf("step 3: GetBinding after client tick: %v", err)
-	}
-	if sv.AckedRound != 1 {
-		t.Fatalf("step 3: server AckedRound = %d, want 1", sv.AckedRound)
-	}
+	collectAll(t, rt, 1)
 
 	// and a second batch of client ticks adds no second report entry and no
 	// second pending delivery (idempotence)

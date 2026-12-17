@@ -343,14 +343,17 @@ func TestChainServerE2E(t *testing.T) {
 		}
 	}
 
-	// Every server member is fully acked.
+	// Every round of every server member is collected and confirmed.
+	if _, err := relevo.CollectServer(ctx, rt, "zen"); err != nil {
+		t.Fatalf("CollectServer: %v", err)
+	}
 	for _, name := range []string{builderName, reviewerName, plannerName} {
 		m, err := serverStore.Load(name)
 		if err != nil {
 			t.Fatalf("load server %s: %v", name, err)
 		}
-		if m.Serve == nil || m.Serve.AckedRound != m.Serve.ClosedRound {
-			t.Errorf("server %s acked/closed = %+v, want acked == closed", name, m.Serve)
+		if m.Serve == nil || m.Serve.ConfirmedRound != m.Serve.ClosedRound {
+			t.Errorf("server %s confirmed/closed = %+v, want confirmed == closed", name, m.Serve)
 		}
 	}
 

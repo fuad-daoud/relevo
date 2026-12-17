@@ -166,7 +166,7 @@ func TestChainCheckSettleFoldsTheTrailer(t *testing.T) {
 func settleServedCheck(t *testing.T, trailer *spawn.ProcRusage) ([]foldCall, store.CheckRun) {
 	t.Helper()
 	rt, b, fr := servedCheckEnv(t)
-	b.Serve.ClosedRound = 4
+	b.Serve.ClosedRound, b.Round = 4, 5
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatal(err)
 	}

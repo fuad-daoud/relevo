@@ -73,9 +73,9 @@ var putRoundSQL = func() string {
 		WHERE ` + strings.Join(differs, " OR ")
 }()
 
-func (t *Tx) putRound(bindingID string, r Round) error {
+func (t *Tx) putRound(bindingID string, r Round) (written bool, err error) {
 	if r.Number < 1 || !ValidOutcome(r.Outcome) {
-		return fmt.Errorf("db: round %d of %s: outcome %q: %w", r.Number, bindingID, r.Outcome, ErrInvalid)
+		return false, fmt.Errorf("db: round %d of %s: outcome %q: %w", r.Number, bindingID, r.Outcome, ErrInvalid)
 	}
 	if r.Actor == "" {
 		r.Actor = "builder"
@@ -85,10 +85,12 @@ func (t *Tx) putRound(bindingID string, r Round) error {
 		r.StartedAt = time.Now()
 	}
 	args := append([]any{bindingID, r.Number}, roundValues(r)...)
-	if _, err := t.exec(putRoundSQL, append(args, began)...); err != nil {
-		return fmt.Errorf("db: round %d of %s: %w", r.Number, bindingID, mapBusy(err))
+	res, err := t.exec(putRoundSQL, append(args, began)...)
+	if err != nil {
+		return false, fmt.Errorf("db: round %d of %s: %w", r.Number, bindingID, mapBusy(err))
 	}
-	return nil
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // Rounds returns a binding's rounds in order.

@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/filestore"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -33,76 +36,45 @@ func requireRefPresent(t *testing.T, ctx context.Context, gc *git.Client, repo, 
 	}
 }
 
-func requireArchived(t *testing.T, rt relevo.Runtime, name string) {
+// requirePurged checks that nothing of the binding is on the server any more.
+func requirePurged(t *testing.T, env *testEnv, recordID string) {
 	t.Helper()
-	if slices.Contains(storetest.Archived(t, rt.Store), name) {
-		return
+	rt := env.runtime(t)
+	if _, err := rt.Store.Copy(recordID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("binding %s after the collection: %v, want it gone", recordID, err)
 	}
-	t.Errorf("binding %s has no archived record", name)
+	if rounds, err := rt.Store.ServedRounds(recordID); err != nil || len(rounds) != 0 {
+		t.Errorf("rounds of %s = %+v, %v, want none", recordID, rounds, err)
+	}
 }
 
-// TestSettled pins the settled predicate's boundary: DONE with Serve facts and
-// no live process, consult or gate, and either acked and past ackedGrace or past
-// settledGrace.
-func TestSettled(t *testing.T) {
-	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
-	fresh := now.Add(-time.Minute)
-	acked := now.Add(-ackedGrace - time.Minute)
-	aged := now.Add(-settledGrace - time.Hour)
-
-	cases := []struct {
-		name string
+// TestQuiet pins that a binding is left alone while anything of it runs, or before its
+// client is done with it.
+func TestQuiet(t *testing.T) {
+	done := func(change func(*store.Binding)) store.Binding {
+		b := store.Binding{State: store.StateDone, Serve: &store.ServeFacts{ClosedRound: 1}}
+		change(&b)
+		return b
+	}
+	for name, c := range map[string]struct {
 		b    store.Binding
 		want bool
 	}{
-		{
-			name: "acked but just done",
-			b:    store.Binding{State: store.StateDone, Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 2}, UpdatedAt: fresh},
-			want: false,
-		},
-		{
-			name: "acked and past the acked grace",
-			b:    store.Binding{State: store.StateDone, Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 2}, UpdatedAt: acked},
-			want: true,
-		},
-		{
-			name: "not acked but older than the grace",
-			b:    store.Binding{State: store.StateDone, Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 1}, UpdatedAt: aged},
-			want: true,
-		},
-		{
-			name: "not acked and fresh",
-			b:    store.Binding{State: store.StateDone, Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 1}, UpdatedAt: fresh},
-			want: false,
-		},
-		{
-			name: "builder running",
-			b:    store.Binding{State: store.StateDone, Builder: store.Endpoint{PID: 4242}, Serve: &store.ServeFacts{ClosedRound: 1, AckedRound: 1}, UpdatedAt: fresh},
-			want: false,
-		},
-		{
-			name: "consult running",
-			b:    store.Binding{State: store.StateDone, Consults: []store.Consult{{State: store.ConsultRunning}}, Serve: &store.ServeFacts{ClosedRound: 1, AckedRound: 1}, UpdatedAt: fresh},
-			want: false,
-		},
-		{
-			name: "gate running",
-			b:    store.Binding{State: store.StateDone, GateRun: &store.GateRun{PID: 7}, Serve: &store.ServeFacts{ClosedRound: 1, AckedRound: 1}, UpdatedAt: fresh},
-			want: false,
-		},
-		{
-			name: "not done",
-			b:    store.Binding{State: store.StateActive, Serve: &store.ServeFacts{ClosedRound: 1, AckedRound: 1}, UpdatedAt: aged},
-			want: false,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := settled(tc.b, now); got != tc.want {
-				t.Fatalf("settled = %v, want %v", got, tc.want)
-			}
-		})
+		"done": {done(func(*store.Binding) {}), true},
+		"consult ended, check settled": {done(func(b *store.Binding) {
+			b.Consults = []store.Consult{{State: store.ConsultDone}}
+			b.CheckRun = &store.CheckRun{Result: "green"}
+		}), true},
+		"not done":        {done(func(b *store.Binding) { b.State = store.StateActive }), false},
+		"not served":      {done(func(b *store.Binding) { b.Serve = nil }), false},
+		"builder running": {done(func(b *store.Binding) { b.Builder.PID = 4242 }), false},
+		"gate running":    {done(func(b *store.Binding) { b.GateRun = &store.GateRun{PID: 7} }), false},
+		"check running":   {done(func(b *store.Binding) { b.CheckRun = &store.CheckRun{PID: 7} }), false},
+		"consult running": {done(func(b *store.Binding) { b.Consults = []store.Consult{{State: store.ConsultRunning}} }), false},
+	} {
+		if got := quiet(c.b); got != c.want {
+			t.Errorf("%s: quiet = %v, want %v", name, got, c.want)
+		}
 	}
 }
 
@@ -116,16 +88,16 @@ func TestCollectSettledOnTick(t *testing.T) {
 	ackedBare, ackedWT := seedServedBinding(t, env, "api", store.ServeFacts{
 		RepoID:      env.repoID,
 		ClosedRound: 1,
-		AckedRound:  1,
 	})
 	freshBare, freshWT := seedServedBinding(t, env, "beta", store.ServeFacts{
 		RepoID:      env.repoID,
 		ClosedRound: 1,
-		AckedRound:  0,
 	})
 
-	// Both bindings were just saved; run the tick two hours on, past the acked
-	// grace (an hour) and well short of the un-acked one (seven days).
+	recordID := confirmBinding(t, env, "api")
+
+	// Run the tick two hours on, past the grace of the confirmed binding (an hour) and
+	// well short of the other's (seven days).
 	base := env.srv.cfg.Now
 	env.srv.cfg.Now = func() time.Time { return base().Add(2 * time.Hour) }
 
@@ -160,7 +132,7 @@ func TestCollectSettledOnTick(t *testing.T) {
 	if len(refs) != 0 {
 		t.Errorf("acked refs/relevo/api/* = %v; want none", refs)
 	}
-	requireArchived(t, rt, "api")
+	requirePurged(t, env, recordID)
 
 	// The fresh binding keeps everything it had.
 	if _, err := os.Stat(freshWT); err != nil {
@@ -460,14 +432,16 @@ func TestCollectSettledDirtyWorktreeSurvivesTick(t *testing.T) {
 	dirtyBare, dirtyWT := seedServedBinding(t, env, "dirty", store.ServeFacts{
 		RepoID:      env.repoID,
 		ClosedRound: 1,
-		AckedRound:  1,
 	})
 	cleanBare, cleanWT := seedServedBinding(t, env, "clean", store.ServeFacts{
 		RepoID:      env.repoID,
 		ClosedRound: 1,
-		AckedRound:  1,
 	})
 
+	confirmBinding(t, env, "dirty")
+	cleanID := confirmBinding(t, env, "clean")
+
+	// Written after the confirmation, this is on the server alone.
 	untracked := filepath.Join(dirtyWT, "uncommitted.txt")
 	if err := os.WriteFile(untracked, []byte("dirty content\n"), 0o644); err != nil {
 		t.Fatalf("write untracked file: %v", err)
@@ -512,7 +486,10 @@ func TestCollectSettledDirtyWorktreeSurvivesTick(t *testing.T) {
 	if len(cleanRefs) != 0 {
 		t.Errorf("clean refs/relevo/clean/* = %v; want none", cleanRefs)
 	}
-	requireArchived(t, rt, "clean")
+	requirePurged(t, env, cleanID)
+	if waiting, err := rt.Store.WaitingRounds(); err != nil || len(waiting) != 1 || waiting[0].Name != "dirty" {
+		t.Errorf("WaitingRounds = %+v, %v, want the dirty binding's round to be collected again", waiting, err)
+	}
 }
 
 // assertDirtySurvived pins that a skipped dirty binding kept its worktree,
@@ -532,5 +509,203 @@ func assertDirtySurvived(t *testing.T, ctx context.Context, env *testEnv, bare, 
 	}
 	if len(refs) == 0 {
 		t.Error("refs/relevo/dirty/* missing; want them kept")
+	}
+}
+
+// TestWorkWrittenAfterTheCloseOutlivesItsWorktree leaves a done binding alone for a week
+// with a file in its tree that no close recorded: the tree goes and the file stays.
+func TestWorkWrittenAfterTheCloseOutlivesItsWorktree(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	rt, b := closedRound(t, env, "api")
+	if err := os.WriteFile(filepath.Join(b.Worktree, "last.txt"), []byte("last\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relevo.Done(ctx, rt, "api"); err != nil {
+		t.Fatal(err)
+	}
+	base := env.srv.cfg.Now
+	env.srv.cfg.Now = func() time.Time { return base().Add(8 * 24 * time.Hour) }
+	// Nothing may ask for the manifest before this: that keeps the work too.
+	if err := env.srv.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.cfg.Now = base
+	if _, err := os.Stat(b.Worktree); !os.IsNotExist(err) {
+		t.Fatalf("the worktree after eight days: %v, want it gone", err)
+	}
+	m := askManifest(t, env, "api", 1)
+	if m.DirtyCommit == "" {
+		t.Fatal("the manifest names no uncommitted work")
+	}
+	if files := runGit(t, b.Serve.BareRepo, "ls-tree", "--name-only", m.DirtyCommit); !strings.Contains(files, "last.txt") {
+		t.Errorf("the uncommitted work holds %q, want last.txt in it", files)
+	}
+}
+
+// TestARewrittenBranchDoesNotReplaceTheKeptCommit moves the branch of a done binding away
+// from the commit its round closed on. The commit stays, the client is told why the round
+// cannot be named, and the worktree stays for whoever looks into it.
+func TestARewrittenBranchDoesNotReplaceTheKeptCommit(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	rt, b := closedRound(t, env, "api")
+	m := askManifest(t, env, "api", 1)
+	if _, err := relevo.Done(ctx, rt, "api"); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, b.Worktree, "commit", "--amend", "-m", "another commit in its place")
+
+	resp, body := doSigned(t, env.ts, env.kp, "GET", "/v1/bindings/api/rounds/1/manifest", nil, "")
+	if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(string(body), errWorkRewritten.Error()) {
+		t.Errorf("manifest = %d %s, want a 500 that says %q", resp.StatusCode, body, errWorkRewritten)
+	}
+	base := env.srv.cfg.Now
+	env.srv.cfg.Now = func() time.Time { return base().Add(8 * 24 * time.Hour) }
+	if err := env.srv.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.cfg.Now = base
+	if _, err := os.Stat(b.Worktree); err != nil {
+		t.Errorf("the worktree whose work could not be kept: %v, want it there", err)
+	}
+	if got := strings.TrimSpace(runGit(t, b.Serve.BareRepo, "rev-parse", remote.RoundHeadRef(m.Binding, 1))); got != m.Commits[0] {
+		t.Errorf("the round's ref is at %s, want still %s", got, m.Commits[0])
+	}
+}
+
+// TestSharedFileSurvivesAnotherBindingsCleanup collects one of two bindings that were
+// sent the same plan and gave the same report. Each such file is stored once, and the
+// other binding still names it.
+func TestSharedFileSurvivesAnotherBindingsCleanup(t *testing.T) {
+	env := setupTestEnv(t)
+	rt, _ := closedRound(t, env, "api")
+	closedRound(t, env, "web")
+	if err := os.WriteFile(rt.Store.CheckLogPath("api", 1, 1), []byte("of api alone\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/done", nil, "")
+	requireStatus(t, resp, body, http.StatusOK)
+	id := confirmBinding(t, env, "api")
+	webID, err := rt.Store.RecordID("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	askManifest(t, env, "web", 1) // it saves what is still on the disk
+	mine, err := rt.Store.SavedFiles(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := env.srv.cfg.Now
+	env.srv.cfg.Now = func() time.Time { return base().Add(2 * time.Hour) }
+	if err := env.srv.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	requirePurged(t, env, id)
+
+	kept, err := rt.Store.SavedFiles(webID)
+	if err != nil || len(kept) == 0 {
+		t.Fatalf("files of web = %+v, %v", kept, err)
+	}
+	shared := 0
+	for _, f := range kept {
+		if ok, err := rt.Store.HasSaved(f.Hash); err != nil || !ok {
+			t.Errorf("%s of web went with api: %v, %v", f.Name, ok, err)
+		}
+		if slices.ContainsFunc(mine, func(m db.RoundFile) bool { return m.Hash == f.Hash }) {
+			shared++
+		}
+	}
+	if shared == 0 {
+		t.Error("the two bindings share no file, so the test pins nothing")
+	}
+	for _, f := range mine {
+		named := slices.ContainsFunc(kept, func(k db.RoundFile) bool { return k.Hash == f.Hash })
+		if ok, err := rt.Store.HasSaved(f.Hash); err != nil || ok != named {
+			t.Errorf("%s of api is still saved: %v, %v, want %v", f.Name, ok, err, named)
+		}
+	}
+}
+
+// TestFilesOfARunningSaveAreNotCollected looks for unused files while a save has stored
+// its file and not yet committed the row that names it.
+func TestFilesOfARunningSaveAreNotCollected(t *testing.T) {
+	env := setupTestEnv(t)
+	rt, _ := closedRound(t, env, "api")
+	id, err := rt.Store.RecordID("api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filestore.Open(db.FilesDir(env.srv.cfg.DB.Dir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := files.Hold()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, size, err := files.Put(strings.NewReader("a file that no row names yet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	collected := make(chan bool, 1)
+	go func() { collected <- env.srv.collectFiles() }()
+	select {
+	case <-collected:
+		t.Error("the files were looked through during a save")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := env.srv.cfg.DB.Tx(func(tx *db.Tx) error {
+		_, err := tx.RoundFilePut(id, db.RoundFile{Name: "001-late.log", Round: 1, Hash: hash, Bytes: size, MTime: time.Now()})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if !<-collected {
+		t.Error("collectFiles failed")
+	}
+	if ok, err := files.Has(hash); err != nil || !ok {
+		t.Errorf("the file of the save is gone: %v, %v", ok, err)
+	}
+}
+
+// TestResultsThatWaitTooLongAreShown pins what `relevo serve status` says of a round that
+// no machine has collected for a week: which, whose, how old and how large.
+func TestResultsThatWaitTooLongAreShown(t *testing.T) {
+	env := setupTestEnv(t)
+	rt, b := closedRound(t, env, "api")
+	m := askManifest(t, env, "api", 1)
+	if err := teardownServed(context.Background(), rt, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relevo.Unbind(context.Background(), rt, "api", true); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func() []WaitingResult {
+		t.Helper()
+		owners, builders, err := AdminStatus(context.Background(), env.srv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := StatusDocument(owners, builders)
+		if len(doc.Owners) != 1 || doc.Owners[0].Owner != string(env.id) {
+			t.Fatalf("owners = %+v, want the one client", doc.Owners)
+		}
+		return doc.Owners[0].Waiting
+	}
+	if got := waiting(); len(got) != 0 {
+		t.Errorf("a round that just closed is shown: %+v", got)
+	}
+	base := env.srv.cfg.Now
+	env.srv.cfg.Now = func() time.Time { return base().Add(9 * 24 * time.Hour) }
+	var size int64
+	for _, f := range m.Files {
+		size += f.Bytes
+	}
+	got := waiting()
+	if len(got) != 1 || got[0].Name != "api" || got[0].Binding != m.Binding || got[0].Round != 1 || got[0].Age != "9 days" || got[0].Bytes != size {
+		t.Errorf("waiting = %+v, want round 1 of api, 9 days old with %d bytes", got, size)
 	}
 }

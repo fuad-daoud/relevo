@@ -133,9 +133,9 @@ func TestAStallIsStampedOncePerEpisode(t *testing.T) {
 	}
 }
 
-// TestSettleCatchUpSavesTheSettledRound pins the remote catch-up settle: it
-// collects a closed round in its own lock and saves it there, in the same tick.
-func TestSettleCatchUpSavesTheSettledRound(t *testing.T) {
+// TestOneTickInstallsARemoteCloseAndAdvances pins that the tick which sees a server's
+// closed round installs its files and saves the binding at the next round.
+func TestOneTickInstallsARemoteCloseAndAdvances(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -158,5 +158,8 @@ func TestSettleCatchUpSavesTheSettledRound(t *testing.T) {
 	}
 	if got.Round != 2 {
 		t.Fatalf("Round = %d, want the settled round 2", got.Round)
+	}
+	if body, err := st.ReadFile(st.ReportPath("api", 1)); err != nil || string(body) != "Finished round 1\n" {
+		t.Errorf("the report of round 1 = %q, %v, want it installed", body, err)
 	}
 }

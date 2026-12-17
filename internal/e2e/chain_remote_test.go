@@ -387,9 +387,9 @@ func TestChainRemoteBuilderE2E(t *testing.T) {
 		t.Errorf("the server view = closed round %d gate %q, want round 3 passing", sv.ClosedRound, sv.GateResult)
 	}
 	// The last pulled result commit: the server's own record of the last closed
-	// round's head, which the client's branch was absorbed to. The live view
-	// omits ResultCommit once the round is acked (RoundState is no longer
-	// closed), so the server's stored binding is the durable record.
+	// round's head, which the client's branch was absorbed to. It is read from the
+	// stored binding and not from the view the client pulled, so that a view which
+	// names the wrong commit does not agree with itself.
 	serverBinding, err := serverStore.Load(builderName)
 	if err != nil {
 		t.Fatalf("load the server binding: %v", err)

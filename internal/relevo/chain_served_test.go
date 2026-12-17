@@ -847,7 +847,7 @@ func TestServedRoundFactsAreThatRounds(t *testing.T) {
 
 	b := store.Binding{
 		Name: "shop", Owner: "alice", Round: 2,
-		Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 0},
+		Serve: &store.ServeFacts{ClosedRound: 2, ConfirmedRound: 0},
 	}
 	view := ServedView(b, entries, "rec-1", "install-1")
 	if view.ClosedRound != 2 || view.ReportOutcome != "halted" || view.GateResult != "fail" ||
@@ -867,7 +867,7 @@ func TestServedChainViewCarriesRoundsAndTrace(t *testing.T) {
 	servedChainStart(t, rt, servedChainRequest("shop"))
 
 	b := chainBinding(t, rt, "shop")
-	b.Serve.ClosedRound = 1
+	b.Serve.ClosedRound, b.Round = 1, 2
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatalf("save the builder close: %v", err)
 	}

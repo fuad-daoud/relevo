@@ -446,36 +446,6 @@ func countLogEntries(entries []store.LogEntry, round int, dir store.Direction, k
 	return n
 }
 
-// TestChainPullAcksAfterInstall pins the ack's order: the server is acked only
-// once the round it names is stored on this machine.
-func TestChainPullAcksAfterInstall(t *testing.T) {
-	t.Parallel()
-
-	fr := chainPullFake(chainPullView("shop", string(chain.StatusRunning), 1, 0, 0))
-	rt := chainPullRuntime(t, fr)
-	seedServerChain(t, rt, "shop")
-
-	var sawInstall bool
-	fr.beforeCall = func(call string) {
-		if !strings.HasPrefix(call, "Ack:") {
-			return
-		}
-		entries, err := rt.Store.ReadLog("shop")
-		if err == nil && HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
-			sawInstall = true
-		}
-	}
-
-	pullRounds(t, rt, "shop")
-
-	if n := countCalls(fr, "Ack:zen:shop:1"); n != 1 {
-		t.Fatalf("ack calls = %d, want 1: %v", n, fr.calls)
-	}
-	if !sawInstall {
-		t.Error("the ack left before round 1 was stored")
-	}
-}
-
 // TestChainPullQueuesTheEndDeliveryOnlyOnceCaughtUp pins the delivery's edge in
 // arms: a server-stopped chain settles even while a member is behind, a caught
 // up one queues exactly one, a second pass adds none, a resume that ends again
@@ -879,7 +849,7 @@ func TestChainPullSkipsADoneMirror(t *testing.T) {
 // TestServerChainMemberIsNotCollectedByThePerBindingPath pins the collect half
 // of the split: a member's closed view is observed (its status word written)
 // but nothing is installed -- no round advance, no prompt or report entry, no
-// report file, no ack and no delivery. Only the chain pull collects it.
+// report file and no delivery. Only the chain pull collects it.
 func TestServerChainMemberIsNotCollectedByThePerBindingPath(t *testing.T) {
 	t.Parallel()
 
@@ -921,8 +891,8 @@ func TestServerChainMemberIsNotCollectedByThePerBindingPath(t *testing.T) {
 		t.Errorf("report file written for a member's closed round")
 	}
 	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			t.Errorf("calls = %v, want no Ack for a member", fr.calls)
+		if strings.HasPrefix(c, "RoundFile:") {
+			t.Errorf("calls = %v, want no round file fetched for a member", fr.calls)
 		}
 	}
 	if pending := chainPendingChain(t, rt, "shop"); len(pending) != 0 {

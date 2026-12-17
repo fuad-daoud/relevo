@@ -126,6 +126,10 @@ type Server struct {
 	// the bare-repo pin mutex inside that hold, and the bind paths take that
 	// mutex alone, so the order is admitMu -> pin mutex and never the reverse.
 	admitMu sync.Mutex
+	// unusedFiles says that files may be saved which no row names any more. It starts
+	// true, as a process that stopped between a purge and the collection told nobody.
+	// Guarded by admitMu.
+	unusedFiles bool
 	// tmpSweptAt maps an owner root to its last tmp sweep. The Daemon that
 	// sweeps lives for one tick, so the pace has to outlive it here.
 	tmpSweptAt sync.Map
@@ -170,16 +174,17 @@ func New(cfg Config) (*Server, error) {
 	transport := remote.NewBundleTransport(cfg.Git, tmpDir)
 
 	return &Server{
-		cfg:        cfg,
-		reloaded:   cfg,
-		clients:    clients,
-		nonces:     nonces,
-		transport:  transport,
-		audiences:  append([]string(nil), cfg.Audiences...),
-		gates:      availability.ServeGates(cfg.DB),
-		gatesLocal: availability.MachineGates(cfg.DB),
-		stores:     map[string]*store.Store{},
-		liveCache:  newLiveCache(),
+		cfg:         cfg,
+		reloaded:    cfg,
+		clients:     clients,
+		nonces:      nonces,
+		transport:   transport,
+		audiences:   append([]string(nil), cfg.Audiences...),
+		gates:       availability.ServeGates(cfg.DB),
+		gatesLocal:  availability.MachineGates(cfg.DB),
+		stores:      map[string]*store.Store{},
+		liveCache:   newLiveCache(),
+		unusedFiles: true,
 	}, nil
 }
 

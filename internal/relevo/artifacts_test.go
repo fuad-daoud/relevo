@@ -276,7 +276,7 @@ func TestOverTheCapIsStillSaved(t *testing.T) {
 	if got.State != store.StateNeedsYou {
 		t.Fatalf("State = %q, want %q", got.State, store.StateNeedsYou)
 	}
-	want := "artifacts over the cap: 2 > 1 MB (policy.artifact_max_mb)"
+	want := "artifacts over the cap: 2 > 1 MB; all of them are saved. Check that the round should write that much, or raise policy.artifact_max_mb"
 	if got.Halt != want {
 		t.Errorf("Halt = %q, want %q", got.Halt, want)
 	}

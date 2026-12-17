@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -184,7 +185,7 @@ func TestDoneSettlesClosedRounds(t *testing.T) {
 		Owner: string(env.id),
 		State: store.StateDone,
 		Round: 2,
-		Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 1},
+		Serve: &store.ServeFacts{ClosedRound: 2},
 	}
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatal(err)
@@ -254,15 +255,26 @@ func TestSettleAllServedBackfills(t *testing.T) {
 			CWD:   t.TempDir(),
 			Owner: string(remote.IDOf(kp.Public)),
 			State: store.StateActive,
-			Serve: &store.ServeFacts{ClosedRound: 1, AckedRound: 1},
+			Round: 2,
+			Serve: &store.ServeFacts{ClosedRound: 1},
 		}
 		if err := rt.Store.Save(b); err != nil {
 			t.Fatalf("save binding for owner %d: %v", i, err)
+		}
+		recordID, err := rt.Store.RecordID("api")
+		if err != nil {
+			t.Fatal(err)
 		}
 		if err := rt.Store.AppendLog("api", store.LogEntry{
 			Round: 1, Direction: store.DirToMasterMind, Kind: store.KindReport, Payload: "r1",
 		}); err != nil {
 			t.Fatalf("append log for owner %d: %v", i, err)
+		}
+
+		if err := rt.Store.WithLock(func(tx *store.Tx) error {
+			return tx.ConfirmRound(recordID, 1, "hash", []string{"laptop"}, 1, time.Now())
+		}); err != nil {
+			t.Fatalf("confirm for owner %d: %v", i, err)
 		}
 
 		if _, found, err := rt.Store.PendingForMasterMind("api"); err != nil {

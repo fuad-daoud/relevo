@@ -41,7 +41,8 @@ var bindingSides = map[string][]string{
 		runner.last_shipped runner.last_known runner.remote_queue`),
 	"live": strings.Fields(`
 		remote_unreachable_since runner.stream_offset runner.remote_status runner.remote_live serve.last_seen
-		progress.sampled_at progress.output_at progress.cpu_ticks progress.cpu_ticks_at viewed_at`),
+		progress.sampled_at progress.output_at progress.cpu_ticks progress.cpu_ticks_at viewed_at
+		remote_file_failures`),
 	"served_round": strings.Fields(`serve.closed_round serve.acked_round`),
 }
 
@@ -246,7 +247,7 @@ func TestSplitJoinIsExact(t *testing.T) {
 		}
 		got = mergeLive(got, liveOf(b))
 		if b.Serve != nil {
-			got.Serve.ClosedRound, got.Serve.AckedRound = b.Serve.ClosedRound, b.Serve.AckedRound
+			got.Serve.ClosedRound, got.Serve.ConfirmedRound = b.Serve.ClosedRound, b.Serve.ConfirmedRound
 		}
 		if !reflect.DeepEqual(got, b) {
 			g, _ := json.Marshal(got)

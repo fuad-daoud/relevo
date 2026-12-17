@@ -18,22 +18,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
-// roundFileDeadline is a variable so a test can shorten the download deadline.
-var roundFileDeadline = 2 * time.Minute
-
-// deadlineBody ties a download's cancel function to its response body, so the
-// per-attempt deadline stops its timer when the caller closes the body.
-type deadlineBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (d *deadlineBody) Close() error {
-	err := d.ReadCloser.Close()
-	d.cancel()
-	return err
-}
-
 func startRoundDeadline(size int64) time.Duration {
 	d := 30*time.Second + time.Duration(size/(256*1024))*time.Second
 	if d > 10*time.Minute {
@@ -181,13 +165,11 @@ func (c *Client) startRoundAttempt(ctx context.Context, server, path string, tmp
 func (c *Client) RoundFile(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error) {
 	path := fmt.Sprintf("/v1/bindings/%s/rounds/%d/files/%s", url.PathEscape(name), round, url.PathEscape(kind))
 	return retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (io.ReadCloser, error) {
-		actx, cancel := context.WithTimeout(ctx, roundFileDeadline)
-		resp, err := c.do(actx, server, "GET", path, nil, nil, "")
+		resp, err := c.download(ctx, server, path)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
-		return &deadlineBody{ReadCloser: resp.Body, cancel: cancel}, nil
+		return resp.Body, nil
 	})
 }
 
@@ -199,16 +181,11 @@ type roundFileResult struct {
 func (c *Client) RoundFileFrom(ctx context.Context, server, name string, round int, kind string, from int64) (io.ReadCloser, remote.FileRange, error) {
 	path := fmt.Sprintf("/v1/bindings/%s/rounds/%d/files/%s?from=%d", url.PathEscape(name), round, url.PathEscape(kind), from)
 	res, err := retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (roundFileResult, error) {
-		actx, cancel := context.WithTimeout(ctx, roundFileDeadline)
-		resp, err := c.do(actx, server, "GET", path, nil, nil, "")
+		resp, err := c.download(ctx, server, path)
 		if err != nil {
-			cancel()
 			return roundFileResult{}, err
 		}
-		return roundFileResult{
-			body:      &deadlineBody{ReadCloser: resp.Body, cancel: cancel},
-			fileRange: remote.ParseFileRange(resp.Header),
-		}, nil
+		return roundFileResult{body: resp.Body, fileRange: remote.ParseFileRange(resp.Header)}, nil
 	})
 	if err != nil {
 		return nil, remote.FileRange{}, err
@@ -246,13 +223,11 @@ func (c *Client) RoundArtifacts(ctx context.Context, server, name string, round 
 func (c *Client) RoundArtifact(ctx context.Context, server, name string, round int, rel string) (io.ReadCloser, error) {
 	path := fmt.Sprintf("/v1/bindings/%s/rounds/%d/artifacts/%s", url.PathEscape(name), round, escapeRel(rel))
 	return retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (io.ReadCloser, error) {
-		actx, cancel := context.WithTimeout(ctx, roundFileDeadline)
-		resp, err := c.do(actx, server, "GET", path, nil, nil, "")
+		resp, err := c.download(ctx, server, path)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
-		return &deadlineBody{ReadCloser: resp.Body, cancel: cancel}, nil
+		return resp.Body, nil
 	})
 }
 
@@ -263,17 +238,14 @@ func (c *Client) RoundBundle(ctx context.Context, server, name string, round int
 		path += "?since=" + url.QueryEscape(since)
 	}
 	return retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (io.ReadCloser, error) {
-		actx, cancel := context.WithTimeout(ctx, roundFileDeadline)
-		resp, err := c.do(actx, server, "GET", path, nil, nil, "")
+		resp, err := c.download(ctx, server, path)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusNoContent {
 			_ = resp.Body.Close()
-			cancel()
 			return nil, nil
 		}
-		return &deadlineBody{ReadCloser: resp.Body, cancel: cancel}, nil
+		return resp.Body, nil
 	})
 }

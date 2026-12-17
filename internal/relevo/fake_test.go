@@ -577,6 +577,12 @@ func (f *fakeGit) RevListCount(ctx context.Context, dir, from, to string) (int, 
 	return f.revListCount, nil
 }
 
+func (f *fakeGit) RevList(ctx context.Context, dir, from, to string) ([]string, error) {
+	dbtest.TxLint()
+	f.calls++
+	return nil, f.revListErr
+}
+
 func (f *fakeGit) RefSHA(ctx context.Context, dir, ref string) (string, bool, error) {
 	dbtest.TxLint()
 	f.calls++

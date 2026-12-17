@@ -1,0 +1,270 @@
+package store
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/filestore"
+)
+
+// CollectedRound is one round that a server kept for this machine, with its files
+// already arrived.
+type CollectedRound struct {
+	// RecordID is this machine's own binding, live or not.
+	RecordID string
+	Round    int
+	// Row is the round as the server's history has it, nil when it has none.
+	Row   *db.Round
+	Files []db.RoundFile
+	// Manifest is everything the server said of the round. It is kept as a file beside
+	// the others, as this machine's own entries may say less.
+	Manifest []byte
+}
+
+// collectedManifest is the rest of the manifest's file name after the round's number.
+const collectedManifest = "server-round.json"
+
+var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// CheckRoundFile refuses a file of another machine's that could lead out of the round
+// or of the files folder by its name or its hash. It takes every name that diskFiles
+// gives a file, as one that is refused keeps its whole round on the server for good.
+func CheckRoundFile(f db.RoundFile) error {
+	if containsDotDot(f.Name) || strings.Contains(f.Name, "\x00") || path.IsAbs(f.Name) || path.Clean(f.Name) != f.Name {
+		return fmt.Errorf("%q is not the name of a round's file", f.Name)
+	}
+	first, _, _ := strings.Cut(f.Name, "/")
+	if n, ok := roundOfFile(first); !ok || n != f.Round {
+		return fmt.Errorf("%q is not the name of a file of round %d", f.Name, f.Round)
+	}
+	if !hashRe.MatchString(f.Hash) || f.Bytes < 0 {
+		return fmt.Errorf("%q has no hash or no size", f.Name)
+	}
+	return nil
+}
+
+// HasSaved reports whether the contents under hash are here and undamaged. It reads all
+// of them.
+func (s *Store) HasSaved(hash string) (bool, error) {
+	return undamaged(s.OpenSaved(hash))
+}
+
+func undamaged(r io.ReadCloser, err error) (bool, error) {
+	if errors.Is(err, filestore.ErrMissing) || errors.Is(err, filestore.ErrDamaged) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, r.Close()
+}
+
+// Arriving opens the arrival of a file from another machine where an earlier one
+// stopped.
+func (s *Store) Arriving(hash string, size int64) (*filestore.Partial, error) {
+	d, err := s.dbForWrite()
+	if err != nil {
+		return nil, err
+	}
+	files, err := filestore.Open(db.FilesDir(d.Dir()))
+	if err != nil {
+		return nil, db.NotWritable(err)
+	}
+	return files.Partial(hash, size)
+}
+
+// TakeRound saves a collected round under this machine's own binding: the files, their
+// index and the round's row, in one transaction. What has arrived only in part is an
+// error, and nothing is saved then. Taking the same round again changes nothing.
+//
+// This machine's own file of a name stays what it is. One of the server's with other
+// contents is kept beside it.
+func (t *Tx) TakeRound(c CollectedRound) error {
+	d, err := t.s.dbForWrite()
+	if err != nil {
+		return err
+	}
+	held, err := t.s.Copy(c.RecordID)
+	if err != nil {
+		return err
+	}
+	if err := t.settle(d, held, c.Round, false); err != nil {
+		return err
+	}
+	files, err := t.files()
+	if err != nil {
+		return err
+	}
+	for _, f := range c.Files {
+		if err := CheckRoundFile(f); err != nil {
+			return err
+		}
+		if err := finish(files, f); err != nil {
+			return err
+		}
+	}
+	rows, err := d.RoundFileList(c.RecordID)
+	if err != nil {
+		return err
+	}
+	own := make(map[string]string, len(rows))
+	for _, row := range rows {
+		own[row.Name] = row.Hash
+	}
+	hash, size, err := files.Put(bytes.NewReader(c.Manifest))
+	if err != nil {
+		return err
+	}
+	take := []db.RoundFile{{
+		Name: fmt.Sprintf("%03d-%s", c.Round, collectedManifest), Round: c.Round, Hash: hash, Bytes: size, MTime: time.Now(),
+	}}
+	for _, f := range c.Files {
+		if have, ok := own[f.Name]; ok {
+			if have == f.Hash {
+				continue
+			}
+			f.Name = besideOwn(f.Name)
+		}
+		take = append(take, f)
+	}
+	return d.Tx(func(tx *db.Tx) error { return tx.RoundTake(c.RecordID, c.Round, c.Row, take) })
+}
+
+// besideOwn is the name of a server's file whose own name this machine uses for other
+// contents.
+func besideOwn(name string) string {
+	number, rest, _ := strings.Cut(name, "-")
+	return number + "-server-" + rest
+}
+
+// finish stores one file that has arrived, unless it is stored already. A damaged copy
+// does not count: the server may be about to delete the only good one.
+func finish(files *filestore.Store, f db.RoundFile) error {
+	if ok, err := undamaged(files.Open(f.Hash)); err != nil || ok {
+		return err
+	}
+	p, err := files.Partial(f.Hash, f.Bytes)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = p.Close() }() // Finish flushed what it stored
+	if p.Offset() != f.Bytes {
+		return fmt.Errorf("%s: %d of %d bytes have arrived: %w", f.Name, p.Offset(), f.Bytes, io.ErrUnexpectedEOF)
+	}
+	return p.Finish()
+}
+
+// CollectProblem is why a server still keeps a finished round that this machine should
+// have by now.
+type CollectProblem struct {
+	Server string `json:"server"`
+	// Binding and Round are empty when the server could not even be asked.
+	Binding string    `json:"binding,omitempty"`
+	Round   int       `json:"round,omitempty"`
+	Reason  string    `json:"reason"`
+	Since   time.Time `json:"since"`
+	// Unsettled says that nothing failed: something of the round is still written, on
+	// the server or here.
+	Unsettled bool `json:"unsettled,omitempty"`
+}
+
+const (
+	collectProblemPrefix   = "collect.problem."
+	collectUnsettledPrefix = "collect.unsettled."
+)
+
+// SetCollectProblem records the problem with a server, or with a nil p that there is
+// none. One that stays keeps the time it began.
+func (s *Store) SetCollectProblem(server string, p *CollectProblem) error {
+	return s.setCollect(collectProblemPrefix+server, server, p)
+}
+
+// SetCollectUnsettled records the oldest round of a server that has not settled, or with
+// a nil p that there is none. It has a place of its own, as its wait is a long one: a
+// server that is out of reach for an hour must not begin it anew.
+func (s *Store) SetCollectUnsettled(server string, p *CollectProblem) error {
+	if p != nil {
+		next := *p
+		next.Unsettled = true
+		p = &next
+	}
+	return s.setCollect(collectUnsettledPrefix+server, server, p)
+}
+
+func (s *Store) setCollect(key, server string, p *CollectProblem) error {
+	d, err := s.dbForWrite()
+	if err != nil {
+		return err
+	}
+	raw, ok, err := d.KVGet(key)
+	if err != nil {
+		return err
+	}
+	if p == nil {
+		if !ok {
+			return nil
+		}
+		return d.KVDelete(key)
+	}
+	next := *p
+	next.Server = server
+	var was CollectProblem
+	if ok && json.Unmarshal(raw, &was) == nil && was.Binding == next.Binding && was.Round == next.Round {
+		next.Since = was.Since
+		if next == was {
+			return nil
+		}
+	}
+	body, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	return d.KVPut(key, body)
+}
+
+// CollectProblems returns the problem of each server that has one, by server, and after
+// those the round of each that has not settled.
+func (s *Store) CollectProblems() ([]CollectProblem, error) {
+	d, err := s.dbForRead()
+	if err != nil || d == nil {
+		return nil, err
+	}
+	keys, err := d.KVKeys(collectProblemPrefix)
+	if err != nil {
+		return nil, err
+	}
+	unsettled, err := d.KVKeys(collectUnsettledPrefix)
+	if err != nil {
+		return nil, err
+	}
+	var out []CollectProblem
+	for _, key := range append(keys, unsettled...) {
+		raw, ok, err := d.KVGet(key)
+		if err != nil {
+			return nil, err
+		}
+		var p CollectProblem
+		if ok && json.Unmarshal(raw, &p) == nil {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// CollectServers returns every server that ran rounds for this machine, by name,
+// whether their bindings are still live or not.
+func (s *Store) CollectServers() ([]string, error) {
+	d, err := s.dbForRead()
+	if err != nil || d == nil {
+		return nil, err
+	}
+	return d.ServersUsed(s.owner)
+}

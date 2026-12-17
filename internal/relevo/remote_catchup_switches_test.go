@@ -32,9 +32,7 @@ func TestCatchUpRecordsTheServersSwitchesOnTheClosedRound(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &catchUpAck{
-			Server: "zen", Name: b.Name, Round: closed, BindingRound: cur.Round, View: view,
-		})
+		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &closedRound{View: view})
 		return err
 	}); err != nil {
 		t.Fatalf("applyCatchUpReport: %v", err)

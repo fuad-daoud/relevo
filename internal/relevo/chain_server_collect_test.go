@@ -65,8 +65,7 @@ func closedRoundServer(round int) *fakeRemote {
 
 // TestDoneServerChainMemberCollectsCloseLikeAnyOther pins that the member of a
 // done server chain collects its close like any other served binding: the report
-// is installed, the round advances past it, the bundle is absorbed and the ack
-// goes out. The chain pull owns a running chain's rounds and skips a done
+// is installed, the round advances past it and the bundle is absorbed. The chain pull owns a running chain's rounds and skips a done
 // mirror entirely, so if the per-binding sync also observed this member the
 // round would sit ACTIVE forever and `wait` would time out.
 func TestDoneServerChainMemberCollectsCloseLikeAnyOther(t *testing.T) {
@@ -98,9 +97,6 @@ func TestDoneServerChainMemberCollectsCloseLikeAnyOther(t *testing.T) {
 	if b.Builder.RemoteStatus != "idle" {
 		t.Errorf("RemoteStatus = %q, want idle after the collected close", b.Builder.RemoteStatus)
 	}
-	if n := countCalls(fr, "Ack:"); n != 1 {
-		t.Errorf("Ack calls = %d, want 1: a collected close is acked", n)
-	}
 	// Every member of the done chain collects its own close, so the bundle is
 	// absorbed once per member rather than only for the builder.
 	if n := countCalls(fr, "RoundBundle:"); n != 3 {
@@ -113,7 +109,7 @@ func TestDoneServerChainMemberCollectsCloseLikeAnyOther(t *testing.T) {
 
 // TestRunningServerChainMemberStillObservesOnly pins the gate's other side: a
 // chain that is still running keeps the observe wall, because chainPullServers
-// is the one collector there and two collectors would install and ack the same
+// is the one collector there and two collectors would install the same
 // round twice.
 func TestRunningServerChainMemberStillObservesOnly(t *testing.T) {
 	t.Parallel()
@@ -135,7 +131,7 @@ func TestRunningServerChainMemberStillObservesOnly(t *testing.T) {
 	if b := chainBinding(t, rt, "shop"); b.Round != round {
 		t.Errorf("Round = %d, want %d: an observing member never advances", b.Round, round)
 	}
-	if n := countCalls(fr, "Ack:"); n != 0 {
-		t.Errorf("Ack calls = %d, want 0 for a chain the pull still owns", n)
+	if n := countCalls(fr, "RoundBundle:"); n != 0 {
+		t.Errorf("RoundBundle calls = %d, want 0 for a chain the pull still owns", n)
 	}
 }

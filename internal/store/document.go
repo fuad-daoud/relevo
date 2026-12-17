@@ -31,6 +31,7 @@ type sharedBinding struct {
 	Worktree               omitted `json:"worktree,omitempty"`
 	Repo                   omitted `json:"repo,omitempty"`
 	RemoteUnreachableSince omitted `json:"remote_unreachable_since,omitempty"`
+	RemoteFileFailures     omitted `json:"remote_file_failures,omitempty"`
 
 	Builder     sharedRunner    `json:"runner"`
 	RepoRef     *sharedRepoRef  `json:"repo_ref,omitempty"`
@@ -60,7 +61,7 @@ type sharedServe struct {
 	BareRepo    omitted `json:"bare_repo,omitempty"`
 	LastSeen    omitted `json:"last_seen,omitempty"`
 	ClosedRound omitted `json:"closed_round,omitempty"`
-	AckedRound  omitted `json:"acked_round,omitempty"`
+	Confirmed   omitted `json:"acked_round,omitempty"`
 }
 
 type sharedProgress struct {

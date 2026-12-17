@@ -52,11 +52,18 @@ const (
 	daemonLockFileName = ".daemon.lock"
 
 	// lockAcquireLimit must exceed the longest possible hold, or a slow
-	// external call turns every other caller's wait into a failure. The longest
-	// hold is Reconcile's critical section on the report-close path: two git
-	// calls for round diff capture (10s + 10s) and one deliverer call (30s).
-	// 90s is that worst case plus headroom; if client timeouts change, this
-	// must change with them.
+	// external call turns every other caller's wait into a failure. Of the holds
+	// with a bound, the longest is Reconcile's critical section on the
+	// report-close path: two git calls for round diff capture (10s + 10s) and
+	// one deliverer call (30s). 90s is that worst case plus headroom; if client
+	// timeouts change, this must change with them.
+	//
+	// TakeRound has no bound. It hashes, compresses and flushes every file of a
+	// collected round under the lock, as the files folder is held from a file's
+	// first byte to the commit that names it, and that hold is only ever taken
+	// after this lock. At some 250 MB a second, measured in memory, 90s allow a
+	// round of about 20 GB, and less on a slow disk. Past that the round is
+	// saved all the same, and the commands that waited fail and can be run again.
 	lockAcquireLimit = 90 * time.Second
 )
 

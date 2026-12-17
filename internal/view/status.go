@@ -288,6 +288,9 @@ type Report struct {
 	// when nothing is gated, so a consumer that never learned the field
 	// sees the document it always did.
 	Gated []availability.Gate `json:"gated,omitempty"`
+	// Uncollected is why a server still keeps finished rounds that this machine should
+	// have by now. Such a round's binding may be done, or off the list.
+	Uncollected []store.CollectProblem `json:"uncollected,omitempty"`
 }
 
 func ApplyRemoteLive(row *BindingStatus, lf *store.LiveFacts, stalled bool, logPath string, now time.Time) {
@@ -448,7 +451,7 @@ func HideDone(r Report) Report {
 		DoneHidden: 0,
 		// Gated is machine-wide, not per binding: hiding DONE rows must not
 		// hide a rate limit.
-		Gated: r.Gated,
+		Gated: r.Gated, Uncollected: r.Uncollected,
 	}
 	for _, b := range r.Bindings {
 		if b.State == string(store.StateDone) {

@@ -26,15 +26,19 @@ func spawnHaltText(err error) string {
 // less free space than the policy minimum. The refusal is a plain
 // *EnvironmentError: it is never a spawnFailure, so it gates no candidate.
 func preflightDisk(rt Runtime, tree string) error {
-	free := rt.DiskFree
-	if free == nil {
-		free = diskfree.Free
-	}
 	paths := []string{tree}
 	if rt.TmpRoot != "" {
 		paths = append(paths, rt.TmpRoot)
 	}
-	return CheckDiskFree(paths, rt.Policy.DiskMinFreeBytes(), free)
+	return CheckDiskFree(paths, rt.Policy.DiskMinFreeBytes(), diskFree(rt))
+}
+
+// diskFree returns what reads the free space under a path.
+func diskFree(rt Runtime) func(string) (uint64, error) {
+	if rt.DiskFree != nil {
+		return rt.DiskFree
+	}
+	return diskfree.Free
 }
 
 // goFlagsEnv is the GOFLAGS entry a process in tree starts with, or nil when

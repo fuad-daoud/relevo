@@ -30,6 +30,9 @@ type liveOverlay struct {
 	// reaches the server itself when it takes a binding over.
 	RemoteStatus           string    `json:"remote_status,omitempty"`
 	RemoteUnreachableSince time.Time `json:"remote_unreachable_since,omitzero"`
+	// RemoteFileFailures is this machine's own count, which moves with every fetch
+	// that fails.
+	RemoteFileFailures int `json:"remote_file_failures,omitempty"`
 	// ViewedAt is when this machine last displayed the binding's newest report.
 	// A read stamps only this machine's view, so the stamp stays local and the
 	// row is not rewritten for it.
@@ -105,6 +108,7 @@ func liveOf(b Binding) liveOverlay {
 
 		RemoteStatus:           b.Builder.RemoteStatus,
 		RemoteUnreachableSince: b.RemoteUnreachableSince,
+		RemoteFileFailures:     b.RemoteFileFailures,
 	}
 	if b.ViewedAt != nil {
 		ov.ViewedAt = *b.ViewedAt
@@ -129,6 +133,7 @@ func mergeLive(b Binding, ov liveOverlay) Binding {
 	b.Builder.RemoteLive = ov.RemoteLive
 	b.Builder.RemoteStatus = ov.RemoteStatus
 	b.RemoteUnreachableSince = ov.RemoteUnreachableSince
+	b.RemoteFileFailures = ov.RemoteFileFailures
 	if !ov.ViewedAt.IsZero() {
 		at := ov.ViewedAt
 		b.ViewedAt = &at

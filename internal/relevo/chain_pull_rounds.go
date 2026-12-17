@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
@@ -23,6 +24,13 @@ func chainRoundView(mv remote.ChainMemberView, r int) remote.BindingView {
 	if !ok {
 		return v
 	}
+	return withRoundFacts(v, cr)
+}
+
+// withRoundFacts is v as it would be had it closed cr's round last. The commit its
+// branch is at stays the newest one, which is the only one the server ships a bundle of.
+func withRoundFacts(v remote.BindingView, cr remote.ClosedRoundView) remote.BindingView {
+	v.ClosedRound = cr.Round
 	v.ReportOutcome = cr.ReportOutcome
 	v.GateResult = cr.GateResult
 	v.Stopped = cr.Stopped
@@ -52,27 +60,88 @@ func chainRoundEntry(mv remote.ChainMemberView, r int) (remote.ClosedRoundView, 
 	return remote.ClosedRoundView{}, false
 }
 
+// chainPullInstallRound installs one fetched round of the member cur and returns the
+// member advanced past it. notLanded is why its files are not in place, and nothing else
+// was written then.
+func chainPullInstallRound(ctx context.Context, rt Runtime, tx *store.Tx, mv remote.ChainMemberView, cur store.Binding, f chainPulledRound) (next store.Binding, notLanded, err error) {
+	cur.Round = f.round
+	// The mirror's binding carries the server's start for the round it
+	// installs, so a reader asking the binding sees the round's real
+	// start too.
+	cur.RoundStartedAt = chainPullStart(rt, f.view.RoundStartedAt)
+	if notLanded = applyCatchUpFiles(rt, tx, cur, f.view, f.cf); notLanded != nil {
+		return cur, notLanded, nil
+	}
+	cur = clearFileHalt(cur)
+	if err := chainPullPromptEntry(rt, tx, cur, f.round, f.prompt, f.view.RoundStartedAt); err != nil {
+		return cur, nil, err
+	}
+	if entry, listed := chainRoundEntry(mv, f.round); listed {
+		if err := chainPullQueueEntry(rt, tx, cur, f.round, entry); err != nil {
+			return cur, nil, err
+		}
+	}
+	next, err = applyCatchUpReport(ctx, rt, tx, cur, f.cf.closed())
+	return next, nil, err
+}
+
+// chainPullBranch records in cur what became of the builder's branch. One that did not
+// come is counted, and what cur knows of it stays, so that the next pull asks again.
+//
+// A nil bcf is a branch that is here already, and one that is checked out did come. Both
+// end a run of failures: a count that is left keeps the mirror of a finished chain open,
+// and no later pull of such a branch would take it away.
+//
+// With a round's file missing too, only the file is counted: the pull tells of one
+// reason at a time, and the file holds the round back on its own.
+func chainPullBranch(ctx context.Context, rt Runtime, tx *store.Tx, cur store.Binding, view remote.BindingView, bcf *catchUpFetch, fileFailed bool) (store.Binding, error) {
+	if bcf == nil || bcf.CheckedOut {
+		return clearAbsorbHalt(cur), nil
+	}
+	if bcf.Fatal != nil {
+		return cur, bcf.Fatal
+	}
+	missed := bcf.Abort || bcf.AbsorbErr != nil
+	if missed && fileFailed {
+		return cur, nil
+	}
+	var stop bool
+	var err error
+	if bcf.Abort {
+		stop = true
+		cur, err = applyCatchUpBundleFailure(ctx, rt, tx, cur, view, bcf)
+	} else {
+		cur, stop, err = applyCatchUpAbsorb(ctx, rt, tx, cur, view, bcf)
+	}
+	if err != nil {
+		// The rounds are in the log already, so they and the count are saved whatever
+		// comes of telling this.
+		slog.Warn("halt entry owed to the next pull", "binding", cur.Name, "err", err)
+	}
+	if !stop {
+		cur.Builder.LastKnown = view.ResultCommit
+		cur.RoundClosedTree = view.ResultCommit
+	}
+	return cur, nil
+}
+
 // chainPullPrompt fetches one round's prompt: the staged prompt the server
 // serves as the round's plan file.
-func chainPullPrompt(ctx context.Context, rt Runtime, b store.Binding, r int) ([]byte, bool) {
+func chainPullPrompt(ctx context.Context, rt Runtime, b store.Binding, r int) ([]byte, error) {
+	file := filepath.Base(rt.Store.PromptPath(b.Name, r))
 	rc, err := rt.Remote.RoundFile(ctx, b.Builder.Server, b.Name, r, "plan")
 	if err != nil {
-		if !remote.Is404(err) {
-			slog.Warn("chain prompt fetch failed", "server", b.Builder.Server, "name", b.Name, "round", r, "err", err)
-		}
-		return nil, false
+		return nil, bringHomeErr(b, r, file, err)
 	}
-	defer func() {
-		if cerr := rc.Close(); cerr != nil {
-			slog.Warn("chain prompt close failed", "server", b.Builder.Server, "name", b.Name, "round", r, "err", cerr)
-		}
-	}()
-	body, rerr := io.ReadAll(io.LimitReader(rc, chainPullMaxPlanBytes+1))
-	if rerr != nil || len(body) > chainPullMaxPlanBytes {
-		slog.Warn("chain prompt over cap; not stored", "server", b.Builder.Server, "name", b.Name, "round", r)
-		return nil, false
+	defer warnClose(rc, "chain prompt close failed", "server", b.Builder.Server, "name", b.Name, "round", r)
+	body, err := io.ReadAll(io.LimitReader(rc, chainPullMaxPlanBytes+1))
+	if err == nil && len(body) > chainPullMaxPlanBytes {
+		err = fmt.Errorf("it is larger than %d bytes", chainPullMaxPlanBytes)
 	}
-	return body, true
+	if err != nil {
+		return nil, bringHomeErr(b, r, file, err)
+	}
+	return body, nil
 }
 
 // chainPullPromptEntry writes the round's prompt file and records the entry

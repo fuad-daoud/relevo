@@ -22,6 +22,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/trail"
 )
 
 // runGit runs git with a test identity and no global config, and turns
@@ -106,6 +107,14 @@ func (r *scriptRunner) setAlive(a bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.alive = a
+	if n := len(r.specs); !a && n > 0 && r.specs[n-1].LogPath != "" {
+		// The supervisor's last line: the round's output is whole.
+		f, err := os.OpenFile(r.specs[n-1].LogPath, os.O_APPEND|os.O_WRONLY, 0)
+		if err == nil {
+			_, _ = f.WriteString("\n" + trail.ExitTrailer + "0\n")
+			_ = f.Close()
+		}
+	}
 }
 
 type testServerFixture struct {

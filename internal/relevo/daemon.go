@@ -73,6 +73,11 @@ type Daemon struct {
 	// between daemons would let a sweep of one root postpone another root's
 	// first sweep.
 	tmpSweptAt time.Time
+
+	// collecting brings home what servers still keep of closed rounds, and closed names
+	// the servers one has just closed on.
+	collecting collectLoop
+	closed     map[string]bool
 }
 
 // NewDaemon returns a Daemon ticking at interval, floored at minInterval.
@@ -84,6 +89,7 @@ func NewDaemon(rt Runtime, interval time.Duration) *Daemon {
 		rt:         rt,
 		interval:   interval,
 		tickPassed: make(map[string]string),
+		closed:     make(map[string]bool),
 	}
 }
 
@@ -115,6 +121,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	ticker := time.NewTicker(d.interval)
 	defer ticker.Stop()
 
+	// What a pass over a server has fetched stays, so it is ended and not waited out.
+	cctx, stopCollecting := context.WithCancel(ctx)
+	defer d.collecting.wg.Wait()
+	defer stopCollecting()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -135,6 +146,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
+			d.collecting.begin(cctx, d.rt, d.closed, CollectServer)
 			if d.upgrade != nil && d.upgrade(ctx) {
 				return ErrReexec
 			}
@@ -320,8 +332,8 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 		return err
 	}
 	d.noteTickPassed(b.Name, rev)
-	if pre != nil && pre.Settle != nil {
-		return settleCatchUp(ctx, d.rt, pre.Settle, true)
+	if pre != nil && pre.CatchUp != nil {
+		d.closed[b.Builder.Server] = true
 	}
 	return nil
 }

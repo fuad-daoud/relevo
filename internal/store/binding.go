@@ -184,13 +184,16 @@ type OwedHalt struct {
 }
 
 type ServeFacts struct {
-	RepoID       string    `json:"repo_id"`
-	BareRepo     string    `json:"bare_repo"`
-	ClosedRound  int       `json:"closed_round,omitempty"`
-	ResultCommit string    `json:"result_commit,omitempty"`
-	DirtyCommit  string    `json:"dirty_commit,omitempty"`
-	AckedRound   int       `json:"acked_round,omitempty"`
-	LastSeen     time.Time `json:"last_seen,omitempty"`
+	RepoID       string `json:"repo_id"`
+	BareRepo     string `json:"bare_repo"`
+	ClosedRound  int    `json:"closed_round,omitempty"`
+	ResultCommit string `json:"result_commit,omitempty"`
+	DirtyCommit  string `json:"dirty_commit,omitempty"`
+	// ConfirmedRound is the round up to which the client's machines hold every one. It
+	// is read and never saved: a round is confirmed with Tx.ConfirmRound. Its key is the
+	// one that older records carry.
+	ConfirmedRound int       `json:"acked_round,omitempty"`
+	LastSeen       time.Time `json:"last_seen,omitempty"`
 	// AuthorName and AuthorEmail are the client's git identity, so every
 	// builder relevo starts for this binding commits as the client.
 	AuthorName  string `json:"author_name,omitempty"`
@@ -455,6 +458,10 @@ type Binding struct {
 	// lock and cannot write binding state -- and it stays separate from the
 	// absorb counter so a halt names the stage that actually failed.
 	RemoteBundleFailures int `json:"remote_bundle_failures,omitempty"`
+
+	// RemoteFileFailures counts the same of the round's files, whichever of them it
+	// was, and of writing them here.
+	RemoteFileFailures int `json:"remote_file_failures,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

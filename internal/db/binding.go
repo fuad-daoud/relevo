@@ -40,7 +40,8 @@ type Binding struct {
 	LinkMachine, LinkID string
 
 	// ServedClosed is the newest round a server holds closed for the owner, and
-	// ServedConfirmed the newest of them the owner said it has; 0 is none.
+	// ServedConfirmed the one up to which the owner confirmed them all; 0 is none. A
+	// save takes ServedClosed alone: a round is confirmed with ServedConfirm.
 	ServedClosed, ServedConfirmed int
 }
 
@@ -50,8 +51,15 @@ const machineScope = `machine = ?`
 
 const bindingCols = `id, machine, owner, name, project, project_url, feature, ticket, state, round, mastermind_id,
 	server, created_at, updated_at, finished_at, removed_at, doc, local_doc, cwd, link_machine, link_id,
-	(SELECT MAX(number) FROM served_round WHERE binding_id = binding.id),
-	(SELECT MAX(number) FROM served_round WHERE binding_id = binding.id AND confirmed_at IS NOT NULL)`
+	` + servedClosed + `, ` + servedConfirmed
+
+// servedClosed is the newest round that closed for the owner. A binding that ended in
+// the middle of a round has a row for that one too, and it has not closed.
+const servedClosed = `(SELECT MAX(number) FROM served_round WHERE binding_id = binding.id AND number < binding.round)`
+
+// servedConfirmed is the round up to which the owner has every one.
+const servedConfirmed = `(SELECT MAX(number) FROM served_round s WHERE s.binding_id = binding.id AND s.number < binding.round
+	AND NOT EXISTS (SELECT 1 FROM served_round w WHERE w.binding_id = binding.id AND w.number <= s.number AND w.confirmed_at IS NULL))`
 
 // archivedAt is when a binding was archived, NULL for one that is live and for one
 // that was only taken off the live list. It is one column over a binding row. Every
@@ -207,8 +215,7 @@ type BindingRevision struct {
 // being sealed both move them, and nothing else does.
 func (d *DB) BindingRevision(owner, name string) (r BindingRevision, ok bool, err error) {
 	err = d.sqlDB.QueryRowContext(context.Background(), `SELECT doc, local_doc,
-			(SELECT MAX(number) FROM served_round WHERE binding_id = binding.id),
-			(SELECT MAX(number) FROM served_round WHERE binding_id = binding.id AND confirmed_at IS NOT NULL),
+			`+servedClosed+`, `+servedConfirmed+`,
 			(SELECT COUNT(*) FROM event WHERE binding_id = binding.id),
 			(SELECT MAX(seq) FROM event WHERE binding_id = binding.id),
 			(SELECT COUNT(*) FROM round_file WHERE binding_id = binding.id),

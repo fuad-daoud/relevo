@@ -59,7 +59,7 @@ func (st *stored) keeps(b Binding) bool {
 	if err != nil || string(doc) != st.row.Doc || string(local) != st.row.LocalDoc {
 		return false
 	}
-	return b.Serve == nil || (b.Serve.ClosedRound == st.row.ServedClosed && b.Serve.AckedRound == st.row.ServedConfirmed)
+	return b.Serve == nil || b.Serve.ClosedRound == st.row.ServedClosed
 }
 
 // prepareSave validates and stamps a binding, saves the files of the rounds it closes
@@ -162,7 +162,7 @@ func (s *Store) rowOf(id string, b Binding, version uint64) (db.Binding, error) 
 		row.LinkMachine, row.LinkID = b.Link.Installation, b.Link.ID
 	}
 	if b.Serve != nil {
-		row.ServedClosed, row.ServedConfirmed = b.Serve.ClosedRound, b.Serve.AckedRound
+		row.ServedClosed = b.Serve.ClosedRound
 	}
 	return row, nil
 }

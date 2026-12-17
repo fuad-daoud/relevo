@@ -327,10 +327,10 @@ func TestServedViewReportOutcome(t *testing.T) {
 		RoundCap:         10,
 		RoundTimeoutMS:   30000,
 		Serve: &store.ServeFacts{
-			ClosedRound:  2,
-			AckedRound:   1,
-			ResultCommit: "c222",
-			DirtyCommit:  "d222",
+			ClosedRound:    2,
+			ConfirmedRound: 1,
+			ResultCommit:   "c222",
+			DirtyCommit:    "d222",
 		},
 	}
 
@@ -374,7 +374,7 @@ func TestServedViewCarriesGateResult(t *testing.T) {
 		Name:  "api",
 		State: store.StateActive,
 		Round: 3,
-		Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 1},
+		Serve: &store.ServeFacts{ClosedRound: 2, ConfirmedRound: 1},
 	}
 
 	entries := []store.LogEntry{
@@ -412,8 +412,8 @@ func TestServedViewDiffFacts(t *testing.T) {
 		Round:            3,
 		BuilderCandidate: "claude-sonnet",
 		Serve: &store.ServeFacts{
-			ClosedRound: 2,
-			AckedRound:  1,
+			ClosedRound:    2,
+			ConfirmedRound: 1,
 		},
 	}
 
@@ -450,7 +450,7 @@ func TestServedViewStopped(t *testing.T) {
 		Name:  "api",
 		State: store.StateActive,
 		Round: 3,
-		Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 1},
+		Serve: &store.ServeFacts{ClosedRound: 2, ConfirmedRound: 1},
 	}
 
 	entries := []store.LogEntry{
@@ -495,8 +495,8 @@ func TestServedViewCarriesClosedRoundUsage(t *testing.T) {
 		Round:            3,
 		BuilderCandidate: "claude-sonnet",
 		Serve: &store.ServeFacts{
-			ClosedRound: 2,
-			AckedRound:  1,
+			ClosedRound:    2,
+			ConfirmedRound: 1,
 		},
 	}
 
@@ -540,8 +540,8 @@ func TestServedViewCarriesRusage(t *testing.T) {
 		Round:            3,
 		BuilderCandidate: "claude-sonnet",
 		Serve: &store.ServeFacts{
-			ClosedRound: 2,
-			AckedRound:  1,
+			ClosedRound:    2,
+			ConfirmedRound: 1,
 		},
 	}
 
@@ -985,8 +985,8 @@ func TestServedViewPriorTokens(t *testing.T) {
 		Round:            3,
 		BuilderCandidate: "claude-sonnet",
 		Serve: &store.ServeFacts{
-			ClosedRound: 2,
-			AckedRound:  1,
+			ClosedRound:    2,
+			ConfirmedRound: 1,
 		},
 	}
 

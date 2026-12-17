@@ -108,7 +108,7 @@ type ClosedRoundView struct {
 	QueuedAt time.Time `json:"queued_at,omitempty"`
 }
 
-// Rounds holds the closed rounds in (acked_round, closed_round], ascending.
+// Rounds holds the closed rounds the client has not confirmed, ascending.
 type ChainMemberView struct {
 	Part   string            `json:"part"`
 	Name   string            `json:"name"`

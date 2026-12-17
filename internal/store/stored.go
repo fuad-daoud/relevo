@@ -37,7 +37,7 @@ func decodeRow(row db.Binding) (stored, error) {
 		b.State = StateActive
 	}
 	if b.Serve != nil {
-		b.Serve.ClosedRound, b.Serve.AckedRound = row.ServedClosed, row.ServedConfirmed
+		b.Serve.ClosedRound, b.Serve.ConfirmedRound = row.ServedClosed, row.ServedConfirmed
 	}
 	return stored{row: row, b: b, version: version}, nil
 }

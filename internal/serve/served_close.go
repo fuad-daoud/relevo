@@ -53,15 +53,27 @@ func CloseServedRound(ctx context.Context, rt relevo.Runtime, b store.Binding) s
 			slog.Warn("commit tree failed at close", "binding", b.Name, "err", err)
 			return b
 		}
-		if err := rt.Git.UpdateRef(ctx, b.Serve.BareRepo, fmt.Sprintf("refs/relevo/%s/round-%d", b.Name, closed), sha, ""); err != nil {
+		if err := rt.Git.UpdateRef(ctx, b.Serve.BareRepo, namedWorkRef(b.Name, closed), sha, ""); err != nil {
 			slog.Warn("update ref failed at close", "binding", b.Name, "err", err)
 			return b
 		}
 		dirtyCommit = sha
+	}
+	if err := keepClosed(ctx, rt, b, closed, head, dirtyCommit); err != nil {
+		slog.Warn("keep the round's commits failed at close", "binding", b.Name, "err", err)
+		return b
 	}
 	b.Serve.ClosedRound = closed
 	b.Serve.ResultCommit = head
 	b.Serve.DirtyCommit = dirtyCommit
 	recordClosedCost(rt, b, closed)
 	return b
+}
+
+func keepClosed(ctx context.Context, rt relevo.Runtime, b store.Binding, closed int, head, dirty string) error {
+	recordID, err := rt.Store.RecordID(b.Name)
+	if err != nil {
+		return err
+	}
+	return keepRound(ctx, rt, b, recordID, closed, head, dirty)
 }

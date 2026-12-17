@@ -37,20 +37,39 @@ func (t *Tx) BindingSave(w BindingWrite) error {
 			return err
 		}
 	}
+	changed := map[int]bool{}
 	for _, e := range w.Events {
 		if err := t.appendEvent(id, e); err != nil {
 			return err
 		}
+		changed[max(e.Round, 1)] = true
 	}
 	for _, f := range w.Files {
-		if _, err := t.RoundFilePut(id, f); err != nil {
+		_, written, err := t.roundFilePut(id, f)
+		if err != nil {
+			return err
+		}
+		changed[f.Round] = changed[f.Round] || written
+	}
+	for _, r := range w.Rounds {
+		written, err := t.putRound(id, r)
+		if err != nil {
+			return err
+		}
+		changed[r.Number] = changed[r.Number] || written
+	}
+	// What a client confirmed was the round as it was, and it has to take the rest too
+	// before the server may delete any of it.
+	for round, yes := range changed {
+		if !yes {
+			continue
+		}
+		if err := t.ServedUnconfirm(id, round); err != nil {
 			return err
 		}
 	}
-	for _, r := range w.Rounds {
-		if err := t.putRound(id, r); err != nil {
-			return err
-		}
+	if w.Binding.State == "done" {
+		return t.HoldEveryRound(id, time.Now())
 	}
 	return nil
 }
@@ -92,7 +111,7 @@ func (t *Tx) putBinding(b Binding, s *Session) error {
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return fmt.Errorf("db: save binding %q: another machine writes it: %w", b.Name, errors.Join(ErrInvalid, err))
 	}
-	if err := t.putServedRounds(b, updatedAt); err != nil {
+	if err := t.holdClosed(b, updatedAt); err != nil {
 		return err
 	}
 	return t.relabelRounds(b.ID)
@@ -104,29 +123,6 @@ func localDocOf(b Binding) string {
 		return "{}"
 	}
 	return b.LocalDoc
-}
-
-// putServedRounds records the round that closed for the owner, and that the owner has
-// every round up to the confirmed one.
-func (t *Tx) putServedRounds(b Binding, at time.Time) error {
-	for _, n := range []int{b.ServedClosed, b.ServedConfirmed} {
-		if n < 1 {
-			continue
-		}
-		if _, err := t.exec(`INSERT INTO served_round (binding_id, number, closed_at, manifest) VALUES (?, ?, ?, '')
-			ON CONFLICT (binding_id, number) DO NOTHING`, b.ID, n, formatTime(at)); err != nil {
-			return fmt.Errorf("db: save binding %q: served round %d: %w", b.Name, n, mapBusy(err))
-		}
-	}
-	if b.ServedConfirmed < 1 {
-		return nil
-	}
-	if _, err := t.exec(`UPDATE served_round SET confirmed_at = ?, confirmed_by = ?
-		WHERE binding_id = ? AND number <= ? AND confirmed_at IS NULL`,
-		formatTime(at), nullIfEmpty(b.Owner), b.ID, b.ServedConfirmed); err != nil {
-		return fmt.Errorf("db: save binding %q: confirmed round %d: %w", b.Name, b.ServedConfirmed, mapBusy(err))
-	}
-	return nil
 }
 
 // roundLabels are the columns every round of a binding repeats from it.
@@ -152,7 +148,7 @@ func (t *Tx) BindingRemove(id string, at time.Time) error {
 		formatTime(at), id, t.machine); err != nil {
 		return fmt.Errorf("db: remove binding %s: %w", id, mapBusy(err))
 	}
-	return nil
+	return t.HoldEveryRound(id, at)
 }
 
 // ErrNotPurgeable refuses to delete a binding that nobody else is known to have.
@@ -160,12 +156,14 @@ var ErrNotPurgeable = errors.New("only a removed binding a server held for a cli
 
 // BindingPurge deletes a binding and everything that belongs to it. It is for a server
 // alone, where the client's machine has the history: a binding without an owner, one
-// that is still live and one with a closed round its owner has not confirmed are
+// that is still live and one with any round not confirmed, or not even waited for, are
 // refused. Its files stay in the files folder, where another row may name them.
 func (t *Tx) BindingPurge(id string) error {
 	var may bool
 	if err := t.queryRow(`SELECT EXISTS (SELECT 1 FROM binding WHERE id = ?1 AND machine = ?2 AND owner <> '' AND removed_at IS NOT NULL
-			AND NOT EXISTS (SELECT 1 FROM served_round WHERE binding_id = ?1 AND confirmed_at IS NULL))`,
+			AND NOT EXISTS (SELECT 1 FROM served_round WHERE binding_id = ?1 AND confirmed_at IS NULL)
+			AND NOT EXISTS (SELECT 1 FROM (`+everyRound+`) r WHERE r.binding_id = ?1 AND NOT EXISTS (
+				SELECT 1 FROM served_round s WHERE s.binding_id = ?1 AND s.number = r.number)))`,
 		id, t.machine).Scan(&may); err != nil {
 		return fmt.Errorf("db: purge binding %s: %w", id, mapBusy(err))
 	}

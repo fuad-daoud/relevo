@@ -89,6 +89,18 @@ func (g *stubGit) UpdateRef(ctx context.Context, dir, ref, newSHA, oldSHA string
 	return g.updateErr
 }
 
+// closingRuntime is a runtime whose store holds b as it was before the close: the refs
+// that keep a round are named by the record it has there.
+func closingRuntime(t *testing.T, g relevo.Git, b store.Binding) relevo.Runtime {
+	t.Helper()
+	st := store.NewShared(t.TempDir(), b.Owner, testServeDB(t))
+	b.CWD = t.TempDir()
+	if err := st.Save(b); err != nil {
+		t.Fatalf("save %s: %v", b.Name, err)
+	}
+	return relevo.Runtime{Git: g, Store: st}
+}
+
 func TestCloseServedRoundClean(t *testing.T) {
 	t.Parallel()
 
@@ -112,7 +124,6 @@ func TestCloseServedRoundClean(t *testing.T) {
 	wt := t.TempDir()
 	runGit(t, bare, "worktree", "add", wt, "refs/heads/relevo/api")
 
-	rt := relevo.Runtime{Git: client}
 	b := store.Binding{
 		Name:     "api",
 		Owner:    "client1",
@@ -124,6 +135,7 @@ func TestCloseServedRoundClean(t *testing.T) {
 		},
 	}
 
+	rt := closingRuntime(t, client, b)
 	res := CloseServedRound(ctx, rt, b)
 	if res.Serve.ClosedRound != 1 {
 		t.Fatalf("ClosedRound: got %d, want 1", res.Serve.ClosedRound)
@@ -176,7 +188,6 @@ func TestCloseServedRoundDirty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt := relevo.Runtime{Git: client}
 	b := store.Binding{
 		Name:     "api",
 		Owner:    "client1",
@@ -188,6 +199,7 @@ func TestCloseServedRoundDirty(t *testing.T) {
 		},
 	}
 
+	rt := closingRuntime(t, client, b)
 	res := CloseServedRound(ctx, rt, b)
 	if res.Serve.ClosedRound != 1 {
 		t.Fatalf("ClosedRound: got %d, want 1", res.Serve.ClosedRound)
@@ -232,7 +244,6 @@ func TestCloseServedRoundGitFailureKeepsFacts(t *testing.T) {
 		dirtyErr: errors.New("dirty failure"),
 	}
 
-	rt := relevo.Runtime{Git: fGit}
 	b := store.Binding{
 		Name:     "api",
 		Owner:    "client1",
@@ -248,6 +259,7 @@ func TestCloseServedRoundGitFailureKeepsFacts(t *testing.T) {
 	}
 
 	// Must not panic, and must leave facts unchanged
+	rt := closingRuntime(t, fGit, b)
 	res := CloseServedRound(ctx, rt, b)
 	if res.Serve.ClosedRound != 0 {
 		t.Fatalf("ClosedRound changed on git error: got %d, want 0", res.Serve.ClosedRound)
@@ -267,12 +279,11 @@ func TestCloseServedRoundRecordsABranchlessReader(t *testing.T) {
 	t.Parallel()
 
 	fg := &stubGit{}
-	rt := relevo.Runtime{Git: fg}
 	reader := store.Binding{
 		Name: "shop-rev", Owner: "alice", CWD: "/build/shop", Round: 2,
 		Shape: store.ShapeReader, Serve: &store.ServeFacts{BareRepo: "/bare/shop.git"},
 	}
-	got := CloseServedRound(context.Background(), rt, reader)
+	got := CloseServedRound(context.Background(), closingRuntime(t, fg, reader), reader)
 	if got.Serve.ClosedRound != 1 {
 		t.Errorf("reader ClosedRound = %d, want 1", got.Serve.ClosedRound)
 	}
@@ -288,7 +299,7 @@ func TestCloseServedRoundRecordsABranchlessReader(t *testing.T) {
 		Branch: "relevo/shop", Round: 2, Shape: store.ShapeWriter,
 		Serve: &store.ServeFacts{BareRepo: "/bare/shop.git"},
 	}
-	gotWriter := CloseServedRound(context.Background(), rt, writer)
+	gotWriter := CloseServedRound(context.Background(), closingRuntime(t, fg, writer), writer)
 	if gotWriter.Serve.ClosedRound != 1 || gotWriter.Serve.ResultCommit != "fakerefsha" {
 		t.Errorf("writer close = closed %d result %q, want 1/fakerefsha", gotWriter.Serve.ClosedRound, gotWriter.Serve.ResultCommit)
 	}

@@ -65,12 +65,12 @@ func roundFiles(body string) func(context.Context, string, string, int, string) 
 	}
 }
 
-// TestRoundStateOfReportsAnUnackedCloseOverNeedsYou is the server half of the
-// same story, at the wire boundary. A round with a done marker closes whatever
-// the earlier state was, so an un-acked close must be reported even when the
-// binding has since halted again: the owner's client fetches the close by that
-// word, and a NEEDS YOU word makes it skip the fetch.
-func TestRoundStateOfReportsAnUnackedCloseOverNeedsYou(t *testing.T) {
+// TestAnUnconfirmedCloseAndTheHaltAfterItAreBothTold is the server half of the
+// same story, at the wire boundary. A round stays unconfirmed until all of its
+// files are collected, which takes long, so the state word must tell the halt
+// that came after it. The close is told beside it: the owner's client collects
+// by that number, whatever the word says.
+func TestAnUnconfirmedCloseAndTheHaltAfterItAreBothTold(t *testing.T) {
 	t.Parallel()
 
 	b := store.Binding{
@@ -79,7 +79,7 @@ func TestRoundStateOfReportsAnUnackedCloseOverNeedsYou(t *testing.T) {
 		State:      store.StateNeedsYou,
 		Halt:       "api: round 1 closed with 400 artifacts over the cap",
 		HaltAt:     baseTime,
-		Serve:      &store.ServeFacts{ClosedRound: 1, AckedRound: 0},
+		Serve:      &store.ServeFacts{ClosedRound: 1, ConfirmedRound: 0},
 		MasterMind: store.Endpoint{PaneID: "w2:p3"},
 	}
 	// Round 1 ran: a prompt went out and a report came back.
@@ -88,8 +88,12 @@ func TestRoundStateOfReportsAnUnackedCloseOverNeedsYou(t *testing.T) {
 		{Round: 1, Direction: store.DirToMasterMind, Kind: store.KindReport, Confirmed: true},
 	}
 
-	if got := remote.RoundStateOf(b, entries); got != remote.RoundClosed {
-		t.Errorf("RoundStateOf = %q, want %q: the un-acked close of round 1 is hidden behind the halt of round 2", got, remote.RoundClosed)
+	if got := remote.RoundStateOf(b, entries); got != remote.RoundNeedsYou {
+		t.Errorf("RoundStateOf = %q, want %q: the halt of round 2 is hidden behind the unconfirmed round 1", got, remote.RoundNeedsYou)
+	}
+	view := ServedView(b, entries, "", "")
+	if view.ClosedRound != 1 || view.Halt == "" {
+		t.Errorf("view = closed %d, halt %q, want round 1's close beside the halt", view.ClosedRound, view.Halt)
 	}
 }
 
@@ -97,10 +101,9 @@ func TestRoundStateOfReportsAnUnackedCloseOverNeedsYou(t *testing.T) {
 // close earns is fetched whenever the server names a ClosedRound at or past
 // this round, whatever the state word rides along with it.
 //
-// The two words that must NOT collect are pinned here too, so the gate is
-// load-bearing in both directions: a running or queued round has no close to
-// collect and keeps its log mirror, and a round whose report this client
-// already holds is not fetched again.
+// A round after the closed one may run or be queued by the time this machine asks,
+// and that must not cost it the report. A round whose report it already holds is
+// not fetched again.
 func TestFetchRemoteCollectsACloseOverNeedsYou(t *testing.T) {
 	t.Parallel()
 
@@ -124,13 +127,13 @@ func TestFetchRemoteCollectsACloseOverNeedsYou(t *testing.T) {
 		if f.CatchUp == nil {
 			t.Fatal("no catch-up fetched: a NEEDS YOU view whose ClosedRound is this round is never collected")
 		}
-		if f.CatchUp.Round != 1 {
-			t.Errorf("CatchUp.Round = %d, want 1", f.CatchUp.Round)
+		if f.CatchUp.View.ClosedRound != 1 {
+			t.Errorf("the catch-up is of round %d, want 1", f.CatchUp.View.ClosedRound)
 		}
 	})
 
 	for _, st := range []remote.RoundState{remote.RoundRunning, remote.RoundQueued} {
-		t.Run("a "+string(st)+" round does not collect", func(t *testing.T) {
+		t.Run("a close before a "+string(st)+" round collects once", func(t *testing.T) {
 			t.Parallel()
 			b := haltedRemoteBinding("zen")
 			b.Round = 1
@@ -144,8 +147,18 @@ func TestFetchRemoteCollectsACloseOverNeedsYou(t *testing.T) {
 
 			f := fetchRemote(ctx, rt, b)
 			defer f.release()
-			if f.CatchUp != nil {
-				t.Errorf("CatchUp fetched for a %s round: there is no close to collect", st)
+			if f.CatchUp == nil {
+				t.Fatalf("no catch-up fetched: the report is lost behind a %s round", st)
+			}
+			if err := rt.Store.AppendLog("api", store.LogEntry{
+				TS: baseTime, Round: 1, Direction: store.DirToMasterMind, Kind: store.KindReport, Confirmed: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			again := fetchRemote(ctx, rt, b)
+			defer again.release()
+			if again.CatchUp != nil {
+				t.Errorf("the report of the close before a %s round was fetched twice", st)
 			}
 		})
 	}
@@ -258,7 +271,7 @@ func TestWaitOutcomeOnAReSentRoundDoesNotExitNeedsYou(t *testing.T) {
 	}
 
 	// The round then finished, and the server halted again while closing it:
-	// the close is un-acked, so the view carries both facts.
+	// the close is unconfirmed, so the view carries both facts.
 	fr.getBindingResp = remote.BindingView{
 		Name:        "api",
 		Round:       1,

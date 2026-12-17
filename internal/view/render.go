@@ -27,18 +27,12 @@ func RenderStatus(r Report) string {
 		// The footer says "clear" and not "free": gc frees disk only for
 		// relevo-created worktrees, and the footer must not overpromise.
 		fmt.Fprintf(&sb, "%d done · relevo unbind --done to clear\n", r.DoneHidden)
-		if len(r.Gated) > 0 {
-			writeGatedBlock(&sb, r.Gated, false)
-		}
-		return sb.String()
-
-	case len(r.Bindings) == 0 && len(r.Gated) == 0:
-		sb.WriteString("no bindings\n")
+		writeMachineBlocks(&sb, r, false)
 		return sb.String()
 
 	case len(r.Bindings) == 0:
 		sb.WriteString("no bindings\n")
-		writeGatedBlock(&sb, r.Gated, false)
+		writeMachineBlocks(&sb, r, false)
 		return sb.String()
 	}
 
@@ -50,15 +44,35 @@ func RenderStatus(r Report) string {
 		writeBindingRow(&sb, b)
 	}
 
-	if len(r.Gated) > 0 {
-		writeGatedBlock(&sb, r.Gated, r.DoneHidden > 0)
-	}
+	writeMachineBlocks(&sb, r, r.DoneHidden > 0)
 
 	if r.DoneHidden > 0 {
 		fmt.Fprintf(&sb, "%d done · relevo unbind --done to clear\n", r.DoneHidden)
 	}
 
 	return sb.String()
+}
+
+// writeMachineBlocks renders what is about the machine and not about one binding.
+func writeMachineBlocks(sb *strings.Builder, r Report, trailingBlank bool) {
+	if len(r.Gated) > 0 {
+		writeGatedBlock(sb, r.Gated, trailingBlank || len(r.Uncollected) > 0)
+	}
+	if len(r.Uncollected) == 0 {
+		return
+	}
+	sb.WriteString("not collected\n")
+	for _, p := range r.Uncollected {
+		what := p.Server
+		if p.Round > 0 {
+			what = fmt.Sprintf("%s  %s round %d", p.Server, p.Binding, p.Round)
+		}
+		fmt.Fprintf(sb, "  %s  since %s  %s\n",
+			sanitize.StripControls(what), p.Since.Local().Format("2006-01-02 15:04"), sanitize.StripControls(p.Reason))
+	}
+	if trailingBlank {
+		sb.WriteString("\n")
+	}
 }
 
 func writeBindingRow(sb *strings.Builder, b BindingStatus) {

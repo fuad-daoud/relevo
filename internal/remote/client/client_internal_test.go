@@ -303,8 +303,8 @@ func TestClientVersionHeader(t *testing.T) {
 	if _, err := cl.GetBinding(ctx, "zen", "api"); err != nil {
 		t.Fatalf("GetBinding: %v", err)
 	}
-	if _, err := cl.Ack(ctx, "zen", "api", 1); err != nil {
-		t.Fatalf("Ack: %v", err)
+	if _, err := cl.RoundManifest(ctx, "zen", "api", 1); err != nil {
+		t.Fatalf("RoundManifest: %v", err)
 	}
 
 	mu.Lock()

@@ -32,18 +32,25 @@ type RoundFile struct {
 // changed is whether the name now stands for other contents. Files are saved again
 // whenever their mtime moved, and one that is only touched is no news to anybody.
 func (t *Tx) RoundFilePut(bindingID string, f RoundFile) (changed bool, err error) {
-	var hash string
-	err = t.queryRow(`SELECT hash FROM round_file WHERE binding_id = ? AND name = ?`, bindingID, f.Name).Scan(&hash)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("db: round file put %s/%s: %w", bindingID, f.Name, mapBusy(err))
+	changed, _, err = t.roundFilePut(bindingID, f)
+	return changed, err
+}
+
+// roundFilePut is RoundFilePut that also tells whether the row says anything else than
+// it did, which a touch alone makes it do.
+func (t *Tx) roundFilePut(bindingID string, f RoundFile) (changed, differs bool, err error) {
+	was, known, err := t.RoundFileGet(bindingID, f.Name)
+	if err != nil {
+		return false, false, err
 	}
 	if _, err := t.exec(`INSERT INTO round_file (binding_id, name, round, hash, bytes, mtime) VALUES (?,?,?,?,?,?)
 			ON CONFLICT (binding_id, name) DO UPDATE SET
 				round = excluded.round, hash = excluded.hash, bytes = excluded.bytes, mtime = excluded.mtime`,
 		bindingID, f.Name, f.Round, f.Hash, f.Bytes, formatMTime(f.MTime)); err != nil {
-		return false, fmt.Errorf("db: round file put %s/%s: %w", bindingID, f.Name, mapBusy(err))
+		return false, false, fmt.Errorf("db: round file put %s/%s: %w", bindingID, f.Name, mapBusy(err))
 	}
-	return hash != f.Hash, nil
+	same := known && was.Round == f.Round && was.Hash == f.Hash && was.Bytes == f.Bytes && was.MTime.Equal(f.MTime)
+	return was.Hash != f.Hash, !same, nil
 }
 
 const roundFileCols = `name, round, hash, bytes, mtime`

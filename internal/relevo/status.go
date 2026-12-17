@@ -91,7 +91,8 @@ func Status(ctx context.Context, rt Runtime) (view.Report, error) {
 		return view.Report{}, err
 	}
 	rep = view.ApplyChains(rt.Store, rep, chains)
-	return rep, nil
+	rep.Uncollected, err = uncollected(rt)
+	return rep, err
 }
 
 // statusRow is one binding's row with no report-wide bulk read: the

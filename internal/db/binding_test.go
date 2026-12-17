@@ -224,26 +224,35 @@ func TestArchivedIsMoreThanRemoved(t *testing.T) {
 }
 
 // TestPurgeTakesOnlyWhatTheOwnerHas pins the one deletion: a removed binding that a
-// server held, after its owner confirmed every closed round. It takes all its rows and
-// nobody else's; anything else is refused.
+// server held, after its owner confirmed every round it has anything of. It takes all its
+// rows and nobody else's; anything else is refused.
 func TestPurgeTakesOnlyWhatTheOwnerHas(t *testing.T) {
 	d := openTestDB(t)
 	add := func(name, owner string, removed bool, closed, confirmed int) string {
 		b := newTestBinding(name, repoSeenAt)
-		b.Owner, b.ServedClosed, b.ServedConfirmed = owner, closed, confirmed
-		if removed {
-			b.RemovedAt = &repoSeenAt
-		}
+		b.Owner, b.Round = owner, closed+1
 		saveBinding(t, d, b)
 		saveRounds(t, d, newTestRound(b.ID, 1, OutcomeReported))
 		saveEvents(t, d, b.ID, testEvent(1))
 		putRow(t, d, b.ID, RoundFile{Name: "001-report.md", Round: 1, Hash: aHash("a"), MTime: repoSeenAt})
+		b.ServedClosed = closed
+		if removed {
+			b.RemovedAt = &repoSeenAt
+		}
+		saveBinding(t, d, b)
+		for n := 1; n <= confirmed; n++ {
+			confirmRound(t, d, b.ID, n)
+		}
 		return b.ID
 	}
+	// A round no row waits for is what the client was never told of.
+	unheld := add("unheld", "c1", true, 2, 2)
+	execSQL(t, d, `DELETE FROM served_round WHERE binding_id = ? AND number = 1`, unheld)
 	ids := map[string]string{
-		"its own":     add("own", "", true, 1, 1),
+		"its own":     add("own", "", true, 1, 0),
 		"live":        add("live", "c1", false, 1, 1),
 		"unconfirmed": add("unconfirmed", "c1", true, 2, 1),
+		"unheld":      unheld,
 		"held":        add("held", "c1", true, 2, 2),
 	}
 	purge := func(id string) error { return d.Tx(func(tx *Tx) error { return tx.BindingPurge(id) }) }
@@ -266,28 +275,6 @@ func TestPurgeTakesOnlyWhatTheOwnerHas(t *testing.T) {
 	}
 	if err := purge("missing"); !errors.Is(err, ErrNotPurgeable) {
 		t.Errorf("purge of no binding = %v, want a refusal", err)
-	}
-}
-
-// TestServedRoundsAreRows pins the two numbers a server's binding carries: each closed
-// round has a row for the client to take, a confirmation covers every round up to it,
-// and neither number is lost when a later save has none.
-func TestServedRoundsAreRows(t *testing.T) {
-	d := openTestDB(t)
-	b := newTestBinding("api", repoSeenAt)
-	b.Owner = "c1"
-	for _, served := range [][2]int{{0, 0}, {1, 0}, {2, 1}, {3, 1}, {0, 0}} {
-		b.ServedClosed, b.ServedConfirmed = served[0], served[1]
-		saveBinding(t, d, b)
-	}
-	if got := liveBinding(t, d, "c1", "api"); got.ServedClosed != 3 || got.ServedConfirmed != 1 {
-		t.Errorf("closed %d, confirmed %d, want 3 and 1", got.ServedClosed, got.ServedConfirmed)
-	}
-	b.ServedClosed, b.ServedConfirmed = 3, 3
-	saveBinding(t, d, b)
-	got := queryStrings(t, d, `SELECT number || ' ' || needs || ' ' || (confirmed_at IS NOT NULL) || ' ' || COALESCE(confirmed_by, '') FROM served_round ORDER BY number`)
-	if !slices.Equal(got, []string{"1 1 1 c1", "2 1 1 c1", "3 1 1 c1"}) {
-		t.Errorf("served rounds = %q, want all three confirmed by the owner", got)
 	}
 }
 

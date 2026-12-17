@@ -55,6 +55,9 @@ type Git interface {
 	// writes a snapshot, so a binding's progress sample is cheap.
 	TreeFingerprint(ctx context.Context, dir string) (string, error)
 	RevListCount(ctx context.Context, dir, from, to string) (int, error)
+	// RevList returns the commits of from..to, oldest first; an empty from names to
+	// alone.
+	RevList(ctx context.Context, dir, from, to string) ([]string, error)
 	BranchExists(ctx context.Context, dir, branch string) (bool, error)
 	CreateBranch(ctx context.Context, dir, branch, commit string) error
 	// CreateTrackingBranch is the existing-branch form of creation: add --branch
@@ -339,6 +342,11 @@ type Runtime struct {
 	// unchanged.
 	CloseServedRound func(ctx context.Context, rt Runtime, b store.Binding) store.Binding
 
+	// KeepServed keeps the commits and the uncommitted work of an owned binding's last
+	// round where they outlive its branch and its worktree. It runs before either goes,
+	// and an error keeps both. Nil on a runtime that serves nobody.
+	KeepServed func(ctx context.Context, rt Runtime, b store.Binding) error
+
 	// FoldCheckCost folds a settled check's measurement into its round's cost
 	// sample, raising the sample's burst to the max. Nil on runtimes without
 	// a cost root, so the local daemon records nothing.
@@ -503,7 +511,15 @@ type RemoteClient interface {
 	RoundArtifacts(ctx context.Context, server, name string, round int) (remote.ArtifactList, error)
 	RoundArtifact(ctx context.Context, server, name string, round int, rel string) (io.ReadCloser, error)
 	RoundBundle(ctx context.Context, server, name string, round int, since string) (io.ReadCloser, error)
-	Ack(ctx context.Context, server, name string, round int) (remote.BindingView, error)
+	// Unconfirmed lists the closed rounds the server still waits for this client to
+	// collect, the oldest first. RoundManifest names all of one, RoundContent reads one
+	// of its files from an offset on, and ConfirmRound tells the server that all of it
+	// is held. binding is the server's record id in these three, as it is in
+	// RoundBundle for such a round.
+	Unconfirmed(ctx context.Context, server string) ([]remote.UnconfirmedRound, error)
+	RoundManifest(ctx context.Context, server, binding string, round int) (remote.Manifest, error)
+	RoundContent(ctx context.Context, server, binding string, round int, hash string, from int64) (io.ReadCloser, error)
+	ConfirmRound(ctx context.Context, server, binding string, round int, req remote.ConfirmRequest) error
 	Unavailable(ctx context.Context, server, name, token, reason string, until time.Time) error
 	Available(ctx context.Context, server, subject string) (remote.AvailableResponse, error)
 	Done(ctx context.Context, server, name string) (remote.BindingView, error)

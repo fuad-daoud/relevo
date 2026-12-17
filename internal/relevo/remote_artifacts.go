@@ -2,10 +2,13 @@ package relevo
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/housekeep"
@@ -50,14 +53,18 @@ func downloadTemp(root, final string, r io.ReadCloser) (string, error) {
 }
 
 // validArtifactRel reports whether a server-sent rel may be written under the
-// client's artifact directory: non-empty, relative, no backslash, and never a
-// ".." element. A rel that fails is refused, and nothing is written.
+// client's artifact directory: non-empty, relative, and never a ".." element on
+// either side of a slash or a backslash. A rel that fails is refused, and nothing is
+// written.
 func validArtifactRel(rel string) bool {
-	if rel == "" || strings.HasPrefix(rel, "/") || filepath.IsAbs(rel) || strings.Contains(rel, "\\") {
+	if rel == "" || strings.HasPrefix(rel, "/") || filepath.IsAbs(rel) {
 		return false
 	}
 	return !remote.ContainsDotDotRel(rel)
 }
+
+// errNotAFileName is why a file is refused whose name could lead out of its round.
+var errNotAFileName = errors.New("that is not the name of a round's file")
 
 // firstBadArtifactRel returns the index of the first rel the client refuses,
 // or -1 when every rel is acceptable. It answers with an index because the
@@ -90,6 +97,7 @@ func hasArtifactRel(files []remote.ArtifactFile, rel string) bool {
 
 // fetchedArtifact is one downloaded artifact waiting for the apply half.
 type fetchedArtifact struct {
+	Name  string // as the round names the file
 	Final string
 	Temp  string
 }
@@ -99,32 +107,23 @@ type fetchedArtifact struct {
 // from the reader's output at close, so the view's ReportOutcome -- never a
 // parse of the body -- is the round's status.
 //
-// A rel the listing should never carry, a listing over the artifact cap, and a
-// failed download each stop the fetch before anything is written: the bad rel
-// and the failed download abort, and the cap is carried for the apply half to
-// halt on.
+// A rel the listing should never carry and a failed download each stop the fetch
+// before anything is written. Of a listing over the limit only the output is fetched:
+// the rest can be any size and would keep the report waiting, so collectRound brings it
+// home afterwards, and the halt is carried for the apply half.
 func fetchCatchUpArtifacts(ctx context.Context, rt Runtime, b store.Binding, view remote.BindingView, cf *catchUpFetch) bool {
 	server, name, n := b.Builder.Server, b.Name, view.ClosedRound
 	list, err := rt.Remote.RoundArtifacts(ctx, server, name, n)
 	if err != nil {
-		slog.Warn("list artifacts failed", "server", server, "name", name, "round", n, "err", err)
-		cf.Abort = true
-		cf.release()
-		return false
+		return cf.fileFailed(b, "the list of files", err)
 	}
 
 	if i := firstBadArtifactRel(list.Files); i >= 0 {
-		slog.Warn("artifact rel refused", "server", server, "name", name, "round", n, "rel", list.Files[i].Rel)
-		cf.Abort = true
-		cf.release()
-		return false
+		return cf.fileFailed(b, strconv.Quote(list.Files[i].Rel), errNotAFileName)
 	}
 	if cap := rt.Policy.ArtifactMaxBytes(); artifactListTotal(list.Files) > cap {
-		slog.Warn("remote artifacts over the cap; not fetched", "server", server, "name", name, "round", n,
-			"bytes", artifactListTotal(list.Files))
-		cf.ArtifactCap = relevoview.ArtifactCapReason(artifactListTotal(list.Files), cap)
-		cf.release()
-		return false
+		cf.Over = relevoview.ArtifactCapReason(artifactListTotal(list.Files), cap)
+		list.Files = slices.DeleteFunc(list.Files, func(f remote.ArtifactFile) bool { return f.Rel != list.Output })
 	}
 	if !fetchArtifactFiles(ctx, rt, b, view, list, cf) {
 		return false
@@ -142,25 +141,20 @@ func fetchArtifactFiles(ctx context.Context, rt Runtime, b store.Binding, view r
 	server, name, n := b.Builder.Server, b.Name, view.ClosedRound
 	dir := rt.Store.ArtifactDir(name, n, b.WriterRole())
 	for _, f := range list.Files {
+		file := relevoview.ArtifactName(n, b.WriterRole(), f.Rel)
 		final := filepath.Join(dir, filepath.FromSlash(f.Rel))
 		if f.Rel == list.Output {
 			final = reportPathFor(rt, b)
 		}
+		var temp string
 		rc, err := rt.Remote.RoundArtifact(ctx, server, name, n, f.Rel)
-		if err != nil {
-			slog.Warn("fetch artifact failed", "server", server, "name", name, "round", n, "rel", f.Rel, "err", err)
-			cf.Abort = true
-			cf.release()
-			return false
+		if err == nil {
+			temp, err = downloadTemp(rt.Store.Dir(name), final, rc)
 		}
-		temp, err := downloadTemp(rt.Store.Dir(name), final, rc)
 		if err != nil {
-			slog.Warn("write artifact failed", "path", final, "err", err)
-			cf.Abort = true
-			cf.release()
-			return false
+			return cf.fileFailed(b, file, err)
 		}
-		cf.Artifacts = append(cf.Artifacts, fetchedArtifact{Final: final, Temp: temp})
+		cf.Artifacts = append(cf.Artifacts, fetchedArtifact{Name: file, Final: final, Temp: temp})
 		if f.Rel == list.Output {
 			cf.ReportTemp = temp
 		}
@@ -171,12 +165,11 @@ func fetchArtifactFiles(ctx context.Context, rt Runtime, b store.Binding, view r
 // applyCatchUpArtifacts renames a reader's downloaded artifact temps into
 // place. Every temp was written beside its final path, so the rename is the
 // same atomic install the writer's report rename is.
-func applyCatchUpArtifacts(cf *catchUpFetch) bool {
+func applyCatchUpArtifacts(b store.Binding, round int, cf *catchUpFetch) error {
 	for _, a := range cf.Artifacts {
 		if err := os.Rename(a.Temp, a.Final); err != nil {
-			slog.Warn("write artifact failed", "path", a.Final, "err", err)
-			return false
+			return bringHomeErr(b, round, a.Name, err)
 		}
 	}
-	return true
+	return nil
 }

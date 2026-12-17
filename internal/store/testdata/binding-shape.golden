@@ -208,6 +208,7 @@ queued_at
 regate
 remote_absorb_failures
 remote_bundle_failures
+remote_file_failures
 remote_halt_kind
 remote_unreachable_since
 repair_count

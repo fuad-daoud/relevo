@@ -224,6 +224,12 @@ func unbindWithLocal(ctx context.Context, rt Runtime, name string, archive, forc
 		res.ProcessStopped = pid
 	}
 
+	if b.Owner != "" && rt.KeepServed != nil {
+		if err := rt.KeepServed(ctx, rt, b); err != nil {
+			return res, err
+		}
+	}
+
 	outcome := worktreeTeardown(ctx, rt, b, false)
 	res.WorktreeRemoved = outcome.Removed
 	res.WorktreeKept = outcome.Kept

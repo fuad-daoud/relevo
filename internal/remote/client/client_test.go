@@ -78,7 +78,7 @@ func TestServerErrors(t *testing.T) {
 	}
 }
 
-func TestCreateStartFilesBundleAck(t *testing.T) {
+func TestCreateStartFilesBundleConfirm(t *testing.T) {
 	cl, fix := startTestServer(t)
 	ctx := context.Background()
 	clientDir, headSHA, repoID := initClientRepo(t, fix.gitClient)
@@ -123,12 +123,28 @@ func TestCreateStartFilesBundleAck(t *testing.T) {
 		t.Fatalf("RoundBundle: %v", err)
 	}
 
-	ackView, err := cl.Ack(ctx, "zen", "api", 1)
-	if err != nil {
-		t.Fatalf("Ack: %v", err)
+	waiting, err := cl.Unconfirmed(ctx, "zen")
+	if err != nil || len(waiting) != 1 || waiting[0].Name != "api" || waiting[0].Round != 1 {
+		t.Fatalf("Unconfirmed = %+v, %v, want round 1 of api", waiting, err)
 	}
-	if ackView.AckedRound != 1 {
-		t.Fatalf("ackView.AckedRound = %d, want 1", ackView.AckedRound)
+	m, err := cl.RoundManifest(ctx, "zen", waiting[0].Binding, 1)
+	if err != nil {
+		t.Fatalf("RoundManifest: %v", err)
+	}
+	want := m.Files[slices.IndexFunc(m.Files, func(f remote.ManifestFile) bool { return f.Name == "001-report.md" })]
+	body, err := cl.RoundContent(ctx, "zen", waiting[0].Binding, 1, want.Hash, 3)
+	if err != nil {
+		t.Fatalf("RoundContent: %v", err)
+	}
+	defer func() { _ = body.Close() }()
+	if rest, err := io.ReadAll(body); err != nil || string(rest) != string(report[3:]) {
+		t.Fatalf("RoundContent from 3 = %q, %v, want the report's rest", rest, err)
+	}
+	if err := cl.ConfirmRound(ctx, "zen", waiting[0].Binding, 1, remote.ConfirmRequest{Manifest: m.Hash(), HeldBy: []string{"laptop"}, Machines: 1}); err != nil {
+		t.Fatalf("ConfirmRound: %v", err)
+	}
+	if waiting, err = cl.Unconfirmed(ctx, "zen"); err != nil || len(waiting) != 0 {
+		t.Fatalf("Unconfirmed after the confirmation = %+v, %v, want none", waiting, err)
 	}
 }
 
@@ -162,7 +178,7 @@ func TestReaderArtifactsRoundTrip(t *testing.T) {
 	if err := os.WriteFile(st.OutputPath("review", 1, "reviewer", "findings"), []byte("the findings\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b.Serve.ClosedRound = 1
+	b.Serve.ClosedRound, b.Round = 1, 2
 	if err := st.Save(b); err != nil {
 		t.Fatal(err)
 	}

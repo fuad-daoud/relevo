@@ -425,8 +425,8 @@ func chainServedCarrier(b store.Binding) bool {
 }
 
 // ServedChainView is a chain's wire representation on the server: its row,
-// each member's binding view plus the closed rounds in
-// (acked_round, closed_round], the trace, and the security findings. recordID
+// each member's binding view plus the closed rounds that the client has not
+// confirmed, the trace, and the security findings. recordID
 // resolves a member's server binding id and installation is this
 // server's own id, both exactly as ServedView takes them.
 func ServedChainView(rt Runtime, name string, recordID func(string) string, installation string) (remote.ChainView, error) {
@@ -498,7 +498,7 @@ func servedChainViewHeader(rt Runtime, name string) (db.ChainRow, remote.ChainVi
 }
 
 // servedChainViewMembers appends each member's binding view with its closed
-// rounds in (acked_round, closed_round], read-only.
+// rounds that the client has not confirmed, read-only.
 func servedChainViewMembers(rt Runtime, c db.ChainRow, view remote.ChainView, recordID func(string) string, installation string) (remote.ChainView, error) {
 	for _, member := range relevoview.MembersOf(c) {
 		b, err := rt.Store.Load(member)
@@ -516,7 +516,7 @@ func servedChainViewMembers(rt Runtime, c db.ChainRow, view remote.ChainView, re
 			View:  ServedView(b, entries, recordID(member), installation),
 		}
 		if b.Serve != nil {
-			for n := b.Serve.AckedRound + 1; n <= b.Serve.ClosedRound; n++ {
+			for n := b.Serve.ConfirmedRound + 1; n <= b.Serve.ClosedRound; n++ {
 				f := servedRoundFacts(entries, n)
 				// The server keeps the dirty commit of its last closed round
 				// only; an older round ships "" rather than that commit.

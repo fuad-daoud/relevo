@@ -32,9 +32,8 @@ func GoneMirror(c db.ChainRow) bool {
 
 // ServerMember reports whether name is a member binding of a chain that
 // runs on a server. The per-binding machinery observes such a member's live
-// round, but never collects it: the chain pull installs its closed rounds and
-// acks them, and the stop and done paths leave its release to the chain's own
-// verbs.
+// round, but never collects it: the chain pull installs its closed rounds, and
+// the stop and done paths leave its release to the chain's own verbs.
 func ServerMember(tx *store.Tx, name string) bool {
 	c, err := tx.ChainByMember(name)
 	if err != nil {

@@ -256,7 +256,7 @@ func unchangedOnTheSharedRow(t *testing.T, a, b Binding) bool {
 	}
 	st := stored{row: db.Binding{Doc: string(doc), LocalDoc: string(local)}}
 	if a.Serve != nil {
-		st.row.ServedClosed, st.row.ServedConfirmed = a.Serve.ClosedRound, a.Serve.AckedRound
+		st.row.ServedClosed = a.Serve.ClosedRound
 	}
 	return st.keeps(b)
 }
@@ -318,16 +318,10 @@ func TestSyncedUnchangedIgnoresTheServeStamp(t *testing.T) {
 	if unchangedOnTheSharedRow(t, a, b) {
 		t.Error("a changed serve repo read as no synced change")
 	}
-	for name, change := range map[string]func(*ServeFacts){
-		"a closed round":    func(f *ServeFacts) { f.ClosedRound = 1 },
-		"a confirmed round": func(f *ServeFacts) { f.AckedRound = 1 },
-	} {
-		b := newBinding("api", "/repo/a")
-		b.Serve = &ServeFacts{RepoID: "repo-1"}
-		change(b.Serve)
-		if unchangedOnTheSharedRow(t, a, b) {
-			t.Errorf("%s reads as no synced change; the server would never store it", name)
-		}
+	b = newBinding("api", "/repo/a")
+	b.Serve = &ServeFacts{RepoID: "repo-1", ClosedRound: 1}
+	if unchangedOnTheSharedRow(t, a, b) {
+		t.Error("a closed round reads as no synced change; the server would never store it")
 	}
 }
 

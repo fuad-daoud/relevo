@@ -206,8 +206,11 @@ type BindingView struct {
 	DiffNote    string `json:"diff_note,omitempty"`
 	DiffCommits int    `json:"diff_commits,omitempty"`
 	DiffTree    string `json:"diff_tree,omitempty"`
-	AckedRound  int    `json:"acked_round"`
-	Candidate   string `json:"candidate,omitempty"`
+	// Rounds are the facts of the closed rounds before ClosedRound that no machine has
+	// confirmed, ascending. A client that was away collects them first, each as if it
+	// had been there when it closed.
+	Rounds    []ClosedRoundView `json:"rounds,omitempty"`
+	Candidate string            `json:"candidate,omitempty"`
 	// Account names the login of the candidate's pool the round drew from.
 	// It is the owner's own secret (accounts are not shared with tenants), so
 	// it is sent only on the owner's own view; a pre-accounts server omits it.

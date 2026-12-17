@@ -42,6 +42,22 @@ func (c *Client) RevListCount(ctx context.Context, dir, from, to string) (int, e
 	return n, nil
 }
 
+// RevList returns the commits of from..to, oldest first, so that to is the last of
+// them. An empty from names to alone, where there is nothing to count from.
+func (c *Client) RevList(ctx context.Context, dir, from, to string) ([]string, error) {
+	args := []string{"rev-list", "--topo-order", "--reverse"}
+	if from == "" {
+		args = append(args, "--max-count=1", to)
+	} else {
+		args = append(args, from+".."+to)
+	}
+	out, err := c.run(ctx, dir, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(out)), nil
+}
+
 func (c *Client) BranchExists(ctx context.Context, dir, branch string) (bool, error) {
 	ref := branch
 	if !strings.HasPrefix(ref, "refs/heads/") {
@@ -201,9 +217,14 @@ func (c *Client) DirAt(ctx context.Context, dir, ref, path string) (bool, error)
 	return true, nil
 }
 
+// syncAll makes git flush everything it writes. By default it flushes neither loose
+// objects nor refs, and a fetch of few commits leaves loose objects: after a power cut
+// they could be gone from a machine that said it has them.
+const syncAll = "core.fsync=all"
+
 // UpdateRef updates ref to newSHA, verifying oldSHA when it is non-empty.
 func (c *Client) UpdateRef(ctx context.Context, dir, ref, newSHA, oldSHA string) error {
-	args := []string{"update-ref", ref, newSHA}
+	args := []string{"-c", syncAll, "update-ref", ref, newSHA}
 	if oldSHA != "" {
 		args = append(args, oldSHA)
 	}

@@ -101,8 +101,13 @@ type fakeRemote struct {
 	roundArtifactFunc   func(ctx context.Context, server, name string, round int, rel string) (io.ReadCloser, error)
 	roundFileFunc       func(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error)
 	roundBundleFunc     func(ctx context.Context, server, name string, round int, since string) (io.ReadCloser, error)
-	ackResp             remote.BindingView
-	ackErr              error
+	unconfirmedResp     []remote.UnconfirmedRound
+	unconfirmedErr      error
+	manifestFunc        func(binding string, round int) (remote.Manifest, error)
+	manifestErr         error
+	contentFunc         func(hash string, from int64) (io.ReadCloser, error)
+	confirmed           []remote.ConfirmRequest
+	confirmErr          error
 	unavailableErr      error
 	// unavailableErrFor, when set, answers each per-binding Unavailable by
 	// name so a test can fail one binding and succeed the rest.
@@ -274,14 +279,32 @@ func (f *fakeRemote) RoundBundle(ctx context.Context, server, name string, round
 	return f.roundBundleResp, f.roundBundleErr
 }
 
-func (f *fakeRemote) Ack(ctx context.Context, server, name string, round int) (remote.BindingView, error) {
+func (f *fakeRemote) Unconfirmed(ctx context.Context, server string) ([]remote.UnconfirmedRound, error) {
 	dbtest.TxLint()
-	call := fmt.Sprintf("Ack:%s:%s:%d", server, name, round)
-	if f.beforeCall != nil {
-		f.beforeCall(call)
+	f.calls = append(f.calls, "Unconfirmed:"+server)
+	return f.unconfirmedResp, f.unconfirmedErr
+}
+
+func (f *fakeRemote) RoundManifest(ctx context.Context, server, binding string, round int) (remote.Manifest, error) {
+	dbtest.TxLint()
+	f.calls = append(f.calls, fmt.Sprintf("RoundManifest:%s:%s:%d", server, binding, round))
+	if f.manifestFunc != nil {
+		return f.manifestFunc(binding, round)
 	}
-	f.calls = append(f.calls, call)
-	return f.ackResp, f.ackErr
+	return remote.Manifest{}, f.manifestErr
+}
+
+func (f *fakeRemote) RoundContent(ctx context.Context, server, binding string, round int, hash string, from int64) (io.ReadCloser, error) {
+	dbtest.TxLint()
+	f.calls = append(f.calls, fmt.Sprintf("RoundContent:%s:%s:%d:%s:%d", server, binding, round, hash, from))
+	return f.contentFunc(hash, from)
+}
+
+func (f *fakeRemote) ConfirmRound(ctx context.Context, server, binding string, round int, req remote.ConfirmRequest) error {
+	dbtest.TxLint()
+	f.calls = append(f.calls, fmt.Sprintf("ConfirmRound:%s:%s:%d:%s", server, binding, round, req.Manifest))
+	f.confirmed = append(f.confirmed, req)
+	return f.confirmErr
 }
 
 func (f *fakeRemote) Unavailable(ctx context.Context, server, name, token, reason string, until time.Time) error {
@@ -3909,10 +3932,8 @@ func TestCatchUpOrderAndIdempotence(t *testing.T) {
 	// First tick: the server hands back a bundle that carries an extra ref
 	// the client never allowed (view.DirtyCommit == "", so only the branch
 	// itself is permitted). A real Absorb genuinely fails on this --
-	// ErrUnexpectedRef -- which is what lets this test tell "Ack moved
-	// before Absorb" apart from "Ack never runs at all": the RPC round-trip
-	// (RoundFile, RoundBundle) succeeds, catchUp actually reaches Absorb, and
-	// only Absorb itself rejects the bundle.
+	// ErrUnexpectedRef -- and it is the first thing to fail: the files and the
+	// bundle arrive, and only Absorb rejects the bundle.
 	badResultDir := t.TempDir()
 	runGit(t, badResultDir, "clone", clientRepo, ".")
 	runGit(t, badResultDir, "checkout", "relevo/api")
@@ -3945,11 +3966,6 @@ func TestCatchUpOrderAndIdempotence(t *testing.T) {
 	if got.Round != 1 {
 		t.Fatalf("Round = %d after a failed absorb, want unchanged 1", got.Round)
 	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			t.Fatalf("Ack called before a successful absorb: %v", fr.calls)
-		}
-	}
 	entries, err := st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
@@ -3979,16 +3995,6 @@ func TestCatchUpOrderAndIdempotence(t *testing.T) {
 	if got.Round != 2 {
 		t.Fatalf("Round = %d, want 2 after the round closed", got.Round)
 	}
-	foundAck := false
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			foundAck = true
-		}
-	}
-	if !foundAck {
-		t.Fatalf("Ack never called after a successful absorb: %v", fr.calls)
-	}
-
 	entries, err = st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
@@ -4015,8 +4021,8 @@ func TestCatchUpOrderAndIdempotence(t *testing.T) {
 // client's own mirror is re-based onto it, and the round still closes.
 //
 // Mutation: drop the retry and the round stays ACTIVE; drop the re-base and the
-// absorb refuses a non-fast-forward, so the failure is counted and no Ack goes
-// out.
+// absorb refuses a non-fast-forward, so the failure is counted and the round
+// stays open.
 func TestCatchUpClosesRoundAfterHistoryRewrite(t *testing.T) {
 	t.Parallel()
 
@@ -4124,22 +4130,15 @@ func TestCatchUpClosesRoundAfterHistoryRewrite(t *testing.T) {
 	}
 
 	// The rewritten round's own requests: the refused incremental one, then the
-	// whole branch. One ack closes it.
+	// whole branch.
 	var sinces []string
-	acks := 0
 	for _, c := range fr.calls[before:] {
 		if strings.HasPrefix(c, "RoundBundle:") {
 			sinces = append(sinces, c[strings.LastIndex(c, ":")+1:])
 		}
-		if strings.HasPrefix(c, "Ack:") {
-			acks++
-		}
 	}
 	if !slices.Equal(sinces, []string{r1, ""}) {
 		t.Fatalf("round 2 bundle requests = %v, want [%s, \"\"]", sinces, r1)
-	}
-	if acks != 1 {
-		t.Fatalf("Ack calls in the rewritten round = %d, want 1", acks)
 	}
 
 	entries, err := st.ReadLog("api")
@@ -4172,10 +4171,10 @@ func readBundle(t *testing.T, ctx context.Context, transport remote.TreeTranspor
 
 // TestObserveRemoteIdleCatchUpRecoversLostReport pins the Idle catch-up: the
 // server says Idle with this round closed and the client holds no report
-// entry, so the round's report is collected and acked again -- the recovery
-// for an /ack reply that never reached the client.
+// entry, so the round's report is collected -- the recovery for a close that
+// another machine confirmed before this one had its report.
 //
-// Mutation: drop the Idle catch-up and no report entry or Ack appears.
+// Mutation: drop the Idle catch-up and no report entry appears.
 func TestObserveRemoteIdleCatchUpRecoversLostReport(t *testing.T) {
 	t.Parallel()
 
@@ -4200,9 +4199,6 @@ func TestObserveRemoteIdleCatchUpRecoversLostReport(t *testing.T) {
 		t.Fatalf("SyncRemote: %v", err)
 	}
 
-	if !slices.Contains(fr.calls, "Ack:zen:api:1") {
-		t.Fatalf("Ack was not called after an Idle catch-up: %v", fr.calls)
-	}
 	entries, err := st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
@@ -4220,8 +4216,7 @@ func TestObserveRemoteIdleCatchUpRecoversLostReport(t *testing.T) {
 }
 
 // TestObserveRemoteIdleWithReportDoesNotCatchUp is the guard beside it: a
-// report entry already on disk means the ack (or the local bookkeeping) got
-// through, so an Idle view must not collect the round a second time.
+// report entry already on disk means the close was brought home, so an Idle view must not collect the round a second time.
 func TestObserveRemoteIdleWithReportDoesNotCatchUp(t *testing.T) {
 	t.Parallel()
 
@@ -4249,7 +4244,7 @@ func TestObserveRemoteIdleWithReportDoesNotCatchUp(t *testing.T) {
 	}
 
 	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") || strings.HasPrefix(c, "RoundFile:") {
+		if strings.HasPrefix(c, "RoundFile:") {
 			t.Fatalf("a round with a report entry was caught up again: %v", fr.calls)
 		}
 	}
@@ -4651,7 +4646,9 @@ func TestCatchUpAdoptedBranchAbsorbsServerRef(t *testing.T) {
 	}
 }
 
-func TestCatchUpFetchesStream(t *testing.T) {
+// TestCatchUpLeavesTheStreamForLater pins that the report does not wait for the runner's
+// raw output, which can be any size and is collected with the rest of the round.
+func TestCatchUpLeavesTheStreamForLater(t *testing.T) {
 	t.Parallel()
 
 	st := storetest.New(t)
@@ -4681,68 +4678,15 @@ func TestCatchUpFetchesStream(t *testing.T) {
 		t.Fatalf("Reconcile: %v", err)
 	}
 
-	got, err := os.ReadFile(st.RunnerStreamPath("api", 1))
-	if err != nil {
-		t.Fatalf("read stream file: %v", err)
+	if n := countCalls(fr, "RoundFile:zen:api:1:stream"); n != 0 {
+		t.Errorf("the catch-up fetched the stream: %v", fr.calls)
 	}
-	if string(got) != streamBody {
-		t.Fatalf("stream file = %q, want %q", string(got), streamBody)
-	}
-	found := false
-	for _, c := range fr.calls {
-		if c == "RoundFile:zen:api:1:stream" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("catch-up never fetched the stream file: %v", fr.calls)
-	}
-}
-
-func TestCatchUpStreamMissingIsFine(t *testing.T) {
-	t.Parallel()
-
-	st := storetest.New(t)
-	b := remoteBinding("zen")
-	if err := st.Save(b); err != nil {
-		t.Fatal(err)
-	}
-
-	fr := &fakeRemote{
-		getBindingResp: remote.BindingView{RoundState: remote.RoundClosed, ClosedRound: 1},
-		roundFileFunc: func(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error) {
-			if kind == "report" {
-				return io.NopCloser(strings.NewReader("Finished round 1\n")), nil
-			}
-			return nil, &client.HTTPError{Status: 404, Body: remote.ErrorBody{Code: "not_found", Message: "no " + kind}}
-		},
-	}
-	fg := &fakeGit{}
-	rt := Runtime{Store: st, Remote: fr, Git: fg, Now: func() time.Time { return baseTime }}
-
-	got, err := reconcile(t, rt, b)
-	if err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	if got.State == store.StateNeedsYou {
-		t.Fatalf("a missing stream file must not halt: %+v", got)
-	}
-	if _, err := os.Stat(st.RunnerStreamPath("api", 1)); !os.IsNotExist(err) {
-		t.Fatalf("stream file exists (stat err = %v), want none", err)
-	}
-
 	entries, err := st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
 	}
-	hasReport := false
-	for _, e := range entries {
-		if e.Kind == store.KindReport {
-			hasReport = true
-		}
-	}
-	if !hasReport {
-		t.Fatal("no report entry: catch-up must still complete")
+	if !HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
+		t.Errorf("no report entry: %+v", entries)
 	}
 }
 
@@ -5171,16 +5115,11 @@ func TestCatchUpBranchCheckedOutRetries(t *testing.T) {
 	if got.State == store.StateNeedsYou {
 		t.Fatal("a checked-out branch must retry quietly, not halt")
 	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			t.Fatalf("Ack called despite the absorb never completing: %v", fr.calls)
-		}
-	}
 }
 
 // TestCatchUpRewriteOnCheckedOutBaseRetries pins the re-base's refusal: the
 // mirror is the repo's own current branch, so git will not delete it. The round
-// retries quietly -- no failure count, no halt, no ack and no absorb -- exactly
+// retries quietly -- no failure count, no halt, no report and no absorb -- exactly
 // as a checked-out absorb always has.
 //
 // Mutation: match only "checked out" and the wording git gives a branch held by
@@ -5246,11 +5185,6 @@ func TestCatchUpRewriteOnCheckedOutBaseRetries(t *testing.T) {
 	}
 	if len(ft.absorbCalls) != 0 {
 		t.Fatalf("Absorb calls = %d, want 0: the refused reset comes first", len(ft.absorbCalls))
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			t.Fatalf("Ack called though the round never closed: %v", fr.calls)
-		}
 	}
 	if head, ok, _ := g.RefSHA(ctx, clientRepo, "refs/heads/relevo/api"); !ok || head != r1 {
 		t.Fatalf("mirror = %q (ok=%v), want the untouched %q", head, ok, r1)
@@ -5441,11 +5375,11 @@ func TestCatchUpBundleFailuresHaltAtTen(t *testing.T) {
 
 // TestCatchUpAbsorbIgnoresAFailureWhenTheBranchHoldsTheRound pins the
 // verified-store gate: an absorb error for a round the binding's branch
-// already holds is not counted, because the catch-up can still ack, report
+// already holds is not counted, because the catch-up can still report
 // and close the round.
 //
 // Mutation: make absorbHoldsRound always false and the failure is counted
-// instead, so no Ack and no report entry appear.
+// instead, so no report entry appears.
 func TestCatchUpAbsorbIgnoresAFailureWhenTheBranchHoldsTheRound(t *testing.T) {
 	t.Parallel()
 
@@ -5490,15 +5424,6 @@ func TestCatchUpAbsorbIgnoresAFailureWhenTheBranchHoldsTheRound(t *testing.T) {
 	if got.Round != 2 {
 		t.Fatalf("Round = %d, want 2: the round must close", got.Round)
 	}
-	foundAck := false
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			foundAck = true
-		}
-	}
-	if !foundAck {
-		t.Fatalf("Ack never called once the store held the round: %v", fr.calls)
-	}
 	entries, err := st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
@@ -5508,14 +5433,14 @@ func TestCatchUpAbsorbIgnoresAFailureWhenTheBranchHoldsTheRound(t *testing.T) {
 	}
 }
 
-// TestCatchUpAbsorbRecoveryClearsTheHaltWithoutAdvancingTheRound pins the
+// TestCatchUpAbsorbRecoveryClearsTheHalt pins the
 // clear: an absorb that succeeds after the binding was halted on absorb
 // failures clears the halt at the absorb step, so the binding relays again
-// even when the ack is lost and the round cannot close.
+// and the round closes.
 //
 // Mutation: drop the clear and State/Halt stay NEEDS YOU with the failure
 // count still at the threshold.
-func TestCatchUpAbsorbRecoveryClearsTheHaltWithoutAdvancingTheRound(t *testing.T) {
+func TestCatchUpAbsorbRecoveryClearsTheHalt(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -5544,7 +5469,6 @@ func TestCatchUpAbsorbRecoveryClearsTheHaltWithoutAdvancingTheRound(t *testing.T
 			return nil, &client.HTTPError{Status: 404, Body: remote.ErrorBody{Code: "not_found", Message: "no " + kind}}
 		},
 		roundBundleResp: bundle,
-		ackErr:          errors.New("ack reply lost"),
 	}
 	rt := Runtime{
 		Store:     st,
@@ -5566,15 +5490,15 @@ func TestCatchUpAbsorbRecoveryClearsTheHaltWithoutAdvancingTheRound(t *testing.T
 	if got.RemoteAbsorbFailures != 0 {
 		t.Fatalf("RemoteAbsorbFailures = %d, want 0", got.RemoteAbsorbFailures)
 	}
-	if got.Round != 1 {
-		t.Fatalf("Round = %d, want 1: the clear does not advance the round", got.Round)
+	if got.Round != 2 {
+		t.Fatalf("Round = %d, want 2: the round that got through closes", got.Round)
 	}
 }
 
 // TestCatchUpBundleFailureRecoveryClearsTheHalt is the bundle half of the
 // recovery rule: a fetch that succeeds after the binding was halted on bundle
-// failures clears the halt at the absorb step, so the binding relays again even
-// when the ack is lost and the round cannot close.
+// failures clears the halt at the absorb step, so the binding relays again and
+// the round closes.
 //
 // Mutation: drop the bundle counter from clearAbsorbHalt and State/Halt stay
 // NEEDS YOU.
@@ -5607,7 +5531,6 @@ func TestCatchUpBundleFailureRecoveryClearsTheHalt(t *testing.T) {
 			return nil, &client.HTTPError{Status: 404, Body: remote.ErrorBody{Code: "not_found", Message: "no " + kind}}
 		},
 		roundBundleResp: bundle,
-		ackErr:          errors.New("ack reply lost"),
 	}
 	rt := Runtime{
 		Store:     st,
@@ -5629,8 +5552,8 @@ func TestCatchUpBundleFailureRecoveryClearsTheHalt(t *testing.T) {
 	if got.RemoteBundleFailures != 0 {
 		t.Fatalf("RemoteBundleFailures = %d, want 0", got.RemoteBundleFailures)
 	}
-	if got.Round != 1 {
-		t.Fatalf("Round = %d, want 1: the clear does not advance the round", got.Round)
+	if got.Round != 2 {
+		t.Fatalf("Round = %d, want 2: the round that got through closes", got.Round)
 	}
 }
 
@@ -5794,129 +5717,6 @@ func TestReconcileRemoteUnknownServerIsNotRunning(t *testing.T) {
 	}
 	if got.Builder.RemoteStatus != "unknown server" {
 		t.Fatalf("RemoteStatus = %q, want the unknown-server status", got.Builder.RemoteStatus)
-	}
-}
-
-// TestCatchUpAckFailureLeavesTheReportUnqueued pins that the report waits for
-// the ack: a failed ack leaves the absorbed bookkeeping committed but queues
-// nothing, and the next pass re-collects the still-closed round and retries.
-func TestCatchUpAckFailureLeavesTheReportUnqueued(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	st := storetest.New(t)
-	if err := st.Save(remoteBinding("zen")); err != nil {
-		t.Fatal(err)
-	}
-	fr := roundClosedRemote()
-	fr.roundBundleResp = nil
-	fr.ackErr = errors.New("boom")
-	rt := Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
-
-	if err := NewDaemon(rt, time.Second).Tick(ctx); err != nil {
-		t.Fatalf("Tick: %v", err)
-	}
-
-	entries, err := st.ReadLog("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
-		t.Fatalf("report queued despite the ack failure: %+v", entries)
-	}
-	got, err := st.Load("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Round != 1 {
-		t.Errorf("Round = %d after the failed ack, want 1", got.Round)
-	}
-	if got.Builder.LastKnown != "c0ffee" {
-		t.Errorf("LastKnown = %q, want the committed result commit", got.Builder.LastKnown)
-	}
-	if n := countCalls(fr, "Ack:"); n != 1 {
-		t.Errorf("Ack calls = %d, want 1", n)
-	}
-
-	fr.ackErr = nil
-	if err := NewDaemon(rt, time.Second).Tick(ctx); err != nil {
-		t.Fatalf("Tick (retry): %v", err)
-	}
-
-	entries, err = st.ReadLog("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reports := 0
-	for _, e := range entries {
-		if e.Kind == store.KindReport {
-			reports++
-		}
-	}
-	if reports != 1 {
-		t.Errorf("report entries = %d, want exactly 1 after the retry", reports)
-	}
-	got, err = st.Load("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Round != 2 {
-		t.Errorf("Round = %d after the retry, want 2", got.Round)
-	}
-	if n := countCalls(fr, "Ack:"); n != 2 {
-		t.Errorf("Ack calls = %d, want 2", n)
-	}
-}
-
-// TestCatchUpSettleSkipsAChangedBinding pins the phase-B guard: a binding that
-// moved on between the ack and the report keeps its new state and gets no
-// report entry. The downloaded report file stays in place; the Idle recovery
-// collects a live binding on its next pass.
-func TestCatchUpSettleSkipsAChangedBinding(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	st := storetest.New(t)
-	if err := st.Save(remoteBinding("zen")); err != nil {
-		t.Fatal(err)
-	}
-	fr := roundClosedRemote()
-	fr.roundBundleResp = nil
-	fr.beforeCall = func(call string) {
-		if !strings.HasPrefix(call, "Ack:") {
-			return
-		}
-		cur, err := st.Load("api")
-		if err != nil {
-			t.Fatalf("load during ack: %v", err)
-		}
-		cur.State = store.StateDone
-		if err := st.Save(cur); err != nil {
-			t.Fatalf("mark done during ack: %v", err)
-		}
-	}
-	rt := Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
-
-	if _, err := SyncRemote(ctx, rt); err != nil {
-		t.Fatalf("SyncRemote: %v", err)
-	}
-
-	got, err := st.Load("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.State != store.StateDone {
-		t.Fatalf("state = %s, want done: a binding that moved on must keep its state", got.State)
-	}
-	if got.Round != 1 {
-		t.Errorf("Round = %d, want 1", got.Round)
-	}
-	entries, err := st.ReadLog("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
-		t.Fatalf("report queued for a binding that moved on: %+v", entries)
 	}
 }
 

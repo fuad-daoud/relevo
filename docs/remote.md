@@ -18,13 +18,13 @@ On a fresh server host, the first run looks like:
 
 On the server machine, the admin runs these on the server host. No `--state` is needed: an admin verb reads the running daemon's root from the database's `serve.daemon` record (an explicit `--state` still wins, and a stale record falls back to the default root with a note):
 
-- `relevo serve status [--json]` prints active bindings across all owners as JSON (top-level keys `builders`, `last_contact` and `owners`), sorted by owner label. A binding's contact is recorded at most once an hour, so `last_contact` can trail a polling client by up to an hour. An owner's `strays` lists each worktree directory no live binding owns, with its reason (`clean`, `dirty` or `git does not recognise it`), size and removal command. Nothing removes a stray on its own.
+- `relevo serve status [--json]` prints active bindings across all owners as JSON (top-level keys `builders`, `last_contact` and `owners`), sorted by owner label. A binding's contact is recorded at most once an hour, so `last_contact` can trail a polling client by up to an hour. An owner's `strays` lists each worktree directory no live binding owns, with its reason (`clean`, `dirty` or `git does not recognise it`), size and removal command. Nothing removes a stray on its own. An owner's `waiting` lists each closed round that no machine has collected for seven days: the binding, the round, its age and the size of its files.
 - `relevo show <name> --owner <label|id>` prints one round's prompt, report, diff, drift, log or transcript, with `relevo show`'s flags. Read-only, and it reads live bindings only: a non-live binding reads as "binding not found".
 - `relevo show <name> --owner <label|id> --log` prints that owner's binding log, with `relevo show --log`'s `--round`, `--after`, `--json` and `--follow`. Read-only: `--owner` is an exact label or an exact client id, and nothing is stamped or created.
 - `relevo serve clients` lists enrolled clients and their revocation status.
 - `relevo serve gc --abandoned <duration>` prunes abandoned bindings whose last activity is older than the threshold by archiving them (running rounds are never touched). Contact is recorded hourly, so a threshold under an hour can archive a binding its client still polls.
 - `relevo serve remove-stray --owner <label|id> <name> [--json]` deletes one stray worktree, including any uncommitted work in it. It refuses a tree a live binding owns, an entry under ten minutes old, and anything that is not a directory. The branch stays.
-- A **DONE** served binding is collected once its last round has been acked by the client, or after seven days without an ack: the daemon removes its worktree, deletes its branch and every `refs/relevo/<name>/*` ref in the owner's bare repo, and archives its record in the database (this cleanup lands in the server's next round). Every server unbind releases the binding's branch and refs as well. A bare repo is deleted once no live binding uses it, and the next bind of that repository recreates it.
+- The server deletes nothing of a closed round until the client has confirmed that it holds all of it. One hour after the last round of a **DONE** binding is confirmed, the daemon removes its worktree, its branch and refs, its record and its files. Without a confirmation only the worktree goes, after seven days; uncommitted work in it is kept as a commit first. The files and commits stay for as long as it takes. Every server unbind releases the binding's branch and refs as well. A bare repo is deleted once no binding uses it and every round built in it is confirmed, and the next bind of that repository recreates it.
 
 What `relevo serve` does not do: it runs no MasterMind and provides no administrative verbs over the network (administration happens on the server host). Tenants are protected from each other over the wire and from a passive network, but not from the server admin or from each other at the OS level where all builders run under the same unix user.
 
@@ -157,9 +157,23 @@ check out something else, then `relevo wait`.
 
 `relevo send` also ships your repository's tags as data beside the bundle, and
 the server sets each one whose commit it already has, so a tagged server
-worktree can `git describe --tags`. Catch-up fetches the builder's own stream
-file (`NNN-runner.jsonl`) alongside the report, diff and log, so a remote
-round's failure carries its detail to the client.
+worktree can `git describe --tags`.
+
+The report comes first, with the diff and the log. If one of these cannot be
+brought home ten times in a row (the server's copy is damaged, or your machine
+cannot write it), the binding shows `NEEDS YOU` with the file, the round and the
+server; it goes on by itself once the file comes. Your daemon then collects the
+rest of the round behind it, however large: the builder's stream
+(`NNN-runner.jsonl`), check logs, artifacts and commits. It asks the server for
+the list of the round's files, checks each one against its SHA-256, saves them,
+and only then confirms the round, which lets the server delete its copy. A file
+that breaks off goes on where it stopped, and a round is fetched only while it fits
+and leaves `policy.disk_min_free_gb` (5 GB when unset) free. Rounds that closed while your machine
+was away are collected in the order they closed, also after weeks. When a round
+cannot be collected (a full disk, a damaged file, a server out of reach for a
+while), `relevo status` says why under `not collected`; the server keeps the
+round, and the daemon tries again every minute. A closed round that something
+still writes to (its gate, say) is shown there too, once that has lasted a day.
 
 What is refused: `--cwd` cannot be combined with `--server` (a remote binding
 is always created fresh, never bound to an existing directory); and
@@ -176,9 +190,10 @@ last round state the daemon observed there (`running`, `idle`, `closed`,
 `needs_you`, `unreachable`, `cert`) in the status column -- read from the
 store, never over the network, so it costs nothing extra. `relevo status`
 and each `relevo wait` poll additionally sync every remote
-binding first, so a round the server closed while your daemon was not
-running (or was never started) is collected without it -- a laptop closed
-overnight still shows the finished round on the next `relevo status`.
+binding first, so the report of a round the server closed while your daemon
+was not running (or was never started) arrives without it -- a laptop closed
+overnight still shows the finished round on the next `relevo status`. The rest
+of the round waits on the server until the daemon runs.
 `relevo doctor` adds one row per configured server: reachable and enrolled
 (`enrolled as <label>`), not yet enrolled (with the line to give the
 admin), unreachable, or a certificate that no longer matches the pinned

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/capture"
@@ -16,124 +17,121 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// catchUp fetches a closed round's files and bundle and installs them under
-// tx. Callers that fetched ahead pass their fetch to applyCatchUp instead, so
-// only the inline one-off path pays the fetch here.
-func catchUp(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView) (store.Binding, error) {
-	cf := fetchCatchUp(ctx, rt, b, view)
-	defer cf.release()
-	next, a, err := applyCatchUp(ctx, rt, tx, b, view, cf)
-	if a != nil {
-		return settleCatchUpInline(ctx, rt, tx, next, a)
+// closedRound is a close that applyCatchUpFiles installed, as its report entry needs it.
+type closedRound struct {
+	View       remote.BindingView // the closed round's facts
+	HaveReport bool               // a report temp was renamed into place
+	HaveDiff   bool               // the diff body was stored
+	GatePath   string             // where the fetched acceptance check's log landed, "" if none arrived
+	// Over is the halt of a reader round whose files are over the limit, "" for none.
+	Over string
+}
+
+// applyCatchUpFiles renames the fetched report and gate log into place and stores the
+// diff and the log under tx. What goes wrong leaves the binding for the next tick.
+func applyCatchUpFiles(rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView, cf *catchUpFetch) error {
+	n := view.ClosedRound
+	name := b.Name
+	// A reader has no report or diff: its downloaded artifacts are renamed
+	// into place instead, the output at the path reportPathFor recorded.
+	if b.Shape == store.ShapeReader {
+		if err := applyCatchUpArtifacts(b, n, cf); err != nil {
+			return err
+		}
+		return applyCatchUpLog(rt, tx, b, view, cf)
 	}
-	return next, err
-}
-
-// catchUpAck is a catch-up the apply half installed whose ack has not left yet.
-// The ack runs outside the state lock; only a successful one unblocks the
-// report entry.
-type catchUpAck struct {
-	Server       string             // b.Builder.Server at the apply
-	Name         string             // b.Name at the apply
-	Round        int                // view.ClosedRound: the round to ack and to file the report under
-	BindingRound int                // b.Round at the apply: guards the report against a binding that moved on
-	View         remote.BindingView // the closed-round facts the report entry is built from
-	HaveReport   bool               // a report temp was renamed into place
-	HaveDiff     bool               // the diff body was stored
-	GatePath     string             // where the fetched acceptance check's log landed, "" if none arrived
-}
-
-// matches reports whether b is still the binding the ack was for: same name,
-// same round, still remote, and in a known live state. A false answer means the
-// report is not queued; the pass that moved the binding owns it.
-func (a *catchUpAck) matches(b store.Binding) bool {
-	return b.Name == a.Name &&
-		b.Round == a.BindingRound &&
-		b.Builder.Remote() &&
-		b.State != store.StateDone &&
-		b.State != store.StatePaused &&
-		store.KnownState(b.State)
-}
-
-// ackCatchUp acks a collected round outside the state lock. A failure warns
-// here with no report queued; the still-closed round is re-collected by the
-// next pass.
-func ackCatchUp(ctx context.Context, rt Runtime, a *catchUpAck) error {
-	if _, err := rt.Remote.Ack(ctx, a.Server, a.Name, a.Round); err != nil {
-		slog.Warn("ack failed", "server", a.Server, "name", a.Name, "round", a.Round, "err", err)
+	if cf.ReportTemp != "" {
+		path := rt.Store.ReportPath(name, n)
+		if err := os.Rename(cf.ReportTemp, path); err != nil {
+			return bringHomeErr(b, n, filepath.Base(path), err)
+		}
+	}
+	if cf.DiffTemp != "" {
+		path := rt.Store.DiffPath(name, n)
+		if err := putFetched(tx, name, n, path, cf.DiffTemp); err != nil {
+			return bringHomeErr(b, n, filepath.Base(path), err)
+		}
+	}
+	if err := applyCatchUpLog(rt, tx, b, view, cf); err != nil {
 		return err
+	}
+	if cf.GateTemp != "" {
+		if err := os.Rename(cf.GateTemp, cf.GatePath); err != nil {
+			return bringHomeErr(b, n, filepath.Base(cf.GatePath), err)
+		}
 	}
 	return nil
 }
 
-// settleCatchUpInline finishes a catch-up for a caller that still holds the
-// lock, for the inline paths.
-func settleCatchUpInline(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, a *catchUpAck) (store.Binding, error) {
-	if err := ackCatchUp(ctx, rt, a); err != nil {
-		return b, nil
+// putFetched saves a fetched temp file as the round's file at path.
+func putFetched(tx *store.Tx, name string, round int, path, temp string) error {
+	f, err := os.Open(temp)
+	if err != nil {
+		return err
 	}
-	return applyCatchUpReport(ctx, rt, tx, b, a)
+	defer func() { _ = f.Close() }() // it was only read
+	return tx.PutRoundFileFrom(name, round, path, f)
 }
 
-// applyCatchUpFiles renames the fetched report, log and stream temps into
-// place and stores the diff and DB-form log under tx. A failure anywhere warns
-// and leaves the binding for the next tick.
-func applyCatchUpFiles(rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView, cf *catchUpFetch) bool {
-	// A reader has no report or diff: its downloaded artifacts are renamed
-	// into place instead, the output at the path reportPathFor recorded.
-	if b.Shape == store.ShapeReader {
-		return applyCatchUpArtifacts(cf)
+func applyCatchUpLog(rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView, cf *catchUpFetch) error {
+	if cf.LogTemp == "" {
+		return nil
 	}
-	n := view.ClosedRound
-	name := b.Name
-	if cf.ReportTemp != "" {
-		path := rt.Store.ReportPath(name, n)
-		if err := os.Rename(cf.ReportTemp, path); err != nil {
-			slog.Warn("write report failed", "path", path, "err", err)
-			return false
-		}
+	path := rt.Store.BuilderLogPath(b.Name, view.ClosedRound)
+	if err := putFetched(tx, b.Name, view.ClosedRound, path, cf.LogTemp); err != nil {
+		return bringHomeErr(b, view.ClosedRound, filepath.Base(path), err)
 	}
-	if cf.Diff != nil {
-		path := rt.Store.DiffPath(name, n)
-		if err := tx.PutRoundFile(name, n, path, cf.Diff); err != nil {
-			slog.Warn("store diff failed", "path", path, "err", err)
-			return false
-		}
+	// The live mirror file would shadow the row on every read, and the
+	// seal pass would later store its partial copy over the whole log.
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("remove log mirror failed", "path", path, "err", err)
 	}
-	logPath := rt.Store.BuilderLogPath(name, n)
-	if cf.Log != nil {
-		if err := tx.PutRoundFile(name, n, logPath, cf.Log); err != nil {
-			slog.Warn("write log failed", "path", logPath, "err", err)
-			return false
-		}
-		// The live mirror file would shadow the row on every read, and the
-		// seal pass would later store its partial copy over the whole log.
-		if err := os.Remove(logPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			slog.Warn("remove log mirror failed", "path", logPath, "err", err)
-		}
-	}
-	streamPath := rt.Store.StreamPath(name, n)
-	if cf.StreamTemp != "" {
-		if err := os.Rename(cf.StreamTemp, streamPath); err != nil {
-			slog.Warn("write stream failed", "path", streamPath, "err", err)
-			return false
-		}
-	}
-	gatePath := cf.GatePath
-	if cf.GateTemp != "" {
-		if err := os.Rename(cf.GateTemp, gatePath); err != nil {
-			slog.Warn("write gate failed", "path", gatePath, "err", err)
-			return false
-		}
-	}
-	return true
+	return nil
 }
 
 // catchUpFailureBudget is how many consecutive failures of one catch-up stage
-// a closed round may suffer before the binding asks for a human. Both stages
-// mean the same thing -- this closed round cannot be brought home -- so they
+// a closed round may suffer before the binding asks for a human. Every stage
+// means the same thing -- this closed round cannot be brought home -- so they
 // share one number; there is no case for another.
 const catchUpFailureBudget = 10
+
+// bringHomeErr is the sentence a person reads of a closed round's file that did not come
+// or could not be written here.
+func bringHomeErr(b store.Binding, round int, file string, err error) error {
+	return fmt.Errorf("cannot bring home %s of round %d from %s: %w", file, round, b.Builder.Server, err)
+}
+
+// countFileFailure counts a round's file that could not be brought home, whichever file
+// it was, and halts at the shared budget with err as the reason. It only queues the
+// halt: each caller has its own place to deliver.
+func countFileFailure(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, err error) (store.Binding, error) {
+	if b.RemoteFileFailures == 0 {
+		slog.Warn("round file not brought home", "binding", b.Name, "err", err)
+	}
+	if b.RemoteFileFailures < catchUpFailureBudget {
+		b.RemoteFileFailures++
+		if b.RemoteFileFailures == catchUpFailureBudget {
+			// The close answered whatever this round halted for before, and one halt
+			// that was told keeps the next of its round untold.
+			b = ClearHaltFields(b)
+		}
+	}
+	if b.RemoteFileFailures < catchUpFailureBudget {
+		return b, nil
+	}
+	return haltBinding(ctx, rt, tx, b, b.Round, b.Name+": "+err.Error())
+}
+
+// clearFileHalt ends a run of countFileFailure once every file of the round came, and
+// the halt with it: what else keeps the round away says so itself.
+func clearFileHalt(b store.Binding) store.Binding {
+	if b.RemoteFileFailures >= catchUpFailureBudget {
+		b = ClearHaltFields(b)
+		b.State = store.StateActive
+	}
+	b.RemoteFileFailures = 0
+	return b
+}
 
 // applyCatchUpAbsorb records the fetch's bundle outcome in b under tx. stop
 // reports whether it already decided the binding's fate: a checked-out branch
@@ -168,13 +166,12 @@ func applyCatchUpAbsorb(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 // at the shared budget. The fetch half runs without the state lock, so the
 // count lands here. Unlike an absorb failure there is no verified-store gate: a
 // bundle that never arrived left nothing to check the round against.
-func applyCatchUpBundleFailure(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView, cf *catchUpFetch) (store.Binding, *catchUpAck, error) {
+func applyCatchUpBundleFailure(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView, cf *catchUpFetch) (store.Binding, error) {
 	b.RemoteBundleFailures++
 	if b.RemoteBundleFailures >= catchUpFailureBudget {
-		next, err := haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: cannot fetch round bundle %d from %s: %s", b.Name, view.ClosedRound, b.Builder.Server, cf.BundleErr))
-		return next, nil, err
+		return haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: cannot fetch round bundle %d from %s: %s", b.Name, view.ClosedRound, b.Builder.Server, cf.BundleErr))
 	}
-	return b, nil, nil
+	return b, nil
 }
 
 // absorbHoldsRound reports whether the binding's local branch already sits at
@@ -201,18 +198,24 @@ func absorbHoldsRound(ctx context.Context, rt Runtime, b store.Binding, view rem
 // clearAbsorbHalt clears a catch-up halt once a later attempt succeeds. A
 // round that got through after earlier failures proves those failures were
 // transient, so the binding relays again without waiting for the round to
-// close -- a lost ack otherwise leaves it asking for a human it does not need.
+// close.
 // Both counters admit a binding here: a bundle-fetch halt must clear the same
 // way as an absorb one. The round itself is untouched: only the close advances
 // it.
+//
+// A count below the budget asked for nobody, and one of the round's files that used up
+// its own has taken the halt over: what the binding asks for then stays.
 func clearAbsorbHalt(b store.Binding) store.Binding {
 	if b.RemoteAbsorbFailures == 0 && b.RemoteBundleFailures == 0 {
 		return b
 	}
+	halted := b.RemoteAbsorbFailures >= catchUpFailureBudget || b.RemoteBundleFailures >= catchUpFailureBudget
 	b.RemoteAbsorbFailures = 0
 	b.RemoteBundleFailures = 0
-	b = ClearHaltFields(b)
-	b.State = store.StateActive
+	if halted && b.RemoteFileFailures < catchUpFailureBudget {
+		b = ClearHaltFields(b)
+		b.State = store.StateActive
+	}
 	return b
 }
 
@@ -227,7 +230,7 @@ func clearAbsorbHalt(b store.Binding) store.Binding {
 // its log still reaches the entry, because the result is the fact the mirror's
 // chain maps red and green from; what it does not get is a path that reads as
 // a log and opens nothing.
-func remoteGateRecord(a *catchUpAck) *store.GateRecord {
+func remoteGateRecord(a *closedRound) *store.GateRecord {
 	if a.View.GateResult == "" {
 		return nil
 	}
@@ -240,7 +243,7 @@ func remoteGateRecord(a *catchUpAck) *store.GateRecord {
 // applyCatchUpReport queues the round's report entry: the client's own diff
 // entry from the server's facts first, then the payload, the stop entry and
 // the idle status, matching the inline path's order.
-func applyCatchUpReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, a *catchUpAck) (store.Binding, error) {
+func applyCatchUpReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, a *closedRound) (store.Binding, error) {
 	n := a.View.ClosedRound
 	name := b.Name
 
@@ -298,6 +301,10 @@ func applyCatchUpReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 		}); err != nil {
 			return next, err
 		}
+	}
+	if a.Over != "" && next.Halt == "" {
+		// Only the report was fetched, so the close could not count the files itself.
+		next = closeHaltOrOwe(ctx, rt, tx, next, n, a.Over)
 	}
 	// The caller (reconcileRemote or SyncRemote) decides whether to deliver.
 	next.Builder.RemoteStatus = "idle"

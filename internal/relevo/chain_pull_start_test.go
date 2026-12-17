@@ -239,7 +239,7 @@ func TestServedViewRoundStartReachesTheClosedRound(t *testing.T) {
 	}
 	b := store.Binding{
 		Name: "shop", State: store.StateActive, Round: 2,
-		Serve: &store.ServeFacts{ClosedRound: 1, AckedRound: 0},
+		Serve: &store.ServeFacts{ClosedRound: 1, ConfirmedRound: 0},
 	}
 
 	view := ServedView(b, entries, "record-id", "install-id")

@@ -403,12 +403,17 @@ func TestAServedRoundIsStored(t *testing.T) {
 	b := newBinding("api", "/srv/tree")
 	b.Serve = &ServeFacts{RepoID: "r", BareRepo: "/srv/r.git"}
 	for _, n := range [][2]int{{0, 0}, {1, 0}, {1, 1}, {2, 1}} {
-		b.Serve.ClosedRound, b.Serve.AckedRound = n[0], n[1]
+		b.Round, b.Serve.ClosedRound = n[0]+1, n[0]
+		// A save cannot confirm anything, whatever it says.
+		b.Serve.ConfirmedRound = 9
 		if err := s.Save(b); err != nil {
 			t.Fatalf("Save: %v", err)
 		}
+		if n[0] == n[1] && n[1] > 0 {
+			confirmServed(t, s, "api", n[1])
+		}
 		got, err := s.Load("api")
-		if err != nil || got.Serve.ClosedRound != n[0] || got.Serve.AckedRound != n[1] {
+		if err != nil || got.Serve.ClosedRound != n[0] || got.Serve.ConfirmedRound != n[1] {
 			t.Fatalf("Load = %+v, %v, want closed %d and confirmed %d", got.Serve, err, n[0], n[1])
 		}
 		list, err := s.List()

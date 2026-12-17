@@ -141,7 +141,7 @@ func TestRoundFileGateServesTheWholeMultiStageLog(t *testing.T) {
 
 // TestASavedRoundFileThatCannotBeReadIsNotAMiss pins the answer for a closed round's
 // file whose saved contents are damaged or gone. A client takes a 404 for "this round
-// has none" and acks the round, and then nothing asks for the file again.
+// has none" and delivers the round without it.
 func TestASavedRoundFileThatCannotBeReadIsNotAMiss(t *testing.T) {
 	for name, spoil := range map[string]func(path string) error{
 		"damaged": func(path string) error { return os.WriteFile(path, []byte("other"), 0o600) },
@@ -155,7 +155,7 @@ func TestASavedRoundFileThatCannotBeReadIsNotAMiss(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b.Serve.ClosedRound = 1
+			b.Round, b.Serve.ClosedRound = 2, 1
 			paths := map[string]string{
 				"diff":   rt.Store.DiffPath("api", 1),
 				"log":    rt.Store.BuilderLogPath("api", 1),

@@ -40,17 +40,12 @@ type remoteFetch struct {
 	EpisodeStart time.Time
 	// Observe is set for a member of a chain that runs on a server. Such a
 	// member observes the live round only: the fetch reads no catch-up, whose
-	// install and ack the chain pull owns, and the apply half writes the status
+	// install the chain pull owns, and the apply half writes the status
 	// word and stops short of the halt and settle a close would drive.
 	Observe bool
 	Log     *logMirror    // nil: nothing fetched to write (not running, error, no growth)
 	Drift   []byte        // nil: nothing fetched
 	CatchUp *catchUpFetch // nil: no catch-up was fetched
-	// Settle is what the apply half still owes once the lock is released: the
-	// closed round's ack, which must not run under the lock, and the report the
-	// ack gates. The apply half writes it; the caller that held the lock runs it
-	// (settleCatchUp, or settleCatchUpInline when it still holds the lock).
-	Settle *catchUpAck
 }
 
 func (f *remoteFetch) release() {
@@ -100,15 +95,7 @@ func fetchRemoteWithin(ctx context.Context, rt Runtime, b store.Binding, head ti
 		return f
 	}
 	f.View = view
-	// A close is collected by the fact that the server named a ClosedRound at
-	// or past this round, not by the state word that rides with it. The words
-	// are not exclusive: a round that closed and then halted again is both, and
-	// a needs_you or idle word on top of a close must not cost the client the
-	// round's report. A running or queued round has no close to collect, since
-	// ClosedRound only moves on a close.
-	if !f.Observe && view.ClosedRound >= f.Round &&
-		view.RoundState != remote.RoundRunning && view.RoundState != remote.RoundQueued &&
-		reportMissingForRound(rt, f.Name, f.Round) {
+	if !f.Observe && closeOwed(rt, b, view) {
 		f.CatchUp = fetchCatchUp(ctx, rt, b, view)
 		return f
 	}
@@ -119,6 +106,29 @@ func fetchRemoteWithin(ctx context.Context, rt Runtime, b store.Binding, head ti
 	f.Log = fetchLogMirror(ctx, rt, f.Server, f.Name, f.Round)
 	f.Drift = fetchDrift(ctx, rt, f.Server, f.Name, f.Round)
 	return f
+}
+
+// closeOwed reports whether the server closed b's round, or rounds after it, that this
+// machine has not brought home.
+//
+// A close is told by the view's ClosedRound and not by the state word beside it: the
+// round after it may be queued, run, or have halted by now, and none of that may cost
+// this machine the report. A halted round that is sent again is not closed, so it does
+// not read as one.
+func closeOwed(rt Runtime, b store.Binding, view remote.BindingView) bool {
+	return view.ClosedRound >= b.Round && reportMissingForRound(rt, b.Name, b.Round)
+}
+
+// roundView is the view as it was when the server closed round: a machine that was away
+// while several closed collects them one by one, the oldest first. A server that does
+// not list the round leaves only the newest close to collect.
+func roundView(view remote.BindingView, round int) remote.BindingView {
+	for _, facts := range view.Rounds {
+		if facts.Round == round {
+			return withRoundFacts(view, facts)
+		}
+	}
+	return view
 }
 
 // reportMissingForRound is the fetch half's unlocked read of the log, used to

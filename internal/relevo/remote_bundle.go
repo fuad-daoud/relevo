@@ -24,11 +24,12 @@ import (
 func fetchCatchUpBundle(ctx context.Context, rt Runtime, b store.Binding, view remote.BindingView, cf *catchUpFetch) {
 	n := view.ClosedRound
 	server, name := b.Builder.Server, b.Name
-	rcBundle, err := rt.Remote.RoundBundle(ctx, server, name, n, b.Builder.LastKnown)
+	since := bundleBase(ctx, rt, b)
+	rcBundle, err := rt.Remote.RoundBundle(ctx, server, name, n, since)
 	// Only the stale-base refusal earns the retry: the fallback force-moves the
 	// client's own ref, which a mirror that is fine must not lose to a
 	// transient failure.
-	rewritten := err != nil && b.Builder.LastKnown != "" && sinceStale(err)
+	rewritten := err != nil && since != "" && sinceStale(err)
 	if rewritten {
 		slog.Warn("round base was rewritten; fetching the whole branch", "server", server, "name", name, "round", n)
 		rcBundle, err = rt.Remote.RoundBundle(ctx, server, name, n, "")
@@ -72,6 +73,23 @@ func fetchCatchUpBundle(ctx context.Context, rt Runtime, b store.Binding, view r
 		}
 	}
 	absorbCatchUpBundle(ctx, rt, b, view, cf, rcBundle)
+}
+
+// bundleBase is the commit a bundle for b may start from, "" for the whole branch. A
+// repository that was cloned again may not have the last one this machine knew, and no
+// bundle that starts there could be taken in.
+//
+// Only a mirror asks for the whole branch then: git refuses to move one that went
+// another way, while an adopted branch is the mastermind's and would be moved unasked.
+func bundleBase(ctx context.Context, rt Runtime, b store.Binding) string {
+	known := b.Builder.LastKnown
+	if known == "" || rt.Git == nil || !holdsRoundMirror(b, b.Name) {
+		return known
+	}
+	if _, ok, err := rt.Git.RefSHA(ctx, b.Repo, known); err == nil && !ok {
+		return ""
+	}
+	return known
 }
 
 // holdsRoundMirror reports whether the binding's branch is the client's own

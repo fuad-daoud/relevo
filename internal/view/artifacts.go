@@ -154,7 +154,7 @@ func ArtifactCapExceeded(st *store.Store, b store.Binding, round int, artifactMa
 
 // ArtifactCapReason is the NEEDS YOU reason for an artifact directory over cap.
 func ArtifactCapReason(total, cap int64) string {
-	return fmt.Sprintf("artifacts over the cap: %s > %d MB (policy.artifact_max_mb)",
+	return fmt.Sprintf("artifacts over the cap: %s > %d MB; all of them are saved. Check that the round should write that much, or raise policy.artifact_max_mb",
 		FormatMB(total), cap/(1<<20))
 }
 

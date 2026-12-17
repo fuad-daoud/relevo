@@ -2024,9 +2024,10 @@ func TestRoundBundleAndAck(t *testing.T) {
 
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds/1/ack", nil, "")
 	requireStatus(t, resp, body, http.StatusOK)
-	if ackView := decodeView(t, body); ackView.AckedRound != 1 {
-		t.Fatalf("acked_round = %d, want 1", ackView.AckedRound)
+	if ackView := decodeView(t, body); ackView.RoundState != remote.RoundClosed {
+		t.Fatalf("round_state after an ack that names no manifest = %q, want closed", ackView.RoundState)
 	}
+	confirmBinding(t, env, "api")
 
 	resp, body = doSigned(t, env.ts, env.kp, "GET", "/v1/bindings/api", nil, "")
 	requireStatus(t, resp, body, http.StatusOK)
@@ -2266,16 +2267,8 @@ func TestStopOnHaltedBindingPerformsStop(t *testing.T) {
 		t.Errorf("second stop code = %q, want %q", errBody.Code, remote.CodeNothingToStop)
 	}
 
-	// The stop closed round 1 but the close is un-acked, so the view still
-	// owes the client that close (RoundStateOf reports closed while
-	// ClosedRound > AckedRound). A real client collects it before resending;
-	// model the ack here, then the resend sees a clean slate.
-	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds/1/ack", nil, "")
-	requireStatus(t, resp, body, http.StatusOK)
-	if ackView := decodeView(t, body); ackView.AckedRound != 1 {
-		t.Fatalf("acked_round = %d, want 1", ackView.AckedRound)
-	}
-
+	// The client need not have confirmed round 1 to go on, nor does the next round
+	// hide that it is still to be collected.
 	outRef := "refs/relevo/api/out"
 	bundleBytes := snapshotRef(t, env, env.clientDir, outRef)
 	formBytes, ct := makeRoundForm(t, 2, "# Plan B", bundleBytes)

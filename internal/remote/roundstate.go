@@ -6,19 +6,16 @@ import (
 
 // RoundStateOf returns the execution state of an owned binding.
 //
-// An un-acked close outranks later state because the client fetches catch-up
-// by this word: a needs_you view makes the client skip the fetch, so the
-// round would never close.
+// A round that closed and is not confirmed yet hides nothing that came after it: a
+// confirmation waits for every file of the round, which can take long, and the next
+// round may run or halt meanwhile. A client therefore collects a close by the view's
+// ClosedRound and never by this word.
 func RoundStateOf(b store.Binding, entries []store.LogEntry) RoundState {
-	if b.Serve != nil && b.Serve.ClosedRound > b.Serve.AckedRound {
-		return RoundClosed
-	}
 	if b.State == store.StateNeedsYou {
 		return RoundNeedsYou
 	}
 	// A broken builder has no process to run the round, whatever the entries
-	// say about it, so it outranks the open-round arms below -- but not the
-	// close above, which the owner is still owed.
+	// say about it, so it outranks the open-round arms below.
 	//
 	// A switchable break is not that: the server retries it on its next tick
 	// and deliberately notifies nobody about it, so reporting it broken makes
@@ -34,6 +31,9 @@ func RoundStateOf(b store.Binding, entries []store.LogEntry) RoundState {
 	}
 	if open {
 		return RoundRunning
+	}
+	if b.Serve != nil && b.Serve.ClosedRound > b.Serve.ConfirmedRound {
+		return RoundClosed
 	}
 	return RoundIdle
 }

@@ -108,7 +108,7 @@ func TestQueueReportArtifactCapHaltWaitOnClosedRound(t *testing.T) {
 	if got.State != store.StateNeedsYou {
 		t.Fatalf("State = %q, want %q", got.State, store.StateNeedsYou)
 	}
-	wantHalt := "artifacts over the cap: 2 > 1 MB (policy.artifact_max_mb)"
+	wantHalt := "artifacts over the cap: 2 > 1 MB; all of them are saved. Check that the round should write that much, or raise policy.artifact_max_mb"
 	if got.Halt != wantHalt {
 		t.Fatalf("Halt = %q, want %q", got.Halt, wantHalt)
 	}
