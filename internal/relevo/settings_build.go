@@ -1,10 +1,11 @@
-package uplink
+package relevo
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -15,7 +16,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/roles"
@@ -34,7 +34,7 @@ type roundConfig struct {
 
 // loadRoundConfig reads the config now, so a round runs with an edit made since
 // this process started.
-func loadRoundConfig(rt relevo.Runtime) (roundConfig, error) {
+func loadRoundConfig(rt Runtime) (roundConfig, error) {
 	c := roundConfig{candidates: rt.Candidates, registry: rt.RoleRegistry(), accounts: rt.Accounts}
 	if rt.Config == nil {
 		return c, nil
@@ -61,37 +61,54 @@ func loadRoundConfig(rt relevo.Runtime) (roundConfig, error) {
 	return c, nil
 }
 
-// roundSettings is everything b's next round runs with, as this machine's config
-// says now. builder names the candidate to send first, "" for the one b is
+// BuildRoundSettings is everything b's next round runs with, as this machine's
+// config says now; a member of a running chain runs with what the chain stored
+// at its start. builder names the candidate to send first, "" for the one b is
 // pinned to, if any.
-func roundSettings(rt relevo.Runtime, b store.Binding, builder string) (remote.RoundSettings, error) {
-	cfg, err := loadRoundConfig(rt)
+func BuildRoundSettings(rt Runtime, b store.Binding, builder string) (remote.RoundSettings, error) {
+	s, ok, err := chainMemberSettings(rt, b)
+	if !ok && err == nil {
+		var cfg roundConfig
+		if cfg, err = loadRoundConfig(rt); err != nil {
+			return remote.RoundSettings{}, err
+		}
+		s, err = cfg.settings(b, builder)
+	}
 	if err != nil {
 		return remote.RoundSettings{}, err
 	}
-	role, ok := cfg.registry.Role(b.WriterRole())
-	if !ok {
-		return remote.RoundSettings{}, fmt.Errorf("actor %q is not in this machine's config: %w", b.WriterRole(), resolve.ErrUnknownRole)
-	}
-	s := remote.RoundSettings{Actor: role.Name, TimeoutMS: b.RoundTimeoutMS}
-	if role.Shape == harness.ShapeBuilder {
+	s.TimeoutMS = b.RoundTimeoutMS
+	if b.Shape != store.ShapeReader {
 		s.Check, s.Repairs = b.Gate, b.Regate
 	}
-	if s.Candidates, err = cfg.sentCandidates(role, b, builder); err != nil {
-		return s, err
-	}
-	s.Logins = cfg.logins(s.Candidates)
-	s.ActorDef, s.Agents = cfg.sentActor(role)
-	if s.ActorDef.Tier = b.Tier; s.ActorDef.Tier == "" {
-		s.ActorDef.Tier = string(resolve.ResolveTier("", s.Candidates[0], cfg.registry, role.Name))
+	if b.Tier != "" {
+		s.ActorDef.Tier = b.Tier
 	}
 	return s, nil
 }
 
-// encodeSettings checks s as the server will and returns it as sent, so what a
+// settings is what b's actor runs with: its candidates, its definition and its
+// agents.
+func (c roundConfig) settings(b store.Binding, builder string) (remote.RoundSettings, error) {
+	role, ok := c.registry.Role(b.WriterRole())
+	if !ok {
+		return remote.RoundSettings{}, fmt.Errorf("actor %q is not in this machine's config: %w", b.WriterRole(), resolve.ErrUnknownRole)
+	}
+	s := remote.RoundSettings{Actor: role.Name}
+	var err error
+	if s.Candidates, err = c.sentCandidates(role, b, builder); err != nil {
+		return s, err
+	}
+	s.Logins = c.logins(s.Candidates)
+	s.ActorDef, s.Agents = c.sentActor(role)
+	s.ActorDef.Tier = string(resolve.ResolveTier("", s.Candidates[0], c.registry, role.Name))
+	return s, nil
+}
+
+// EncodeRoundSettings checks s as the server will and returns it as sent, so what a
 // server would refuse never leaves this machine. own are paths of this machine
 // that must not be in it.
-func encodeSettings(s remote.RoundSettings, own ...string) ([]byte, error) {
+func EncodeRoundSettings(s remote.RoundSettings, own ...string) ([]byte, error) {
 	if err := s.Validate(); err != nil {
 		return nil, fmt.Errorf("%w; nothing was sent", err)
 	}
@@ -131,7 +148,7 @@ func (c roundConfig) sentCandidates(role roles.Role, b store.Binding, builder st
 		}
 	}
 	if builder != "" && !found {
-		return nil, fmt.Errorf("%w %s: %w", relevo.ErrBadBuilder, builder, resolve.ErrRoleNotServed)
+		return nil, fmt.Errorf("%w %s: %w", ErrBadBuilder, builder, resolve.ErrRoleNotServed)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("actor %s has no candidate on this machine: %w", role.Name, resolve.ErrRoleNotServed)
@@ -234,13 +251,10 @@ func defines(doc config.AgentEntryDoc, name string) bool {
 	return false
 }
 
-// refuseOwnPaths refuses settings that name this machine's home directory or one
-// of own anywhere: an agent's text or a check written for this machine would fail
-// there, and would tell the server where its sender works.
+// refuseOwnPaths refuses settings that name this machine's home directory, one of
+// own or its repository anywhere: an agent's text or a check written for this
+// machine would fail there, and would tell the server where its sender works.
 func refuseOwnPaths(s remote.RoundSettings, own []string) error {
-	if home, err := os.UserHomeDir(); err == nil {
-		own = append(own, home)
-	}
 	var texts []string
 	for _, a := range s.Agents {
 		texts = append(texts, a.Entry.Source)
@@ -253,16 +267,52 @@ func refuseOwnPaths(s remote.RoundSettings, own []string) error {
 	if err != nil {
 		return err
 	}
-	texts = append(texts, rest...)
-	for _, dir := range own {
-		if strings.Trim(dir, "/.") == "" {
-			continue
-		}
-		if slices.ContainsFunc(texts, func(t string) bool { return namesDir(t, dir) }) {
-			return errors.New("the round's settings name a directory of this machine, which is never sent to a server: look in the check, the actor and the agent's text; nothing was sent")
-		}
+	if namesOwnDir(append(texts, rest...), own) {
+		return errors.New("the round's settings name a directory of this machine, which is never sent to a server: look in the check, the actor and the agent's text; nothing was sent")
 	}
 	return nil
+}
+
+// namesOwnDir reports whether one of texts names this machine's home directory,
+// one of own or the repository one of own is in.
+func namesOwnDir(texts, own []string) bool {
+	own = withRepoRoots(own)
+	if home, err := os.UserHomeDir(); err == nil {
+		own = append(own, home)
+	}
+	return slices.ContainsFunc(own, func(dir string) bool {
+		return strings.Trim(dir, "/.") != "" && slices.ContainsFunc(texts, func(t string) bool { return namesDir(t, dir) })
+	})
+}
+
+// withRepoRoots is own with the root of the repository each directory is in: a
+// round may be started below it, and only that start directory is on record. A
+// start through a link into the repository finds the root behind the link.
+func withRepoRoots(own []string) []string {
+	out := slices.Clone(own)
+	for _, dir := range own {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		out = append(out, repoRoot(dir))
+		if target, err := filepath.EvalSymlinks(dir); err == nil && target != dir {
+			out = append(out, target, repoRoot(target))
+		}
+	}
+	return out
+}
+
+// repoRoot is the nearest directory from dir up that holds a .git, a directory or
+// the file of a worktree, and dir when none does.
+func repoRoot(dir string) string {
+	for at := dir; ; at = filepath.Dir(at) {
+		if _, err := os.Lstat(filepath.Join(at, ".git")); err == nil {
+			return at
+		}
+		if filepath.Dir(at) == at {
+			return dir
+		}
+	}
 }
 
 // plainTexts is every string of v as it was written: the encoding escapes

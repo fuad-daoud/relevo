@@ -2,6 +2,7 @@ package relevo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -69,6 +70,9 @@ func resumeSameSession(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	prior := recordUsage(ctx, rt, src)
 	recordAllowance(rt, src)
 	next, err := resumeRound(ctx, rt, tx, b, sess, prompt, false)
+	if errors.Is(err, errLoginMoved) {
+		return startOverOnLogin(ctx, rt, tx, b, cause, prior, now)
+	}
 	if err != nil {
 		slog.Warn("same-session resume failed; falling through to the exit path",
 			"binding", b.Name, "round", b.Round, "session", sess, "err", err)

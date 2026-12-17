@@ -484,3 +484,41 @@ func TestForwardUnavailableCarriesLocalUntil(t *testing.T) {
 		}
 	}
 }
+
+// A login's gate that did not reach a server says so once and how to set it
+// there, like a provider's: a binding the server no longer has and a server this
+// machine does not know are no failure.
+func TestForwardedAccountGateFailures(t *testing.T) {
+	t.Parallel()
+
+	const next = "next: relevo gate --serve test@cp2 --for 1h0m0s --reason 'hit a limit'  # on zen"
+	accounts := remote.WhoAmI{Features: []string{remote.FeatureAccounts}}
+	for _, tc := range []struct {
+		name string
+		fr   *fakeRemote
+		want []string
+	}{
+		{"the server does not answer", &fakeRemote{whoAmIErr: errors.New("boom")},
+			[]string{"zen: read features: boom", next}},
+		{"no post arrives", &fakeRemote{whoAmIResp: accounts, unavailableErr: errors.New("boom")},
+			[]string{"zen: gated test@cp2", "a: zen: boom", next, "b: zen: boom"}},
+		{"the server has none of the bindings", &fakeRemote{whoAmIResp: accounts, unavailableErr: staleAnswer()},
+			[]string{"zen: gated test@cp2", "skipped 2 binding(s) the server no longer has"}},
+		{"the server is gone from the config meanwhile", &fakeRemote{whoAmIResp: accounts, unavailableErr: client.ErrUnknownServer},
+			[]string{"zen: gated test@cp2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.New(t)
+			saveOpenGate(t, st, "a", "zen")
+			saveOpenGate(t, st, "b", "zen")
+			rt := relevo.Runtime{Store: st, Remote: tc.fr, Gates: testGateKV(t), Candidates: candidateSet(t, testTwoProviderJSON), Now: func() time.Time { return baseTime }}
+			seedAccountGate(t, rt, "test", "cp2")
+
+			lines := ForwardUnavailable(context.Background(), rt, testOpencodeRef, "hit a limit", baseTime.Add(time.Hour))
+			if !slices.Equal(lines, tc.want) {
+				t.Errorf("lines = %q, want %q", lines, tc.want)
+			}
+		})
+	}
+}

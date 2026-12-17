@@ -388,6 +388,10 @@ func TestChainStartTakesTheRepoGate(t *testing.T) {
 	st := auditStore(t)
 	seedOneRepos(t, st, fmt.Sprintf(`{%q:{"name":"shop","gate":"make check"}}`, id))
 	rt.Config = st
+	// A chain's settings are read from the config it starts on.
+	putConfig(t, rt, config.Candidates, chainConfigCandidates)
+	putConfig(t, rt, config.Agents, chainConfigAgent("Build it."))
+	putConfig(t, rt, config.Actors, chainConfigActors(chainConfigList))
 	rt.Policy = policyWithGate("go vet ./...", nil)
 
 	res := startedChain(t, rt, ChainOptions{})

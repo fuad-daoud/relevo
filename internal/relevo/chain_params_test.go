@@ -1,12 +1,12 @@
 package relevo
 
 import (
+	"cmp"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/workflow"
@@ -183,6 +183,7 @@ func TestChainParamsMatchChainSettings(t *testing.T) {
 		{opts: ChainOptions{NoGate: true}},
 		{opts: ChainOptions{Regate: ptr(5)}},
 		{opts: ChainOptions{}, repo: repoActors},
+		{opts: ChainOptions{}, repo: RepoSettings{Gate: "make check"}},
 		{opts: ChainOptions{ReviewerActor: "flag-reviewer", PlannerActor: "flag-planner", BuilderActor: "flag-builder"}, repo: repoActors},
 	}
 	for _, def := range defs {
@@ -214,12 +215,9 @@ func TestChainParamsMatchChainSettings(t *testing.T) {
 					t.Errorf("%s %+v repo %+v: param %s = %q, want the settings' %q", def.Name, opts, repo, param, got, want)
 				}
 			}
-			builder := chainMembersFor(opts, set, repo)[0]
-			if builder.part != chain.MemberBuilder {
-				t.Fatalf("%s %+v repo %+v: first legacy member is part %q, want the builder", def.Name, opts, repo, builder.part)
-			}
-			if got := render("builder"); got != builder.actor {
-				t.Errorf("%s %+v repo %+v: param builder = %q, want the legacy member's %q", def.Name, opts, repo, got, builder.actor)
+			builder := cmp.Or(opts.BuilderActor, repo.BuilderActor, "builder")
+			if got := render("builder"); got != builder {
+				t.Errorf("%s %+v repo %+v: param builder = %q, want %q: the flag, then the repository entry", def.Name, opts, repo, got, builder)
 			}
 		}
 	}

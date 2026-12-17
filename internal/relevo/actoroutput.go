@@ -29,6 +29,9 @@ func ActorOutput(actors map[string]roles.Actor, agents map[string]roles.AgentEnt
 // actorOutput is ActorOutput through the loaded config, falling back to the
 // shipped labels when it cannot load: the label only words the prompt.
 func actorOutput(rt Runtime, actor, definition string) string {
+	if rt.RoundOutput != nil {
+		return rt.RoundOutput(actor, definition)
+	}
 	if rt.Config == nil {
 		return ActorOutput(nil, nil, actor, definition)
 	}
@@ -43,7 +46,13 @@ func actorOutput(rt Runtime, actor, definition string) string {
 // the resolved definition, else the actor name. The prompt that words the
 // reader's artifact directory and the close line that names the artifact both
 // call this, so the two labels cannot drift.
+//
+// A chain's member keeps the label its chain stored also after the chain ended:
+// its files were written under it.
 func readerOutputLabel(rt Runtime, b store.Binding) string {
+	if own, ok := ChainRuntime(rt, b, false); ok {
+		rt = own
+	}
 	actor := b.WriterRole()
 	definition := actor
 	if spec, err := resolve.BindingSpec(rt.RoleRegistry(), b, b.Builder.Kind); err == nil {

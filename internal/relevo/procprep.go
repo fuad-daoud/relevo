@@ -166,11 +166,10 @@ func accountEnvEntry(a *account.Account) []string {
 	return []string{name + "=" + home}
 }
 
-// accountFor returns the account a round on candidate c runs as: the first
-// account of c's harness serving c's provider, or nil when accounts are
-// unconfigured or no account serves the provider. The pool's config order is
-// the failover order the pick walks, so the home this pins is the one the
-// round's recorded account will name.
+// accountFor returns the account a round on candidate c runs as while none is
+// recorded for it: the first account of c's harness serving c's provider, or nil
+// when accounts are unconfigured or no account serves the provider. The pool's
+// config order is the failover order the pick walks.
 func accountFor(rt Runtime, c candidate.Candidate) *account.Account {
 	if len(rt.Accounts) == 0 {
 		return nil
@@ -184,4 +183,28 @@ func accountFor(rt Runtime, c candidate.Candidate) *account.Account {
 		return nil
 	}
 	return &a
+}
+
+// loginFor is the account the process of b's round on c runs as: the recorded one
+// while it is still in the pool, and the pool's first otherwise. A limit moves the
+// record to the next login of the pool, so the process has to follow it. nil is
+// the harness's own login.
+func loginFor(rt Runtime, b store.Binding, c candidate.Candidate) *account.Account {
+	if a, ok := accountByName(rt.Accounts.Pool(account.Kind(c.Harness), c.Provider), b.BuilderAccount); ok {
+		return &a
+	}
+	return accountFor(rt, c)
+}
+
+// startLogin is the login to record for a start of b on c: the one its process
+// gets, because a limit the process hits is kept against the recorded login. None
+// is named where none was recorded, and the old one stays while no login is left.
+func startLogin(rt Runtime, b store.Binding, c candidate.Candidate) string {
+	if b.BuilderAccount == "" {
+		return ""
+	}
+	if a := loginFor(rt, b, c); a != nil {
+		return a.Name
+	}
+	return b.BuilderAccount
 }

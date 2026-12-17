@@ -1,9 +1,50 @@
 {
-  "max_corrections": 2,
-  "reviewer_actor": "reviewer",
-  "planner_actor": "planner",
-  "security_actor": "security",
-  "security": true,
-  "gate": "make check",
-  "regate": 1
+  "round_settings": {
+    "builder": {
+      "actor": "builder",
+      "actor_def": {
+        "agent": "mine",
+        "tier": "edit"
+      },
+      "agents": {
+        "mine": {
+          "entry": {
+            "shape": "writer",
+            "native": {
+              "claude": {
+                "agent": "mine",
+                "requires": null
+              }
+            }
+          },
+          "files": {
+            "claude": "YmUgYnJpZWY="
+          }
+        }
+      },
+      "candidates": [
+        {
+          "name": "opus",
+          "harness": "claude",
+          "provider": "anthropic",
+          "model": "opus"
+        }
+      ],
+      "logins": {
+        "claude/anthropic": [
+          "work"
+        ]
+      },
+      "check": "make check",
+      "timeout_ms": 60000,
+      "repairs": 1
+    }
+  },
+  "named": [
+    "builder"
+  ],
+  "from": "review",
+  "params": {
+    "gate": "make check"
+  }
 }

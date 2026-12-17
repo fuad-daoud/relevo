@@ -178,12 +178,11 @@ func exitLostHead(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 		return b, true, nil
 	}
 
-	// A candidate the configured set no longer holds cannot be resumed or
-	// relaunched: pick again the way a switch does, at the accepted cost
-	// that switchBuilder restarts RoundStartedAt.
-	if staleBuilder(rt, b) {
-		next, err := switchBuilder(ctx, rt, tx, b,
-			"lost to a daemon restart; candidate "+b.BuilderCandidate+" is no longer configured", false, false)
+	// A candidate the configured set no longer holds, or this host can no
+	// longer run, cannot be resumed or relaunched: pick again the way a switch
+	// does, at the accepted cost that switchBuilder restarts RoundStartedAt.
+	if reason := builderGone(rt, b); reason != "" {
+		next, err := switchBuilder(ctx, rt, tx, b, "lost to a daemon restart; "+reason, false, false)
 		return next, true, err
 	}
 	return b, false, nil
@@ -208,6 +207,8 @@ func exitLostResume(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 		switch {
 		case err == nil:
 			how = "resumed session " + sess
+		case errors.Is(err, errLoginMoved):
+			next, err = startOnMovedLogin(ctx, rt, tx, b, text)
 		case errors.Is(err, harness.ErrResumeUnsupported):
 			// An unresumable kind falls back to a fresh relaunch, which is round
 			// 1's behaviour and needs no note.
@@ -359,7 +360,27 @@ func exitFreezeHold(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 	return next, true, nil
 }
 
+// exitCannotRun ends the recovery of an exited builder this host can no longer
+// run: a nudge, a resume and a relaunch would each start the same candidate again.
+// The switch is not counted, because the builder did not fail.
+func exitCannotRun(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, codeText string) (store.Binding, bool, error) {
+	why := builderCannotRun(rt, b)
+	if why == "" {
+		return b, false, nil
+	}
+	exited := fmt.Sprintf("exited (code %s) %s", codeText, text.WithoutArtifact(b.Shape == store.ShapeReader))
+	if reason := builderGone(rt, b); reason != "" {
+		next, err := switchBuilder(ctx, rt, tx, b, exited+"; "+reason, false, false)
+		return next, true, err
+	}
+	next, err := haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: builder %s and cannot be started again: %v", b.Name, exited, cannotRunRefusal(b.BuilderCandidate, why)))
+	return next, true, err
+}
+
 func exitTailSwitch(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, codeText string, now time.Time, switchable bool) (store.Binding, error) {
+	if next, handled, err := exitCannotRun(ctx, rt, tx, b, codeText); handled {
+		return next, err
+	}
 	// A builder that ended its turn cleanly without a report has left a session
 	// nothing will wake: resume it once with a nudge rather than spend a
 	// switch on work that is nearly done. Only a clean end earns it, under

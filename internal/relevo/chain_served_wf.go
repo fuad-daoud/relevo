@@ -6,37 +6,32 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-// servedChainDefinition resolves the shipped default with a served create's
-// wire settings on its params. internal/remote does not import
-// internal/workflow, so the values are assembled here. A settings create
-// never carries a cleanup, so the result is pruned to today's shape.
-func servedChainDefinition(req ServedChainRequest) (workflow.Definition, error) {
-	s := req.Settings
-	values := map[string]string{
-		"builder":         chainActorOrBuilder(req.BuilderActor),
-		"reviewer":        s.ReviewerActor,
-		"planner":         s.PlannerActor,
-		"scan":            strconv.FormatBool(s.Security),
-		"gate":            s.Gate,
-		"regate":          strconv.Itoa(s.Regate),
-		"max_corrections": strconv.Itoa(s.MaxCorrections),
+// chainSettingsOfParams is the settings def's params say, for a chain whose
+// sender resolved them: the definition is the one place it sent them.
+func chainSettingsOfParams(def workflow.Definition) chain.Settings {
+	text := func(param string) string {
+		if !chain.HasParam(def, param) {
+			return ""
+		}
+		return workflow.RenderParams(def, "{{params."+param+"}}")
 	}
-	// A blank security actor keeps the default's own value, so a later resume
-	// turning the scan on still has an actor to name.
-	if s.SecurityActor != "" {
-		values["security"] = s.SecurityActor
+	// A param that is no number was refused when the definition was read.
+	number := func(param string) int { n, _ := strconv.Atoi(text(param)); return n }
+	return chain.Settings{
+		MaxCorrections: number("max_corrections"),
+		ReviewerActor:  text("reviewer"),
+		PlannerActor:   text("planner"),
+		SecurityActor:  text("security"),
+		Security:       text("scan") == "true",
+		Gate:           text("gate"),
+		Regate:         number("regate"),
 	}
-	def, err := workflow.WithParams(workflow.Default(), values)
-	if err != nil {
-		return workflow.Definition{}, refusal.New("%v", err)
-	}
-	return workflow.PruneEmptyCleanup(def), nil
 }
 
 // servedChainEngineCreate writes the engine half of a served create: the

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/fuad-daoud/relevo/internal/account"
@@ -23,6 +25,10 @@ import (
 // upgradeSender is the one sentence a machine that sends rounds without their
 // settings gets.
 const upgradeSender = "this server runs a round with the settings sent beside it; upgrade relevo on the machine that sends the round"
+
+// upgradeChainSender is what a machine that sends a chain without its settings
+// gets.
+const upgradeChainSender = "this server runs a chain with the settings sent beside it; upgrade relevo on the machine that sends the chain"
 
 // ServerLimits is what this server decides about a round whatever was sent.
 type ServerLimits struct {
@@ -69,6 +75,33 @@ func lowerTiers(s *remote.RoundSettings, limits ServerLimits) string {
 		s.Candidates[i].Tier, _ = lowerTier(s.Candidates[i].Tier, limits)
 	}
 	return note
+}
+
+// checkChainSettings refuses settings this server would not run, for every actor
+// of a chain, and returns the sentences that say which tiers it lowers. The
+// settings are stored as sent and lowered where they are used.
+func checkChainSettings(rounds remote.ChainRoundSettings, limits ServerLimits) (string, error) {
+	if err := rounds.Validate(); err != nil {
+		return "", err
+	}
+	var notes []string
+	for _, actor := range slices.Sorted(maps.Keys(rounds)) {
+		if err := validateRoundSettings(rounds[actor], limits); err != nil {
+			return "", fmt.Errorf("actor %s: %w", actor, err)
+		}
+		if _, note := lowerTier(rounds[actor].ActorDef.Tier, limits); note != "" {
+			notes = append(notes, "actor "+actor+": "+note)
+		}
+	}
+	return strings.Join(notes, "; "), nil
+}
+
+// limitSettings is settings held to rt's highest tier, leaving what was passed
+// alone.
+func limitSettings(rt relevo.Runtime, settings remote.RoundSettings) remote.RoundSettings {
+	settings.Candidates = slices.Clone(settings.Candidates)
+	lowerTiers(&settings, ServerLimits{MaxTier: rt.Policy.MaxTierOrDefault()})
+	return settings
 }
 
 // roundTerms is what the engine settles a round with.
@@ -156,7 +189,7 @@ func replaceSettings(dir, file string, body []byte) error {
 	if err := root.RemoveAll(tmp); err != nil {
 		return err
 	}
-	err = writeNew(root, tmp, body)
+	err = relevo.WriteNewFile(root, tmp, body)
 	if err == nil {
 		err = root.Rename(tmp, file)
 	}
@@ -200,7 +233,7 @@ func readStoredSettings(st *store.Store, b store.Binding) (*remote.RoundSettings
 			continue
 		}
 		if err != nil {
-			return nil, withoutPath(err)
+			return nil, relevo.WithoutPath(err)
 		}
 		// Checked again: a runner can write where the file is.
 		settings, err := remote.ParseRoundSettings(body)
@@ -215,27 +248,24 @@ func readStoredSettings(st *store.Store, b store.Binding) (*remote.RoundSettings
 	return nil, nil
 }
 
-// withoutPath is err without the file it is about: the text reaches the round's
-// owner on another machine.
-func withoutPath(err error) error {
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
-		return pathErr.Err
-	}
-	return err
-}
-
 // roundRuntime is the runtime b's rounds run with: the candidates, the actor,
 // the agents and the login names that came with the round, under this server's
 // policy. Without readable settings it has no candidates at all, never this
 // server's: those are another owner's choice. Its set then says why, for the
-// halt the round ends in. A chain's member still runs with this server's config.
+// halt the round ends in. A running chain's member runs with the chain's
+// settings; once the chain stopped, a round sent to the member brings its own.
 func (s *Server) roundRuntime(rt relevo.Runtime, b store.Binding) relevo.Runtime {
 	rt.ForRound = nil
+	if narrowed, ok := relevo.ChainRuntime(rt, b, true); ok {
+		return narrowed
+	}
 	settings, err := s.loadSettings(rt.Store, b, ServerLimits{MaxTier: rt.Policy.MaxTierOrDefault()})
 	if err == nil && settings == nil {
+		if narrowed, ok := relevo.ChainRuntime(rt, b, false); ok {
+			return narrowed
+		}
 		if _, merr := rt.Store.ChainByMember(b.Name); merr == nil {
-			return rt
+			return relevo.ChainWithoutSettings(rt)
 		}
 		err = errNoSettings
 	}
@@ -276,52 +306,16 @@ func (s *Server) runtimeWith(rt relevo.Runtime, settings remote.RoundSettings) (
 	// its agents.
 	rt.Roles = nil
 	logins := rt.Accounts
-	rt.Accounts = loginsFor(settings, logins)
+	rt.Accounts = relevo.LoginsFor(settings, logins)
 	rt.NotesTravel = true
 	rt.RoundAgents = func(b store.Binding, kind string, role harness.RoleSpec, write bool) (*harness.RoundAgents, error) {
-		return roundAgents(settings, rt.Store.Dir(b.Name), b.Round, kind, role, write)
+		return relevo.PlanRoundAgents(settings, rt.Store.Dir(b.Name), b.Round, kind, role, write)
 	}
 	probe := rt
 	rt.CannotRun = func(c candidate.Candidate) string {
 		return s.cannotRun(probe, settings, logins, c)
 	}
 	return rt, nil
-}
-
-// loginsFor is the server's logins a round may use: in a pool the round names,
-// those names in its order, and in any other pool all of them.
-func loginsFor(settings remote.RoundSettings, have account.Set) account.Set {
-	var out account.Set
-	seen := map[string]bool{}
-	for _, c := range settings.Candidates {
-		pool := remote.LoginPool(c.Harness, c.Provider)
-		if seen[pool] {
-			continue
-		}
-		seen[pool] = true
-		accounts := have.Pool(account.Kind(c.Harness), c.Provider)
-		names, named := settings.Logins[pool]
-		if !named {
-			out = appendLogins(out, accounts, c.Provider)
-			continue
-		}
-		for _, name := range names {
-			if i := slices.IndexFunc(accounts, func(a account.Account) bool { return a.Name == name }); i >= 0 {
-				out = appendLogins(out, accounts[i:i+1], c.Provider)
-			}
-		}
-	}
-	return out
-}
-
-// appendLogins adds accounts for one provider only, so a login one pool names
-// is not in another pool that did not.
-func appendLogins(out account.Set, accounts []account.Account, provider string) account.Set {
-	for _, a := range accounts {
-		a.Groups = []string{provider}
-		out = append(out, a)
-	}
-	return out
 }
 
 // cannotRun says why this server cannot run c for a round, "" when it can. The
@@ -339,7 +333,7 @@ func (s *Server) cannotRun(rt relevo.Runtime, settings remote.RoundSettings, hav
 	if err != nil {
 		return err.Error()
 	}
-	if _, err := roundAgents(settings, "/", 0, c.Harness, role, false); err != nil {
+	if _, err := relevo.PlanRoundAgents(settings, "/", 0, c.Harness, role, false); err != nil {
 		return err.Error()
 	}
 	if _, err := relevo.RenderServedTier(rt, actor, c.Ref().String(), c.Harness, roundTerms(settings).Tier); err != nil {

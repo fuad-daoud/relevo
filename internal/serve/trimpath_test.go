@@ -74,7 +74,7 @@ func TestCreateBindingWithoutTrimpathReadsTrimmed(t *testing.T) {
 func TestCreateChainMembersStoreTrimpath(t *testing.T) {
 	env := setupTestEnv(t)
 
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	req.Trimpath = "off"
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)

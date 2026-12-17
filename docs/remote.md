@@ -99,8 +99,8 @@ or whose window is closed, and the round's log names the reason. A round that
 already runs when the server restarts goes on with the settings it came with.
 
 No login is ever sent. A send whose check, actor or agent text holds a key,
-this machine's home directory or the working tree's path is refused before the
-server is asked anything. An agent file may be 256 KiB, all of them together
+this machine's home directory, the working tree's path or the path of its
+repository is refused before the server is asked anything. An agent file may be 256 KiB, all of them together
 2 MiB.
 
 On a server only the tier decides what a round may do, so `extra_args` may hold
@@ -123,12 +123,19 @@ the server's own agent of that name, its permissions included, and agy could run
 the server's in its place. A setting the server does not know leaves that
 candidate out, with the reason in the round's log.
 
-A chain placed with `--server` sends no settings: it runs with the server's own
-actors and candidates.
+A chain placed with `--server` sends the same for every actor any step of it can
+reach, all of them together at most 8 MiB, and the server runs the whole chain
+with that. Its check, its cleanup command and its params are held to the same
+rule about this machine's directories. A server takes a chain with at most 20
+corrections per plan and 10 repair rounds; more is refused before the send,
+naming the flag, the `--param` or the policy key that asks for it. See
+[what a chain runs with](rounds.md#what-a-chain-runs-with).
 
 **Version skew.** A client refuses to send to a server that takes no settings:
-`server zen does not take a round's settings; upgrade relevo on server zen`. A
-server refuses a client that sends none and tells it to upgrade its own side.
+`server zen does not take a round's settings; upgrade relevo on server zen`, or
+`a chain's settings` for a chain. A server refuses a client that sends none and
+tells it to upgrade its own side. It also refuses a chain whose workflow is not
+its own `default` or `direct-fix` apart from the params: one of the two is older.
 Signatures are bound to the server's
 identity, so the two ends upgrade together -- no window accepts
 both the old and the new signed string. A pre-upgrade client against an

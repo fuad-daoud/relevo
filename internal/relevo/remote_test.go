@@ -69,6 +69,7 @@ type fakeRemote struct {
 	whoAmIResp          remote.WhoAmI
 	whoAmIErr           error
 	noRoundSettings     bool // a server from before rounds carried their settings
+	noChainSettings     bool
 	createBindingResp   remote.BindingView
 	createBindingErr    error
 	createBindingReq    remote.CreateBindingRequest
@@ -164,6 +165,9 @@ func (f *fakeRemote) WhoAmI(ctx context.Context, server string) (remote.WhoAmI, 
 	who := f.whoAmIResp
 	if !f.noRoundSettings {
 		who.Features = append(slices.Clone(who.Features), remote.FeatureRoundSettings)
+	}
+	if !f.noChainSettings {
+		who.Features = append(slices.Clone(who.Features), remote.FeatureChainSettings)
 	}
 	return who, f.whoAmIErr
 }

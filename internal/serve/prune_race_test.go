@@ -86,7 +86,7 @@ func TestTickPruneSparesAChainCreateBetweenWorktreeAndRow(t *testing.T) {
 	defer release()
 	defer func() { chainCreateSeam = nil }()
 
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
 	httpReq := signedPost(t, env.ts, env.kp, "/v1/chains", form, ct)

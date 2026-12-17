@@ -268,6 +268,8 @@ func ChainDone(ctx context.Context, rt Runtime, name string) (DoneResult, error)
 		if derr != nil {
 			return DoneResult{}, derr
 		}
+		// A round that halted never closed, so its agent files are still here.
+		RemoveRoundAgents(rt.Store, member)
 		if i == 0 && ok {
 			out = res
 		}

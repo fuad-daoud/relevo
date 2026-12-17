@@ -2,6 +2,7 @@ package relevo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -165,6 +166,9 @@ func nudgeResume(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	recordAllowance(rt, src)
 	prompt := nudgePromptFor(rt, b)
 	next, err := resumeRound(ctx, rt, tx, b, sess, prompt, false)
+	if errors.Is(err, errLoginMoved) {
+		return startOverOnLogin(ctx, rt, tx, b, "ended its turn "+text.WithoutArtifact(b.Shape == store.ShapeReader), prior, now)
+	}
 	if err != nil {
 		slog.Warn("nudge resume failed; falling through to the exit path",
 			"binding", b.Name, "round", b.Round, "session", sess, "err", err)
@@ -175,7 +179,8 @@ func nudgeResume(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	return settleResumed(tx, b, next, keep, prior, note, now)
 }
 
-// settleResumed is the tail both same-session resumes share.
+// settleResumed is the tail both same-session resumes share, and
+// startOverOnLogin.
 func settleResumed(tx *store.Tx, b, next store.Binding, keep time.Time, prior *usage.Usage, note string, now time.Time) (store.Binding, bool, error) {
 	next.RoundStartedAt = keep
 	next.State = store.StateActive

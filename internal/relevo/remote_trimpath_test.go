@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -81,6 +82,9 @@ func TestChainServerCreateCarriesTrimpathOptOut(t *testing.T) {
 	st := auditStore(t)
 	seedOneRepos(t, st, fmt.Sprintf(`{%q:{"name":"shop","trimpath":"off"}}`, reposKeyOf(t)))
 	rt.Config = st
+	putConfig(t, rt, config.Candidates, chainConfigCandidates)
+	putConfig(t, rt, config.Agents, chainConfigAgent("Build it."))
+	putConfig(t, rt, config.Actors, chainConfigActors(chainConfigList))
 
 	if _, err := ChainStart(context.Background(), rt, chainServerOpts(t)); err != nil {
 		t.Fatalf("ChainStart --server: %v", err)

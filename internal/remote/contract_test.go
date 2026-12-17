@@ -331,17 +331,14 @@ func filledCreateChainRequest() CreateChainRequest {
 		RepoID:             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		BaseCommit:         "1111222233334444555566667777888899990000",
 		Plans:              []string{"# Plan one\n", "# Plan two\n"},
-		Settings:           filledChainSettings(),
+		Settings:           ChainRoundSettings{"builder": filledRoundSettings()},
+		Named:              []string{"builder"},
 		Feature:            "auth",
 		Ticket:             "o/r#607",
 		Subdir:             "src/api",
 		Author:             &author,
 		ClientInstallation: "01CLIENTINSTALLATION0000000",
-		ClientBindingIDs: map[string]string{
-			"builder":  "01CLIENTBINDINGBUILDER000000",
-			"reviewer": "01CLIENTBINDINGREVIEWER00000",
-		},
-		Workflow: json.RawMessage(`{"version":1,"steps":[{"name":"build","actor":"builder"}]}`),
+		Workflow:           json.RawMessage(`{"version":1,"steps":[{"name":"build","actor":"builder"}]}`),
 		ClientActorIDs: map[string]string{
 			"builder":  "01CLIENTACTORBUILDER0000000",
 			"reviewer": "01CLIENTACTORREVIEWER000000",
@@ -381,6 +378,7 @@ func filledChainMemberView() ChainMemberView {
 		Name:   "test-binding",
 		Actor:  "builder",
 		View:   filledBindingView(),
+		Pinned: true,
 		Rounds: []ClosedRoundView{filledClosedRoundView()},
 	}
 }
@@ -426,18 +424,11 @@ func filledChainView() ChainView {
 }
 
 func filledChainResumeRequest() ChainResumeRequest {
-	maxCorrections := 2
-	security := true
-	gate := "make check"
-	regate := 1
 	return ChainResumeRequest{
-		MaxCorrections: &maxCorrections,
-		ReviewerActor:  "reviewer",
-		PlannerActor:   "planner",
-		SecurityActor:  "security",
-		Security:       &security,
-		Gate:           &gate,
-		Regate:         &regate,
+		Settings: ChainRoundSettings{"builder": filledRoundSettings()},
+		Named:    []string{"builder"},
+		From:     "review",
+		Params:   map[string]string{"gate": "make check"},
 	}
 }
 
@@ -657,80 +648,38 @@ func TestBuildersSeatFieldsAreAdditive(t *testing.T) {
 	}
 }
 
-// TestChainResumeRequestKeepsAbsentDistinctFromEmpty pins the pointer that
-// separates an absent gate from one cleared: an empty request marshals with no
-// gate key, while a gate pointing at "" keeps the key.
-//
-// Mutation: make Gate a plain string with omitempty and the cleared gate is
-// dropped.
+// TestChainResumeRequestKeepsAbsentDistinctFromEmpty pins that a gate a person
+// cleared reaches the server as a param holding "", and one never named as no
+// param at all.
 func TestChainResumeRequestKeepsAbsentDistinctFromEmpty(t *testing.T) {
-	absent, err := json.Marshal(ChainResumeRequest{})
-	if err != nil {
-		t.Fatalf("marshal empty resume request: %v", err)
-	}
-	if bytes.Contains(absent, []byte(`"gate"`)) {
-		t.Fatalf("absent gate marshaled a key: %s", absent)
-	}
-
-	var empty ChainResumeRequest
-	if err := json.Unmarshal([]byte(`{"gate":""}`), &empty); err != nil {
-		t.Fatalf("unmarshal cleared gate: %v", err)
-	}
-	out, err := json.Marshal(empty)
-	if err != nil {
-		t.Fatalf("marshal cleared gate: %v", err)
-	}
-	if !bytes.Contains(out, []byte(`"gate":""`)) {
-		t.Fatalf("gate pointing at \"\" marshaled %s, want a gate key", out)
+	for _, params := range []map[string]string{{"gate": ""}, nil} {
+		out, err := json.Marshal(ChainResumeRequest{Params: params})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var back ChainResumeRequest
+		if err := json.Unmarshal(out, &back); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if _, ok := back.Params["gate"]; ok != (params != nil) {
+			t.Errorf("params %v came back as %v", params, back.Params)
+		}
 	}
 }
 
-// TestCreateChainRequestWorkflowOmittedWhenEmpty pins that a create request
-// without workflow fields matches the pre-workflow JSON shape byte-for-byte.
-//
-// Mutation: drop omitempty on Workflow and the null field appears in JSON.
-func TestCreateChainRequestWorkflowOmittedWhenEmpty(t *testing.T) {
-	req := filledCreateChainRequest()
-	req.Workflow = nil
-	req.ClientActorIDs = nil
-	got, err := json.MarshalIndent(req, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
+// TestOlderChainBodiesCarryNoSettings pins what an older client's create and
+// resume read as: its "settings" are not the round settings a chain runs with,
+// so a server sees that none were sent instead of reading something else.
+func TestOlderChainBodiesCarryNoSettings(t *testing.T) {
+	const body = `{"name":"shop","settings":{"reviewer_actor":"reviewer","gate":"make check"},` +
+		`"candidates":{"builder":"claude/test/m"},"client_binding_ids":{"builder":"01X"},"gate":"make check"}`
+	var create CreateChainRequest
+	if err := json.Unmarshal([]byte(body), &create); err != nil || create.Settings != nil || create.Named != nil {
+		t.Errorf("create = %+v, %v; want no settings", create, err)
 	}
-	got = append(got, '\n')
-	const preChangeGolden = `{
-  "name": "test-chain",
-  "repo_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "base_commit": "1111222233334444555566667777888899990000",
-  "plans": [
-    "# Plan one\n",
-    "# Plan two\n"
-  ],
-  "settings": {
-    "max_corrections": 3,
-    "reviewer_actor": "reviewer",
-    "planner_actor": "planner",
-    "security_actor": "security",
-    "security": true,
-    "gate": "make check",
-    "regate": 2
-  },
-  "feature": "auth",
-  "ticket": "o/r#607",
-  "subdir": "src/api",
-  "author": {
-    "name": "Test Builder",
-    "email": "builder@example.com"
-  },
-  "client_installation": "01CLIENTINSTALLATION0000000",
-  "client_binding_ids": {
-    "builder": "01CLIENTBINDINGBUILDER000000",
-    "reviewer": "01CLIENTBINDINGREVIEWER00000"
-  }
-}
-`
-	if !bytes.Equal(got, []byte(preChangeGolden)) {
-		t.Fatalf("mismatch:\n--- got ---\n%s\n--- want ---\n%s", string(got), preChangeGolden)
+	var resume ChainResumeRequest
+	if err := json.Unmarshal([]byte(body), &resume); err != nil || resume.Settings != nil || resume.Params != nil {
+		t.Errorf("resume = %+v, %v; want no settings", resume, err)
 	}
 }
 

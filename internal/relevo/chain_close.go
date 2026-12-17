@@ -58,7 +58,7 @@ func chainEventFromCloseWF(ctx context.Context, rt Runtime, tx *store.Tx, c db.C
 	}
 	ev.Kind = workflow.EventStepClosed
 
-	info, _ := rt.RoleRegistry().ActorInfo(actor)
+	info, _ := rt.forRound(b).RoleRegistry().ActorInfo(actor)
 	outs := info.Outputs
 	bodies := chainOutcomeBodies(rt, b, round, wf.Body)
 	values, reason := workflow.ParseOutcomes(outs, bodies...)
@@ -309,7 +309,7 @@ func chainReaderCloseOutcome(rt Runtime, tx *store.Tx, b store.Binding, round in
 	if actor == "" {
 		actor = b.WriterRole()
 	}
-	info, _ := rt.RoleRegistry().ActorInfo(actor)
+	info, _ := rt.forRound(b).RoleRegistry().ActorInfo(actor)
 	bodies := chainOutcomeBodies(rt, b, round, body)
 	if _, reason := workflow.ParseOutcomes(info.Outputs, bodies...); reason != "" {
 		return ""

@@ -407,7 +407,7 @@ func TestReloadIsWireAdditive(t *testing.T) {
 		remote.FeatureOrigin, remote.FeatureForce,
 		remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain,
 		remote.FeatureSubdir, remote.FeatureWorkflow,
-		remote.FeatureCheck, remote.FeatureCleanup, remote.FeatureRoundSettings,
+		remote.FeatureCheck, remote.FeatureCleanup, remote.FeatureRoundSettings, remote.FeatureChainSettings,
 	}
 	if strings.Join(who.Features, ",") != strings.Join(want, ",") {
 		t.Errorf("whoami features = %v\nwant %v", who.Features, want)

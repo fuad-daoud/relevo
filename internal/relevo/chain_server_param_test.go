@@ -14,33 +14,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-// TestServerChainParamRefusedWithoutWorkflowFeature pins the start gate: a
-// --param the legacy settings-only wire cannot carry is refused with the
-// workflow-feature wording before any create, branch or row.
-func TestServerChainParamRefusedWithoutWorkflowFeature(t *testing.T) {
-	t.Parallel()
-
-	fr := chainServerFake()
-	rt, fg, _ := chainServerRuntime(t, fr)
-
-	opts := chainServerOpts(t)
-	opts.Params = map[string]string{"gate": "make custom-check"}
-
-	_, err := ChainStart(context.Background(), rt, opts)
-	if err == nil {
-		t.Fatal("ChainStart = nil, want refusal for --param without the workflow feature")
-	}
-	if !strings.Contains(err.Error(), "--param") || !strings.Contains(err.Error(), "server's workflow feature is not available yet") {
-		t.Fatalf("err = %q, want the --param workflow-feature refusal", err.Error())
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "CreateChain") {
-			t.Fatalf("CreateChain called: %v, want it refused beforehand", fr.calls)
-		}
-	}
-	assertNothingCreated(t, rt, fg, "shop")
-}
-
 // TestServerChainParamFlowsWithWorkflowFeature pins the consistent rule's
 // other half: with the feature the param flows through the existing
 // chainParamsFor/WithParams path into the shipped Workflow JSON.
@@ -137,13 +110,10 @@ func TestServedChainResumeParamSwapsTheBuilder(t *testing.T) {
 	}
 	rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
 
-	_ = servedChainStart(t, rt, servedChainRequest("shop"))
+	_ = servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 	haltServedChainAtReview(t, rt, "shop")
 
-	res, err := ChainResume(context.Background(), rt, ResumeOptions{
-		Name:   "shop",
-		Params: map[string]string{"builder": "alt-builder"},
-	})
+	res, err := servedResume(t, rt, "shop", map[string]string{"builder": "alt-builder"}, nil)
 	if err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}
@@ -200,14 +170,11 @@ func TestServedChainResumeParamKeepsOtherMembers(t *testing.T) {
 	}
 	rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
 
-	_ = servedChainStart(t, rt, servedChainRequest("shop"))
+	_ = servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 	revBefore := chainBinding(t, rt, "shop-rev")
 	haltServedChainAtReview(t, rt, "shop")
 
-	if _, err := ChainResume(context.Background(), rt, ResumeOptions{
-		Name:   "shop",
-		Params: map[string]string{"builder": "alt-builder"},
-	}); err != nil {
+	if _, err := servedResume(t, rt, "shop", map[string]string{"builder": "alt-builder"}, nil); err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}
 

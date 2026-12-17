@@ -222,6 +222,19 @@ type Runtime struct {
 	// Nil means every binding runs with this runtime's own.
 	ForRound func(rt Runtime, b store.Binding) Runtime
 
+	// WithSettings narrows this runtime to one actor's settings of a chain, on a
+	// host that runs other people's. Nil means the settings are this machine's
+	// own.
+	WithSettings func(rt Runtime, s remote.RoundSettings) (Runtime, error)
+
+	// LimitSettings holds one actor's settings of a chain to what this host
+	// allows now. Set where WithSettings is; nil changes nothing.
+	LimitSettings func(rt Runtime, s remote.RoundSettings) remote.RoundSettings
+
+	// RoundOutput is the output label an actor's agent has in the settings a
+	// chain's round runs with; nil reads the config.
+	RoundOutput func(actor, definition string) string
+
 	// CannotRun says why this host cannot run a candidate at all; nil gates
 	// nothing. ForRound sets it.
 	CannotRun func(candidate.Candidate) string

@@ -557,8 +557,11 @@ func TestClientCleanupWarnsAndPrunesOnOldServer(t *testing.T) {
 	if hasCleanupCommand(gated.def) {
 		t.Error("pruned def still carries a cleanup, want it cleared for the old server")
 	}
-	raw, _ := json.Marshal(chainServerRequest(opts, gated, chainServerIDs{}).Workflow)
-	if strings.Contains(string(raw), "cleanup") {
+	req, err := chainServerRequest(opts, gated, chainServerIDs{})
+	if err != nil {
+		t.Fatalf("chainServerRequest: %v", err)
+	}
+	if raw := string(req.Workflow); strings.Contains(raw, "cleanup") {
 		t.Errorf("posted workflow = %s, want no cleanup key for the old server", raw)
 	}
 
@@ -597,8 +600,11 @@ func TestClientCleanupWarnsAndPrunesOnOldServer(t *testing.T) {
 	if hasCleanupCommand(customGated.def) {
 		t.Error("pruned custom def still carries a cleanup, want it cleared for the old server")
 	}
-	customRaw, _ := json.Marshal(chainServerRequest(customOpts, customGated, chainServerIDs{}).Workflow)
-	if strings.Contains(string(customRaw), "cleanup") {
+	customReq, err := chainServerRequest(customOpts, customGated, chainServerIDs{})
+	if err != nil {
+		t.Fatalf("chainServerRequest custom: %v", err)
+	}
+	if customRaw := string(customReq.Workflow); strings.Contains(customRaw, "cleanup") {
 		t.Errorf("posted custom workflow = %s, want no cleanup key for the old server", customRaw)
 	}
 }
@@ -619,8 +625,7 @@ func TestServerStoresAndRunsPostedCleanup(t *testing.T) {
 	}
 
 	rt, _, _ := servedChainRuntime(t)
-	req := servedChainRequest("shop")
-	req.Workflow = posted
+	req := servedChainRequest(t, rt, "shop", map[string]string{"cleanup_round": "make clean"})
 	req.ClientActorIDs = map[string]string{"builder": "b-link"}
 	plan, err := ServedChainPreflight(rt, req)
 	if err != nil {
@@ -659,18 +664,6 @@ func TestNoCleanupStoresNoCleanupKey(t *testing.T) {
 		assertNone(t, flowChainRow(t, rt).WorkflowJSON)
 	})
 
-	t.Run("served settings create", func(t *testing.T) {
-		def, err := servedChainDefinition(servedChainRequest("shop"))
-		if err != nil {
-			t.Fatalf("servedChainDefinition: %v", err)
-		}
-		raw, err := json.Marshal(def)
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
-		}
-		assertNone(t, raw)
-	})
-
 	t.Run("served posted definition", func(t *testing.T) {
 		posted, err := json.Marshal(workflow.Default())
 		if err != nil {
@@ -680,8 +673,8 @@ func TestNoCleanupStoresNoCleanupKey(t *testing.T) {
 			t.Fatal("the posted default carries no cleanup steps to prune")
 		}
 		rt, _, _ := servedChainRuntime(t)
-		req := servedChainRequest("shop")
-		req.Workflow = posted
+		req := servedChainRequest(t, rt, "shop", nil)
+		req.Workflow, req.Settings = posted, sentRounds(t, rt, posted, nil)
 		req.ClientActorIDs = map[string]string{"builder": "b-link"}
 		assertNone(t, servedChainStart(t, rt, req).Chain.WorkflowJSON)
 	})

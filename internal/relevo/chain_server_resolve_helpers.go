@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 
-	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -60,9 +61,8 @@ func chainServerResolveBodies(ctx context.Context, rt Runtime, opts ChainOptions
 		gateRes:    resolveGateFor(opts.Gate, opts.NoGate, rt.Policy, checks, repoSet),
 		cleanupRes: cleanupRes,
 		server:     opts.Server,
-		repoSet:    repoSet,
+		repo:       repo,
 	}
-	plan.repo = repo
 	// From the same repository value, not a second working-directory probe.
 	plan.subdir = housekeep.ResolveSubdir(ctx, rt.Git, repo)
 	plan.trimpath = repoSet.Trimpath
@@ -75,7 +75,40 @@ func chainServerResolveBodies(ctx context.Context, rt Runtime, opts ChainOptions
 	if plan.ticket, err = chainTicket(ctx, rt, opts.Ticket, repo); err != nil {
 		return chainServerPlan{}, err
 	}
-	return plan, nil
+	return chainServerResolveRounds(rt, opts, plan, repoSet)
+}
+
+// chainServerResolveRounds resolves the members and what every actor the chain
+// can reach runs with, from this machine's config: the server adds nothing of
+// its own, so what it would refuse about an actor is refused here in the words of
+// a local start.
+func chainServerResolveRounds(rt Runtime, opts ChainOptions, plan chainServerPlan, repoSet RepoSettings) (chainServerPlan, error) {
+	if _, err := chainRepoActorsOrRefuse(rt, plan.def, opts, repoSet); err != nil {
+		return chainServerPlan{}, err
+	}
+	if err := chainRefuseReaderBuilder(plan.def, rt.RoleRegistry().WorkflowActors()); err != nil {
+		return chainServerPlan{}, err
+	}
+	if err := chainValidateWorkflow(rt, plan.def, workflow.Given{Plans: len(plan.bodies) > 0}); err != nil {
+		return chainServerPlan{}, err
+	}
+	members, err := chainNewMembers(rt, opts.Name, plan.def)
+	if err != nil {
+		return chainServerPlan{}, err
+	}
+	if err := chainPinsHaveMembers(opts.Name, members, opts.Candidates); err != nil {
+		return chainServerPlan{}, err
+	}
+	pins := chainPinsByActor(opts.Candidates, members)
+	if plan.rounds, err = buildChainRounds(rt, plan.def, pins, nil); err != nil {
+		return chainServerPlan{}, err
+	}
+	plan.named = slices.Sorted(maps.Keys(pins))
+	if err := checkRoundsToSend(plan.rounds, plan.repo); err != nil {
+		return chainServerPlan{}, err
+	}
+	budget := func(name string) string { return workflow.RenderParams(plan.def, "{{params."+name+"}}") }
+	return plan, checkBudgetsToSend(budget, opts.Params, opts.MaxCorrections, opts.Regate)
 }
 
 // chainServerResolveGates checks the branch, the mastermind, and the server's
@@ -106,41 +139,15 @@ func chainServerResolveGates(ctx context.Context, rt Runtime, opts ChainOptions,
 	if plan.subdir != "" && !remote.HasFeature(who, remote.FeatureSubdir) {
 		return fail(fmt.Errorf("server %s does not carry binding subdirectories (pre-subdir server); upgrade it or start the chain at the repository root", opts.Server))
 	}
-	hasWorkflow := remote.HasFeature(who, remote.FeatureWorkflow)
-	// A workflow other than the default rides the workflow wire path,
-	// so a server without the feature would silently run the default from
-	// legacy settings instead of the named graph.
-	if !hasWorkflow && plan.def.Name != "default" {
-		return fail(fmt.Errorf("server %s cannot run workflow %s (missing the %s)",
-			opts.Server, opts.Workflow, remote.ChainFeatureList([]string{remote.FeatureWorkflow})))
+	if !remote.HasFeature(who, remote.FeatureChainSettings) {
+		return fail(NoChainSettingsError(opts.Server))
 	}
-	plan.hasWorkflow = hasWorkflow
 	// A server without cleanup support never sees the cleanup: the client
 	// drops every cleanup step, warning on the start line naming the
 	// server, so the chain runs without cleanup and is never refused for it.
 	if hasCleanupCommand(plan.def) && !remote.HasFeature(who, remote.FeatureCleanup) {
 		plan.def = workflow.DropCleanup(plan.def)
 		plan.cleanupWarning = chainCleanupWarning(opts.Server)
-	}
-	if len(opts.Params) > 0 && !hasWorkflow {
-		return fail(fmt.Errorf("server %s does not take --param: the server's workflow feature is not available yet; upgrade it, or start the chain without --server", opts.Server))
-	}
-	if !hasWorkflow {
-		plan.members = chainMembersFor(opts, plan.settings, plan.repoSet)
-		if err := chainFreeNames(rt, plan.members); err != nil {
-			return fail(err)
-		}
-	} else if len(opts.Candidates) > 0 {
-		// A pinned workflow create rekeys its part pins by actor, so the
-		// members are resolved read-only here. Unpinned creates skip this:
-		// the server resolves the members authoritatively, and a client
-		// refusal from its own registry must not block them.
-		actors := rt.RoleRegistry().WorkflowActors()
-		planned, err := chain.MemberNames(opts.Name, plan.def, actors)
-		if err != nil {
-			return fail(err)
-		}
-		plan.members = chainWorkflowMembers(plan.def, planned, chain.WriterKeeper(plan.def, workflow.UsedActors(plan.def), actors))
 	}
 	return plan, who, nil
 }

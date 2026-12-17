@@ -73,7 +73,7 @@ func TestChainResumeReviewsAManualRoundOnAHaltedChain(t *testing.T) {
 // leaves behind.
 func haltedServedChain(t *testing.T, rt Runtime) {
 	t.Helper()
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 	if err := Admit(context.Background(), rt, "shop"); err != nil {
 		t.Fatalf("Admit plan 1: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestChainResumeReviewsAManualRoundOnAServedHaltedChain(t *testing.T) {
 		t.Fatalf("chain status = %q, want it still halted after a manual round", row.Status)
 	}
 
-	if _, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop"}); err != nil {
+	if _, err := servedResume(t, rt, "shop", nil, nil); err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}
 

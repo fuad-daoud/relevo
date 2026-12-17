@@ -52,8 +52,8 @@ type ChainRow struct {
 	WorkflowJSON []byte
 	StateJSON    []byte
 	Parent       string
-	// RoundSettingsJSON is what the chain's rounds carry to a server, "" when the
-	// chain has none of its own. It never leaves this machine.
+	// RoundSettingsJSON is what the rounds of each of the chain's actors run with, ""
+	// when none was stored. No other machine is told of it.
 	RoundSettingsJSON []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time

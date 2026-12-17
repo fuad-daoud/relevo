@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -47,4 +48,18 @@ func chainPullPutIfChanged(tx *store.Tx, snap, row db.ChainRow) error {
 		return nil
 	}
 	return tx.ChainPut(row)
+}
+
+// pulledPin is the mirror member b with the pin its server has. The candidate
+// comes with it, or a resume would keep the one named before; without a pin the
+// candidate is left to the poll, which logs a switch.
+func pulledPin(b store.Binding, mv remote.ChainMemberView) store.Binding {
+	b.BuilderPinned = mv.Pinned
+	if !mv.Pinned {
+		return b
+	}
+	if ref, err := candidate.ParseRef(mv.View.Candidate); err == nil {
+		b.BuilderCandidate, b.Builder.Kind = mv.View.Candidate, ref.Harness
+	}
+	return b
 }

@@ -70,7 +70,7 @@ func TestAServedChainMemberCarriesTheSubdirectory(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	req := servedChainRequest("shop")
+	req := servedChainRequest(t, rt, "shop", nil)
 	req.Subdir = "src/api"
 	res := servedChainStart(t, rt, req)
 

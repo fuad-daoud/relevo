@@ -158,6 +158,7 @@
         "id": "01SERVERBINDINGRECORD00000000",
         "installation": "01SERVERINSTALLATION0000000"
       },
+      "pinned": true,
       "rounds": [
         {
           "round": 2,

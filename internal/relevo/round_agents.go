@@ -1,7 +1,9 @@
-package serve
+package relevo
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -19,10 +21,10 @@ import (
 // round file can have the name.
 const roundAgentsDir = ".agents"
 
-// roundAgents plans how kind runs the agents settings brought, and with write
+// PlanRoundAgents plans how kind runs the agents settings brought, and with write
 // puts their files under the binding's directory, fresh for every start: a
 // runner could have changed them since.
-func roundAgents(settings remote.RoundSettings, bindingDir string, round int, kind string, role harness.RoleSpec, write bool) (*harness.RoundAgents, error) {
+func PlanRoundAgents(settings remote.RoundSettings, bindingDir string, round int, kind string, role harness.RoleSpec, write bool) (*harness.RoundAgents, error) {
 	docs, err := settings.AgentDocs(kind, role)
 	if err != nil {
 		return nil, err
@@ -33,27 +35,27 @@ func roundAgents(settings remote.RoundSettings, bindingDir string, round int, ki
 		return nil, err
 	}
 	for _, env := range plan.Env {
-		// The round's value would take the place of the server's own config.
+		// The round's value would take the place of the host's own config.
 		if name, _, _ := strings.Cut(env, "="); os.Getenv(name) != "" {
-			return nil, fmt.Errorf("this server sets %s for its own rounds, and a sent round's agents need it", name)
+			return nil, fmt.Errorf("%s is set on this host for its own rounds, and the agents that came with the round need it", name)
 		}
 	}
 	if write {
-		if err := writeRoundAgents(bindingDir, filepath.Base(dir), plan.Files); err != nil {
+		if err := WriteRoundAgents(bindingDir, filepath.Base(dir), plan.Files); err != nil {
 			return nil, err
 		}
 	}
 	return &plan, nil
 }
 
-// writeRoundAgents replaces the agent files of a binding with files, each by a
+// WriteRoundAgents replaces the agent files of a binding with files, each by a
 // path below the round's directory. Everything goes through a root opened on
 // the binding's directory, into directories made here: a name that climbs out
 // and a link planted in the way are both refused by the system call itself.
-func writeRoundAgents(bindingDir, round string, files map[string][]byte) error {
+func WriteRoundAgents(bindingDir, round string, files map[string][]byte) error {
 	root, err := os.OpenRoot(bindingDir)
 	if err != nil {
-		return fmt.Errorf("agent files: the binding's directory: %w", withoutPath(err))
+		return fmt.Errorf("agent files: the binding's directory: %w", WithoutPath(err))
 	}
 	defer func() { _ = root.Close() }()
 	if err := root.RemoveAll(roundAgentsDir); err != nil {
@@ -74,15 +76,15 @@ func writeRoundAgents(bindingDir, round string, files map[string][]byte) error {
 	}
 	defer func() { _ = own.Close() }()
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
-		if err := writeNew(own, rel, files[rel]); err != nil {
+		if err := WriteNewFile(own, rel, files[rel]); err != nil {
 			return fmt.Errorf("agent file: %w", err)
 		}
 	}
 	return nil
 }
 
-// writeNew writes a file that must not exist yet, below root.
-func writeNew(root *os.Root, rel string, body []byte) error {
+// WriteNewFile writes a file that must not exist yet, below root.
+func WriteNewFile(root *os.Root, rel string, body []byte) error {
 	if err := root.MkdirAll(path.Dir(rel), 0o700); err != nil {
 		return err
 	}
@@ -97,11 +99,21 @@ func writeNew(root *os.Root, rel string, body []byte) error {
 	return f.Close()
 }
 
-// removeRoundAgents takes a finished round's agent files away. A failure leaves
+// RemoveRoundAgents takes a finished round's agent files away. A failure leaves
 // files the next start replaces, so the caller goes on.
-func removeRoundAgents(st *store.Store, name string) {
+func RemoveRoundAgents(st *store.Store, name string) {
 	if st == nil {
 		return
 	}
 	_ = os.RemoveAll(filepath.Join(st.Dir(name), roundAgentsDir))
+}
+
+// WithoutPath is err without the file it is about: the text can reach another
+// machine.
+func WithoutPath(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
 }

@@ -218,9 +218,9 @@ func seedCLIChain(t *testing.T, name, status string) {
 		t.Fatalf("seed chain %s: marshal state: %v", name, err)
 	}
 	members := []store.Binding{
-		{Name: name, CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "builder"},
-		{Name: name + "-rev", CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "reviewer", Shape: store.ShapeReader},
-		{Name: name + "-plan", CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "lite-planner", Shape: store.ShapeReader},
+		{Name: name, CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "builder", BuilderCandidate: "claude/p/m"},
+		{Name: name + "-rev", CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "reviewer", Shape: store.ShapeReader, BuilderCandidate: "claude/p/m"},
+		{Name: name + "-plan", CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "lite-planner", Shape: store.ShapeReader, BuilderCandidate: "claude/p/m"},
 	}
 	err = s.WithLock(func(tx *store.Tx) error {
 		return tx.CreateChain(c, members)
@@ -643,6 +643,27 @@ func TestChainResumedTextNamesPlacement(t *testing.T) {
 	}
 }
 
+// TestChainTextPrintsTheServersNotice pins that what a server changed about what
+// it was sent reaches the person, at the start and at the resume, and that
+// nothing is printed when it changed nothing.
+func TestChainTextPrintsTheServersNotice(t *testing.T) {
+	for _, text := range []func(relevo.Runtime, relevo.ChainResult){chainStartedText, chainResumedText} {
+		for _, notice := range []string{"actor builder: the round runs at edit", ""} {
+			stdout, _, err := captureOutput(t, func() error {
+				text(relevo.Runtime{}, relevo.ChainResult{Chain: db.ChainRow{Name: "shop", Server: "zen"}, Notice: notice})
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := notice != ""
+			if got := strings.Contains(string(stdout), "  warning: server zen: "+notice+"\n"); got != want {
+				t.Errorf("notice %q: stdout = %q", notice, stdout)
+			}
+		}
+	}
+}
+
 // TestChainStartedOutputNamesResolvedActors pins that a started chain's human
 // and JSON output name the resolved builder, reviewer and planner actors: the
 // member rows carry them, so a builder the repository entry supplied renders as
@@ -848,9 +869,9 @@ func seedCLIOpenMemberChain(t *testing.T, name string) {
 		t.Fatalf("seed open chain %s: marshal state: %v", name, err)
 	}
 	members := []store.Binding{
-		{Name: name, CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "builder"},
-		{Name: name + "-rev", CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "reviewer", Shape: store.ShapeReader},
-		{Name: name + "-plan", CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "lite-planner", Shape: store.ShapeReader},
+		{Name: name, CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "builder", BuilderCandidate: "claude/p/m"},
+		{Name: name + "-rev", CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "reviewer", Shape: store.ShapeReader, BuilderCandidate: "claude/p/m"},
+		{Name: name + "-plan", CWD: filepath.Join(root, "work", name), Round: 1, State: store.StateActive, Role: "lite-planner", Shape: store.ShapeReader, BuilderCandidate: "claude/p/m"},
 	}
 	err = s.WithLock(func(tx *store.Tx) error {
 		if err := tx.CreateChain(c, members); err != nil {
@@ -914,6 +935,21 @@ func seedCLIReportlessRound(t *testing.T, name string) {
 	}
 }
 
+// seedChainActors configures the actors a seeded chain names: a resume reads what
+// each of them runs with from the config.
+func seedChainActors(t *testing.T) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"config", "set", "candidates", `[{"harness":"claude","provider":"p","model":"m"}]`},
+		{"config", "set", "actors", `{"builder":{"agent":"plan-executor","candidates":["m"]},
+			"reviewer":{"agent":"reviewer","candidates":["m"]},"lite-planner":{"agent":"architect","candidates":["m"]}}`},
+	} {
+		if _, stderr, err := captureOutput(t, func() error { return run(args) }); err != nil {
+			t.Fatalf("seed %v: %v (stderr: %s)", args, err, stderr)
+		}
+	}
+}
+
 // TestChainResumeReportlessRoundIsNotInternal pins the class at the CLI edge: a
 // newer round on the awaited member whose report file is not on disk is a round
 // a stop closed, and the resume must read it as no close at all rather than as
@@ -924,6 +960,7 @@ func seedCLIReportlessRound(t *testing.T, name string) {
 func TestChainResumeReportlessRoundIsNotInternal(t *testing.T) {
 	const name = "cliresumeless"
 	seedCLIReportlessRound(t, name)
+	seedChainActors(t)
 
 	_, _, err := captureOutput(t, func() error {
 		return run([]string{"chain", "--resume", "--name", name})
@@ -1082,6 +1119,8 @@ func withChainRow(t *testing.T, s *store.Store, name string, edit func(c *db.Cha
 // as the next command, not an internal failure.
 func TestChainResumeOpenMemberRoundIsAConflict(t *testing.T) {
 	const name = "cliresumeopen"
+	initRoot(t)
+	seedChainActors(t)
 	seedCLIOpenMemberChain(t, name)
 
 	_, _, err := captureOutput(t, func() error {
@@ -1100,6 +1139,8 @@ func TestChainResumeOpenMemberRoundIsAConflict(t *testing.T) {
 // reached.
 func TestChainResumeOpenRoundIsAConflict(t *testing.T) {
 	const name = "cliresumeopen"
+	initRoot(t)
+	seedChainActors(t)
 	seedCLIChain(t, name, "stopped")
 
 	root, err := tmpdir.DefaultRoot()

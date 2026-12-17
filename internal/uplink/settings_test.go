@@ -14,7 +14,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
@@ -151,12 +150,12 @@ func TestTheActorsTierIsSentForABindingWithoutOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Tier = ""
-	s, err := roundSettings(rt, b, "")
+	s, err := relevo.BuildRoundSettings(rt, b, "")
 	if err != nil || s.ActorDef.Tier != "edit" {
 		t.Errorf("tier = %q (%v), want the actor's, edit", s.ActorDef.Tier, err)
 	}
 	b.Tier = "read"
-	if s, err = roundSettings(rt, b, ""); err != nil || s.ActorDef.Tier != "read" {
+	if s, err = relevo.BuildRoundSettings(rt, b, ""); err != nil || s.ActorDef.Tier != "read" {
 		t.Errorf("tier = %q (%v), want the binding's, read", s.ActorDef.Tier, err)
 	}
 }
@@ -176,7 +175,7 @@ func TestAConfigWithoutActorsSendsTheBuiltInOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := roundSettings(rt, b, "")
+	s, err := relevo.BuildRoundSettings(rt, b, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,61 +200,8 @@ func TestEncodedSettingsOverTheCapAreRefused(t *testing.T) {
 	if err := s.Validate(); err != nil {
 		t.Fatalf("each part is within its cap: %v", err)
 	}
-	if _, err := encodeSettings(s); !errors.Is(err, remote.ErrBadSettings) || !strings.Contains(err.Error(), "nothing was sent") {
+	if _, err := relevo.EncodeRoundSettings(s); !errors.Is(err, remote.ErrBadSettings) || !strings.Contains(err.Error(), "nothing was sent") {
 		t.Errorf("err = %v, want the cap named", err)
-	}
-}
-
-func TestNamesDirFindsAPathAndNotAPartOfOne(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		text, dir string
-		want      bool
-	}{
-		{"go test ./cmd/app/...", "/app", false},
-		{"go build cmd/root", "/root", false},
-		{"see ~/app and ./app", "/app", false},
-		{"/application", "/app", false},
-		{"/app-old /app.go", "/app", false},
-		{"cmd/app then /app", "/app", true},
-		{"cd /app && make", "/app", true},
-		{"Read /app.", "/app", true},
-		{"/app", "/app", true},
-		{"file:///home/me/x", "/home/me", true},
-		{"make -C/home/me/x", "/home/me", true},
-		{"LOG=/home/me/log", "/home/me", true},
-		{"\"/home/me\"", "/home/me", true},
-		{`C:\Users\me\x\check.bat`, `C:\Users\me`, true},
-		{"cat /home/me/pro<j/x", "/home/me/pro<j", true},
-	} {
-		if got := namesDir(tc.text, tc.dir); got != tc.want {
-			t.Errorf("namesDir(%q, %q) = %t, want %t", tc.text, tc.dir, got, tc.want)
-		}
-	}
-}
-
-// The settings are searched as they were written, not as JSON escapes them.
-func TestOwnPathsAreFoundInEveryField(t *testing.T) {
-	t.Parallel()
-	for _, dir := range []string{`C:\Users\me`, "/home/me/pro<j"} {
-		for where, edit := range map[string]func(*remote.RoundSettings){
-			"check":   func(s *remote.RoundSettings) { s.Check = dir + `/check.bat` },
-			"scope":   func(s *remote.RoundSettings) { s.ActorDef.Scope = &pathscope.Scope{Paths: []string{dir}} },
-			"pattern": func(s *remote.RoundSettings) { s.Candidates = []candidate.Candidate{{LimitPatterns: []string{dir}}} },
-			"login":   func(s *remote.RoundSettings) { s.Logins = map[string][]string{dir: nil} },
-			"agent": func(s *remote.RoundSettings) {
-				s.Agents = map[string]remote.AgentBundle{"a": {Files: map[string][]byte{"claude": []byte(dir)}}}
-			},
-		} {
-			var s remote.RoundSettings
-			edit(&s)
-			if err := refuseOwnPaths(s, []string{dir}); err == nil || strings.Contains(err.Error(), dir) {
-				t.Errorf("%s in the %s: err = %v, want a refusal that does not repeat it", dir, where, err)
-			}
-		}
-	}
-	if err := refuseOwnPaths(remote.RoundSettings{Check: "go test ./cmd/app/..."}, []string{"/app"}); err != nil {
-		t.Errorf("a package path refused: %v", err)
 	}
 }
 
@@ -331,7 +277,7 @@ func TestANamedCandidateGoesFirst(t *testing.T) {
 		{"named and off", "claude/anthropic/sonnet", b, []string{"claude/anthropic/sonnet", "opencode/zen/big", "claude/anthropic/haiku"}},
 		{"pinned", "", pinned, []string{"claude/anthropic/haiku", "opencode/zen/big"}},
 	} {
-		s, err := roundSettings(rt, tc.b, tc.builder)
+		s, err := relevo.BuildRoundSettings(rt, tc.b, tc.builder)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -339,11 +285,11 @@ func TestANamedCandidateGoesFirst(t *testing.T) {
 			t.Errorf("%s: candidates = %v, want %v", tc.name, tokens(s), tc.want)
 		}
 	}
-	if _, err := roundSettings(rt, b, "codex/openai/other-actor"); !errors.Is(err, resolve.ErrRoleNotServed) {
+	if _, err := relevo.BuildRoundSettings(rt, b, "codex/openai/other-actor"); !errors.Is(err, resolve.ErrRoleNotServed) {
 		t.Errorf("a candidate of another actor: err = %v, want ErrRoleNotServed", err)
 	}
 	b.Role = "gone"
-	if _, err := roundSettings(rt, b, ""); !errors.Is(err, resolve.ErrUnknownRole) {
+	if _, err := relevo.BuildRoundSettings(rt, b, ""); !errors.Is(err, resolve.ErrUnknownRole) {
 		t.Errorf("an actor this machine no longer has: err = %v, want ErrUnknownRole", err)
 	}
 }
@@ -435,14 +381,14 @@ func TestALegacyRoleIsSentAsAnActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := roundSettings(rt, b, "")
+	s, err := relevo.BuildRoundSettings(rt, b, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.ActorDef.Agent != "plan-executor" || len(s.Agents) != 0 {
 		t.Errorf("actor = %+v, agents = %v, want the shipped agent by name", s.ActorDef, s.Agents)
 	}
-	if _, err := encodeSettings(s); err != nil {
+	if _, err := relevo.EncodeRoundSettings(s); err != nil {
 		t.Errorf("a server would refuse it: %v", err)
 	}
 
@@ -460,7 +406,7 @@ func TestALegacyRoleIsSentAsAnActor(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		b.Role = "mine"
-		s, err := roundSettings(rt, b, "")
+		s, err := relevo.BuildRoundSettings(rt, b, "")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

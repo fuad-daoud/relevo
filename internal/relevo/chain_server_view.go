@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -196,63 +198,105 @@ func chainServerStop(ctx context.Context, rt Runtime, c db.ChainRow) (StopResult
 }
 
 // chainServerResume is `relevo chain --resume` for a chain that runs on a
-// server: the resolved settings and an explicit gate are posted, then the
-// mirror is pulled so the answer is this machine's own view of the resumed
-// chain. A chain the server still runs is the running refusal.
+// server: this machine's current settings, for every actor the resumed workflow
+// can reach, replace the ones the chain has there, then the mirror is pulled so
+// the answer is this machine's own view of the resumed chain. A chain the server
+// still runs is the running refusal.
 //
-// The mirror's own queued end payload is confirmed first, exactly as the
-// local resume confirms it: a later wait or pull must not deliver the stale
-// NEEDS YOU.
+// The mirror's own queued end payload is confirmed once nothing here refuses any
+// more, exactly as the local resume confirms it: a later wait or pull must not
+// deliver the stale NEEDS YOU.
 func chainServerResume(ctx context.Context, rt Runtime, c db.ChainRow, opts ResumeOptions) (ChainResult, error) {
 	if rt.Remote == nil {
 		return ChainResult{}, ErrRemoteUnavailable
 	}
+	req, err := chainServerResumeRequest(rt, c, opts)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	who, err := rt.Remote.WhoAmI(ctx, c.Server)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	if !remote.HasFeature(who, remote.FeatureChainSettings) {
+		return ChainResult{}, NoChainSettingsError(c.Server)
+	}
 	if err := supersedeChainDelivery(rt, c); err != nil {
 		return ChainResult{}, err
 	}
-	req := remote.ChainResumeRequest{
-		MaxCorrections: opts.MaxCorrections,
-		ReviewerActor:  opts.ReviewerActor,
-		PlannerActor:   opts.PlannerActor,
-		SecurityActor:  opts.SecurityActor,
-		Security:       opts.Security,
-		Regate:         opts.Regate,
+	resumed, err := rt.Remote.ChainResume(ctx, c.Server, c.Name, req)
+	if err != nil {
+		return ChainResult{}, chainServerResumeError(c, err)
 	}
-	// The resume target travels because the server's own engine enters the
-	// step: without it a --from review re-entered the check instead of the
-	// review the human asked for.
-	req.From = opts.From
-	req.Params = opts.Params
-	// Pins ride along verbatim under the CLI's part keys; the server matches
-	// each pin against the resumed definition's members and resolves it
-	// against its own registry, so a served resume needs no client-side
-	// member computation.
-	req.Candidates = opts.Candidates
-	if opts.Gate != "" || opts.NoGate {
-		// The gate flags win over every lower tier, so a resume reads no
-		// repository settings here.
-		gate := resolveGateFor(opts.Gate, opts.NoGate, rt.Policy, resolve.RoleChecks(rt.RoleRegistry(), "builder"), RepoSettings{}).Command
-		req.Gate = &gate
+	out, err := chainResultFromMirror(ctx, rt, c.Name)
+	out.Notice = resumed.Notice
+	return out, err
+}
+
+// chainServerResumeRequest is the resume this machine posts. The old flags
+// travel as the workflow params they fill, so the server has one place to read
+// them.
+func chainServerResumeRequest(rt Runtime, c db.ChainRow, opts ResumeOptions) (remote.ChainResumeRequest, error) {
+	fail := func(err error) (remote.ChainResumeRequest, error) { return remote.ChainResumeRequest{}, err }
+	c, def, _, err := chainResumeWorkflowRow(rt, c)
+	if err != nil {
+		return fail(err)
 	}
-	if _, err := rt.Remote.ChainResume(ctx, c.Server, c.Name, req); err != nil {
-		if remoteCode(err, 409, remote.CodeChainRunning) {
-			return ChainResult{}, fmt.Errorf("chain %s is running: %w", c.Name, ErrChainRunning)
-		}
-		if remoteCode(err, 409, remote.CodeChainDone) {
-			return ChainResult{}, fmt.Errorf("chain %s is done: %w", c.Name, ErrChainDone)
-		}
-		if remoteCode(err, 409, remote.CodeRoundOpen) {
-			return ChainResult{}, roundOpenFromWire(err)
-		}
-		if remoteCode(err, 409, remote.CodeChainStillHalted) {
-			return ChainResult{}, chainStillHaltedFromWire(err)
-		}
-		if typed := chainServerCreateError(err); errors.Is(typed, resolve.ErrUnknownRole) {
-			return ChainResult{}, fmt.Errorf("server %s: %w", c.Server, typed)
-		}
-		return ChainResult{}, err
+	def, params, err := chainResumeDefinition(rt, def, opts)
+	if err != nil {
+		return fail(err)
 	}
-	return chainResultFromMirror(ctx, rt, c.Name)
+	if err := chainResumeActorsExist(rt, c, def); err != nil {
+		return fail(err)
+	}
+	members, err := chainMembersOf(rt, c.Name, def)
+	if err != nil {
+		return fail(err)
+	}
+	if err := chainPinsHaveMembers(c.Name, members, opts.Candidates); err != nil {
+		return fail(err)
+	}
+	pins := chainPinsByActor(opts.Candidates, members)
+	kept, _, err := chainKeptPins(rt, c)
+	if err != nil {
+		return fail(err)
+	}
+	rounds, err := buildChainRounds(rt, def, pins, kept)
+	if err != nil {
+		return fail(err)
+	}
+	if err := checkRoundsToSend(rounds, c.Repo); err != nil {
+		return fail(err)
+	}
+	if err := checkWorkflowToSend(params, c.Repo); err != nil {
+		return fail(err)
+	}
+	if err := checkBudgetsToSend(func(name string) string { return params[name] }, opts.Params, opts.MaxCorrections, opts.Regate); err != nil {
+		return fail(err)
+	}
+	return remote.ChainResumeRequest{Settings: rounds, Named: slices.Sorted(maps.Keys(pins)), From: opts.From, Params: params}, nil
+}
+
+// chainServerResumeError is the server's refusal of a resume as the local resume
+// would have refused.
+func chainServerResumeError(c db.ChainRow, err error) error {
+	switch {
+	case remoteCode(err, 409, remote.CodeChainRunning):
+		return fmt.Errorf("chain %s is running: %w", c.Name, ErrChainRunning)
+	case remoteCode(err, 409, remote.CodeChainDone):
+		return fmt.Errorf("chain %s is done: %w", c.Name, ErrChainDone)
+	case remoteCode(err, 409, remote.CodeRoundOpen):
+		return roundOpenFromWire(err)
+	case remoteCode(err, 409, remote.CodeChainStillHalted):
+		return chainStillHaltedFromWire(err)
+	}
+	if typed := chainServerCreateError(err); errors.Is(typed, resolve.ErrUnknownRole) {
+		return fmt.Errorf("server %s: %w", c.Server, typed)
+	}
+	if typed, ok := chainSettingsRefused(err); ok {
+		return typed
+	}
+	return err
 }
 
 // chainStillHaltedFromWire rebuilds the resume path's still-halted refusal from

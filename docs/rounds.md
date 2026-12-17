@@ -250,17 +250,48 @@ relevo chain --name shop --plan plan-a.md --no-feature --candidate builder=<toke
 refused, and a part without a pin takes the policy pick. `relevo chain
 --resume --candidate reviewer=<token>` re-pins that member and keeps every
 other member's stored pin; a pin naming a part the chain has no member for is
-refused, as is a re-pin of a member that runs on a server. A served chain
-(`--server`) resolves every pin against the server's own candidates.
+refused, as is a re-pin of a member that runs on a server. A chain placed with
+`--server` resolves its pins on this machine, like any other.
 
-When a member's actor was removed after the chain started, the chain halts
-naming the actor and the resume that swaps in another, e.g. `relevo chain
---resume --name shop --reviewer-actor <other>` (the builder's swap is
-`--param builder=<other>`, since a resume refuses `--builder-actor`).
+Removing an actor does not stop a running chain: it [runs with what it started
+with](#what-a-chain-runs-with). A resume is refused while any step it can reach
+needs an actor that is gone, and the refusal names the flag that gives another,
+e.g. `relevo chain --resume --name shop --reviewer-actor <other>` (the builder's
+is `--param builder=<other>`, since a resume refuses `--builder-actor`). Only a
+chain that an earlier relevo stored without its settings halts at the missing
+actor, with the same way out.
 
 The JSON document (`--json`) carries the candidate each member runs as
 `candidate`: its pin, or the policy pick when it has none. The start and
 resume text prints it as `actor (candidate)` on the member's row.
+
+### What a chain runs with
+
+A chain keeps what it started with: for every actor any of its steps can reach,
+the actor, its agent, its candidates in order, the tier and the account names.
+The correction, planner and security steps have theirs from the start. Editing or
+deleting a candidate, an actor or an agent changes nothing for a running chain,
+also after the daemon or the server restarts, and a usage limit moves a step on
+in the chain's own list. A chain placed with `--server` takes all of it from this
+machine and nothing from the server's config.
+
+An account's login stays on its machine, so removing or renaming an account does
+reach a running chain. A round never falls back to a login the chain did not
+name: while another account the chain named for that provider is left, the round
+goes on there, and one that was running starts over, since a harness keeps a
+session under the account that wrote it. Without one it goes to the next
+candidate of the chain's list, with the reason in the round's log. A pinned
+member, or one with no candidate left, halts the chain with that reason.
+
+`relevo chain --resume` replaces all of it with this machine's current config, or
+refuses and changes nothing. A member keeps its candidate while the actor still
+lists it, and takes the first that can run otherwise; a pin stays. A chain that an
+earlier relevo stored without its settings gets them from its next resume. Until
+then one on this machine reads the current config, and one on a server halts and
+asks for the resume.
+
+What the host itself decides is always its current config: its highest tier, how
+long a check may take, and how many rounds run at once.
 
 ### Cleanup
 

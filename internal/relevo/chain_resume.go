@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -46,6 +48,11 @@ type ResumeOptions struct {
 	// serve the member's actor refuses the resume before anything is
 	// written, exactly as a bind with --candidate does.
 	Candidates map[string]string
+	// Rounds is what a sender's machine says every actor runs with from now on.
+	// Nil on the machine the chain belongs to, which reads its own config.
+	Rounds remote.ChainRoundSettings
+	// Named are the actors of Rounds whose first candidate a person named.
+	Named []string
 }
 
 // ChainResume continues a chain a human has looked at. The flags override the
@@ -94,39 +101,29 @@ type chainResumeRepins struct {
 // through splitPlannedMembers, which divides planned members into added and
 // actor-swapped ones. Unpinned parts resolve nothing here and keep their
 // stored candidate verbatim.
-func resolveChainResumeRepins(rt Runtime, c db.ChainRow, def workflow.Definition, opts ResumeOptions) (chainResumeRepins, error) {
-	if len(opts.Candidates) == 0 {
+func resolveChainResumeRepins(rt Runtime, c db.ChainRow, def workflow.Definition, rounds remote.ChainRoundSettings, opts ResumeOptions) (chainResumeRepins, error) {
+	if len(opts.Candidates) == 0 && len(opts.Named) == 0 {
 		return chainResumeRepins{}, nil
 	}
-	actors := rt.RoleRegistry().WorkflowActors()
-	planned, err := chain.MemberNames(c.Name, def, actors)
+	members, err := chainMembersOf(rt, c.Name, def)
 	if err != nil {
 		return chainResumeRepins{}, err
 	}
-	keeper := chain.WriterKeeper(def, workflow.UsedActors(def), actors)
-	var pinned []chainMember
-	for _, m := range chainWorkflowMembers(def, planned, keeper) {
-		if _, ok := opts.Candidates[m.part]; ok {
-			pinned = append(pinned, m)
+	pins := maps.Clone(opts.Candidates)
+	if opts.Rounds != nil {
+		if pins, err = chainNamedPins(c.Name, members, rounds, opts.Named); err != nil {
+			return chainResumeRepins{}, err
 		}
 	}
-	for part := range opts.Candidates {
-		found := false
-		for _, m := range pinned {
-			if m.part == part {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return chainResumeRepins{}, refusal.New("chain %s has no %s member to pin", c.Name, part)
-		}
+	if err := chainPinsHaveMembers(c.Name, members, pins); err != nil {
+		return chainResumeRepins{}, err
 	}
-	resolutions, err := chainResolveActors(rt, pinned, nil, opts.Candidates)
+	members = slices.DeleteFunc(members, func(m chainMember) bool { return pins[m.part] == "" })
+	resolutions, err := chainResolveActors(rt, members, nil, pins)
 	if err != nil {
 		return chainResumeRepins{}, err
 	}
-	return chainResumeRepins{members: pinned, resolutions: resolutions}, nil
+	return chainResumeRepins{members: members, resolutions: resolutions}, nil
 }
 
 // chainResumeApplyRepins overlays the re-pinned members' stored bindings
@@ -157,9 +154,9 @@ func chainResumeApplyRepins(ctx context.Context, rt Runtime, tx *store.Tx, row d
 			return err
 		}
 		if existing.Serve != nil {
-			// The serving machine re-pins its own served member against
-			// its own registry. A mirror never carries Serve facts, so
-			// this arm cannot fire on a client.
+			// The serving machine re-pins its served member against the
+			// settings the chain was sent. A mirror never carries Serve
+			// facts, so this arm cannot fire on a client.
 			if err := applyServedRepin(rt, tx, m, repins, snap); err != nil {
 				return err
 			}
@@ -237,8 +234,8 @@ func resumeSettings(rt Runtime, c db.ChainRow, opts ResumeOptions) (chain.Settin
 }
 
 // chainResumeChangesGate reports whether a resume would replace the chain's
-// gate: by an explicit --gate/--no-gate, by a --param gate=..., or by the wire's
-// gate field, which fills the same two slots.
+// gate: by an explicit --gate/--no-gate, or by a --param gate=..., the one form
+// a resume sent to a server has.
 func chainResumeChangesGate(opts ResumeOptions) bool {
 	if opts.Gate != "" || opts.NoGate {
 		return true

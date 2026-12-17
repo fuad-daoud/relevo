@@ -35,7 +35,6 @@ type chainServerPlan struct {
 	repo         string
 	ticket       string
 	bodies       [][]byte
-	members      []chainMember
 	mastermind   store.Endpoint
 	mastermindID string
 	base         string
@@ -55,11 +54,10 @@ type chainServerPlan struct {
 	origin bool
 	// def is the resolved and parameterized workflow definition.
 	def workflow.Definition
-	// hasWorkflow reports whether the server advertises FeatureWorkflow.
-	hasWorkflow bool
-	// repoSet is the chain repository's own settings, so the legacy member
-	// list resolves the builder actor on the same tier as the params.
-	repoSet RepoSettings
+	// rounds is what every actor of def runs with on the server, and named the
+	// actors whose first candidate the caller named.
+	rounds remote.ChainRoundSettings
+	named  []string
 	// cleanupRes is the cleanup resolution the params were built from, so a
 	// server without cleanup support can warn naming itself.
 	cleanupRes CleanupResolution
@@ -69,10 +67,9 @@ type chainServerPlan struct {
 }
 
 // chainServerIDs is the client's own identifiers for a server chain: the
-// installation id the create names and one record id per member part or actor.
+// installation id the create names and one record id per member's actor.
 type chainServerIDs struct {
 	installation string
-	byPart       map[string]string
 	byActor      map[string]string
 }
 
@@ -101,6 +98,9 @@ func chainServerResolve(ctx context.Context, rt Runtime, opts ChainOptions, def 
 	}
 	var who remote.WhoAmI
 	if plan, who, err = chainServerResolveGates(ctx, rt, opts, plan); err != nil {
+		return chainServerPlan{}, err
+	}
+	if err := checkWorkflowToSend(plan.def, plan.repo); err != nil {
 		return chainServerPlan{}, err
 	}
 	return chainServerResolveFacts(ctx, rt, opts, plan, who)
@@ -158,7 +158,11 @@ func chainServerCreate(ctx context.Context, rt Runtime, opts ChainOptions, plan 
 	if err != nil {
 		return ChainResult{}, err
 	}
-	view, err := rt.Remote.CreateChain(ctx, plan.server, chainServerRequest(opts, plan, ids), bundle)
+	req, err := chainServerRequest(opts, plan, ids)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	view, err := rt.Remote.CreateChain(ctx, plan.server, req, bundle)
 	if err != nil {
 		return ChainResult{}, chainServerCreateError(err)
 	}
@@ -216,7 +220,7 @@ func chainServerCreate(ctx context.Context, rt Runtime, opts ChainOptions, plan 
 	cleanup, cleanupSource, cleanupAfter := chain.CleanupReport(plan.def,
 		plan.cleanupRes.Command, plan.cleanupRes.Source, plan.cleanupRes.After, opts.Params)
 	return ChainResult{Chain: row, Members: stored, Plans: len(plan.bodies), Check: chain.BuilderCheck(stored, name), CheckSource: plan.gateRes.Source,
-		Cleanup: cleanup, CleanupSource: cleanupSource, CleanupAfter: cleanupAfter, CleanupWarning: plan.cleanupWarning}, nil
+		Cleanup: cleanup, CleanupSource: cleanupSource, CleanupAfter: cleanupAfter, CleanupWarning: plan.cleanupWarning, Notice: view.Notice}, nil
 }
 
 // chainMirrorStored loads the mirror bindings from the store, so the result
@@ -267,9 +271,16 @@ func chainServerCreateError(err error) error {
 			return refusal.Classed(git.ErrBranchExists, httpErr.Body.Message)
 		case httpErr.Status == http.StatusBadRequest && httpErr.Body.Code == remote.CodeInvalid && strings.Contains(httpErr.Body.Message, "archived"):
 			return refusal.New("%s", httpErr.Body.Message)
+		case httpErr.Status == http.StatusBadRequest && httpErr.Body.Code == remote.CodeInvalid && strings.Contains(httpErr.Body.Message, "upgrade the older relevo"):
+			// The server's own words say what to upgrade, as ServedChainPreflight
+			// writes them: a second hint would point another way.
+			return refusal.New("the server refused this chain: %s", httpErr.Body.Message)
 		case httpErr.Status == http.StatusBadRequest && httpErr.Body.Code == remote.CodeInvalid:
 			return refusal.New("the server refused this chain: %s; a server older than this client may not know its workflow, so upgrade the server if it is older", httpErr.Body.Message)
 		}
+	}
+	if typed, ok := chainSettingsRefused(err); ok {
+		return typed
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -280,6 +291,25 @@ func chainServerCreateError(err error) error {
 		return refusal.Classed(git.ErrBranchExists, err.Error())
 	}
 	return pickRefusalFromWire(err)
+}
+
+// chainSettingsRefused is a server's answer about the settings sent with a chain
+// as the refusal it is, when pickRefusalFromWire has no type for it.
+func chainSettingsRefused(err error) (error, bool) {
+	var httpErr *client.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Status != http.StatusUnprocessableEntity {
+		return nil, false
+	}
+	if typed := pickRefusalFromWire(err); !errors.Is(err, typed) {
+		return typed, true
+	}
+	switch httpErr.Body.Code {
+	case remote.CodeTierAboveMax:
+		return refusal.Classed(resolve.ErrTierAboveMax, httpErr.Body.Message), true
+	case remote.CodeInvalid:
+		return refusal.New("the server refused this chain: %s", httpErr.Body.Message), true
+	}
+	return nil, false
 }
 
 // chainServerBundle names the out ref at base and snapshots it, the two steps
@@ -308,42 +338,35 @@ func chainServerBundle(ctx context.Context, rt Runtime, repo, name, base string)
 	return bundle, closer, nil
 }
 
-// chainServerRequest is the create a server-chain start posts: the workflow
-// or resolved settings, the plans as text, the labels, the author and the
-// client's ids. Pins ride along keyed as the server names the members: by
-// part for a legacy settings create, by actor for a workflow create.
-func chainServerRequest(opts ChainOptions, plan chainServerPlan, ids chainServerIDs) remote.CreateChainRequest {
-	req := remote.CreateChainRequest{
+// chainServerRequest is the create a server-chain start posts: the workflow, what
+// every actor of it runs with, the plans as text, the labels, the author and the
+// client's ids.
+func chainServerRequest(opts ChainOptions, plan chainServerPlan, ids chainServerIDs) (remote.CreateChainRequest, error) {
+	wf, err := json.Marshal(plan.def)
+	if err != nil {
+		return remote.CreateChainRequest{}, fmt.Errorf("encode chain workflow: %w", err)
+	}
+	return remote.CreateChainRequest{
 		Name:               opts.Name,
 		RepoID:             plan.repoID,
 		BaseCommit:         plan.base,
 		Plans:              chainPlanTexts(plan.bodies),
+		Settings:           plan.rounds,
+		Named:              plan.named,
 		Feature:            opts.Feature,
 		Ticket:             plan.ticket,
 		Subdir:             plan.subdir,
 		Trimpath:           plan.trimpath,
 		Author:             &remote.GitIdentity{Name: plan.authorName, Email: plan.authorEmail},
 		ClientInstallation: ids.installation,
-	}
-	if plan.hasWorkflow && plan.def.Name != "" {
-		wfJSON, _ := json.Marshal(plan.def)
-		req.Workflow = wfJSON
-		req.ClientActorIDs = ids.byActor
-		req.Candidates = chainWireCandidatesByActor(opts.Candidates, plan.members)
-	} else {
-		req.Settings = chainWireSettings(plan.settings)
-		req.ClientBindingIDs = ids.byPart
-		req.Candidates = opts.Candidates
-	}
-	return req
+		Workflow:           wf,
+		ClientActorIDs:     ids.byActor,
+	}, nil
 }
 
-// chainWireCandidatesByActor rekeys part-keyed pins by actor for a workflow
-// create, so the server matches them against the members it resolves, which
-// it names by actor exactly as the client link ids. A pin naming a part the
-// definition has no member for rides along under its own key; the server's
-// preflight refuses it naming the key, as a resume names its missing member.
-func chainWireCandidatesByActor(pins map[string]string, members []chainMember) map[string]string {
+// chainPinsByActor rekeys part-keyed pins by actor, as a chain's settings are. A
+// pin naming a part the definition has no member for stays under its own key.
+func chainPinsByActor(pins map[string]string, members []chainMember) map[string]string {
 	if len(pins) == 0 {
 		return nil
 	}
@@ -361,9 +384,8 @@ func chainWireCandidatesByActor(pins map[string]string, members []chainMember) m
 	return out
 }
 
-// chainServerBindingIDs mints the client's identifiers for the create when
-// the server advertises FeatureOrigin: by actor for a workflow create, by part
-// for a legacy settings create. A pre-origin server gets none.
+// chainServerBindingIDs mints the client's identifiers for the create, by actor,
+// when the server advertises FeatureOrigin. A pre-origin server gets none.
 func chainServerBindingIDs(rt Runtime, plan chainServerPlan) (chainServerIDs, error) {
 	if !plan.origin {
 		return chainServerIDs{}, nil
@@ -372,19 +394,12 @@ func chainServerBindingIDs(rt Runtime, plan chainServerPlan) (chainServerIDs, er
 	if err != nil {
 		return chainServerIDs{}, err
 	}
-	if plan.hasWorkflow && plan.def.Name != "" {
-		used := workflow.UsedActors(plan.def)
-		byActor := make(map[string]string, len(used))
-		for _, actor := range used {
-			byActor[actor] = db.NewID()
-		}
-		return chainServerIDs{installation: inst.ID, byActor: byActor}, nil
+	used := workflow.UsedActors(plan.def)
+	byActor := make(map[string]string, len(used))
+	for _, actor := range used {
+		byActor[actor] = db.NewID()
 	}
-	byPart := make(map[string]string, len(plan.members))
-	for _, m := range plan.members {
-		byPart[m.part] = db.NewID()
-	}
-	return chainServerIDs{installation: inst.ID, byPart: byPart}, nil
+	return chainServerIDs{installation: inst.ID, byActor: byActor}, nil
 }
 
 func chainPlanTexts(bodies [][]byte) []string {
@@ -393,21 +408,6 @@ func chainPlanTexts(bodies [][]byte) []string {
 		out[i] = string(b)
 	}
 	return out
-}
-
-// chainWireSettings converts the chain's resolved settings to the wire type:
-// internal/remote does not import internal/chain, so the two are converted at
-// this edge.
-func chainWireSettings(s chain.Settings) remote.ChainSettings {
-	return remote.ChainSettings{
-		MaxCorrections: s.MaxCorrections,
-		ReviewerActor:  s.ReviewerActor,
-		PlannerActor:   s.PlannerActor,
-		SecurityActor:  s.SecurityActor,
-		Security:       s.Security,
-		Gate:           s.Gate,
-		Regate:         s.Regate,
-	}
 }
 
 // chainMirrorRow is the client's mirror of a server chain's row: the server's
@@ -482,11 +482,7 @@ func chainMirrorMembers(ctx context.Context, rt Runtime, opts ChainOptions, plan
 	repoRef := captureRepo(ctx, rt, plan.repo)
 	out := make([]store.Binding, 0, len(view.Members))
 	for _, v := range view.Members {
-		id := ids.byActor[v.Actor]
-		if id == "" {
-			id = ids.byPart[v.Part]
-		}
-		out = append(out, chainMirrorMember(opts, plan, v, id, repoRef))
+		out = append(out, chainMirrorMember(opts, plan, v, ids.byActor[chain.FlowActorName(v.Actor)], repoRef))
 	}
 	return out
 }
@@ -512,6 +508,7 @@ func chainMirrorMember(opts ChainOptions, plan chainServerPlan, v remote.ChainMe
 		MasterMindID:     plan.mastermindID,
 		Builder:          store.Endpoint{Mode: store.ModeRemote, Server: plan.server, Kind: kind, AgentName: v.Name},
 		BuilderCandidate: bv.Candidate,
+		BuilderPinned:    v.Pinned,
 		Round:            chainIntOr(bv.Round, 1),
 		State:            chainMemberState(bv.State),
 		Tier:             bv.Tier,

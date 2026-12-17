@@ -295,7 +295,7 @@ CREATE TABLE chain (
     plan_paths TEXT,                        -- JSON array of the stored plan copies
     repo TEXT,
     worktree TEXT,
-    round_settings TEXT                     -- JSON of the settings its rounds carry to a server
+    round_settings TEXT                     -- JSON by actor: what the chain's rounds run with
 );
 CREATE UNIQUE INDEX chain_live_name ON chain(machine, owner, name) WHERE removed_at IS NULL;
 

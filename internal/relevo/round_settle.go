@@ -66,7 +66,9 @@ func SettleRound(rt Runtime, terms RoundTerms) func(store.Binding) (store.Bindin
 		b.Builder.Kind = res.Candidate.Harness
 		b.BuilderCandidate = res.Token()
 		b.BuilderAccount = res.Account
-		b.BuilderPinned = terms.Candidate != ""
+		// A candidate named for an earlier round stays named while rounds go on
+		// with it, as a send on the sender's own machine leaves it.
+		b.BuilderPinned = terms.Candidate != "" || (was.BuilderPinned && res.Token() == was.BuilderCandidate)
 		b.Tier = string(tier)
 		b.Gate, b.Regate, b.RoundTimeoutMS = terms.Check, terms.Repairs, terms.TimeoutMS
 

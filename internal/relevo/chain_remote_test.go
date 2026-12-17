@@ -39,6 +39,15 @@ type remoteChainOpts struct {
 	Regate int // the builder member's repair budget
 }
 
+// seededMembers is the members a chain called name has without a security phase.
+func seededMembers(name string) []chainMember {
+	return []chainMember{
+		{part: chain.MemberBuilder, name: name, actor: "builder", shape: store.ShapeWriter, writer: true},
+		{part: chain.MemberReviewer, name: name + "-rev", actor: "reviewer", shape: store.ShapeReader},
+		{part: chain.MemberPlanner, name: name + "-plan", actor: "lite-planner", shape: store.ShapeReader},
+	}
+}
+
 // seedRemoteChain plants a store-only chain whose builder member runs on a
 // server: a running chain awaiting the builder's round, a builder binding on
 // zen carrying branch relevo/<name>, and the local reviewer and planner readers
@@ -56,8 +65,7 @@ func seedRemoteChain(t *testing.T, rt Runtime, name string, opts remoteChainOpts
 	}
 	ctx := context.Background()
 	settings := chain.Settings{Gate: "make check", Regate: opts.Regate, MaxCorrections: 2, ReviewerActor: "reviewer", PlannerActor: "lite-planner"}
-	chainOpts := ChainOptions{Name: name, Feature: "auth", MasterMindID: testMasterMindName}
-	members := chainMembersFor(chainOpts, settings, RepoSettings{})
+	members := seededMembers(name)
 
 	repo := t.TempDir()
 	base := chainBase{

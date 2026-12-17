@@ -371,6 +371,7 @@ func chainPullInstallRounds(ctx context.Context, rt Runtime, mv remote.ChainMemb
 				slog.Warn("halt entry owed to the next pull", "binding", name, "err", err)
 			}
 		}
+		cur = pulledPin(cur, mv)
 		cur.Builder.RemoteStatus = string(mv.View.RoundState)
 		clearSettledPollFacts(&cur, mv.View.RoundState)
 		return chainPullSaveIfChanged(tx, snap, cur)

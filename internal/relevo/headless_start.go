@@ -97,6 +97,10 @@ func startProcess(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 // restart kills it, so the spawn refuses and the caller falls through to its
 // exit path as for any other resume Start error.
 func startProcessResuming(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, argv []string, c candidate.Candidate, env []string, resume bool) (store.Binding, error) {
+	if why := builderCannotRun(rt, b); why != "" {
+		return b, cannotRunRefusal(b.BuilderCandidate, why)
+	}
+	b.BuilderAccount = startLogin(rt, b, c)
 	b, shimEnv, err := prepareSpawnStreamState(rt, tx, b)
 	if err != nil {
 		return b, err
@@ -199,7 +203,7 @@ func buildSpawnProcSpec(ctx context.Context, rt Runtime, b store.Binding, argv [
 	}
 	spec := spawn.ProcSpec{
 		Dir: housekeep.RoundTree(HousekeepDeps(rt), b), Argv: argv,
-		Env:        append(append(roundEnvFor(b, accountFor(rt, c)), shimEnv...), prepEnv...),
+		Env:        append(append(roundEnvFor(b, loginFor(rt, b, c)), shimEnv...), prepEnv...),
 		TmpDir:     tmpDir,
 		LogPath:    logPath,
 		StreamPath: rt.Store.StreamPath(b.Name, b.Round),
@@ -251,7 +255,8 @@ func classifySpawnStartError(ctx context.Context, rt Runtime, b store.Binding, c
 // renders its argv through the harness's resume selector.
 //
 // It has startRound's pre- and postconditions. ErrResumeUnsupported comes back
-// wrapped and unchanged, so the caller can fall back to a fresh relaunch.
+// wrapped and unchanged, so the caller can fall back to a fresh relaunch, and so
+// does errLoginMoved, which is one.
 func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, sessionID, prompt string, allowYolo bool) (store.Binding, error) {
 	if rt.Runner == nil {
 		return b, spawn.ErrRunnerUnavailable
@@ -263,6 +268,9 @@ func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	c, err := rt.Candidates.Lookup(ref)
 	if err != nil {
 		return b, fmt.Errorf("binding %q builder candidate: %w", b.Name, err)
+	}
+	if login := startLogin(rt, b, c); login != b.BuilderAccount {
+		return b, fmt.Errorf("%w: it was on %s, and the round now runs on %s", errLoginMoved, b.BuilderAccount, login)
 	}
 	// The session only resolves under the login that wrote it, so a row a human
 	// moved meanwhile is put back before the harness resumes.

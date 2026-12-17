@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
@@ -47,17 +48,15 @@ func validSubdir(raw string) string {
 }
 
 // servedChainRequestOf builds the relevo request from the wire create and the
-// server's own facts. BuilderActor is left "": this slice's wire carries no
-// builder actor, so every chain fixes its builder to the builder actor.
+// server's own facts.
 func servedChainRequestOf(caller remote.ClientID, bare string, req remote.CreateChainRequest) relevo.ServedChainRequest {
 	out := relevo.ServedChainRequest{
-		Name: req.Name, Plans: req.Plans, Settings: req.Settings,
+		Name: req.Name, Plans: req.Plans, Settings: req.Settings, Named: req.Named,
 		Feature: req.Feature, Ticket: req.Ticket, Subdir: req.Subdir,
 		Trimpath: req.Trimpath,
 		Owner:    string(caller), Bare: bare, RepoID: req.RepoID, Base: req.BaseCommit,
-		ClientInstallation: req.ClientInstallation, ClientBindingIDs: req.ClientBindingIDs,
-		Workflow: []byte(req.Workflow), ClientActorIDs: req.ClientActorIDs,
-		Candidates: req.Candidates,
+		ClientInstallation: req.ClientInstallation, ClientActorIDs: req.ClientActorIDs,
+		Workflow: []byte(req.Workflow),
 	}
 	if req.Author != nil {
 		out.AuthorName, out.AuthorEmail = req.Author.Name, req.Author.Email
@@ -93,13 +92,11 @@ func canonicalJSON(data []byte) ([]byte, error) {
 }
 
 // chainRequestMatches reports whether an existing chain is byte-for-byte the
-// request: its base, settings, labels, subdirectory, plan copies and member
-// pins. The name and owner are already the same, and the repo id is not part
-// of the comparison. The subdirectory is read from the chain's builder member
-// binding -- the row does not carry it -- so a differing prefix is a
-// conflict, never an identical retry. Each pin is read from its member's view
-// the same way, keyed by part or by actor as the wire keys it: a differing
-// pin names a different chain, never a silently dropped retry.
+// request: its base, workflow, settings, labels, subdirectory, plan copies and
+// the candidates a person named. The name and owner are already the same, and the
+// repo id is not part of the comparison. The subdirectory is read from the
+// chain's builder member binding -- the row does not carry it -- so a differing
+// prefix is a conflict, never an identical retry.
 func chainRequestMatches(rt relevo.Runtime, view remote.ChainView, req remote.CreateChainRequest) bool {
 	if view.Base != req.BaseCommit || view.Feature != req.Feature || view.Ticket != req.Ticket {
 		return false
@@ -113,13 +110,12 @@ func chainRequestMatches(rt relevo.Runtime, view remote.ChainView, req remote.Cr
 			return false
 		}
 	}
-	if len(req.Workflow) > 0 {
-		canonStored, err1 := canonicalJSON(view.Workflow)
-		canonReq, err2 := canonicalJSON(req.Workflow)
-		if err1 != nil || err2 != nil || !bytes.Equal(canonStored, canonReq) {
-			return false
-		}
-	} else if view.Settings != req.Settings {
+	canonStored, err1 := canonicalJSON(view.Workflow)
+	canonReq, err2 := canonicalJSON(req.Workflow)
+	if err1 != nil || err2 != nil || !bytes.Equal(canonStored, canonReq) {
+		return false
+	}
+	if !chainSettingsMatch(rt, req) {
 		return false
 	}
 	if view.Plans != len(req.Plans) {
@@ -131,30 +127,32 @@ func chainRequestMatches(rt relevo.Runtime, view remote.ChainView, req remote.Cr
 			return false
 		}
 	}
-	if len(req.Candidates) > 0 && !chainPinsMatch(view, req.Candidates) {
-		return false
-	}
-	return true
+	return chainNamedMatch(view, req)
 }
 
-// chainPinsMatch reports whether every wire pin names a member -- by part for
-// a settings create, by actor for a workflow create, as the wire keys it --
-// whose stored candidate equals the pin. A pin naming no member, or naming
-// one whose candidate differs, names a different chain, so the retry is a
-// conflict rather than a silently dropped pin.
-func chainPinsMatch(view remote.ChainView, pins map[string]string) bool {
-	for key, pin := range pins {
-		matched := false
-		for _, m := range view.Members {
-			if m.Part != key && m.Actor != key {
-				continue
-			}
-			if m.View.Candidate == pin {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+// chainSettingsMatch reports whether the stored chain runs with what req sent.
+func chainSettingsMatch(rt relevo.Runtime, req remote.CreateChainRequest) bool {
+	c, err := rt.Store.Chain(req.Name)
+	if err != nil {
+		return false
+	}
+	stored, err := relevo.ChainRounds(c)
+	if err != nil {
+		return false
+	}
+	have, err1 := json.Marshal(stored)
+	sent, err2 := json.Marshal(req.Settings)
+	return err1 == nil && err2 == nil && bytes.Equal(have, sent)
+}
+
+// chainNamedMatch reports whether every actor a person named a candidate for has
+// a member on it. One that differs names a different chain, so the retry is a
+// conflict rather than a silently dropped name.
+func chainNamedMatch(view remote.ChainView, req remote.CreateChainRequest) bool {
+	for _, actor := range req.Named {
+		i := slices.IndexFunc(view.Members, func(m remote.ChainMemberView) bool { return chain.FlowActorName(m.Actor) == actor })
+		sent := req.Settings[actor].Candidates
+		if i < 0 || len(sent) == 0 || view.Members[i].View.Candidate != sent[0].Ref().String() {
 			return false
 		}
 	}
@@ -278,4 +276,19 @@ func (s *Server) handleDoneChain(w http.ResponseWriter, r *http.Request) {
 	view.WorktreeKept = res.WorktreeKept
 	view.KeptReason = res.KeptReason
 	writeJSON(w, http.StatusOK, view)
+}
+
+// writeChainBodyError answers a create or resume whose JSON does not read.
+// Settings this server cannot read are its answer about them, with the sentence
+// that says which side to upgrade.
+func writeChainBodyError(w http.ResponseWriter, err error) {
+	var large *http.MaxBytesError
+	switch {
+	case errors.As(err, &large):
+		writeErr(w, http.StatusRequestEntityTooLarge, remote.CodeTooLarge, err.Error())
+	case errors.Is(err, remote.ErrBadSettings):
+		writeErr(w, http.StatusUnprocessableEntity, remote.CodeInvalid, err.Error())
+	default:
+		writeErr(w, http.StatusBadRequest, remote.CodeInvalid, "chain: "+err.Error())
+	}
 }

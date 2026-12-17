@@ -260,7 +260,7 @@ func TestResumeServedOwnerGoesBackToCheck(t *testing.T) {
 	haltAtZeroBudgetRepair(t, rt)
 	setBindingOwner(t, rt, "shop", "alice")
 
-	if _, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop"}); err != nil {
+	if _, err := servedResume(t, rt, "shop", nil, nil); err != nil {
 		t.Fatalf("ChainResume with Owner set: %v", err)
 	}
 	st, err := chain.WorkflowState(flowChainRow(t, rt))

@@ -28,14 +28,16 @@ type chainWFStart struct {
 	// start's ChainResult names the tier that supplied the check.
 	gateRes resolve.GateResolution
 	// cleanupRes is the cleanup resolution the start line reports.
-	cleanupRes   CleanupResolution
-	repo         string
-	ticket       string
-	bodies       [][]byte
-	in           workflow.StartInputs
-	planned      []chain.PlannedMember
-	members      []chainMember
-	resolutions  map[string]resolve.Resolution
+	cleanupRes  CleanupResolution
+	repo        string
+	ticket      string
+	bodies      [][]byte
+	in          workflow.StartInputs
+	planned     []chain.PlannedMember
+	members     []chainMember
+	resolutions map[string]resolve.Resolution
+	// rounds is what every actor of def runs with until the chain ends.
+	rounds       remote.ChainRoundSettings
 	placements   map[string]resolve.PlacementResolution
 	remote       *chainRemotePlan
 	mastermind   store.Endpoint
@@ -138,24 +140,40 @@ func chainResolveWorkflowMembers(ctx context.Context, rt Runtime, opts ChainOpti
 		return chainWFStart{}, err
 	}
 
-	actors := rt.RoleRegistry().WorkflowActors()
-	planned, err := chain.MemberNames(opts.Name, plan.def, actors)
-	if err != nil {
+	if plan.planned, err = chain.MemberNames(opts.Name, plan.def, rt.RoleRegistry().WorkflowActors()); err != nil {
 		return chainWFStart{}, err
 	}
-	plan.planned = planned
-	plan.keeper = chain.WriterKeeper(plan.def, workflow.UsedActors(plan.def), actors)
-	if cap := chain.NameCap(opts.Name, planned); len(opts.Name) > cap {
-		return chainWFStart{}, refusal.New("chain name %q exceeds %d characters (the longest member suffix is %s)", opts.Name, cap, chain.LongestMemberSuffix(opts.Name, planned))
+	plan.keeper = chain.WriterKeeper(plan.def, workflow.UsedActors(plan.def), rt.RoleRegistry().WorkflowActors())
+	if plan.members, err = chainNewMembers(rt, opts.Name, plan.def); err != nil {
+		return chainWFStart{}, err
 	}
-	plan.members = chainWorkflowMembers(plan.def, planned, plan.keeper)
-	if err := chainFreeNames(rt, plan.members); err != nil {
+	if plan.rounds, err = buildChainRounds(rt, plan.def, chainPinsByActor(opts.Candidates, plan.members), nil); err != nil {
+		return chainWFStart{}, err
+	}
+	if rt, err = rt.withChainRounds(plan.rounds); err != nil {
 		return chainWFStart{}, err
 	}
 	if plan.resolutions, err = chainResolveActors(rt, plan.members, plan.repoActors, opts.Candidates); err != nil {
 		return chainWFStart{}, err
 	}
 	return plan, nil
+}
+
+// chainNewMembers is the members a chain called name starts with, refusing a name
+// their suffixes leave no room for and one that is taken.
+func chainNewMembers(rt Runtime, name string, def workflow.Definition) ([]chainMember, error) {
+	planned, err := chain.MemberNames(name, def, rt.RoleRegistry().WorkflowActors())
+	if err != nil {
+		return nil, err
+	}
+	if cap := chain.NameCap(name, planned); len(name) > cap {
+		return nil, refusal.New("chain name %q exceeds %d characters (the longest member suffix is %s)", name, cap, chain.LongestMemberSuffix(name, planned))
+	}
+	members, err := chainMembersOf(rt, name, def)
+	if err != nil {
+		return nil, err
+	}
+	return members, chainFreeNames(rt, members)
 }
 
 // chainResolveWorkflowPlacements resolves every member's placement read-only
@@ -203,6 +221,9 @@ func chainResolveWorkflowRemote(ctx context.Context, rt Runtime, opts ChainOptio
 		}
 		if chainHasCheckStep(plan.def) && !remote.HasFeature(plan.remote.who, remote.FeatureCheck) {
 			return chainWFStart{}, refusal.New("chain %s places a writer on server %s, which lacks the %q feature", plan.planned[0].Name, plan.remote.server, remote.FeatureCheck)
+		}
+		if err := checkWriterToSend(plan.rounds, plan.keeper, plan.def, plan.repo); err != nil {
+			return chainWFStart{}, err
 		}
 	}
 	return plan, nil
@@ -259,9 +280,30 @@ func chainValidateWorkflow(rt Runtime, def workflow.Definition, given workflow.G
 		Given:  &given,
 		Seeds:  workflow.ShippedSeeds(),
 	}
-	problems := workflow.Validate(def, env)
+	return chainRefuseProblems(def, workflow.Validate(def, env))
+}
+
+// chainValidateSent is chainValidateWorkflow for a chain another machine sent.
+// It sends the actors the chain can reach and no other, so one that only a step
+// cut by the params names is unknown here and no problem: the sender, which has
+// it, checked that step.
+func chainValidateSent(rt Runtime, def workflow.Definition, given workflow.Given) error {
+	used := workflow.UsedActors(def)
+	env := workflow.Env{Actors: rt.RoleRegistry().WorkflowActors(), Given: &given, Seeds: workflow.ShippedSeeds()}
+	problems := slices.DeleteFunc(workflow.Validate(def, env), func(p workflow.Problem) bool {
+		actor := workflow.RenderParams(def, def.Steps[p.Step].Run)
+		return chainUnknownActor(p) && !slices.Contains(used, actor)
+	})
+	return chainRefuseProblems(def, problems)
+}
+
+func chainUnknownActor(p workflow.Problem) bool {
+	return p.Rule == workflow.RuleKind && strings.Contains(p.Detail, "unknown actor")
+}
+
+func chainRefuseProblems(def workflow.Definition, problems []workflow.Problem) error {
 	for _, p := range problems {
-		if p.Rule == workflow.RuleKind && strings.Contains(p.Detail, "unknown actor") {
+		if chainUnknownActor(p) {
 			return refusal.Classed(resolve.ErrUnknownRole, fmt.Sprintf("%s (define it with: relevo config set actors.%s ...)", p, workflow.RenderParams(def, def.Steps[p.Step].Run)))
 		}
 	}
@@ -420,7 +462,7 @@ func chainPrepareWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pl
 	if rt.Now != nil {
 		now = rt.Now
 	}
-	row, err := chainRow(opts, plan.settings, plan.members, rowBase, planPaths, now())
+	row, err := chainRow(opts, plan.settings, plan.rounds, plan.members, rowBase, planPaths, now())
 	if err != nil {
 		if !remote {
 			chainRollback(ctx, rt, plan.repo, rowBase.worktree, rowBase.branch)
@@ -489,6 +531,10 @@ func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx,
 }
 
 func chainCreateWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, plan chainWFStart) (ChainResult, error) {
+	rt, err := rt.withChainRounds(plan.rounds)
+	if err != nil {
+		return ChainResult{}, err
+	}
 	prep, err := chainPrepareWorkflow(ctx, rt, opts, plan)
 	if err != nil {
 		return ChainResult{}, err

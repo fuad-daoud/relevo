@@ -88,11 +88,11 @@ func couldNotStartError(name, server string, round int, view remote.BindingView)
 
 // shipSettings is what b's round is sent with, checked and encoded.
 func shipSettings(rt relevo.Runtime, b store.Binding, builder string) ([]byte, error) {
-	s, err := roundSettings(rt, b, builder)
+	s, err := relevo.BuildRoundSettings(rt, b, builder)
 	if err != nil {
 		return nil, err
 	}
-	return encodeSettings(s, b.CWD, b.Repo)
+	return relevo.EncodeRoundSettings(s, b.CWD, b.Repo)
 }
 
 // shipServer checks the three clients a ship needs and asks the server one

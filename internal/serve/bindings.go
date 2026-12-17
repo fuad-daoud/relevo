@@ -418,7 +418,7 @@ func (s *Server) handleDone(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A round that halted never closed, so its agent files are still here.
-	removeRoundAgents(rt.Store, name)
+	relevo.RemoveRoundAgents(rt.Store, name)
 
 	if err := rt.Store.WithLock(func(tx *store.Tx) error {
 		b2, err := tx.Load(name)

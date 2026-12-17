@@ -445,6 +445,7 @@ func chainStartedText(rt relevo.Runtime, res relevo.ChainResult) {
 	if res.CleanupWarning != "" {
 		fmt.Printf("  warning: %s\n", res.CleanupWarning)
 	}
+	chainNoticeText(res)
 	if res.Chain.Worktree != "" {
 		fmt.Printf("  worktree %s on %s (from %s)\n", res.Chain.Worktree, res.Chain.Branch, res.Chain.Base)
 	} else {
@@ -452,6 +453,13 @@ func chainStartedText(rt relevo.Runtime, res relevo.ChainResult) {
 			res.Chain.Builder, builderPlacement, res.Chain.Branch, res.Chain.Base)
 	}
 	fmt.Printf("  relevo wait --name %s\n", res.Chain.Name)
+}
+
+// chainNoticeText prints what the chain's server changed about what it was sent.
+func chainNoticeText(res relevo.ChainResult) {
+	if res.Notice != "" {
+		fmt.Printf("  warning: server %s: %s\n", res.Chain.Server, res.Notice)
+	}
 }
 
 // chainCheckText renders a resolved check: "none" when the builder ran no check,
@@ -482,6 +490,7 @@ func chainResumedText(rt relevo.Runtime, res relevo.ChainResult) {
 	for _, m := range res.Members {
 		fmt.Printf("  %-8s %-16s %-8s %s\n", chainPartOf(c, m.Name), m.Name, chainMemberPlacement(m), chainMemberActor(rt, m))
 	}
+	chainNoticeText(res)
 	fmt.Printf("  %s\n", relevo.ResumeAwaitingText(res.Chain, res.ManualRound))
 	fmt.Printf("  relevo wait --name %s\n", c.Name)
 }

@@ -7,9 +7,10 @@ import (
 
 // forRound is rt as b's round sees it. Every path that picks, starts or judges
 // a round goes through it, or a round sent from another machine would be run
-// with this host's own candidates.
+// with this host's own candidates, and a chain with ones edited since it started.
 func (rt Runtime) forRound(b store.Binding) Runtime {
 	if rt.ForRound == nil {
+		rt, _ = ChainRuntime(rt, b, true)
 		return rt
 	}
 	return rt.ForRound(rt, b)

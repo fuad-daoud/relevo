@@ -10,7 +10,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/roles"
 )
 
@@ -120,32 +119,13 @@ func (s RoundSettings) CandidateSet() (*candidate.Set, error) {
 // Registry is the one-actor registry the round resolves against. maxTier is
 // the host's ceiling; a tier above it must be lowered before.
 func (s RoundSettings) Registry(set *candidate.Set, maxTier harness.Tier) (*roles.Registry, error) {
-	agents := make(map[string]roles.AgentEntry, len(s.Agents))
-	for name, a := range s.Agents {
-		agents[name] = a.Entry
-	}
-	def := s.ActorDef
-	for _, c := range s.Candidates {
-		def.Candidates = append(def.Candidates, roles.Entry{Candidate: c.Ref().String()})
-	}
-	if err := checkRoleSections(s.Actor, def, agents); err != nil {
-		return nil, badSettings("%v", err)
-	}
-	file, _, err := roles.FromActors(agents, map[string]roles.Actor{s.Actor: def})
-	if err != nil {
-		return nil, badSettings("%v", err)
-	}
-	reg, err := roles.Build(file, set, policy.Policy{MaxTier: string(maxTier)})
-	if err != nil {
-		return nil, badSettings("%v", err)
-	}
-	return reg, nil
+	return ChainRoundSettings{s.Actor: s}.Registry(set, maxTier)
 }
 
 // checkRoleSections runs the two sections through the parsers a config goes
 // through, which hold the rules for names, outputs, scopes and skills.
-func checkRoleSections(actor string, def roles.Actor, agents map[string]roles.AgentEntry) error {
-	body, err := roles.EncodeActors(map[string]roles.Actor{actor: def})
+func checkRoleSections(actors map[string]roles.Actor, agents map[string]roles.AgentEntry) error {
+	body, err := roles.EncodeActors(actors)
 	if err != nil {
 		return err
 	}

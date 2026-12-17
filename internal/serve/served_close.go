@@ -19,7 +19,7 @@ func CloseServedRound(ctx context.Context, rt relevo.Runtime, b store.Binding) s
 		return b
 	}
 	closed := b.Round - 1
-	removeRoundAgents(rt.Store, b.Name)
+	relevo.RemoveRoundAgents(rt.Store, b.Name)
 	// A served reader that shares the builder's tree carries no branch and no
 	// worktree of its own: there is nothing to resolve and nothing to commit,
 	// so the close records the round with no git facts.

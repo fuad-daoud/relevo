@@ -59,8 +59,8 @@ func loadAndPickAdmitStart(ctx context.Context, rt Runtime, tx *store.Tx, name s
 	reason := ""
 	if _, gated := gatedBuilder(rt, b); gated {
 		reason = "gated while queued"
-	} else if staleBuilder(rt, b) {
-		reason = "candidate " + b.BuilderCandidate + " is no longer configured"
+	} else {
+		reason = builderGone(rt, b)
 	}
 
 	var switched bool
