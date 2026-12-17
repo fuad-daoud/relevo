@@ -19,9 +19,9 @@ type Project struct {
 	OriginURL string
 }
 
-// projectID is the same on every machine for a repository that has a remote. One that
+// ProjectID is the same on every machine for a repository that has a remote. One that
 // has none exists on one machine only, so its id is made from its place there.
-func projectID(machine, url, commonDir string) string {
+func ProjectID(machine, url, commonDir string) string {
 	from := "url\x00" + url
 	if url == "" {
 		from = "dir\x00" + machine + "\x00" + commonDir
@@ -30,9 +30,9 @@ func projectID(machine, url, commonDir string) string {
 	return "p_" + hex.EncodeToString(sum[:])[:26]
 }
 
-// projectLabel is the short name a project is shown by: the path of its URL, or the
+// ProjectLabel is the short name a project is shown by: the path of its URL, or the
 // name of its directory.
-func projectLabel(url, commonDir string) string {
+func ProjectLabel(url, commonDir string) string {
 	if url == "" {
 		dir := filepath.Clean(commonDir)
 		if filepath.Base(dir) == ".git" {
@@ -68,7 +68,7 @@ func (t *Tx) ProjectSeen(url, commonDir string, at time.Time) (Project, error) {
 	if url == "" && was.ID != "" {
 		return was, nil
 	}
-	p := Project{ID: projectID(t.machine, url, commonDir), OriginURL: url}
+	p := Project{ID: ProjectID(t.machine, url, commonDir), OriginURL: url}
 	made, err := t.projectMake(p, commonDir, at)
 	if err != nil {
 		return Project{}, err
@@ -101,7 +101,7 @@ func (t *Tx) projectMake(p Project, commonDir string, at time.Time) (bool, error
 	}
 	res, err := t.exec(`INSERT INTO project (id, origin_url, label, first_seen, machine) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO NOTHING`,
-		p.ID, nullIfEmpty(p.OriginURL), projectLabel(p.OriginURL, commonDir), formatTime(at), t.machine)
+		p.ID, nullIfEmpty(p.OriginURL), ProjectLabel(p.OriginURL, commonDir), formatTime(at), t.machine)
 	if err != nil {
 		return false, fmt.Errorf("db: project %s: %w", p.ID, mapBusy(err))
 	}

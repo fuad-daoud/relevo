@@ -390,7 +390,7 @@ func isTerminal(f *os.File) bool {
 
 // isPeekArgs reports the read-only verbs, which never start the daemon: the
 // daemon's --check/--preflight probes, bugreport and db query, which open the
-// files read-only themselves. A peek verb also skips captureAgyEnv, which would
+// files read-only themselves, and convert, which runs before there are stores. A peek verb also skips captureAgyEnv, which would
 // write to the very database the verb promises not to touch.
 func isPeekArgs(args []string) bool {
 	if len(args) == 0 {
@@ -400,7 +400,7 @@ func isPeekArgs(args []string) bool {
 	if args[0] == "db" && len(args) > 1 && (args[1] == "rename-repo" || args[1] == "relabel") {
 		return false
 	}
-	if args[0] == "bugreport" || args[0] == "db" {
+	if args[0] == "bugreport" || args[0] == "db" || args[0] == "convert" {
 		return true
 	}
 	return args[0] == "daemon" && hasArg(args[1:], "--check", "--preflight")

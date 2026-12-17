@@ -201,12 +201,12 @@ func (v *bindingSave) commit(tx *db.Tx) error {
 // keeps its own stays with the project even where that was renamed since.
 func (v *bindingSave) placeIn(tx *db.Tx, w *db.BindingWrite) error {
 	w.Session = sessionOf(v.b)
-	url, dir := repositoryOf(v.b)
+	url, dir := RepositoryOf(v.b)
 	if url == "" && dir == "" {
 		return nil
 	}
 	if v.cur != nil && v.cur.row.Project != "" {
-		if wasURL, wasDir := repositoryOf(v.cur.b); wasURL == url && wasDir == dir {
+		if wasURL, wasDir := RepositoryOf(v.cur.b); wasURL == url && wasDir == dir {
 			return nil
 		}
 	}
@@ -228,9 +228,9 @@ func sessionOf(b Binding) *db.Session {
 	return &db.Session{ID: b.MasterMindID, HarnessKind: b.MasterMind.Kind, SessionID: b.MasterMind.SessionID}
 }
 
-// repositoryOf returns the remote URL and the git common directory of b's repository.
+// RepositoryOf returns the remote URL and the git common directory of b's repository.
 // A served binding knows only the bare repository it is kept in.
-func repositoryOf(b Binding) (url, dir string) {
+func RepositoryOf(b Binding) (url, dir string) {
 	switch {
 	case b.RepoRef != nil:
 		return b.RepoRef.OriginURL, b.RepoRef.CommonDir

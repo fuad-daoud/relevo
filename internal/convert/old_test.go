@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/convert/oldfixture"
+	"github.com/fuad-daoud/relevo/internal/store"
 )
 
 // readerEnv turns the test binary into a process that opens the old databases
@@ -368,7 +369,13 @@ func TestOpenRefusesAWALOnlyTheRealFileHas(t *testing.T) {
 		{"of the local file", "relevo-local.db", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			real, root := linkedOld(t)
+			linked, root := linkedOld(t)
+			// The error names the file the links lead to, and a system may keep its
+			// temporary folder behind a link of its own.
+			real, err := filepath.EvalSymlinks(linked)
+			if err != nil {
+				t.Fatal(err)
+			}
 			wal := tc.database + "-wal"
 			copyFile(t, filepath.Join(root, wal), filepath.Join(real, wal))
 			if tc.alone {
@@ -472,16 +479,26 @@ func TestOpenReadsOneWALWithTwoNames(t *testing.T) {
 	}
 }
 
-// A kv row is read from both files, so the mark counts wherever it is.
-func TestTheMarkOfSplitSettingsMayBeInEitherFile(t *testing.T) {
-	root := t.TempDir()
-	oldfixture.Build(t, root, oldfixture.Spec{NotSplit: true, Local: []oldfixture.Row{{Table: "config_doc", Values: fields{"name": "policy", "body": "{}"}}}})
-	write(t, filepath.Join(root, "relevo.db"), `INSERT INTO kv VALUES ('`+localLayerKey+`', '"moved"', '')`)
-	mustOpen(t, root)
+// A release that never ran its daemon left no mark that the settings were split.
+// They are read all the same: the build takes this machine's fields out itself.
+func TestOpenReadsSettingsThatWereNeverSplit(t *testing.T) {
+	policy := []oldfixture.Row{{Table: "config_doc", Values: fields{"name": "policy", "body": "{}"}}}
+	for name, spec := range map[string]oldfixture.Spec{
+		"in the local file":  {NotSplit: true, Local: policy},
+		"in the shared file": {NotSplit: true, Shared: policy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			oldfixture.Build(t, root, spec)
+			if rows, _ := rowsOf(t, mustOpen(t, root), "config_doc"); len(rows) != 1 {
+				t.Errorf("read %d sections, want 1", len(rows))
+			}
+		})
+	}
 }
 
 // write runs a statement on a database as another program would.
-func write(t *testing.T, path, statement string) {
+func write(t testing.TB, path, statement string) {
 	t.Helper()
 	pool, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -495,7 +512,6 @@ func write(t *testing.T, path, statement string) {
 
 func TestOpenRefuses(t *testing.T) {
 	const advice = "install v0.27.3, run any relevo command once, then upgrade"
-	policy := []oldfixture.Row{{Table: "config_doc", Values: map[string]any{"name": "policy", "body": "{}"}}}
 	for _, tc := range []struct {
 		name string
 		spec oldfixture.Spec
@@ -506,8 +522,6 @@ func TestOpenRefuses(t *testing.T) {
 	}{
 		{name: "an older schema", spec: oldfixture.Spec{Version: 32}, want: errOldVersion, say: advice},
 		{name: "a newer schema", spec: oldfixture.Spec{Extra: []string{`INSERT INTO schema_version VALUES (34, '')`}}, want: errNewVersion, say: "34"},
-		{name: "settings never split", spec: oldfixture.Spec{NotSplit: true, Local: policy}, want: errOldVersion, say: advice},
-		{name: "settings never split, in the shared file", spec: oldfixture.Spec{NotSplit: true, Shared: policy}, want: errOldVersion, say: advice},
 		{name: "no installation file", change: func(t *testing.T, root string) {
 			if err := os.Remove(filepath.Join(root, "installation.json")); err != nil {
 				t.Fatal(err)
@@ -814,4 +828,14 @@ func ulidOf(at time.Time, text string) string {
 		id.Rsh(id, 5)
 	}
 	return string(out)
+}
+
+// A name a binding can have would be taken for one: its folder is removed with it.
+func TestTheReadingFolderIsNoBindingsName(t *testing.T) {
+	root := t.TempDir()
+	oldfixture.Build(t, root, oldfixture.Spec{})
+	r := mustOpen(t, root)
+	if name := filepath.Base(r.shadow.dir); store.ValidName(name) == nil {
+		t.Errorf("a binding may be called %q", name)
+	}
 }

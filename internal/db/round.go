@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"strings"
 	"time"
@@ -29,6 +30,17 @@ func roundValues(r Round) []any {
 		r.RusageMemSomeUsec, r.RusageMemFullUsec, r.RusageIOSomeUsec, r.RusageIOFullUsec,
 		r.RusageEvHigh, r.RusageEvMax, r.RusageEvOOMKill,
 	}
+}
+
+// RoundColumns is what r says by the name of the column that keeps it, without the
+// columns that name the round or repeat its binding's.
+func RoundColumns(r Round) map[string]any {
+	out := make(map[string]any, len(roundFacts))
+	for i, v := range roundValues(r) {
+		// The columns are texts and numbers, which always convert.
+		out[roundFacts[i]], _ = driver.DefaultParameterConverter.ConvertValue(v)
+	}
+	return out
 }
 
 func roundTargets(r *Round) []any {

@@ -95,7 +95,7 @@ func (t *Tx) planRename(p ProjectRenameParams) (renamePlan, error) {
 	case pl.from.ID != "":
 		pl.counts.ReposRenamed = 1
 	}
-	pl.to = Project{ID: projectID(t.machine, p.ToURL, ""), OriginURL: p.ToURL}
+	pl.to = Project{ID: ProjectID(t.machine, p.ToURL, ""), OriginURL: p.ToURL}
 	if err := t.planBindings(p, &pl); err != nil {
 		return pl, err
 	}

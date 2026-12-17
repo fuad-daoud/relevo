@@ -22,9 +22,6 @@ const (
 	oldLocalFile  = "relevo-local.db"
 	// oldVersion is the schema_version v0.27.3 leaves both files at.
 	oldVersion = 33
-	// localLayerKey marks that this machine's own settings were taken out of
-	// the shared ones. Without it, config_doc still mixes the two.
-	localLayerKey = "sync.config_local.v1"
 )
 
 var (
@@ -58,6 +55,8 @@ type oldReader struct {
 	shared *oldFile
 	// local is nil on a machine whose files were never split.
 	local *oldFile
+	// counts is where the rows of each table came from, once it was read whole.
+	counts map[string]oldCount
 }
 
 func openOld(ctx context.Context, root string) (*oldReader, error) {
@@ -75,7 +74,7 @@ func openOld(ctx context.Context, root string) (*oldReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &oldReader{root: root, self: inst.ID, shadow: s}
+	r := &oldReader{root: root, self: inst.ID, shadow: s, counts: map[string]oldCount{}}
 	if err := r.open(ctx, root); err != nil {
 		r.close()
 		return nil, err
@@ -97,7 +96,7 @@ func (r *oldReader) open(ctx context.Context, root string) error {
 			return err
 		}
 	}
-	return r.checkSettings(ctx)
+	return nil
 }
 
 func (r *oldReader) openFile(ctx context.Context, root, name string) (*oldFile, error) {
@@ -144,23 +143,6 @@ func checkOldVersion(ctx context.Context, pool *sql.DB) error {
 		return fmt.Errorf("schema %d is older than %d: %w", version.V, oldVersion, errOldVersion)
 	case version.V > oldVersion:
 		return fmt.Errorf("schema %d is newer than %d: %w", version.V, oldVersion, errNewVersion)
-	}
-	return nil
-}
-
-// checkSettings refuses settings v0.27.3 has not split yet.
-func (r *oldReader) checkSettings(ctx context.Context) error {
-	var settings, marked bool
-	for _, f := range r.files() {
-		var has, marker bool
-		if err := f.pool.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM config_doc), EXISTS (SELECT 1 FROM kv WHERE key = ?)`, localLayerKey).Scan(&has, &marker); err != nil {
-			return fmt.Errorf("read the settings of %s: %w", f.path, err)
-		}
-		settings, marked = settings || has, marked || marker
-	}
-	if settings && !marked {
-		return fmt.Errorf("the settings were never split: %w", errOldVersion)
 	}
 	return nil
 }

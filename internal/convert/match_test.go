@@ -28,7 +28,11 @@ func matchAll(t *testing.T, s oldfixture.Spec) map[string]matched {
 		t.Fatal(err)
 	}
 	byID := map[string]matched{}
-	for _, m := range all {
+	for _, light := range all {
+		m, err := light.wholeLogs(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, ok := byID[m.ID]; ok {
 			t.Errorf("two bindings have id %s", m.ID)
 		}
@@ -206,7 +210,11 @@ func TestLogsAreInTheOrderOfTheirNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := pairText(all[0].Events); got != "1:1-0, 2:2-1, 3:3-2, 4:4-3, 5:5-4, 6:6-5" {
+	merged, err := all[0].wholeLogs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pairText(merged.Events); got != "1:1-0, 2:2-1, 3:3-2, 4:4-3, 5:5-4, 6:6-5" {
 		t.Errorf("merged as %s", got)
 	}
 }

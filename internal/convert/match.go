@@ -2,6 +2,7 @@ package convert
 
 import (
 	"cmp"
+	"context"
 	"slices"
 )
 
@@ -15,7 +16,8 @@ type matched struct {
 	Record    *oldRecord
 	History   *oldHistory
 	RemovedAt string
-	Events    []matchedEvent
+	// Events is empty until wholeLogs makes it.
+	Events []matchedEvent
 	// MissingRounds are the rounds the record's log shows that no round row
 	// has: the caller makes them from the log.
 	MissingRounds []int
@@ -47,17 +49,15 @@ func matchBindings(old oldBindings) ([]matched, error) {
 		rec := &old.Records[i]
 		m := matched{ID: rec.ID, Record: rec, Unclear: unclearRecords[i]}
 		var rounds []int
-		var copied []oldEvent
 		if j, ok := pairs[i]; ok {
 			taken[j] = true
 			m.History = &old.Histories[j]
-			rounds, copied = m.History.Rounds, m.History.Events
+			rounds = m.History.Rounds
 			var err error
 			if m.HistoryOnly, err = historyOnly(m.History.Row, rec.Row); err != nil {
 				return nil, err
 			}
 		}
-		m.Events = matchEvents(rec.Events, copied)
 		m.MissingRounds = missingRounds(rec.Events, rounds)
 		out = append(out, m)
 	}
@@ -66,10 +66,32 @@ func matchBindings(old oldBindings) ([]matched, error) {
 			continue
 		}
 		h := &old.Histories[j]
-		out = append(out, matched{ID: h.ID, History: h, RemovedAt: removedAt(h),
-			Events: matchEvents(nil, h.Events), Unclear: unclearHistories[j]})
+		out = append(out, matched{ID: h.ID, History: h, RemovedAt: removedAt(h), Unclear: unclearHistories[j]})
 	}
 	return out, nil
+}
+
+// wholeLogs is m with all its logs say, and one log made of them. m itself stays
+// without them, so what is returned is all that holds them.
+func (m matched) wholeLogs(ctx context.Context) (matched, error) {
+	var live, copied []oldEvent
+	var err error
+	if m.Record != nil {
+		record := *m.Record
+		if record.Events, err = wholeEvents(ctx, record.Events); err != nil {
+			return matched{}, err
+		}
+		m.Record, live = &record, record.Events
+	}
+	if m.History != nil {
+		history := *m.History
+		if history.Events, err = wholeEvents(ctx, history.Events); err != nil {
+			return matched{}, err
+		}
+		m.History, copied = &history, history.Events
+	}
+	m.Events = matchEvents(live, copied)
+	return m, nil
 }
 
 // pairBindings returns the history index of each record that has one. A record

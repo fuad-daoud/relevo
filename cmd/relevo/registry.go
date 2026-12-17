@@ -51,6 +51,7 @@ var verbFlagSets = map[string]func(*flag.FlagSet){
 	"config server rm":   installer(clientRmServerFlagSet),
 	"config set":         installer(configSetFlagSet),
 	"config unset":       installer(configUnsetFlagSet),
+	"convert":            installer(convertFlagSet),
 	"daemon":             installer(daemonFlagSet),
 	"db":                 dbFlagSet,
 	"db query":           installer(dbQueryFlagSet),

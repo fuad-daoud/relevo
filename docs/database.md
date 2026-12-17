@@ -38,6 +38,15 @@ A `relevo.db` in the state root is the data of relevo 0.27 or older. Where it
 lies and there are no stores, every command, the daemon and `relevo serve` say
 that the data must be converted first and stop, without making, changing or
 opening anything.
+`relevo convert` builds the stores from that data in a folder named
+`.stores.building-<random>` beside it, reads both again and compares every row,
+every field and every file. It prints what it converted, what it left out
+because nothing reads it, and what it had to change. Any difference is an error
+that names the row, and the folder is kept as `.stores.failed-<time>`, to look at
+and then delete by hand. It never changes the old files, and it does not take the new
+stores into use. It also copies the files of rounds that are still on the disk: a server
+with a state directory of its own is named with `--state`.
+
 A process that may not write the state root, as inside a harness's sandbox,
 stops with `owner_sandbox_denied`.
 

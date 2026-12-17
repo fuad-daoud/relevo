@@ -15,7 +15,9 @@ import (
 )
 
 const (
-	shadowPrefix = "stores.reading-"
+	// shadowPrefix starts with a dot because a binding's folder lies in the same
+	// place under the binding's name, which never does.
+	shadowPrefix = ".stores.reading-"
 	shadowLock   = "lock"
 
 	// rootLockLimit is far longer than a sweep takes, so only a holder that is

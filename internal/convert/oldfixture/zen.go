@@ -47,7 +47,7 @@ func Zen(t testing.TB) Spec {
 		s.Shared = append(s.Shared, b.Rows(t)...)
 	}
 	s.Shared = append(s.Shared,
-		Row{"installation", map[string]any{"id": Self, "label": "zen"}},
+		Row{"installation", map[string]any{"id": Self, "label": "zen", "first_seen": Stored(day(-9)), "last_seen": Stored(day(5))}},
 		Row{"installation", map[string]any{"id": Other, "label": "zen"}},
 		Row{"repo", map[string]any{"id": "repo-1", "origin_url": "git@example.com:a/b.git", "common_dir": "/w/b/.git", "origin": Self}},
 		// One body under two names, compressed and not.
@@ -67,10 +67,10 @@ func Zen(t testing.TB) Spec {
 	s.Local = []Row{
 		{"config_doc", map[string]any{"name": "policy", "body": `{"max_rounds":3}`}},
 		{"config_meta", map[string]any{"id": 1, "version": 12}},
-		{"config_revision", map[string]any{"rev": 1, "source": "cli", "version": 12, "changes": "[]", "snapshot": "{}"}},
-		{"config_write_stamp", map[string]any{"key": "config/policy", "stamp": "115000000000000000"}},
+		{"config_revision", map[string]any{"rev": 1, "at": Stored(day(1)), "source": "cli", "message": "one more round", "version": 12, "changes": "[]", "snapshot": "{}"}},
+		{"config_write_stamp", map[string]any{"key": "policy", "stamp": "115000000000000000"}},
 		{"shared_applied", map[string]any{"doc": "config", "key": "policy", "origin": Other, "stamp": "99000000000000000"}},
-		{"secret", map[string]any{"name": "client.key", "value": []byte{0, 1, 2}}},
+		{"secret", map[string]any{"name": "client.key", "value": []byte{0, 1, 2}, "updated_at": Stored(day(2))}},
 		{"kv", map[string]any{"key": "ledger", "value_json": `{"entries":[]}`}},
 	}
 	s.Loose = map[string][]byte{

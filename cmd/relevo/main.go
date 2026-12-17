@@ -57,6 +57,7 @@ Commands:
   bugreport assemble a local, redacted bug-report bundle and print the gh line
   db        query '<SQL>' [--json]
             read the shared database with one read-only SQL statement
+  convert   build the new stores from an older relevo's databases and compare them [--state DIR] [--json]
   chain     start a chain: build, review and correct across an ordered list of plans
               --plan F (repeatable) --feature L | --no-feature [--security[=false]] [--base R]
   update    replace this release binary with the latest release, checksum-verified [--check] [--to vX.Y.Z] [--release]
@@ -265,6 +266,8 @@ func run(args []string) error {
 		return cmdBugreport(args[1:])
 	case "db":
 		return cmdDB(args[1:])
+	case "convert":
+		return cmdConvert(args[1:])
 	case "chain":
 		return cmdChain(args[1:])
 	case "update":

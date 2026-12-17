@@ -78,7 +78,7 @@ func TestEveryCommandStopsAtAnOlderRelevosData(t *testing.T) {
 
 	lines := [][]string{{"daemon", "--check"}, {"daemon", "--preflight"}, {"daemon", "stop"}, {"serve", "--state", t.TempDir()}}
 	for _, e := range registry {
-		if e.Name == "help" || e.Name == "version" {
+		if e.Name == "help" || e.Name == "version" || e.Name == "convert" {
 			continue
 		}
 		lines = append(lines, strings.Fields(e.Name))

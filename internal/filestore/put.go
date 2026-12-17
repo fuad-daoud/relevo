@@ -125,6 +125,9 @@ func (s *Store) stage(next func() (io.Reader, bool, error)) (batch []*staged, mo
 // are written, because only the end of r tells which one that is. The other one is
 // removed before it is ever flushed, so it costs no wait for the disk.
 func (s *Store) write(f *staged, r io.Reader) error {
+	if p, ok := r.(*packedContents); ok {
+		return s.writeFrame(f, p.frame)
+	}
 	step("write")
 	var (
 		packed     *os.File

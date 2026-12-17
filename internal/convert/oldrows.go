@@ -21,6 +21,52 @@ var errOldValue = errors.New("unexpected value in the old database")
 type oldRow struct {
 	table *oldTable
 	cells []any
+	// file and rowid say where it is. A row out of a document has neither.
+	file  *oldFile
+	rowid int64
+}
+
+// leftOut stands for a cell that light did not keep.
+type leftOut struct{}
+
+// light is the row without the texts of an event that can be long. All logs together can
+// be larger than the memory of a small server, so only one binding's are held whole.
+func (r oldRow) light() oldRow {
+	r.cells = slices.Clone(r.cells)
+	for _, col := range []string{"entry_json", "note"} {
+		if i := r.table.index(col); i >= 0 {
+			r.cells[i] = leftOut{}
+		}
+	}
+	return r
+}
+
+// whole reads light rows again. Each was picked out of both files before, so its place
+// in its file is all that is asked for.
+func whole(ctx context.Context, rows []oldRow) ([]oldRow, error) {
+	again := map[*oldFile]*sql.Stmt{}
+	defer func() {
+		for _, stmt := range again {
+			_ = stmt.Close() // it was only read
+		}
+	}()
+	out := make([]oldRow, len(rows))
+	for i, row := range rows {
+		stmt := again[row.file]
+		if stmt == nil {
+			var err error
+			if stmt, err = row.file.pool.PrepareContext(ctx, selectOld(row.table)+" WHERE rowid = ?"); err != nil {
+				return nil, fmt.Errorf("read %s of %s: %w", row.table.name, row.file.path, err)
+			}
+			again[row.file] = stmt
+		}
+		var err error
+		if out[i], err = scanOld(row.table, stmt.QueryRowContext(ctx, row.rowid)); err != nil {
+			return nil, fmt.Errorf("read %s %s of %s again: %w", row.table.name, row.keyText(), row.file.path, err)
+		}
+		out[i].file = row.file
+	}
+	return out, nil
 }
 
 // oldRepeat is a key both files hold. Its row was handed out once.
@@ -87,6 +133,7 @@ func (r *oldReader) each(ctx context.Context, table string, fn func(oldRow) erro
 	if err := r.eachInDocuments(ctx, t, &count, fn); err != nil {
 		return oldCount{}, err
 	}
+	r.counts[table] = count
 	return count, nil
 }
 
@@ -102,6 +149,7 @@ func eachIn(ctx context.Context, f *oldFile, t *oldTable, fn func(oldRow) error)
 			return n, fmt.Errorf("read %s of %s: %w", t.name, f.path, err)
 		}
 		n++
+		row.file = f
 		if err := fn(row); err != nil {
 			return n, err
 		}
@@ -113,22 +161,28 @@ func eachIn(ctx context.Context, f *oldFile, t *oldTable, fn func(oldRow) error)
 }
 
 func selectOld(t *oldTable) string {
-	return `SELECT "` + strings.Join(t.cols, `", "`) + `" FROM "` + t.name + `"`
+	return `SELECT rowid, "` + strings.Join(t.cols, `", "`) + `" FROM "` + t.name + `"`
 }
 
 func scanOld(t *oldTable, s interface{ Scan(...any) error }) (oldRow, error) {
 	row := oldRow{table: t, cells: make([]any, len(t.cols))}
-	into := make([]any, len(t.cols))
+	into := []any{&row.rowid}
 	for i := range row.cells {
-		into[i] = &row.cells[i]
+		into = append(into, &row.cells[i])
 	}
 	if err := s.Scan(into...); err != nil {
 		return oldRow{}, err
 	}
 	for i, v := range row.cells {
-		// The driver gives a blob of no bytes back as a nil slice, and would
-		// store that slice as NULL again.
-		if b, ok := v.([]byte); ok && b == nil {
+		col := t.cols[i]
+		b, ok := v.([]byte)
+		switch {
+		case ok && !slices.Contains(t.blobs, col) && t.codecs[col] == "":
+			// SQLite keeps a text that was bound as bytes as a blob.
+			row.cells[i] = string(b)
+		case ok && b == nil:
+			// The driver gives a blob of no bytes back as a nil slice, and would
+			// store that slice as NULL again.
 			row.cells[i] = []byte{}
 		}
 	}
@@ -234,12 +288,15 @@ func localStands(shared, local oldRow) (bool, error) {
 	}
 }
 
-// cell panics on a column the table does not have: the names are this
-// package's own, so it is a mistake in the code and never in the data.
+// cell panics on a column the table does not have, and on one the row was read without:
+// the names are this package's own, so it is a mistake in the code and never in the data.
 func (r oldRow) cell(col string) any {
 	i := r.table.index(col)
 	if i < 0 {
 		panic("convert: no column " + r.table.name + "." + col)
+	}
+	if _, ok := r.cells[i].(leftOut); ok {
+		panic("convert: " + r.table.name + "." + col + " was left out")
 	}
 	return r.cells[i]
 }
@@ -319,7 +376,13 @@ func (c *cellReader) fail(col string) {
 	}
 }
 
-func (c *cellReader) text(col string) string { return string(c.bytes(col)) }
+func (c *cellReader) text(col string) string {
+	// A document or an entry can be long, so a text is not copied.
+	if v, ok := c.row.cell(col).(string); ok {
+		return v
+	}
+	return string(c.bytes(col))
+}
 
 // optional is text with NULL as "".
 func (c *cellReader) optional(col string) string {

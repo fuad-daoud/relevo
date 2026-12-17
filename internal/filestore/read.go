@@ -30,6 +30,13 @@ func (c *contents) Close() error {
 	return c.file.Close()
 }
 
+func newDecoder() *zstd.Decoder {
+	// The options are constants zstd accepts, so this cannot fail.
+	dec, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(maxWindow))
+	return dec
+}
+
 // checked reads f to its end and returns it at its start again when it holds
 // what hash names. Both readings use the one open file: a save that replaces the
 // path in between cannot swap what was checked for something else. The contents
@@ -38,9 +45,7 @@ func (c *contents) Close() error {
 func checked(f *os.File, ext, hash string) (*contents, error) {
 	c := &contents{Reader: f, file: f}
 	if ext == zstdExt {
-		// The options are constants zstd accepts, so this cannot fail.
-		c.dec, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
-			zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(maxWindow))
+		c.dec = newDecoder()
 		c.Reader = c.dec
 	}
 	err := c.check(hash)

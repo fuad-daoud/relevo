@@ -13,7 +13,8 @@ import (
 type oldRecord struct {
 	ID, Machine, Owner, Name, CreatedAt string
 	Row                                 oldRow
-	// Events is the log in its own order. Its numbers start at 1.
+	// Events is the log in its own order, without what the entries say until wholeLogs
+	// reads them. Its numbers start at 1.
 	Events []oldEvent
 }
 
@@ -23,12 +24,13 @@ type oldRecord struct {
 type oldHistory struct {
 	ID, Machine, Name, CreatedAt string
 	Row                          oldRow
-	// Events is the copied log in its own order. Its numbers start at 0.
+	// Events is the copied log in its own order, as a record's. Its numbers start at 0.
 	Events []oldEvent
 	Rounds []int
 }
 
-// oldEvent is one entry of either log. Entry is the JSON log entry as stored.
+// oldEvent is one entry of either log. Entry is the JSON log entry as stored, and empty
+// while Row is light.
 type oldEvent struct {
 	Seq, Round          int
 	TS, Kind, Direction string
@@ -76,7 +78,7 @@ func (r *oldReader) readRecords(ctx context.Context, out *oldBindings) error {
 		parent, e := c.text("record_id"), readEvent(&c)
 		e.Round = int(c.integer("round"))
 		if i, ok := at[parent]; ok {
-			out.Records[i].Events = append(out.Records[i].Events, e)
+			out.Records[i].Events = append(out.Records[i].Events, e.light())
 		} else {
 			out.Orphans = append(out.Orphans, oldOrphan{Table: "binding_event", Key: row.keyText(), Parent: parent})
 		}
@@ -120,7 +122,7 @@ func (r *oldReader) readHistories(ctx context.Context, out *oldBindings) error {
 		parent, e := c.text("binding_id"), readEvent(&c)
 		e.Round = historyRound(e.Entry, numbers[c.optional("round_id")])
 		if i, ok := at[parent]; ok {
-			out.Histories[i].Events = append(out.Histories[i].Events, e)
+			out.Histories[i].Events = append(out.Histories[i].Events, e.light())
 		} else {
 			out.Orphans = append(out.Orphans, oldOrphan{Table: "event", Key: row.keyText(), Parent: parent})
 		}
@@ -138,6 +140,31 @@ func (r *oldReader) readHistories(ctx context.Context, out *oldBindings) error {
 func readEvent(c *cellReader) oldEvent {
 	return oldEvent{Seq: int(c.integer("seq")), TS: c.text("ts"), Kind: c.text("kind"),
 		Direction: c.text("direction"), Entry: c.text("entry_json"), Row: c.row}
+}
+
+func (e oldEvent) light() oldEvent {
+	e.Entry, e.Row = "", e.Row.light()
+	return e
+}
+
+// wholeEvents reads what the entries of light events say.
+func wholeEvents(ctx context.Context, events []oldEvent) ([]oldEvent, error) {
+	rows := make([]oldRow, len(events))
+	for i, e := range events {
+		rows[i] = e.Row
+	}
+	rows, err := whole(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(events)
+	for i, row := range rows {
+		c := cellReader{row: row}
+		if out[i].Row, out[i].Entry = row, c.text("entry_json"); c.err != nil {
+			return nil, c.err
+		}
+	}
+	return out, nil
 }
 
 // historyRound is the round of a history event. The row only links the round's

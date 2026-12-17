@@ -205,7 +205,7 @@ func TestAProjectIsTheSameOnEveryMachine(t *testing.T) {
 	if x, y := seeProject(t, a, "", "/local/.git"), seeProject(t, b, "", "/local2/.git"); x == y {
 		t.Errorf("two repositories without a remote are one project %s", x)
 	}
-	if projectID("m1", "", repoDir) == projectID("m2", "", repoDir) {
+	if ProjectID("m1", "", repoDir) == ProjectID("m2", "", repoDir) {
 		t.Error("a directory is the same project on two machines")
 	}
 }
@@ -237,8 +237,8 @@ func TestProjectLabel(t *testing.T) {
 		{"", "/home/x/site/.git", "site"},
 		{"", "/srv/repos/site.git", "site"},
 	} {
-		if got := projectLabel(c.url, c.dir); got != c.want {
-			t.Errorf("projectLabel(%q, %q) = %q, want %q", c.url, c.dir, got, c.want)
+		if got := ProjectLabel(c.url, c.dir); got != c.want {
+			t.Errorf("ProjectLabel(%q, %q) = %q, want %q", c.url, c.dir, got, c.want)
 		}
 	}
 }

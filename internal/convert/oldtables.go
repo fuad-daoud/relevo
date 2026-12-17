@@ -34,7 +34,7 @@ const (
 
 // oldTable is one table of the old schema, with every column it has. codecs
 // names the columns that may hold a zstd frame, with the column saying so.
-// unread holds the keys of rows that are dropped, for a table with one key
+// blobs are the other columns that hold bytes. unread holds the keys of rows that are dropped, for a table with one key
 // column.
 type oldTable struct {
 	name   string
@@ -42,6 +42,7 @@ type oldTable struct {
 	key    []string
 	cols   []string
 	codecs map[string]string
+	blobs  []string
 	unread []string
 }
 
@@ -80,10 +81,10 @@ var oldTables = []oldTable{
 	{name: "availability_event", key: cols("id"), cols: cols("id at_ms kind provider account token source binding note since_ms origin")},
 	{name: "latency_sample", key: cols("id"), cols: cols("id at_ms token host ttft_ms total_ms err origin")},
 
-	{name: "secret", scope: scopeLocal, key: cols("name"), cols: cols("name value updated_at")},
+	{name: "secret", scope: scopeLocal, key: cols("name"), cols: cols("name value updated_at"), blobs: cols("value")},
 	{name: "session_consent", scope: scopeLocal, key: cols("harness_kind session_id"), cols: cols("harness_kind session_id answer answer_at told told_at")},
 	{name: "ingest_cursor", scope: scopeLocal, key: cols("source"), cols: cols("source byte_offset head_sha whole_sha updated_at")},
-	{name: "config_import", scope: scopeLocal, key: cols("id"), cols: cols("id name source_path body imported_at")},
+	{name: "config_import", scope: scopeLocal, key: cols("id"), cols: cols("id name source_path body imported_at"), blobs: cols("body")},
 	// The two served cloud sync only, which no longer exists. Handed out, they
 	// would become settings.
 	{name: "config_doc", scope: scopeLocal, key: cols("name"), cols: cols("name body updated_at"),

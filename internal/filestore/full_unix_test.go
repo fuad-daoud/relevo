@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
 	"golang.org/x/sys/unix"
 )
 
@@ -47,6 +48,14 @@ func TestNothingIsKeptWhenTheDiskFills(t *testing.T) {
 	fits, tooBig := []byte("fits"), noise(1<<20, 1)
 	if _, err := s.PutAll(given(fits, tooBig)); !errors.Is(err, syscall.EFBIG) {
 		t.Errorf("PutAll = %v, want the failed write", err)
+	}
+	if got := walked(t, s); len(got) != 0 {
+		t.Errorf("%d files stored, want none", len(got))
+	}
+	wantNoTemps(t, s)
+	// A frame that is stored as it came.
+	if _, err := putPacked(s, frameOf(t, slices.Concat(noise(1<<20, 2), make([]byte, 1<<20)), zstd.SpeedDefault)); !errors.Is(err, syscall.EFBIG) {
+		t.Errorf("PutAll of a frame = %v, want the failed write", err)
 	}
 	if got := walked(t, s); len(got) != 0 {
 		t.Errorf("%d files stored, want none", len(got))

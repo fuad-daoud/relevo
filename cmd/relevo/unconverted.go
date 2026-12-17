@@ -29,10 +29,11 @@ func refuseUnconverted(args []string) error {
 	return err
 }
 
-// answersWithoutData reports the verbs that describe the program itself.
+// answersWithoutData reports the verbs that describe the program itself, and the one
+// that converts the old data.
 func answersWithoutData(args []string) bool {
 	switch args[0] {
-	case "help", "-h", "--help", "version", "-v", "--version":
+	case "help", "-h", "--help", "version", "-v", "--version", "convert":
 		return true
 	}
 	return false

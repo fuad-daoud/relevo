@@ -53,6 +53,18 @@ var registryDaemonVerb = []verbEntry{
 	},
 }
 
+var registryConvertVerb = []verbEntry{
+	{
+		Name:    "convert",
+		Summary: "build the new stores from an older relevo's databases in a folder of their own, and compare the two",
+		Args:    "[--state <dir>] [--json]",
+		Flags:   []string{"--json", "--state"},
+		Output:  "json:{folder,counts,dropped,changed,notes,differences}",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"internal", "unmigrated", "usage"},
+	},
+}
+
 var registryDoctorSend = []verbEntry{
 	{
 		Name:    "doctor",
@@ -314,6 +326,7 @@ var registryTail = []verbEntry{
 var registry = slices.Concat(
 	registryBindChain,
 	registryConfigVerbs,
+	registryConvertVerb,
 	registryDaemonVerb,
 	registryDBVerbs,
 	registryDoctorSend,

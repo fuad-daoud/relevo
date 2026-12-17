@@ -323,9 +323,6 @@ func TestReadingAClosedFileFails(t *testing.T) {
 			t.Errorf("%s was read from a closed file", table.name)
 		}
 	}
-	if err := r.checkSettings(context.Background()); err == nil {
-		t.Error("settings were read from a closed file")
-	}
 	if err := checkOldVersion(context.Background(), r.shared.pool); err == nil || errors.Is(err, errOldVersion) {
 		t.Errorf("the version of a closed file: %v", err)
 	}
