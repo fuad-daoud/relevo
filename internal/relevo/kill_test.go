@@ -18,6 +18,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/entry"
 	"github.com/fuad-daoud/relevo/internal/filestore"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
@@ -79,7 +80,7 @@ func killAtEveryStep(t *testing.T, actor string) {
 			if at, done := killChild(t, dir, actor, n+1); done {
 				t.Fatalf("the child was not killed: %v", at)
 			}
-			w := reopenedWorld(t, killRuntime(t, dir, actor))
+			w := settling(reopenedWorld(t, killRuntime(t, dir, actor)))
 			w.requireWhole(t)
 			w.workThrough(t, dir, actor, func(string) {})
 			w.requireWhole(t)
@@ -102,6 +103,13 @@ func killRuntime(t *testing.T, dir, actor string) Runtime {
 		rt.Policy.ArtifactMaxMB, rt.Remote = &mb, stoppedOverTheCap()
 	}
 	return rt
+}
+
+// settling makes every lock of w's store settle first what a killed process left, as
+// each relevo that opens the stores does.
+func settling(w *toldWorld) *toldWorld {
+	launch.SettleWith(w.rt.Store, w.rt.Runner, w.rt.Now)
+	return w
 }
 
 // stoppedOverTheCap is a server with a round of which there is everything to tell that a
@@ -143,7 +151,7 @@ func workUntilKilled(t *testing.T, dir, actor string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := toldWorldOf(t, killRuntime(t, dir, actor))
+	w := settling(toldWorldOf(t, killRuntime(t, dir, actor)))
 
 	var mu sync.Mutex
 	phase, taken := "", 0
