@@ -221,16 +221,6 @@ func clearProcess(e store.Endpoint) store.Endpoint {
 	return e
 }
 
-// clearClosedProcess is clearProcess for a binding next whose round was closed: closed is
-// the binding from before. A chain may have started the member's next round in the close,
-// and that process stays.
-func clearClosedProcess(next, closed store.Binding) store.Endpoint {
-	if handleOf(next.Builder) != handleOf(closed.Builder) {
-		return next.Builder
-	}
-	return clearProcess(next.Builder)
-}
-
 // exitEntry is the log record of a headless builder that exited without a
 // report: relevo → log only, Confirmed, never a pending payload. codeText is the exit
 // code, or "unknown" when the supervisor's trailer is missing. payload is the
