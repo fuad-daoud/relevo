@@ -718,10 +718,28 @@ func startPush(t *testing.T, ctx context.Context, rt relevo.Runtime, mastermindI
 		Deliverers:  rt.Deliverers,
 		MasterMinds: rt.MasterMinds,
 	}
-	go func() { _ = delivery.RunPush(ctx, deps, mastermindID, holderOut) }()
+	holderCtx, stopHolder := context.WithCancel(ctx)
+	held := make(chan struct{})
+	go func() {
+		defer close(held)
+		_ = delivery.RunPush(holderCtx, deps, mastermindID, holderOut)
+	}()
 
 	c := &pushClient{t: t, deps: deps, mastermindID: mastermindID}
 	go c.read(clientRead)
+
+	t.Cleanup(func() {
+		// The holder writes its claim and admits under the state root until it
+		// returns, and that root is under a temp dir whose removal runs after
+		// this: a write that lands mid-removal creates a lock file again (the
+		// database's, or the root's after making the root anew) and the removal
+		// fails. So it is stopped and waited for here, not left to the
+		// scenario's cancel. Closing the line side unblocks the reader
+		// goroutine, and a holder blocked writing a line.
+		stopHolder()
+		_ = clientRead.Close()
+		<-held
+	})
 
 	// Wait for RunPush to take the claim before the test proceeds: the holder
 	// runs in a goroutine, and a claim that is not yet written would let the
@@ -736,12 +754,6 @@ func startPush(t *testing.T, ctx context.Context, rt relevo.Runtime, mastermindI
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-
-	t.Cleanup(func() {
-		// Closing the line side unblocks the reader goroutine; the holder
-		// itself ends on the scenario's context cancel.
-		_ = clientRead.Close()
-	})
 	return c
 }
 
@@ -832,14 +844,20 @@ func startMCP(t *testing.T, ctx context.Context, rt relevo.Runtime, mastermindID
 	}
 	c := &mcpClient{t: t, srv: srv, in: clientWrite, waiters: map[int]chan map[string]any{}}
 
-	go func() { _ = srv.Serve(ctx, srvIn, srvOut) }()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = srv.Serve(ctx, srvIn, srvOut)
+	}()
 	go c.read(clientRead)
 
 	t.Cleanup(func() {
 		// Closing the request side turns Serve's read loop into an EOF; closing
-		// the response side unblocks the reader goroutine.
+		// the response side unblocks the reader goroutine. Serve's verbs write
+		// the store under a temp dir, so it is waited for before that dir goes.
 		_ = clientWrite.Close()
 		_ = clientRead.Close()
+		<-served
 	})
 
 	if resp := c.call(ctx, "initialize", map[string]any{"protocolVersion": mcp.ProtocolVersion}); resp["error"] != nil {
@@ -987,6 +1005,10 @@ func runWait(t *testing.T, ctx context.Context, rt relevo.Runtime, name string, 
 	case out := <-done:
 		return out
 	case <-time.After(roundDeadline):
+		// The wait keeps its registration live with writes; it ends before
+		// the failure ends the test and the temp dirs it writes go.
+		stop()
+		<-done
 		t.Fatalf("relevo wait --name %s --timeout %s did not return within %s (the round never closed)", name, timeout, roundDeadline)
 	}
 	return waitOutcome{}
