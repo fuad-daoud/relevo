@@ -27,6 +27,7 @@ func TestIdleExit(t *testing.T) {
 		{"report not delivered", daemonActivity{Owed: true, RootHeld: true}, time.Hour, time.Minute, false},
 		{"running builder", daemonActivity{Running: true, RootHeld: true}, time.Hour, time.Minute, false},
 		{"queued round", daemonActivity{Queued: true, RootHeld: true}, time.Hour, time.Minute, false},
+		{"another machine", daemonActivity{Machines: true, RootHeld: true}, time.Hour, time.Minute, false},
 		{"all idle under the period", daemonActivity{RootHeld: true}, 30 * time.Second, time.Minute, false},
 		{"all idle past the period", daemonActivity{RootHeld: true}, 2 * time.Minute, time.Minute, true},
 		{"root gone while busy", daemonActivity{Running: true, Queued: true}, 0, time.Minute, true},

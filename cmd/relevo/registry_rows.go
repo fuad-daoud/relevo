@@ -65,7 +65,7 @@ var registryConvertVerb = []verbEntry{
 	},
 }
 
-var registryDoctorSend = []verbEntry{
+var registryDoctorHistory = []verbEntry{
 	{
 		Name:    "doctor",
 		Summary: "preflight check: plugin, daemon, harness binaries, roles, release",
@@ -114,6 +114,9 @@ var registryDoctorSend = []verbEntry{
 		Exit:   []int{0, 1, 2},
 		Errors: []string{"internal", "usage"},
 	},
+}
+
+var registryMastermindSend = []verbEntry{
 	{
 		Name:    "mastermind",
 		Summary: "register this MasterMind, and list, rename or forget records",
@@ -329,7 +332,9 @@ var registry = slices.Concat(
 	registryConvertVerb,
 	registryDaemonVerb,
 	registryDBVerbs,
-	registryDoctorSend,
+	registryDoctorHistory,
+	registryMachineVerbs,
+	registryMastermindSend,
 	registryServeVerbs,
 	registryTail,
 )

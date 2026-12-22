@@ -12,6 +12,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/pairing"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -382,6 +383,10 @@ func cmdServers(args []string) error {
 	}
 	probes := relevo.ProbeServers(context.Background(), remoteRT, servers, enrollLine)
 
+	if err := noteEnrolled(rt, probes); err != nil {
+		tellNotNoted(*asJSON, err)
+	}
+
 	if *asJSON {
 		return printDoc(serverRowsOf(probes))
 	}
@@ -391,4 +396,31 @@ func cmdServers(args []string) error {
 	}
 	fmt.Print(relevo.RenderServers(probes))
 	return nil
+}
+
+// noteEnrolled takes the servers that answered off the ones `machine list` says to enroll on
+// after this machine got a new key.
+func noteEnrolled(rt relevo.Runtime, probes []relevo.ServerProbe) error {
+	var on []string
+	for _, p := range probes {
+		if p.State == "enrolled" {
+			on = append(on, p.Name)
+		}
+	}
+	if len(on) == 0 {
+		return nil
+	}
+	d, err := rt.Store.DB()
+	if err != nil {
+		return err
+	}
+	return pairing.New(d, rt.Store.Root(), rt.Config).Enrolled(on)
+}
+
+// tellNotNoted warns and no more: what the servers answered is the result of the verb, and the
+// next run notes it. Under --json stderr is for the error document alone.
+func tellNotNoted(asJSON bool, err error) {
+	if !asJSON {
+		fmt.Fprintf(os.Stderr, "relevo: `relevo machine list` may go on naming a server that knows this machine: %v\n", err)
+	}
 }

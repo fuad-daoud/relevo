@@ -1,0 +1,28 @@
+{
+  "machines": [
+    {
+      "id": "m_laptop",
+      "name": "laptop",
+      "address": "",
+      "state": "this machine"
+    },
+    {
+      "id": "m_zen",
+      "name": "zen",
+      "address": "192.168.1.7:7433",
+      "state": "paired"
+    },
+    {
+      "id": "m_old",
+      "name": "",
+      "address": "",
+      "state": "join again"
+    }
+  ],
+  "enroll": [
+    {
+      "server": "contabo",
+      "command": "relevo serve enroll --label laptop --key \"ed25519 AAAA laptop\""
+    }
+  ]
+}

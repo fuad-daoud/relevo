@@ -70,24 +70,31 @@ type InviterStore interface {
 	// one transaction. It returns ErrNoInvite and saves nothing when no invite
 	// has that id, which is what lets only one of two joins in. The name and the
 	// key may be left for Announce to save, when they are kept in another database
-	// that the transaction cannot cover.
-	Admit(inviteID string, p Peer) error
+	// that the transaction cannot cover. It returns ErrStartAgain and saves
+	// nothing when this machine's key is not signer, the key the proof it is
+	// answered with is signed with, by the time the transaction runs.
+	Admit(inviteID string, p Peer, signer ed25519.PublicKey) error
 	// Announce tells the machines that follow this one about the peer. It runs
 	// after Admit and can run again for the same peer. Once it returns nil, Peers
 	// has the peer's name and key.
 	Announce(p Peer) error
-	// Rekey gives this machine a new key and signs what it wrote again. It
-	// refuses when that would cut off a machine or server that knows the old one.
-	Rekey() error
+	// Rekey gives this machine another key than shared, which another machine has
+	// too, and signs what it wrote again. It refuses when that would cut off a
+	// machine or server that knows the old one, and changes nothing when this
+	// machine's key is another one already.
+	Rekey(shared ed25519.PublicKey) error
 }
 
 // JoinerStore is what the joining machine keeps.
 type JoinerStore interface {
 	Self() (Self, error)
 	Peers() ([]Peer, error)
-	// SavePeer saves the peer over one with the same id. When it fails it may
-	// leave the peer without its name and key, as a failed Announce does.
-	SavePeer(p Peer) error
+	// SavePeer saves the peer over one with the same id. It returns
+	// ErrStartAgain and saves nothing when this machine's key is not mine, the
+	// key the hello carried and the other machine now holds, by the time it
+	// saves. When it fails it may leave the peer without its name and key, as a
+	// failed Announce does.
+	SavePeer(p Peer, mine ed25519.PublicKey) error
 }
 
 // The reasons a join ends. Both machines use them: the inviter sends a fixed
@@ -100,10 +107,12 @@ var (
 	ErrWrongProof  = refusal.Sentinel("the code is wrong, or the connection was changed on its way; copy the whole join command again")
 	ErrStartAgain  = refusal.Sentinel("the join has to start again; run the same command once more")
 	ErrVersion     = refusal.Sentinel("the two machines speak different sync versions")
-	ErrSameMachine = refusal.Sentinel("both machines have the same id: this state directory is a copy of the other machine's")
-	ErrSameName    = refusal.Sentinel("both machines have the same name; rename one with `relevo machine rename <name>`")
-	ErrSameKey     = refusal.Sentinel("both machines hold the same key, and the other one could not make a new one; the log of its daemon says why")
-	ErrKnownThere  = refusal.Sentinel("the other machine already trusts a different machine with this one's id, name or key; " +
+	ErrSameMachine = refusal.Sentinel("both machines have the same id: one state directory is a copy of the other. " +
+		"Start the copy with an empty state directory, then run `relevo machine invite` and `relevo machine join` again")
+	ErrSameName = refusal.Sentinel("both machines have the same name; rename one with `relevo machine rename <name>`")
+	ErrSameKey  = refusal.Sentinel("both machines hold the same key, and the other one could not take a new one; the log of its daemon says why. " +
+		"Put that right there, or run `relevo config secret rm client.key` on this machine, and join again")
+	ErrKnownThere = refusal.Sentinel("the other machine already trusts a different machine with this one's id, name or key; " +
 		"remove that one there first with `relevo machine remove <name>`")
 )
 

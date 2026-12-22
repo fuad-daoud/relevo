@@ -86,3 +86,20 @@ CREATE TABLE latency_sample (
     machine TEXT NOT NULL
 );
 CREATE INDEX latency_sample_at ON latency_sample(at_ms);
+
+-- The machines this one was paired with. Their names and keys are in the shared
+-- database, so that no machine has two records of one.
+CREATE TABLE peer (
+    machine TEXT PRIMARY KEY,
+    address TEXT NOT NULL DEFAULT '',      -- empty on the machine that invited
+    fingerprint TEXT NOT NULL DEFAULT '',
+    dials INTEGER NOT NULL,                -- 1 on the machine that joined
+    paired_at TEXT NOT NULL
+);
+
+CREATE TABLE invite (
+    id TEXT PRIMARY KEY,
+    code BLOB NOT NULL,
+    expires_at TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0
+);

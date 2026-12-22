@@ -471,6 +471,9 @@ CREATE INDEX local_limit_event_at ON local_limit_event(at_ms)
 index runner_open runner
 CREATE INDEX runner_open ON runner(owner) WHERE intent IS NOT NULL
 
+index sqlite_autoindex_invite_1 invite
+
+
 index sqlite_autoindex_kv_1 kv
 
 
@@ -486,6 +489,9 @@ index sqlite_autoindex_local_limit_1 local_limit
 index sqlite_autoindex_local_limit_event_1 local_limit_event
 
 
+index sqlite_autoindex_peer_1 peer
+
+
 index sqlite_autoindex_runner_1 runner
 
 
@@ -494,6 +500,14 @@ index sqlite_autoindex_secret_1 secret
 
 index sqlite_autoindex_session_consent_1 session_consent
 
+
+table invite invite
+CREATE TABLE invite (
+    id TEXT PRIMARY KEY,
+    code BLOB NOT NULL,
+    expires_at TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0
+)
 
 table kv kv
 CREATE TABLE kv (
@@ -541,6 +555,15 @@ CREATE TABLE local_limit_event (
     binding TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     since_ms INTEGER
+)
+
+table peer peer
+CREATE TABLE peer (
+    machine TEXT PRIMARY KEY,
+    address TEXT NOT NULL DEFAULT '',      -- empty on the machine that invited
+    fingerprint TEXT NOT NULL DEFAULT '',
+    dials INTEGER NOT NULL,                -- 1 on the machine that joined
+    paired_at TEXT NOT NULL
 )
 
 table runner runner

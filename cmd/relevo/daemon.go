@@ -404,11 +404,15 @@ func serveDaemon(h *daemonHandles, interval, autoExitAfter time.Duration) error 
 		})
 	}
 
+	stopMachines := serveMachines(ctx, h)
+	defer stopMachines()
+
 	slog.Info("relevo daemon starting", "interval", interval)
 	daemon := relevo.NewDaemon(h.rt, interval).WithRefresh(h.watcher.Refresh).WithUpgrade(hook)
 	err := daemon.Run(ctx)
 	if errors.Is(err, relevo.ErrReexec) {
 		stop()
+		stopMachines()
 		return reexecDaemon(h)
 	}
 

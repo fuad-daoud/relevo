@@ -70,6 +70,8 @@ Commands:
             this machine's remote-builder identity and server list
   config secret set|rm|list
             store or forget the client.key secret
+  machine   the machines of one owner: list, invite, join, rename or remove one;
+              a paired machine can decide what runs here
   mastermind  register this MasterMind (or re-attach an existing one), and list, rename or forget records
   gate      list this machine's active gates; gate a provider: relevo gate <token> [--for D] [--reason S];
             clear one: relevo gate --clear <provider|token>; relevo gate --serve [--state DIR] acts on the
@@ -274,6 +276,8 @@ func run(args []string) error {
 		return cmdUpdate(args[1:])
 	case "config":
 		return cmdConfig(args[1:])
+	case "machine":
+		return cmdMachine(args[1:])
 	case "mastermind":
 		return cmdMasterMind(args[1:])
 	case "gate":

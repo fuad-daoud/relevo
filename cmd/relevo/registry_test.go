@@ -30,6 +30,7 @@ var dispatchers = []dispatcher{
 	{"config secret", "config_server.go", "configSecret"},
 	{"config server", "config_server.go", "configServer"},
 	{"db", "db_query.go", "cmdDB"},
+	{"machine", "machine.go", "cmdMachine"},
 	{"mastermind", "mastermind.go", "cmdMasterMind"},
 	{"serve", "serve.go", "cmdServe"},
 	{"service", "service.go", "cmdService"},

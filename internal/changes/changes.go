@@ -13,6 +13,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/entry"
+	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
 type (
@@ -52,3 +53,8 @@ func Heads(d *db.DB) ([]Head, error) { return d.ListHeads() }
 func Read(d *db.DB, list string, after int64, maxBytes int) ([]Entry, error) {
 	return d.ListRead(list, after, maxBytes)
 }
+
+// Resign signs everything this machine wrote again with newKey. It is for a machine whose
+// key another one has too, and refuses once this machine was paired, or while a server works
+// for it. It says nothing about where the key is stored: see pairing's Rekey.
+func Resign(t *db.Tx, newKey keys.Keypair) error { return t.ListResign(time.Now(), newKey) }

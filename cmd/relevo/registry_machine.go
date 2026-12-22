@@ -1,0 +1,57 @@
+package main
+
+var registryMachineVerbs = []verbEntry{
+	{
+		Name:    "machine",
+		Summary: "pair the machines of one owner, and list, rename or remove them",
+		Args:    "list|invite|join|rename|remove",
+		Flags:   []string{},
+		Exit:    []int{0, 2},
+		Errors:  []string{"usage"},
+	},
+	{
+		Name:    "machine invite",
+		Summary: "let one other machine pair with this one, and print the command it has to run",
+		Args:    "[--address <host>[:<port>]] [--listen <address>:<port>] [--json]",
+		Flags:   []string{"--address", "--json", "--listen"},
+		Output:  "json:MachineInviteDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"internal", "refused", "usage"},
+	},
+	{
+		Name:    "machine join",
+		Summary: "pair this machine with the one that printed the command",
+		Args:    "<address>:<port> <fingerprint> [<code>] [--yes] [--json]",
+		Flags:   []string{"--json", "--yes"},
+		Output:  "json:MachineJoinDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"internal", "not_available", "refused", "remote_unreachable", "usage"},
+	},
+	{
+		Name:    "machine list",
+		Summary: "this machine and the ones it knows",
+		Args:    "[--json]",
+		Flags:   []string{"--json"},
+		Output:  "json:MachineListDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"internal", "usage"},
+	},
+	{
+		Name:    "machine remove",
+		Summary: "stop trusting a machine, and print what to run on each server",
+		Args:    "<name|id> [--json]",
+		Flags:   []string{"--json"},
+		Output:  "json:MachineRemoveDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"config_invalid", "internal", "refused", "usage"},
+	},
+	{
+		Name:    "machine rename",
+		Summary: "give this machine another name",
+		Args:    "<name> [--json]",
+		Flags:   []string{"--json"},
+		Output:  "json:MachineRenameDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"internal", "refused", "usage"},
+	},
+}

@@ -30,12 +30,14 @@ type daemonActivity struct {
 	Open bool
 	// Owed is a report that has not reached its MasterMind. Some sessions are
 	// told by the daemon, when their turn ends.
-	Owed     bool
+	Owed bool
+	// Machines is another machine that is paired with this one, or invited to be.
+	Machines bool
 	RootHeld bool
 }
 
 func (a daemonActivity) busy() bool {
-	return a.Running || a.Queued || a.Open || a.Owed
+	return a.Running || a.Queued || a.Open || a.Owed || a.Machines
 }
 
 // idleExit decides whether an idle daemon exits: the root is gone or
@@ -96,6 +98,7 @@ func daemonActivityNow(root string, lock *store.DaemonLock, st *store.Store) dae
 		for _, b := range bindings {
 			a.addBinding(st, b, time.Now())
 		}
+		a.Machines = machinesWait(root, st)
 	}
 	return a
 }

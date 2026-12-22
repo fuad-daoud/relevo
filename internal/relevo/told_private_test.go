@@ -3,6 +3,7 @@ package relevo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -140,11 +141,24 @@ func plantMarkers(t *testing.T, w *toldWorld, repo string) {
 	if _, err := s.PutDoc(config.Doc{config.Policy: json.RawMessage(`{"max_switches":3,"scan_patterns":["` + private + `override"]}`)}); err != nil {
 		t.Fatalf("PutDoc over the override: %v", err)
 	}
+	if err := w.db.Private().Tx(func(tx *db.Tx) error {
+		return errors.Join(
+			tx.SecretPut("machine.tls.key", []byte(private+"certificate key"), w.now),
+			tx.SecretPut("client.key.old", []byte(private+"old key"), w.now),
+			tx.InvitePut(db.Invite{ID: "i", Code: []byte(private + "code"), ExpiresAt: w.now}),
+			tx.PeerPut(db.Peer{Machine: "m_zen", Address: private + "address", Fingerprint: private + "fingerprint", PairedAt: w.now}))
+	}); err != nil {
+		t.Fatalf("plant a peer and an invite: %v", err)
+	}
+	// What the others are told of it.
+	if err := w.db.Tx(func(tx *db.Tx) error { return tx.MachinePair(w.now, "m_zen", "zen", "ed25519 AAAA") }); err != nil {
+		t.Fatalf("MachinePair: %v", err)
+	}
 }
 
 // planted is where the markers must have been for the test to say anything.
 var planted = map[string][]string{
-	"private": {"secret.value", "session_consent.session_id", "kv.value_json", "live.doc"},
+	"private": {"secret.value", "session_consent.session_id", "kv.value_json", "live.doc", "invite.code", "peer.address"},
 	"shared": {
 		"setting_local.patch", "project_dir.common_dir", "session.session_id", "binding.cwd", "binding.local_doc", "event.path",
 		"chain.repo", "chain.worktree", "chain.plan_paths", "chain_check.log", "chain_check.pid",

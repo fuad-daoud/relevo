@@ -1,0 +1,10 @@
+{
+  "id": "m_zen",
+  "name": "zen",
+  "revoke": [
+    {
+      "server": "contabo",
+      "command": "relevo serve revoke SHA256:2b3c4d5e6f70"
+    }
+  ]
+}

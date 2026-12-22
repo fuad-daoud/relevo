@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
@@ -45,7 +46,8 @@ func (b *lockedBuffer) String() string {
 
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	os.Exit(m.Run())
+	watchSteps()
+	os.Exit(dbtest.Main(m))
 }
 
 var start = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
@@ -160,7 +162,7 @@ func (s *store) save(p Peer) {
 	s.peers = append(s.peers, p)
 }
 
-func (s *store) Admit(id string, p Peer) error {
+func (s *store) Admit(id string, p Peer, signer ed25519.PublicKey) error {
 	done, err := s.begin("admit")
 	defer done()
 	if err != nil {
@@ -168,6 +170,9 @@ func (s *store) Admit(id string, p Peer) error {
 	}
 	if s.invite == nil || s.invite.ID != id {
 		return ErrNoInvite
+	}
+	if !s.self.Key.Public.Equal(signer) {
+		return ErrStartAgain
 	}
 	s.invite = nil
 	s.save(p)
@@ -183,7 +188,7 @@ func (s *store) Announce(p Peer) error {
 	return err
 }
 
-func (s *store) Rekey() error {
+func (s *store) Rekey(ed25519.PublicKey) error {
 	done, err := s.begin("rekey")
 	defer done()
 	if err == nil {
@@ -192,7 +197,7 @@ func (s *store) Rekey() error {
 	return err
 }
 
-func (s *store) SavePeer(p Peer) error {
+func (s *store) SavePeer(p Peer, _ ed25519.PublicKey) error {
 	done, err := s.begin("save")
 	defer done()
 	if err == nil {

@@ -9,7 +9,7 @@ import (
 )
 
 func (c *comparer) comparePrivate(ctx context.Context) error {
-	for _, part := range []func(context.Context) error{c.compareSecrets, c.compareKV, c.compareLiveDocs} {
+	for _, part := range []func(context.Context) error{c.compareSecrets, c.compareKV, c.compareLiveDocs, c.comparePairings} {
 		if err := part(ctx); err != nil {
 			return err
 		}
@@ -42,6 +42,15 @@ func (c *comparer) comparePrivate(ctx context.Context) error {
 		c.add(want, "latency_sample", cellOf(row, "id"), w)
 	}
 	return c.table(ctx, c.private, "latency_sample", []string{"id"}, want)
+}
+
+// comparePairings holds the machines that are trusted and the invite to be none: no old
+// machine was paired, and nothing in the old databases may decide that one is.
+func (c *comparer) comparePairings(ctx context.Context) error {
+	if err := c.table(ctx, c.private, "peer", []string{"machine"}, expected{}); err != nil {
+		return err
+	}
+	return c.table(ctx, c.private, "invite", []string{"id"}, expected{})
 }
 
 // compareSecrets compares the secrets. A difference names the secret and never what

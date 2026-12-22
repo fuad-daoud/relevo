@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/refusal"
 )
 
 const (
@@ -67,7 +68,14 @@ func Join(ctx context.Context, store JoinerStore, now func() time.Time, to Invit
 	if err := exchangeProofs(ctx, client, to, self, inviter, t); err != nil {
 		return Peer{}, err
 	}
-	if err := store.SavePeer(p); err != nil {
+	err = store.SavePeer(p, self.Key.Public)
+	if errors.Is(err, ErrStartAgain) {
+		// The other machine let in the key the hello carried, and refuses this id with
+		// another key until that one is taken out there.
+		return Peer{}, refusal.New("this machine took a new key while it joined, and %s let in the one before; "+
+			"run `relevo machine remove %s` there, then invite and join again", inviter.Name, self.Name)
+	}
+	if err != nil {
 		return Peer{}, fmt.Errorf("%w: %w", ErrUnfinished, err)
 	}
 	return p, nil
@@ -87,6 +95,9 @@ func exchangeProofs(ctx context.Context, client *http.Client, to Invitation, sel
 		return fmt.Errorf("%w: %s speaks %d, this machine %d; upgrade %s", ErrVersion, inviter.Name, other.inviter, self.Version, older)
 	case errors.Is(err, ErrOtherCertificate):
 		return err // the proof was not sent
+	case errors.Is(err, ErrStartAgain) && inviter.Key.Equal(self.Key.Public):
+		return fmt.Errorf("%w: %s had the same key as this machine and has a new one now; "+
+			"`relevo machine list` there says what to run on each server", err, inviter.Name)
 	case err != nil && reasonOf(err) == reasonInternal:
 		return fmt.Errorf("%w: %w", ErrUnfinished, err)
 	case err != nil:
@@ -109,18 +120,22 @@ func pinnedClient(fingerprint string) *http.Client {
 			TLSHandshakeTimeout:    connectTimeout,
 			MaxResponseHeaderBytes: maxBody,
 			DisableCompression:     true,
-			TLSClientConfig: &tls.Config{
-				MinVersion: tls.VersionTLS13,
-				// The pin replaces the names and the issuer: the certificate is
-				// self-signed and the address may be any the owner reaches.
-				InsecureSkipVerify: true,
-				VerifyConnection: func(s tls.ConnectionState) error {
-					if len(s.PeerCertificates) == 0 || keys.Fingerprint(s.PeerCertificates[0].Raw) != fingerprint {
-						return ErrOtherCertificate
-					}
-					return nil
-				},
-			},
+			TLSClientConfig:        pinned(fingerprint),
+		},
+	}
+}
+
+func pinned(fingerprint string) *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		// The pin replaces the names and the issuer: the certificate is
+		// self-signed and the address may be any the owner reaches.
+		InsecureSkipVerify: true,
+		VerifyConnection: func(s tls.ConnectionState) error {
+			if len(s.PeerCertificates) == 0 || keys.Fingerprint(s.PeerCertificates[0].Raw) != fingerprint {
+				return ErrOtherCertificate
+			}
+			return nil
 		},
 	}
 }

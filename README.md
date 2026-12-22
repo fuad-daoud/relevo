@@ -374,6 +374,7 @@ gives a MasterMind a name of your own.
 - [Command surface](docs/commands.md) — every verb, the round report and the status line.
 - [Headless builders](docs/rounds.md) — rounds, gates and running several builders at once.
 - [Remote builders](docs/remote.md) — the server and the client.
+- [Your machines](docs/machines.md) — pairing the machines of one owner.
 - [Candidates](docs/candidates.md) — models, policy, actors and permission tiers.
 - [Reader actors](docs/readers.md) — readers, planners, usage and the MasterMind.
 - [The database](docs/database.md) — the record and the daemon.

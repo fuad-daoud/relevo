@@ -122,6 +122,23 @@ func TestJoinRefusals(t *testing.T) {
 	}
 }
 
+// TestARefusalNamesTheCommandToRun pins the reasons that only the owner can put right.
+func TestARefusalNamesTheCommandToRun(t *testing.T) {
+	for want, refusals := range map[string][]error{
+		"`relevo machine invite`":              {ErrNoInvite, ErrUnfinished, ErrSameMachine},
+		"`relevo machine join`":                {ErrSameMachine},
+		"`relevo machine rename <name>`":       {ErrSameName},
+		"`relevo machine remove <name>`":       {ErrKnownThere, ErrKnownHere},
+		"`relevo config secret rm client.key`": {ErrSameKey},
+	} {
+		for _, err := range refusals {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%q does not name %s", err, want)
+			}
+		}
+	}
+}
+
 func changeRequest(from, to string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

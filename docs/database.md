@@ -9,7 +9,8 @@ record:
   limits, and the name of every file a closed round produced;
 - `private.db` holds what must not leave this machine: the secrets, a session's
   consent, MasterMind records, the hook log, the candidates that failed to start
-  here, the processes relevo started and what a running round looks like right now.
+  here, the processes relevo started, what a running round looks like right now, and
+  which machines this one is [paired with](machines.md).
 
 No key refers from one file to the other, and no transaction spans both: a write
 that must be whole is in one file. An act that writes both, such as saving a
@@ -20,8 +21,8 @@ reads or records the MasterMind's own harness transcript. Nothing else is a sour
 of truth, and no verb needs the databases closed.
 
 `shared.db` also has this machine's list of changes: one numbered entry for a
-setting, limit, repository, binding, round or chain that began, ended or was
-edited, with its whole new value. It commits with the change or not at all, each
+setting, limit, repository, machine, binding, round or chain that began, ended or
+was edited, with its whole new value. It commits with the change or not at all, each
 entry's hash covers the one before it, and this machine's key signs it. Progress, a
 status call and a delivery make none, nor do a client's rows on a server. The key
 is the secret `client.key`, which relevo makes on the first start. Nothing of the
@@ -115,7 +116,8 @@ read-only verbs (`daemon --check`, `bugreport`, `db query`) never start one.
 
 A daemon that a command started exits after ten minutes with nothing to do. An
 open round, a running chain and a report its MasterMind has not taken yet count
-as work, a report for a day at most.
+as work, a report for a day at most. It also stays while this machine is
+[paired with another](machines.md#where-a-machine-listens) or has a valid invite.
 
 You can just run `relevo daemon` in any spare terminal. To have it start with
 your session:

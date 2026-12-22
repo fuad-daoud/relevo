@@ -214,7 +214,7 @@ func (i *Inviter) admit(invite Invite, self Self, h pendingHello) error {
 	case sameName(h.joiner.Name, self.Name):
 		return ErrSameName
 	case h.joiner.Key.Equal(self.Key.Public):
-		if err := i.store.Rekey(); err != nil {
+		if err := i.store.Rekey(h.joiner.Key); err != nil {
 			slog.Error("a machine with this one's key could not join: no new key was made", "name", h.joiner.Name, "error", err)
 			return ErrSameKey
 		}
@@ -228,7 +228,7 @@ func (i *Inviter) admit(invite Invite, self Self, h pendingHello) error {
 	if taken(known, p) {
 		return ErrKnownThere
 	}
-	if err := i.store.Admit(invite.ID, p); err != nil {
+	if err := i.store.Admit(invite.ID, p, self.Key.Public); err != nil {
 		return fmt.Errorf("save a machine that joined: %w", err)
 	}
 	if err := i.store.Announce(p); err != nil {
