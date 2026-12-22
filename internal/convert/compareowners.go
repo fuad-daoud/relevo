@@ -340,8 +340,12 @@ func (c *comparer) compareInstallations(ctx context.Context) error {
 }
 
 // compareLists holds the lists of changes to be empty: this machine's is opened on stores
-// that were compared, and nothing the old databases held is in one.
+// that were compared, and nothing the old databases held is in one. So are the rows of the
+// processes relevo started: none runs while the stores are made.
 func (c *comparer) compareLists(ctx context.Context) error {
+	if err := c.table(ctx, c.private, "runner", []string{"binding_id", "part", "round"}, expected{}); err != nil {
+		return err
+	}
 	if err := c.table(ctx, c.shared, "list", []string{"id"}, expected{}); err != nil {
 		return err
 	}
