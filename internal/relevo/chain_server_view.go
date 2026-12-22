@@ -174,6 +174,9 @@ func chainServerStop(ctx context.Context, rt Runtime, c db.ChainRow) (StopResult
 	}
 	resp, err := rt.Remote.ChainStop(ctx, c.Server, c.Name)
 	if err != nil {
+		if refused := unsettledFromWire(err, ErrChainUnsettled); refused != nil {
+			return StopResult{}, refused
+		}
 		switch {
 		case remoteCode(err, 409, remote.CodeNothingToStop):
 			return StopResult{}, chainStoppedNothing(c)
@@ -434,6 +437,9 @@ func chainServerPostDone(ctx context.Context, rt Runtime, c db.ChainRow) (remote
 	}
 	if remoteCode(err, 409, remote.CodeRoundOpen) {
 		return remote.ChainView{}, roundOpenFromWire(err)
+	}
+	if refused := unsettledFromWire(err, ErrChainUnsettled); refused != nil {
+		return remote.ChainView{}, refused
 	}
 	if _, err = chainServerForgotten(c, err); err != nil && !remote.Is404(err) {
 		return remote.ChainView{}, err

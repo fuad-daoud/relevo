@@ -218,7 +218,7 @@ func startRound(ctx context.Context, rt relevo.Runtime, server, name string, rou
 			view.RoundState = remote.RoundRunning
 			return view, nil
 		}
-		return remote.BindingView{}, startRoundRefusal(name, server, round, httpErr)
+		return remote.BindingView{}, startRoundRefusal(rt.Store, name, server, round, httpErr)
 	}
 	if errors.Is(err, client.ErrUnreachable) {
 		cause := strings.TrimPrefix(err.Error(), client.ErrUnreachable.Error()+": ")
@@ -230,13 +230,15 @@ func startRound(ctx context.Context, rt relevo.Runtime, server, name string, rou
 // startRoundRefusal reports the server's refusal as given: a round that is
 // running or queued, or a binding that cannot start at all, each names
 // itself in the message rather than restating as "running".
-func startRoundRefusal(name, server string, round int, httpErr *client.HTTPError) error {
+func startRoundRefusal(st *store.Store, name, server string, round int, httpErr *client.HTTPError) error {
 	switch {
 	case httpErr.Status == 409 && (httpErr.Body.Code == remote.CodeRoundOpen || httpErr.Body.Code == remote.CodeRoundHalted):
 		return &relevo.RemoteRoundOpenError{
 			Name: name, Server: server, Round: round, Message: httpErr.Body.Message,
 			Halted: httpErr.Body.Code == remote.CodeRoundHalted,
 		}
+	case httpErr.Status == 409 && httpErr.Body.Code == remote.CodeStartUnsettled:
+		return refusal.Classed(relevo.UnsettledClass(st, name), httpErr.Body.Message)
 	case httpErr.Status == 422 && httpErr.Body.Code == remote.CodeTierAboveMax:
 		return fmt.Errorf("%w: %s", resolve.ErrTierAboveMax, httpErr.Body.Message)
 	case httpErr.Status == 422 && httpErr.Body.Code == remote.CodeInvalid && resolve.TierUnsupportedMessage(httpErr.Body.Message):

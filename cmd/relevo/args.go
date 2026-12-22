@@ -228,6 +228,10 @@ func writeErrorBusy(err error) (error, bool) {
 		return failNext(codeRefused, "relevo wait", "%v", err), true
 	case errors.Is(err, relevo.ErrScopeActive):
 		return failNext(codeRefused, "relevo stop", "%v", err), true
+	case errors.Is(err, relevo.ErrStartUnsettled):
+		return failNext(codeRefused, "relevo unbind", "%v", err), true
+	case errors.Is(err, relevo.ErrChainUnsettled):
+		return failNext(codeRefused, "relevo chain --resume", "%v", err), true
 	case errors.Is(err, refusal.ErrRefused):
 		return fail(codeRefused, "%v", err), true
 	default:

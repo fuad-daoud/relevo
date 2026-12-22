@@ -90,6 +90,9 @@ func Stop(ctx context.Context, rt Runtime, name string, opts StopOptions) (StopR
 		if b.Builder.Remote() {
 			return stopRemote(ctx, rt, tx, b, name, &out)
 		}
+		if err := refuseUnsettled(tx, name); err != nil {
+			return err
+		}
 
 		out.Round = b.Round
 		out.Shape = b.Shape
@@ -179,6 +182,9 @@ func stopRemote(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, 
 	}
 	view, err := rt.Remote.Stop(ctx, server, name)
 	if err != nil {
+		if refused := unsettledFromWire(err, UnsettledClass(tx, name)); refused != nil {
+			return refused
+		}
 		var httpErr *client.HTTPError
 		if errors.As(err, &httpErr) {
 			switch {
@@ -316,6 +322,10 @@ func closeDeadMemberRound(ctx context.Context, rt Runtime, c db.ChainRow) error 
 	if err != nil {
 		return nil // a missing member is left to the resume's own failure
 	}
+	// A round whose start a relevo died in is not ended: the resume takes it.
+	if marked, open := chainMarkedMember(rt.Store, c); open && marked == member {
+		return nil
+	}
 	if !resumeMayCloseRound(ctx, rt, b) {
 		return nil
 	}
@@ -323,7 +333,8 @@ func closeDeadMemberRound(ctx context.Context, rt Runtime, c db.ChainRow) error 
 	if err != nil || !roundOpenIn(entries, b.Round) {
 		return nil
 	}
-	if _, err := Stop(ctx, rt, member, StopOptions{}); err != nil {
+	// A start that nobody can tell about is told of by the resume itself.
+	if _, err := Stop(ctx, rt, member, StopOptions{}); err != nil && !IsUnsettled(err) {
 		return err
 	}
 	return nil

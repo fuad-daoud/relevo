@@ -481,6 +481,7 @@ func chainPrepareWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pl
 		return chainPreparedWorkflow{}, fmt.Errorf("encode chain workflow: %w", err)
 	}
 	start, acts := workflow.Start(plan.def, plan.in)
+	start.Starting = chainResumeStarting(start, acts, false)
 	stateJSON, err := json.Marshal(start)
 	if err != nil {
 		if !remote {
@@ -504,10 +505,17 @@ func chainPrepareWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pl
 	}, nil
 }
 
-// chainPersistAndStartWorkflow writes the row, members and notes under the
-// caller's transaction, copies plans, and runs the start actions.
+// chainPersistAndStartWorkflow copies the plans, writes the row, members and notes
+// under the caller's transaction, and runs the start actions.
+//
+// The row is saved with its first start marked, and the plans are there before it: a
+// relevo that dies after the save leaves a chain that the next one starts from them.
 func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx, prep chainPreparedWorkflow) (ChainResult, error) {
+	if err := chainCopyPlans(rt, prep.opts.Name, prep.plan.bodies); err != nil {
+		return ChainResult{}, fmt.Errorf("copy the plans of chain %q: %w", prep.opts.Name, err)
+	}
 	if err := tx.CreateChain(prep.row, prep.built); err != nil {
+		chainRemovePlans(rt, prep.opts.Name, len(prep.plan.bodies))
 		return ChainResult{}, err
 	}
 	if err := chainAppendPickNotes(tx, rt, prep.plan.members, prep.plan.resolutions); err != nil {
@@ -517,15 +525,8 @@ func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx,
 	if err != nil {
 		return ChainResult{}, err
 	}
-	if err := chainCopyPlans(rt, prep.opts.Name, prep.plan.bodies); err != nil {
-		return ChainResult{}, fmt.Errorf("chain %q started, but copying its plans failed: %w", prep.opts.Name, err)
-	}
-
-	st := prep.start
-	for _, act := range prep.acts {
-		if err := chainRunAction(ctx, rt, tx, prep.row, prep.plan.def, prep.start, &st, workflow.Event{}, act); err != nil {
-			return ChainResult{}, err
-		}
+	if err := chainRunStartActions(ctx, rt, tx, prep.row, prep.plan.def, prep.start, prep.acts); err != nil {
+		return ChainResult{}, err
 	}
 	return chainStartResult(tx, prep, prep.row, stored), nil
 }
@@ -563,27 +564,6 @@ func chainCreateWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pla
 		}
 	}
 	return res, nil
-}
-
-// chainRunStartActions runs a start's actions in one critical section, after
-// the row exists.
-func chainRunStartActions(ctx context.Context, rt Runtime, name string, def workflow.Definition, start workflow.State, acts []workflow.Action) error {
-	return rt.Store.WithLock(func(tx *store.Tx) error {
-		c, err := tx.Chain(name)
-		if err != nil {
-			return err
-		}
-		st, err := chain.WorkflowState(c)
-		if err != nil {
-			return err
-		}
-		for _, act := range acts {
-			if err := chainRunAction(ctx, rt, tx, c, def, st, &st, workflow.Event{}, act); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 func chainMemberWriter(members []chainMember, name string) bool {

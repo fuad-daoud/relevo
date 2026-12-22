@@ -13,6 +13,9 @@ import (
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
@@ -428,8 +431,8 @@ func TestRoundTranscript(t *testing.T) {
 }
 
 // N5: startProcess records the round's segments as a round_file row (never on
-// disk), overwrites it as the round switches harnesses, and succeeds with
-// only a warning when the binding has no record.
+// disk), overwrites it as the round switches harnesses, and starts with only a
+// warning when the row cannot be written.
 func TestStartProcessRecordsSegmentsRow(t *testing.T) {
 	t.Parallel()
 
@@ -450,8 +453,10 @@ func TestStartProcessRecordsSegmentsRow(t *testing.T) {
 		var got store.Binding
 		err := rt.Store.WithLock(func(tx *store.Tx) error {
 			var err error
-			got, err = startProcess(context.Background(), rt, tx, b, []string{"echo", "hi"}, candidate.Candidate{Harness: kind})
-			return err
+			if got, err = startProcess(context.Background(), rt, tx, b, []string{"echo", "hi"}, candidate.Candidate{Harness: kind}); err != nil {
+				return err
+			}
+			return tx.Save(got)
 		})
 		if err != nil {
 			t.Fatalf("startProcess(%s): %v", kind, err)
@@ -502,8 +507,21 @@ func TestStartProcessRecordsSegmentsRow(t *testing.T) {
 		t.Errorf("after a switch row = %+v, want %+v", readSegs(), want)
 	}
 
-	// An unsaved binding: the write fails with ErrNotFound, startProcess does
-	// not.
+	// The row cannot be written: the process starts all the same.
+	trigger := `CREATE TRIGGER refuse BEFORE INSERT ON round_file BEGIN SELECT RAISE(ABORT, 'refused'); END`
+	if _, err := dbtest.RawOpen(t, db.SharedPath(rt.Store.StoresDir())).Exec(trigger); err != nil {
+		t.Fatal(err)
+	}
+	started := fr.started
+	spawn(got, "opencode")
+	if fr.started != started+1 {
+		t.Errorf("processes started = %d, want one more than %d", fr.started, started)
+	}
+	if !reflect.DeepEqual(readSegs(), want) {
+		t.Errorf("row = %+v, want the %+v from before the refused write", readSegs(), want)
+	}
+
+	// An unsaved binding: its start cannot be recorded, so there is none.
 	ghost := store.Binding{Name: "ghost", Round: 1, CWD: t.TempDir(), Builder: store.Endpoint{Mode: store.ModeHeadless, Kind: "agy"}}
 	if _, err := func() (store.Binding, error) {
 		var out store.Binding
@@ -513,8 +531,8 @@ func TestStartProcessRecordsSegmentsRow(t *testing.T) {
 			return err
 		})
 		return out, err
-	}(); err != nil {
-		t.Errorf("startProcess without a saved record = %v, want success", err)
+	}(); !errors.Is(err, launch.ErrNotRecorded) || fr.started != started+1 {
+		t.Errorf("startProcess without a saved record = %v with %d processes, want it refused", err, fr.started-started-1)
 	}
 }
 

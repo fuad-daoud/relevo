@@ -38,6 +38,10 @@ const (
 	supervisorScript      = spawn.SupervisorScript
 )
 
+// supervisorName is the supervisor's $0. FindByToken tells the runner from its
+// children by it.
+const supervisorName = "relevo-supervisor"
+
 type probeState int
 
 const (
@@ -96,6 +100,8 @@ type Runner struct {
 var _ spawn.Runner = (*Runner)(nil)
 
 var _ spawn.ScopeProber = (*Runner)(nil)
+
+var _ spawn.TokenFinder = (*Runner)(nil)
 
 func New() *Runner { return &Runner{} }
 
@@ -168,7 +174,7 @@ func buildArgv(spec spawn.ProcSpec, bin string) []string {
 	if spec.Scope != nil {
 		want = ScopeUnitFileName(spec.Scope.Unit)
 	}
-	head := []string{"/bin/sh", "-c", supervisorScript, "relevo-supervisor", want}
+	head := []string{"/bin/sh", "-c", supervisorScript, supervisorName, want}
 	if spec.Scope != nil && spec.Scope.AffinityCPUs != "" {
 		head = append(head, "taskset", "-c", spec.Scope.AffinityCPUs)
 	}
@@ -187,6 +193,9 @@ func buildCmd(spec spawn.ProcSpec, bin, tmpDir string) *exec.Cmd {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spawnEnv(os.Environ(), spec.Env, spec.Scope, spec.TmpDir, tmpDir)
+	if spec.Token != "" {
+		cmd.Env = append(cmd.Env, spawn.TokenEnv+"="+string(spec.Token))
+	}
 	cmd.Stdin = nil
 	// A new session, so Kill's process group is the child's own.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

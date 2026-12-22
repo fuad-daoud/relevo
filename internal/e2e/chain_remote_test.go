@@ -35,6 +35,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
@@ -487,7 +488,8 @@ func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.R
 	}
 
 	root := filepath.Join(home, ".local", "state", "relevo")
-	st := store.New(root)
+	st, runner := store.New(root), proc.New()
+	launch.SettleWith(st, runner, time.Now)
 	gitClient := git.NewClient("git", 10*time.Second, 0)
 	mdb, err := st.DB()
 	if err != nil {
@@ -525,7 +527,7 @@ func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.R
 	rt := relevo.Runtime{
 		DiskFree:    plentyDisk,
 		Git:         gitClient,
-		Runner:      proc.New(),
+		Runner:      runner,
 		Store:       st,
 		Candidates:  candidates,
 		Policy:      pol,

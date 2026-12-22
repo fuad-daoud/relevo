@@ -468,6 +468,9 @@ CREATE INDEX latency_sample_at ON latency_sample(at_ms)
 index local_limit_event_at local_limit_event
 CREATE INDEX local_limit_event_at ON local_limit_event(at_ms)
 
+index runner_open runner
+CREATE INDEX runner_open ON runner(owner) WHERE intent IS NOT NULL
+
 index sqlite_autoindex_kv_1 kv
 
 
@@ -481,6 +484,9 @@ index sqlite_autoindex_local_limit_1 local_limit
 
 
 index sqlite_autoindex_local_limit_event_1 local_limit_event
+
+
+index sqlite_autoindex_runner_1 runner
 
 
 index sqlite_autoindex_secret_1 secret
@@ -535,6 +541,26 @@ CREATE TABLE local_limit_event (
     binding TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     since_ms INTEGER
+)
+
+table runner runner
+CREATE TABLE runner (
+    binding_id TEXT NOT NULL,      -- or the chain's id, for one of its checks
+    round INTEGER NOT NULL,        -- or the check's number in its chain
+    part TEXT NOT NULL,            -- round, gate, check, consult/<id>
+    owner TEXT NOT NULL,
+    token TEXT NOT NULL,
+    unit TEXT NOT NULL,            -- its scope, empty when it has none
+    site TEXT NOT NULL,            -- the boot, process namespace and user it was started under
+    state TEXT NOT NULL CHECK (state IN ('starting', 'running')),
+    pid INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL DEFAULT 0,
+    log_path TEXT NOT NULL,
+    at TEXT NOT NULL,
+    -- JSON of what the start was about to save, NULL once the record in the shared
+    -- file names the process.
+    intent TEXT,
+    PRIMARY KEY (binding_id, part, round)
 )
 
 table secret secret

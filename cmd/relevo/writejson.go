@@ -132,8 +132,8 @@ func chainDoneDocOf(name string, r relevo.DoneResult) DoneDoc {
 }
 
 // UnbindDoc is `relevo unbind --json`: whether the binding was archived,
-// whether its worktree was released, which worktree it touched, and the
-// process stopped.
+// whether its worktree was released, which worktree it touched, the process
+// stopped, and what is left to look for by hand.
 type UnbindDoc struct {
 	Name           string `json:"name"`
 	Released       bool   `json:"released"`
@@ -141,9 +141,12 @@ type UnbindDoc struct {
 	Worktree       string `json:"worktree"`
 	KeptReason     string `json:"kept_reason"`
 	ProcessStopped int    `json:"process_stopped"`
+	// ProcessErr names the processes that could not be stopped.
+	ProcessErr string `json:"process_err,omitempty"`
 }
 
-// unbindDocOf is unbind's document, the same fields UnbindText renders.
+// unbindDocOf is unbind's document: what UnbindText says, except for the server
+// that holds a kept worktree.
 func unbindDocOf(name string, res relevo.UnbindResult) UnbindDoc {
 	return UnbindDoc{
 		Name:           name,
@@ -152,6 +155,7 @@ func unbindDocOf(name string, res relevo.UnbindResult) UnbindDoc {
 		Worktree:       cmp.Or(res.WorktreeRemoved, res.WorktreeKept, res.WorktreeGone),
 		KeptReason:     res.KeptReason,
 		ProcessStopped: res.ProcessStopped,
+		ProcessErr:     res.ProcessErr,
 	}
 }
 

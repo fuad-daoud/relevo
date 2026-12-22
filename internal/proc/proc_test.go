@@ -1608,3 +1608,19 @@ func TestStartKeepsOnlyTheSpecBase(t *testing.T) {
 		})
 	}
 }
+
+// TestNoProcessHasTheEndedPID takes ps away, which shows whether it is asked: BSD's may
+// not take a number that high, and answer nothing for the others in the same call.
+func TestNoProcessHasTheEndedPID(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	r, ended := New(), spawn.ProcHandle{PID: spawn.EndedPID, StartedAt: time.Now()}
+	if alive, err := r.Alive(context.Background(), ended); alive || err != nil {
+		t.Errorf("Alive = %t, %v, want it not alive without asking", alive, err)
+	}
+	if facts, err := r.AliveBatch(context.Background(), []spawn.ProcHandle{ended}); len(facts) != 0 || err != nil {
+		t.Errorf("AliveBatch = %v, %v, want none without asking", facts, err)
+	}
+	if _, err := r.Alive(context.Background(), spawn.ProcHandle{PID: 1}); err == nil {
+		t.Error("ps was found, so this test shows nothing")
+	}
+}

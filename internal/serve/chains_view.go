@@ -232,6 +232,8 @@ func (s *Server) handleDoneChain(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, remote.CodeRoundOpen, err.Error())
 		case errors.Is(err, relevo.ErrChainRunning):
 			writeErr(w, http.StatusConflict, remote.CodeChainRunning, err.Error())
+		case relevo.IsUnsettled(err):
+			writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, err.Error())
 		default:
 			writeErr(w, http.StatusInternalServerError, "", err.Error())
 		}

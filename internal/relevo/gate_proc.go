@@ -2,10 +2,12 @@ package relevo
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/housekeep"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
@@ -39,13 +41,27 @@ type gateProcSpec struct {
 	CPUPin   string
 	Timeout  time.Duration
 	Env      []string
+
+	// Tx is the state lock the caller holds, and Intent what it will save for a run
+	// that is about to be started and has no process yet. Both go into the record of
+	// the start, and without them there is no start.
+	Tx     *store.Tx
+	Intent func(run store.GateRun) launch.Intent
+}
+
+func (s gateProcSpec) intent(run store.GateRun) launch.Intent {
+	if s.Intent == nil {
+		return launch.Intent{}
+	}
+	return s.Intent(run)
 }
 
 // startGateProc starts spec's command and records the handle. A Start failure
-// returns a non-nil record with Result "error" and a nil error, except a
-// frozen slice's refusal, which returns a nil record and a typed
-// *EnvironmentError: the check never started, so no record blames it. Only
-// chain checks read the hold; the round gate converts it back below. attempt
+// returns a non-nil record with Result "error" and a nil error, except for two
+// that return a nil record and a typed error, as the command never ran and no
+// record may blame it: a frozen slice's refusal is an *EnvironmentError, and a
+// start that could not be recorded is a launch.ErrNotRecorded. Only chain
+// checks read the first; the round gate converts it back below. attempt
 // is stored on the run: 0 for a first run, 1 for the single re-run allowed
 // after a daemon restart took the first one with it.
 func startGateProc(ctx context.Context, rt Runtime, spec gateProcSpec, attempt int) (store.GateRun, *store.GateRecord, error) {
@@ -57,7 +73,8 @@ func startGateProc(ctx context.Context, rt Runtime, spec gateProcSpec, attempt i
 	if err != nil {
 		return store.GateRun{}, &store.GateRecord{Command: spec.Command, Result: "error", Note: err.Error(), LogPath: spec.LogPath}, nil
 	}
-	h, err := rt.Runner.Start(ctx, spawn.ProcSpec{
+	run := store.GateRun{Command: spec.Command, Attempt: attempt}
+	h, err := launch.Starter{Runner: rt.Runner, Now: rt.Now, Tx: spec.Tx}.Start(ctx, spawn.ProcSpec{
 		Dir:        spec.Dir,
 		Argv:       []string{"sh", "-c", spec.Command + " 2>&1"},
 		LogPath:    spec.LogPath,
@@ -65,7 +82,7 @@ func startGateProc(ctx context.Context, rt Runtime, spec gateProcSpec, attempt i
 		Env:        append(append([]string(nil), spec.Env...), prepEnv...),
 		TmpDir:     tmpDir,
 		Scope:      scopeFor(rt, store.Binding{}, scopeGate, spec.UnitName, spec.CPUPin),
-	})
+	}, spec.intent(run))
 	if err != nil {
 		// Nothing started, so the directory the preparation made goes back:
 		// no advance will ever run for a process that never existed.
@@ -73,12 +90,17 @@ func startGateProc(ctx context.Context, rt Runtime, spec gateProcSpec, attempt i
 		if spawn.IsFrozenUnitError(err.Error()) {
 			return store.GateRun{}, nil, &EnvironmentError{Reason: frozenCheckReason(rt)}
 		}
+		if errors.Is(err, launch.ErrNotRecorded) {
+			// Nothing ran, so nothing is recorded against the command.
+			return store.GateRun{}, nil, err
+		}
 		return store.GateRun{}, &store.GateRecord{Command: spec.Command, Result: "error", Note: err.Error(), LogPath: spec.LogPath}, nil
 	}
 	// The daemon has now seen this process alive: a later tick never judges it
 	// lost to a restart.
 	rt.Watched.Mark(h.PID, h.StartedAt.Unix())
-	return store.GateRun{PID: h.PID, StartedAt: h.StartedAt.Unix(), Command: spec.Command, Attempt: attempt}, nil, nil
+	run.PID, run.StartedAt = h.PID, h.StartedAt.Unix()
+	return run, nil, nil
 }
 
 // advanceGateProc advances spec's run one tick. next is non-nil only when the
@@ -134,6 +156,9 @@ func advanceGateProc(ctx context.Context, rt Runtime, run store.GateRun, spec ga
 			nr, rrec, rerr := startGateProc(ctx, rt, spec, 1)
 			if rrec != nil {
 				return nil, true, rrec, rerr // the re-run could not start: report it
+			}
+			if rerr != nil {
+				return nil, false, nil, rerr
 			}
 			return &nr, false, nil, rerr
 		}

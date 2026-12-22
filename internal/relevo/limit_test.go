@@ -228,6 +228,10 @@ func TestGateOnLimitWithAPassedResetEndsInNeedsYou(t *testing.T) {
 		if got.RoundSwitches != i {
 			t.Errorf("switch %d: RoundSwitches = %d, want %d", i, got.RoundSwitches, i)
 		}
+		// The tick saves what the switch returned.
+		if err := rt.Store.WithLock(func(tx *store.Tx) error { return tx.Save(got) }); err != nil {
+			t.Fatal(err)
+		}
 		b = got
 	}
 

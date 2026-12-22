@@ -17,6 +17,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -173,7 +174,9 @@ func newServerWithContext(t *testing.T, ctx context.Context, cancel context.Canc
 	url := "https://" + addr.String()
 	srvStore := func(owner remote.ClientID) *store.Store {
 		dir, _ := owner.Dir()
-		return store.NewShared(filepath.Join(root, "bindings", dir), string(owner), machineDB)
+		st := store.NewShared(filepath.Join(root, "bindings", dir), string(owner), machineDB)
+		launch.SettleWith(st, runner, time.Now)
+		return st
 	}
 
 	// The enrolled owner's rounds resolve its runtime, which plants its served

@@ -11,6 +11,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -209,6 +210,8 @@ func newIdleWorld(t *testing.T) *idleWorld {
 	}
 	rt.MasterMinds = minds
 	rt.Now = func() time.Time { return w.now }
+	// As in production, where every lock looks for starts that are not settled.
+	launch.SettleWith(st, rt.Runner, rt.Now)
 	w.d = NewDaemon(rt, time.Second)
 	w.writes = dbtest.CountWrites(t, st.StoresDir())
 	return w

@@ -408,6 +408,10 @@ func (s *Server) handleDone(w http.ResponseWriter, r *http.Request) {
 
 	res, err := relevo.Done(r.Context(), rt, name)
 	if err != nil {
+		if relevo.IsUnsettled(err) {
+			writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, err.Error())
+			return
+		}
 		errStr := strings.ToLower(err.Error())
 		if strings.Contains(errStr, "round") && strings.Contains(errStr, "open") {
 			writeErr(w, http.StatusConflict, remote.CodeRoundOpen, err.Error())
@@ -488,6 +492,7 @@ func (s *Server) handleUnbind(w http.ResponseWriter, r *http.Request) {
 		WorktreeKept:    res.WorktreeKept,
 		KeptReason:      res.KeptReason,
 		WorktreeGone:    res.WorktreeGone,
+		ProcessErr:      res.ProcessErr,
 	})
 }
 
@@ -520,6 +525,10 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	if _, err := relevo.Stop(r.Context(), rt, name, relevo.StopOptions{}); err != nil {
 		if errors.Is(err, relevo.ErrNothingToStop) {
 			writeErr(w, http.StatusConflict, remote.CodeNothingToStop, err.Error())
+			return
+		}
+		if relevo.IsUnsettled(err) {
+			writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, err.Error())
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "", err.Error())

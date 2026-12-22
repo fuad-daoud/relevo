@@ -9,7 +9,7 @@ record:
   limits, and the name of every file a closed round produced;
 - `private.db` holds what must not leave this machine: the secrets, a session's
   consent, MasterMind records, the hook log, the candidates that failed to start
-  here and what a running round looks like right now.
+  here, the processes relevo started and what a running round looks like right now.
 
 No key refers from one file to the other, and no transaction spans both: a write
 that must be whole is in one file. An act that writes both, such as saving a

@@ -276,14 +276,14 @@ func TestAResumedProcessHasItsOwnLimit(t *testing.T) {
 	liftGate(t, rt, b)
 
 	rt = at(rt, 12*time.Minute)
-	started := b.RoundStartedAt
 	if err := rt.Store.WithLock(func(tx *store.Tx) error {
-		next, err := startRound(context.Background(), rt, tx, b, "go on", false)
+		open, entry := resumedRound(b, nil, "resumed", rt.Now())
+		next, err := startRound(context.Background(), rt, tx, open, "go on", false, entry)
 		if err != nil {
 			return err
 		}
-		b, _, err = settleResumed(tx, b, next, started, nil, "resumed", rt.Now())
-		return err
+		b = next
+		return tx.SaveWithLog(b, entry)
 	}); err != nil {
 		t.Fatalf("resume: %v", err)
 	}

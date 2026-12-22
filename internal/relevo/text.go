@@ -117,7 +117,8 @@ func dryRunBuilderLine(d DryRun) string {
 }
 
 // UnbindText is what `relevo unbind` says on success: one line for the
-// binding, then at most one for its worktree, then at most one for a headless process.
+// binding, then at most one for its worktree, then one for the builder process it
+// stopped and one for the processes, of any kind, that it could not stop.
 func UnbindText(name string, res UnbindResult) string {
 	var lines []string
 	if res.Archived {
@@ -137,11 +138,11 @@ func UnbindText(name string, res UnbindResult) string {
 	case res.WorktreeGone != "":
 		lines = append(lines, fmt.Sprintf("worktree %s was already gone", res.WorktreeGone))
 	}
-	switch {
-	case res.ProcessStopped != 0:
+	if res.ProcessStopped != 0 {
 		lines = append(lines, fmt.Sprintf("stopped builder process %d", res.ProcessStopped))
-	case res.ProcessErr != "":
-		lines = append(lines, fmt.Sprintf("could not stop builder process (%s); check for it yourself", res.ProcessErr))
+	}
+	if res.ProcessErr != "" {
+		lines = append(lines, fmt.Sprintf("could not stop a process (%s); check for it yourself", res.ProcessErr))
 	}
 	return strings.Join(lines, "\n")
 }

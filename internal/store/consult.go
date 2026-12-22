@@ -64,6 +64,9 @@ type Consult struct {
 	Note string `json:"note,omitempty"`
 }
 
+// Live reports whether the consult has a process, or is about to have one.
+func (c Consult) Live() bool { return c.State == ConsultSpawning || c.State == ConsultRunning }
+
 // consultAlias is Consult without its methods, for the ordinary decode.
 type consultAlias Consult
 

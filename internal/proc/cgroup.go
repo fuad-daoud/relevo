@@ -74,12 +74,6 @@ func keyedCgroupInt(dir, file, key string) (int64, error) {
 	return 0, fmt.Errorf("no %s line in %s", key, filepath.Join(dir, file))
 }
 
-// MemorySwapCurrent returns the bytes in <dir>/memory.swap.current, the same
-// file the supervisor sampler cats.
-func MemorySwapCurrent(dir string) (int64, error) {
-	return readCgroupInt(filepath.Join(dir, "memory.swap.current"))
-}
-
 // MemoryCurrent returns the bytes in <dir>/memory.current.
 func MemoryCurrent(dir string) (int64, error) {
 	return readCgroupInt(filepath.Join(dir, "memory.current"))

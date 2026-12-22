@@ -160,6 +160,10 @@ func (d *Daemon) Tick(ctx context.Context) error {
 		d.rt = d.refresh(d.rt)
 	}
 
+	// Before the list is read: a start that a dead relevo left belongs in it.
+	if err := d.rt.Store.SettleRunners(); err != nil {
+		slog.Warn("unfinished starts not settled", "err", err)
+	}
 	bindings, err := d.rt.Store.List()
 	if err != nil {
 		return fmt.Errorf("list bindings: %w", err)
@@ -302,6 +306,9 @@ func (d *Daemon) tickOne(ctx context.Context, b store.Binding, gen uint64) (err 
 					name, loaded.Format, store.BindingFormat),
 				"binding", name, "format", loaded.Format, "known", store.BindingFormat)
 			return nil
+		}
+		if r := tx.Unsettled(name); r != nil {
+			return haltUnsettled(ctx, d.rt, tx, loaded, *r)
 		}
 
 		// Before Reconcile, save what settled in the closed rounds, and seal every

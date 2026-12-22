@@ -25,6 +25,9 @@ type ProcSpec struct {
 	// that loses its scope is left where a daemon restart would kill it, so
 	// the resume must fail instead and let the caller fall through.
 	RequireScope bool
+	// Token names this one start in the process's environment, so that a relevo
+	// which lost the pid can still tell whether the process runs. Empty for none.
+	Token Token
 }
 
 // ScopeSpec asks the runner to start the process as a transient systemd scope.

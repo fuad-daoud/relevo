@@ -49,6 +49,22 @@ func (r refuseRunner) Kill(ctx context.Context, h spawn.ProcHandle, streamPath s
 	return r.base.Kill(ctx, h, streamPath)
 }
 
+// Site delegates to the base, so a start that is refused is recorded like any other.
+func (r refuseRunner) Site() string {
+	if f, ok := r.base.(spawn.TokenFinder); ok {
+		return f.Site()
+	}
+	return ""
+}
+
+// FindByToken delegates to the base.
+func (r refuseRunner) FindByToken(ctx context.Context, q spawn.TokenQuery) (spawn.ProcHandle, bool, error) {
+	if f, ok := r.base.(spawn.TokenFinder); ok {
+		return f.FindByToken(ctx, q)
+	}
+	return spawn.ProcHandle{}, false, spawn.ErrRunnerUnknown
+}
+
 // Rusage delegates to the base, nil-safe.
 func (r refuseRunner) Rusage(ctx context.Context, h spawn.ProcHandle, streamPath string) (spawn.ProcRusage, bool) {
 	if r.base == nil {

@@ -483,6 +483,8 @@ func (s *Server) handleStopChain(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, remote.CodeNothingToStop, err.Error())
 		case errors.Is(err, chain.ErrChainHalted):
 			writeErr(w, http.StatusConflict, remote.CodeChainHalted, err.Error())
+		case relevo.IsUnsettled(err):
+			writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, err.Error())
 		default:
 			writeErr(w, http.StatusInternalServerError, "", err.Error())
 		}

@@ -21,6 +21,8 @@ type Runner struct {
 
 var _ spawn.Runner = (*Runner)(nil)
 
+var _ spawn.TokenFinder = (*Runner)(nil)
+
 func New() *Runner { return &Runner{} }
 
 func (r *Runner) Start(context.Context, spawn.ProcSpec) (spawn.ProcHandle, error) {

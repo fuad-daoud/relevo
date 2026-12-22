@@ -86,11 +86,28 @@ func ChainStop(ctx context.Context, rt Runtime, name string) (StopResult, error)
 	if c.Status != string(chain.StatusRunning) {
 		return chainStopHaltedMember(ctx, rt, c)
 	}
+	if err := rt.Store.WithLock(func(tx *store.Tx) error {
+		if c, err = tx.Chain(name); err != nil {
+			return err
+		}
+		// Every way to stop the chain would call a check stopped that may run.
+		if err := chainTellUnsettled(ctx, rt, tx, c); err != nil {
+			return err
+		}
+		c, err = chainTakeMarked(ctx, rt, tx, c)
+		return err
+	}); err != nil {
+		return StopResult{}, err
+	}
+	if c.Status != string(chain.StatusRunning) {
+		return chainStopHaltedMember(ctx, rt, c)
+	}
 	return chainStopWorkflow(ctx, rt, c)
 }
 
 // chainStopHaltedMember stops the awaited member's round on a chain that has
-// already left running. The member may carry the chain's own name, so
+// already left running, or that of the member the chain was starting when it was
+// broken off. The member may carry the chain's own name, so
 // `relevo stop <member>` resolves to this very verb and the round is reachable
 // only from here; ending it is what keeps a halted chain with an open manual
 // round from having no working command at all, since the resume refuses the
@@ -102,6 +119,9 @@ func ChainStop(ctx context.Context, rt Runtime, name string) (StopResult, error)
 // alone.
 func chainStopHaltedMember(ctx context.Context, rt Runtime, c db.ChainRow) (StopResult, error) {
 	member, _, ok := chain.Awaited(rt.Store, c)
+	if marked, open := chainMarkedMember(rt.Store, c); open {
+		member, ok = marked, true
+	}
 	if !ok {
 		return StopResult{}, chainStoppedNothing(c)
 	}
@@ -255,7 +275,7 @@ func ChainDone(ctx context.Context, rt Runtime, name string) (DoneResult, error)
 		if err != nil {
 			return err
 		}
-		return chainKillRunningChecks(ctx, rt, tx, row)
+		return chainReleaseUnsettled(ctx, rt, tx, row)
 	}); err != nil {
 		return DoneResult{}, err
 	}

@@ -152,6 +152,9 @@ func TestStartProcessMarksTheRunner(t *testing.T) {
 		},
 	}
 	err := rt.Store.WithLock(func(tx *store.Tx) error {
+		if err := tx.Save(b); err != nil {
+			return err
+		}
 		_, err := startProcess(context.Background(), rt, tx, b, []string{"echo", "hi"}, candidate.Candidate{Harness: "agy"})
 		return err
 	})
@@ -229,7 +232,7 @@ func TestStartRoundPassesStateDir(t *testing.T) {
 		t.Fatalf("Bind --headless: %v", err)
 	}
 
-	_, err = startRound(context.Background(), rt, nil, b, "the prompt", false)
+	_, err = startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -262,7 +265,7 @@ func TestStartRoundRecordsTheHandleAndTheLogPath(t *testing.T) {
 	// previous round's id must not survive the start.
 	b.Builder.StreamSessionID = "sess-from-the-previous-process"
 
-	got, err := startRound(context.Background(), rt, nil, b, "the prompt", false)
+	got, err := startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -317,7 +320,7 @@ func TestStartRoundStampsTheRoundsBurstOnTheScope(t *testing.T) {
 		seen = got
 		return 5 << 30, true
 	}
-	if _, err := startRound(context.Background(), rt, nil, b, "the prompt", false); err != nil {
+	if _, err := startSaved(rt, b, "the prompt", false); err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
 	if len(fr.specs) != 1 {
@@ -366,7 +369,7 @@ func TestStartRoundOnTheSameRoundKeepsTheCursor(t *testing.T) {
 	fr := newFakeRunner()
 	rt, b := seedHeadless(t, fr)
 	b.Builder.StreamRound, b.Builder.StreamOffset = b.Round, 512 // a switch mid-round: the file already has 512 bytes rendered
-	got, err := startRound(context.Background(), rt, nil, b, "again", false)
+	got, err := startSaved(rt, b, "again", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -382,7 +385,7 @@ func TestStartRoundOnALaterRoundMovesTheCursor(t *testing.T) {
 	rt, b := seedHeadless(t, fr)
 	b.Round = 2
 	b.Builder.StreamRound, b.Builder.StreamOffset = 1, 512
-	got, err := startRound(context.Background(), rt, nil, b, "round two", false)
+	got, err := startSaved(rt, b, "round two", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -463,14 +466,14 @@ func TestStartRoundRefusesStoredTierAboveMaxWithoutAllowYolo(t *testing.T) {
 	rt.Runner = fr
 	b := seedOverCapClaude(t, rt)
 
-	if _, err := startRound(context.Background(), rt, nil, b, "p", false); !errors.Is(err, resolve.ErrTierAboveMax) {
+	if _, err := startSaved(rt, b, "p", false); !errors.Is(err, resolve.ErrTierAboveMax) {
 		t.Fatalf("startRound(allowYolo=false) = %v, want errors.Is(..., resolve.ErrTierAboveMax)", err)
 	}
 	if len(fr.specs) != 0 {
 		t.Errorf("the refused start launched %d processes, want none", len(fr.specs))
 	}
 
-	if _, err := startRound(context.Background(), rt, nil, b, "p", true); err != nil {
+	if _, err := startSaved(rt, b, "p", true); err != nil {
 		t.Fatalf("startRound(allowYolo=true): %v", err)
 	}
 	if len(fr.specs) != 1 {
@@ -492,14 +495,14 @@ func TestResumeRoundRefusesStoredTierAboveMaxWithoutAllowYolo(t *testing.T) {
 	rt.Runner = fr
 	b := seedOverCapClaude(t, rt)
 
-	if _, err := resumeRound(context.Background(), rt, nil, b, "sess-1", "p", false); !errors.Is(err, resolve.ErrTierAboveMax) {
+	if _, err := resumeSaved(rt, b, "sess-1", "p", false); !errors.Is(err, resolve.ErrTierAboveMax) {
 		t.Fatalf("resumeRound(allowYolo=false) = %v, want errors.Is(..., resolve.ErrTierAboveMax)", err)
 	}
 	if len(fr.specs) != 0 {
 		t.Errorf("the refused resume launched %d processes, want none", len(fr.specs))
 	}
 
-	if _, err := resumeRound(context.Background(), rt, nil, b, "sess-1", "p", true); err != nil {
+	if _, err := resumeSaved(rt, b, "sess-1", "p", true); err != nil {
 		t.Fatalf("resumeRound(allowYolo=true): %v", err)
 	}
 	if len(fr.specs) != 1 {
@@ -579,7 +582,7 @@ func TestStartRoundWithoutARunnerIsErrRunnerUnavailable(t *testing.T) {
 
 	rt, b := seedHeadless(t, newFakeRunner())
 	rt.Runner = nil
-	if _, err := startRound(context.Background(), rt, nil, b, "p", false); !errors.Is(err, spawn.ErrRunnerUnavailable) {
+	if _, err := startSaved(rt, b, "p", false); !errors.Is(err, spawn.ErrRunnerUnavailable) {
 		t.Errorf("err = %v, want ErrRunnerUnavailable", err)
 	}
 }
@@ -594,7 +597,7 @@ func TestStartRoundSetsScope(t *testing.T) {
 	rt, b := seedHeadless(t, fr)
 	rt.Scope = &spawn.ScopeSpec{Slice: "relevo.slice", CPUWeight: 150, CPUQuota: "150%", MemoryMax: "2G", TasksMax: 64}
 
-	if _, err := startRound(context.Background(), rt, nil, b, "the prompt", false); err != nil {
+	if _, err := startSaved(rt, b, "the prompt", false); err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
 	if len(fr.specs) != 1 {
@@ -2944,7 +2947,7 @@ func TestUnbindHeadlessKillFailureIsReportedNotFatal(t *testing.T) {
 		t.Errorf("result = %+v, want ProcessErr set and ProcessStopped 0", res)
 	}
 	text := UnbindText("webshop", res)
-	if !strings.Contains(text, fmt.Sprintf("could not stop builder process (pid %d", b.Builder.PID)) {
+	if !strings.Contains(text, fmt.Sprintf("could not stop a process (pid %d", b.Builder.PID)) {
 		t.Errorf("UnbindText = %q, want the failure line", text)
 	}
 	if !res.Archived {
@@ -4702,6 +4705,9 @@ func TestStartProcessSetsStreamStart(t *testing.T) {
 
 	// 1. With no file -> StreamStart == 0
 	err := rt.Store.WithLock(func(tx *store.Tx) error {
+		if err := tx.Save(b); err != nil {
+			return err
+		}
 		got, err := startProcess(context.Background(), rt, tx, b, argv, c)
 		if err != nil {
 			return err
@@ -4709,7 +4715,7 @@ func TestStartProcessSetsStreamStart(t *testing.T) {
 		if got.Builder.StreamStart != 0 {
 			t.Errorf("StreamStart with no file = %d, want 0", got.Builder.StreamStart)
 		}
-		return nil
+		return tx.Save(got)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -4827,8 +4833,13 @@ func TestStartProcessAppendsSegments(t *testing.T) {
 		var got store.Binding
 		err := rt.Store.WithLock(func(tx *store.Tx) error {
 			var err error
-			got, err = startProcess(context.Background(), rt, tx, b, argv, candidate.Candidate{Harness: kind})
-			return err
+			if err = tx.Save(b); err != nil {
+				return err
+			}
+			if got, err = startProcess(context.Background(), rt, tx, b, argv, candidate.Candidate{Harness: kind}); err != nil {
+				return err
+			}
+			return tx.Save(got)
 		})
 		if err != nil {
 			t.Fatalf("startProcess(%s): %v", kind, err)
@@ -4989,7 +5000,7 @@ func TestStartProcessSendsStderrToTheStream(t *testing.T) {
 	fr := newFakeRunner()
 	rt, b := seedHeadless(t, fr)
 
-	got, err := startRound(context.Background(), rt, nil, b, "the prompt", false)
+	got, err := startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -5020,7 +5031,7 @@ func TestStartProcessKeepsALegacyRoundsLog(t *testing.T) {
 	legacy := rt.Store.BuilderLogPath("webshop", 1)
 	seedLegacyLog(t, rt, "webshop", 1)
 
-	got, err := startRound(context.Background(), rt, nil, b, "the prompt", false)
+	got, err := startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -5049,7 +5060,7 @@ func TestStartRoundKeepsWritingAPreRenameRoundStream(t *testing.T) {
 		t.Fatalf("write stream: %v", err)
 	}
 
-	got, err := startRound(context.Background(), rt, nil, b, "the prompt", false)
+	got, err := startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/release"
@@ -294,6 +295,9 @@ func buildRuntime(root string, L config.Loaded, st *store.Store, openGates bool)
 	tmpDir, runner, err := newRuntimeRunner(root)
 	if err != nil {
 		return relevo.Runtime{}, err
+	}
+	if openGates {
+		launch.SettleWith(st, runner, time.Now)
 	}
 
 	rt := relevo.Runtime{

@@ -65,6 +65,12 @@ type State struct {
 	Reason   string
 	At       string
 	Awaiting Awaiting
+	// Closed is the close of what the state awaits, and Starting what is being started
+	// for the step that follows. Both are on record only until the state that Next made
+	// of the close is saved, which is after the start: found later, they mean that the
+	// caller died in between. Next leaves them alone.
+	Closed   *Event    `json:",omitempty"`
+	Starting *Awaiting `json:",omitempty"`
 	Visits   map[string]int
 	Iter     map[string]Iter
 	Results  map[string]Result

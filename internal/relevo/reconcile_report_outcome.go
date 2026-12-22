@@ -465,9 +465,7 @@ func afterClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, 
 	if st.closeWF == nil {
 		return b, nil
 	}
-	// chainApply returns the binding its action wrote: a remote member's
-	// staged repair carries the chain's own bookkeeping (RepairCount,
-	// LastGateSig, the staged round's baseline head), and the caller saves
+	// chainApply returns the binding as its action left it, and the caller saves
 	// what it returns.
 	return chainApply(ctx, rt, tx, b, st.closeWF)
 }

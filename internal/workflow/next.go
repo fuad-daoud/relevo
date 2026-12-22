@@ -11,7 +11,7 @@ import (
 // name the awaited close, is returned unchanged, so a replayed close can never
 // advance a run twice.
 func Next(def Definition, s State, e Event) (State, []Action) {
-	if s.Status.terminal() || !s.awaits(e) {
+	if !s.Takes(e) {
 		return s, nil
 	}
 	s.repeatRed = e.RepeatRed
@@ -27,6 +27,12 @@ func Next(def Definition, s State, e Event) (State, []Action) {
 	default:
 		return s, nil
 	}
+}
+
+// Takes reports whether e moves the run on: it names the close that a run which has not
+// ended awaits.
+func (s State) Takes(e Event) bool {
+	return !s.Status.terminal() && s.awaits(e)
 }
 
 func (s State) awaits(e Event) bool {

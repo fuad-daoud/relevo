@@ -122,6 +122,18 @@ func TestSendBusyIsRefusedWithAWayOut(t *testing.T) {
 			wantNext: "relevo stop",
 			wantText: "scope is still running",
 		},
+		{
+			name:     "unsettled start",
+			err:      refusal.Classed(relevo.ErrStartUnsettled, "plb: cannot tell whether that process runs"),
+			wantNext: "relevo unbind",
+			wantText: "plb: cannot tell",
+		},
+		{
+			name:     "unsettled start of a chain",
+			err:      refusal.Classed(relevo.ErrChainUnsettled, "plc: cannot tell whether that process runs"),
+			wantNext: "relevo chain --resume",
+			wantText: "plc: cannot tell",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -161,6 +173,8 @@ func TestBusySentinelsAreRefusals(t *testing.T) {
 		{"builder busy", relevo.ErrBuilderBusy},
 		{"report pending", relevo.ErrReportPending},
 		{"scope active", relevo.ErrScopeActive},
+		{"unsettled start", relevo.ErrStartUnsettled},
+		{"unsettled start of a chain", relevo.ErrChainUnsettled},
 	} {
 		wrapped := fmt.Errorf("binding %q (pid 1): %w", "plb", c.sent)
 		if !errors.Is(wrapped, c.sent) {

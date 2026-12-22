@@ -71,8 +71,12 @@ func TestUnbindTextProcessLines(t *testing.T) {
 		t.Errorf("stopped: %q", got)
 	}
 	got = UnbindText("x", UnbindResult{Archived: true, ProcessErr: "pid 4242: SIGTERM: operation not permitted"})
-	if got != "archived x\ncould not stop builder process (pid 4242: SIGTERM: operation not permitted); check for it yourself" {
+	if got != "archived x\ncould not stop a process (pid 4242: SIGTERM: operation not permitted); check for it yourself" {
 		t.Errorf("failed: %q", got)
+	}
+	got = UnbindText("x", UnbindResult{ProcessStopped: 4242, ProcessErr: "gate pid 7: still there"})
+	if got != "unbound x\nstopped builder process 4242\ncould not stop a process (gate pid 7: still there); check for it yourself" {
+		t.Errorf("one stopped and one not: %q", got)
 	}
 	// No process, no line: existing output is unchanged.
 	if got := UnbindText("x", UnbindResult{}); got != "unbound x" {

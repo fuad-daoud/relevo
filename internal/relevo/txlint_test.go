@@ -14,6 +14,7 @@ func TestTheFakesWatchForOpenTransactions(t *testing.T) {
 	dbtest.RequireTxLint[RemoteClient](t, &fakeRemote{})
 	dbtest.RequireTxLint[spawn.Runner](t, newFakeRunner())
 	dbtest.RequireTxLint[spawn.AliveBatchProber](t, newFakeRunner())
+	dbtest.RequireTxLint[spawn.TokenFinder](t, newFakeRunner())
 	dbtest.RequireTxLint[spawn.ScopeProber](t, newFakeRunner())
 	dbtest.RequireTxLint[spawn.ScopeStopper](t, newFakeRunner())
 	dbtest.RequireTxLint[spawn.ScopeResultProber](t, newFakeRunner())

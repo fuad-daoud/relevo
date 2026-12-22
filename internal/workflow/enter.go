@@ -150,7 +150,29 @@ func renderLimit(def Definition, l Limit) int {
 func sendRun(def Definition, s State, id string, step Step) (State, []Action) {
 	actor := RenderParams(def, step.Run)
 	s.Awaiting = Awaiting{Step: id, Member: actor}
-	return s, []Action{{Kind: ActionSend, Step: id, Actor: actor, Seed: step.Seed}}
+	return s, []Action{sendAction(id, actor, step)}
+}
+
+func sendAction(id, actor string, step Step) Action {
+	return Action{Kind: ActionSend, Step: id, Actor: actor, Seed: step.Seed}
+}
+
+// AwaitedAction returns the action of the step that s awaits, for a caller that was
+// broken off before it had done it. The step has been entered, so no visit is counted.
+// ok is false for a step that asks for none.
+func AwaitedAction(def Definition, s State) (act Action, ok bool) {
+	id := s.Awaiting.Step
+	step := def.Steps[id]
+	var command string
+	switch kindOf(step) {
+	case "run":
+		return sendAction(id, s.Awaiting.Member, step), true
+	case "check":
+		command = RenderParams(def, step.Check)
+	case "cleanup":
+		command = RenderParams(def, step.Cleanup)
+	}
+	return Action{Kind: ActionRunCheck, Step: id, Command: command}, command != ""
 }
 
 // runCheck renders the check's command. An empty command is green with no

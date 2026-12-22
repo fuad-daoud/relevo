@@ -43,9 +43,9 @@ func chainPlanPaths(c db.ChainRow) ([]string, error) {
 // not the awaited one, or that arrives once the chain stopped, changes
 // nothing and writes no trace row.
 //
-// It returns the closing binding as the caller should save it: the workflow
-// arm returns the value it wrote, so a remote member's staged repair, which
-// sets the chain's own bookkeeping on the member record, is what persists.
+// It returns the closing binding as the caller should save it, which is what the
+// store holds by then: where the next step is the same member's, its next round has
+// been saved already, and the binding from before would take its process off record.
 func chainApply(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, wf *chainCloseWF) (store.Binding, error) {
 	c, err := tx.ChainByMember(b.Name)
 	if errors.Is(err, store.ErrNotFound) {
@@ -67,12 +67,19 @@ func chainApply(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, 
 	if ferr != nil {
 		return b, ferr
 	}
-	// The seed reads the closing member's closed tree, so persist the advanced
-	// round first.
+	// The round does not close a second time once the binding has left it, so the close
+	// is on the chain's row before that. The seed reads the closing member's closed tree,
+	// so persist the advanced round before the chain moves.
+	if c, err = chainKeepClose(tx, c, fev); err != nil {
+		return b, err
+	}
 	if err := tx.Save(b); err != nil {
 		return b, err
 	}
-	return b, chainAdvance(ctx, rt, tx, c, fev)
+	if err := chainAdvance(ctx, rt, tx, c, fev); err != nil {
+		return b, err
+	}
+	return tx.Load(b.Name)
 }
 
 // chainSeedView builds one send's inputs: the plan copies the chain holds and

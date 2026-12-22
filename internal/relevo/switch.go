@@ -13,6 +13,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -200,7 +201,9 @@ func switchEntry(now time.Time, round int, reason, replaced string, res resolve.
 // and only this budget ends the loop. The `>= limit` check above is unaffected
 // either way: `0` still disables switching, and a binding already at the limit
 // still halts instead of switching again.
-func switchBuilder(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, reason string, closeOld, counted bool) (store.Binding, error) {
+//
+// entries are what the caller saves beside the returned binding, as startRound's are.
+func switchBuilder(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, reason string, closeOld, counted bool, entries ...store.LogEntry) (store.Binding, error) {
 	limit := rt.Policy.SwitchLimit()
 	if b.RoundSwitches >= limit {
 		if b.Builder.PID == 0 {
@@ -247,21 +250,10 @@ func switchBuilder(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindin
 		return b, err
 	}
 
-	b, old, startedAt, stopInstall, err := installSwitchReplacement(ctx, rt, tx, b, pick, res, next, rotated, counted, reason)
+	b, old, stopInstall, err := installSwitchReplacement(ctx, rt, tx, b, pick, res, next, rotated, counted, reason, entries)
 	if stopInstall || err != nil {
 		return b, err
 	}
-
-	// The budget counts builders that failed, so it is spent only once the
-	// replacement is running: a start the host refused costs nothing, or the
-	// second such refusal would halt the round on a switch that never began. A
-	// rotation never counts either -- the pool bounds it naturally, since every
-	// login it leaves is gated.
-	if counted && !rotated {
-		b.RoundSwitches++
-	}
-
-	b.RoundStartedAt = startedAt
 
 	slog.Info("builder switched", "binding", b.Name, "round", b.Round,
 		"from", old, "to", res.Token(), "reason", reason, "switches", b.RoundSwitches)
@@ -315,8 +307,7 @@ func pickSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b stor
 // failure the host refused never spends the round's switch budget and never
 // excludes the candidate, while a builder that failed breaks the binding the
 // way a halt does.
-func installSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, pick resolve.AccountPick, res resolve.Resolution, next account.Account, rotated, counted bool, reason string) (store.Binding, string, time.Time, bool, error) {
-
+func installSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, pick resolve.AccountPick, res resolve.Resolution, next account.Account, rotated, counted bool, reason string, entries []store.LogEntry) (store.Binding, string, bool, error) {
 	b = abandonSession(b)
 	old := b.BuilderCandidate
 	now := rt.Now().UTC()
@@ -359,7 +350,7 @@ func installSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b s
 			// reason and queues nothing, and nothing else retries it, so the
 			// switch's recorded reason would be the only account of the fault,
 			// in the state word alone.
-			return b, "", time.Time{}, true, fmt.Errorf("%s: %w", reason, qerr)
+			return b, "", true, fmt.Errorf("%s: %w", reason, qerr)
 		}
 		// The binding keeps the reason, name-stripped the way haltBinding
 		// records one, only when the entry that carries it was queued. A
@@ -371,7 +362,7 @@ func installSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b s
 			next.Halt = strings.TrimPrefix(reason, b.Name+": ")
 		}
 		next, derr := deliverAndSettle(ctx, rt, tx, next)
-		return next, "", time.Time{}, true, derr
+		return next, "", true, derr
 	}
 
 	// The whole install shares one opencode login, so a rotation must move the
@@ -401,11 +392,20 @@ func installSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b s
 	b = ClearHaltFields(b)
 
 	if err := tx.AppendLog(b.Name, switchEntry(now, b.Round, reason, old, res, prior)); err != nil {
-		return b, "", time.Time{}, true, err
+		return b, "", true, err
 	}
 
 	text := roundPrompt(rt, tx, b, rt.Store.PromptPath(b.Name, b.Round), rt.Store.ReportPath(b.Name, b.Round), rt.Store.DonePath(b.Name, b.Round))
-	started, err := startRound(ctx, rt, tx, b, text, false)
+	// The budget counts builders that failed, so it is spent only by a replacement
+	// that runs: a start the host refused costs nothing, or the second such refusal
+	// would halt the round on a switch that never began. A rotation never counts
+	// either -- the pool bounds it naturally, since every login it leaves is gated.
+	open := b
+	if counted && !rotated {
+		open.RoundSwitches++
+	}
+	open.RoundStartedAt = now
+	started, err := startRound(ctx, rt, tx, open, text, false, entries...)
 	if err != nil {
 		// A host that refuses the Start is not a builder that failed. The pick
 		// stays -- the switch entry above already recorded it -- but the halt
@@ -418,14 +418,14 @@ func installSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b s
 			nb, herr := haltAndSettle(ctx, rt, tx, b, fmt.Sprintf(
 				"%s: switched builder to %s, which never started -- the host refused it: %v",
 				b.Name, res.Token(), err))
-			return nb, "", time.Time{}, true, herr
+			return nb, "", true, herr
 		}
 		nb, herr := haltAndSettle(ctx, rt, tx, b, fmt.Sprintf(
 			"%s: switched builder to %s but could not start round %d: %v",
 			b.Name, res.Token(), b.Round, err))
-		return nb, "", time.Time{}, true, herr
+		return nb, "", true, herr
 	}
-	return started, old, now, false, nil
+	return started, old, false, nil
 }
 
 // hostStartError reports whether a startRound failure is the host refusing the
@@ -446,6 +446,7 @@ func hostStartError(err error) bool {
 		return false
 	}
 	return isScopeBusy(err) ||
+		errors.Is(err, launch.ErrNotRecorded) ||
 		errors.Is(err, spawn.ErrBoundarySetup) ||
 		errors.Is(err, spawn.ErrRunnerUnavailable) ||
 		spawn.IsFrozenUnitError(err.Error())

@@ -167,6 +167,18 @@ func resumeRebindBuilder(ctx context.Context, rt Runtime, opts *BindOptions, b s
 	return b, builder, res2, true, nil
 }
 
+// recheckRebind refuses a new builder for a binding that is done, and for one whose last
+// start nobody can tell about: that start would be saved over the new builder.
+func recheckRebind(tx *store.Tx, b store.Binding, rebinding, restore bool) error {
+	if !rebinding {
+		return nil
+	}
+	if b.State == store.StateDone && !restore {
+		return fmt.Errorf("binding %q is done: `relevo bind` to start fresh", b.Name)
+	}
+	return refuseUnsettled(tx, b.Name)
+}
+
 func resumeApplyCommit(rt Runtime, opts BindOptions, mastermindEP store.Endpoint, b store.Binding, builder store.Endpoint, res resolve.Resolution, rebinding, restore bool, ticket string) (store.Binding, resolve.Resolution, error) {
 	var out store.Binding
 	err := rt.Store.WithLock(func(tx *store.Tx) error {
@@ -174,8 +186,8 @@ func resumeApplyCommit(rt Runtime, opts BindOptions, mastermindEP store.Endpoint
 		if err != nil {
 			return err
 		}
-		if rebinding && b.State == store.StateDone && !restore {
-			return fmt.Errorf("binding %q is done: `relevo bind` to start fresh", opts.Name)
+		if err := recheckRebind(tx, b, rebinding, restore); err != nil {
+			return err
 		}
 		// RepoRef and Feature stay untouched beyond the overrides below: a
 		// resume re-points endpoints, it does not rediscover facts.

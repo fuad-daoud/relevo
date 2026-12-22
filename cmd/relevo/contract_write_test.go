@@ -79,6 +79,7 @@ func writeDocFixtures() []struct {
 			Archived:        true,
 			WorktreeRemoved: "/w/alpha",
 			ProcessStopped:  4242,
+			ProcessErr:      "gate pid 7: still there",
 		})},
 		{"unbind-done-json", gcDocOf(true, []housekeep.GCResult{{
 			Name:         "alpha",
@@ -411,6 +412,8 @@ func TestContractWriteUnclassifiedIsInternal(t *testing.T) {
 		{"builder busy", fmt.Errorf("send: %w", relevo.ErrBuilderBusy), codeRefused},
 		{"report pending", fmt.Errorf("send: %w", relevo.ErrReportPending), codeRefused},
 		{"scope active", fmt.Errorf("send: %w", relevo.ErrScopeActive), codeRefused},
+		{"unsettled start", fmt.Errorf("stop: %w", relevo.ErrStartUnsettled), codeRefused},
+		{"unsettled start of a chain", fmt.Errorf("stop: %w", relevo.ErrChainUnsettled), codeRefused},
 		{"bare refusal", fmt.Errorf("chain: %w", refusal.ErrRefused), codeRefused},
 		{"round out of range", fmt.Errorf("show: %w", refusal.ErrRoundNotFound), codeRoundNotFound},
 		// The push ack refusals: each sentinel is one precondition the entry did

@@ -386,6 +386,9 @@ func TestServedChainCreateWritesTheChainAndMembersAtomically(t *testing.T) {
 			t.Fatal("ServedChainCreate = nil, want the transaction refusal")
 		}
 		assertServedChainAbsent(t, rt, "shop")
+		if _, err := os.Stat(rt.Store.ChainDir("shop")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the chain's folder exists after the failed create: %v", err)
+		}
 	})
 }
 

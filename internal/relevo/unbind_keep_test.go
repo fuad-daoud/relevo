@@ -183,6 +183,37 @@ func TestUnbindAdoptsServerKeptWorktree(t *testing.T) {
 	}
 }
 
+// TestUnbindTellsOfAProcessTheServerCouldNotStop: it may still run there, whatever the
+// tree's answer is.
+func TestUnbindTellsOfAProcessTheServerCouldNotStop(t *testing.T) {
+	t.Parallel()
+
+	st := storetest.New(t)
+	// A tree on record here is judged here, so the server's answer about its own is not
+	// taken: the process is told of all the same.
+	b := remoteBinding("zen")
+	b.Worktree = "/fake/gone"
+	if err := st.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	fr := &fakeRemote{unbindResp: remote.UnbindResponse{WorktreeRemoved: "/srv/w/api", ProcessErr: "gate pid 7: still there"}}
+	rt := Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
+
+	res, err := UnbindWith(context.Background(), rt, "api", false, true)
+	if err != nil {
+		t.Fatalf("UnbindWith: %v", err)
+	}
+	if res.WorktreeKept != "/fake/gone" || res.WorktreeRemoved != "" {
+		t.Errorf("result = %+v, want the tree here judged", res)
+	}
+	if res.ProcessErr != "on zen: gate pid 7: still there" {
+		t.Errorf("ProcessErr = %q, want the server's, named", res.ProcessErr)
+	}
+	if got := UnbindText("api", res); !strings.Contains(got, "on zen: gate pid 7: still there") {
+		t.Errorf("text %q does not tell of it", got)
+	}
+}
+
 func TestUnbindOfAServedBindingNamesTheServerAndTheReason(t *testing.T) {
 	t.Parallel()
 

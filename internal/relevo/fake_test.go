@@ -99,6 +99,9 @@ type remoteBranchExistsCall struct {
 
 // fakeGit is the in-memory Git used by tests in this package.
 type fakeGit struct {
+	// onDirty runs in Dirty, before its answer.
+	onDirty func()
+
 	// calls counts every method call, whatever the method. A test that asks
 	// "did this tick touch git at all" reads it; the per-method counters
 	// below stay for the tests that ask which method.
@@ -558,6 +561,9 @@ func (f *fakeGit) Dirty(ctx context.Context, dir string) (bool, error) {
 	f.calls++
 	f.dirtyCalls++
 	f.lastDirtyDir = dir
+	if f.onDirty != nil {
+		f.onDirty()
+	}
 	if f.dirtyErr != nil {
 		return false, f.dirtyErr
 	}
@@ -926,6 +932,31 @@ type fakeRunner struct {
 	// countdown.
 	lingerProbes int
 	lingerLeft   int
+
+	// diesAt makes the Start with this number, counted from one, panic once its process
+	// is there: the relevo dies before it can save it. See runner_record_test.go.
+	diesAt int
+	// findErr is what FindByToken returns for every start.
+	findErr error
+}
+
+func (f *fakeRunner) Site() string {
+	dbtest.TxLint()
+	return "here"
+}
+
+// FindByToken finds what Start made. A process is asked for by its script, as Alive is.
+func (f *fakeRunner) FindByToken(_ context.Context, q spawn.TokenQuery) (spawn.ProcHandle, bool, error) {
+	dbtest.TxLint()
+	if f.findErr != nil {
+		return spawn.ProcHandle{}, false, f.findErr
+	}
+	for i, spec := range f.specs {
+		if q.Token != "" && spec.Token == q.Token {
+			return f.handles[i], f.answerFor(f.handles[i].PID), nil
+		}
+	}
+	return spawn.ProcHandle{}, false, nil
 }
 
 func newFakeRunner() *fakeRunner {
@@ -966,6 +997,9 @@ func (f *fakeRunner) Start(_ context.Context, spec spawn.ProcSpec) (spawn.ProcHa
 	f.handles = append(f.handles, h)
 	if _, scripted := f.alive[h.PID]; !scripted {
 		f.alive[h.PID] = []bool{true}
+	}
+	if f.started == f.diesAt {
+		panic(errRelevoDied)
 	}
 	return h, nil
 }

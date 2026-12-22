@@ -21,6 +21,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/installation"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -232,6 +233,7 @@ func (s *Server) ownerStore(root string) *store.Store {
 		return st
 	}
 	st := store.NewShared(root, string(ownerIDOf(root)), s.cfg.DB)
+	launch.SettleWith(st, s.cfg.Runner, s.cfg.Now)
 	s.stores[root] = st
 	return st
 }

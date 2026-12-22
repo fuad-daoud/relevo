@@ -58,6 +58,16 @@ func flowDefinition(t *testing.T, body string) workflow.Definition {
 // by a shipped name, since a chain of any other one does not run.
 func startFlowChain(t *testing.T, rt Runtime, body string) ChainResult {
 	t.Helper()
+	res, err := tryFlowChain(t, rt, body)
+	if err != nil {
+		t.Fatalf("chainStartDefinition: %v", err)
+	}
+	return res
+}
+
+// tryFlowChain is startFlowChain for a start that may fail.
+func tryFlowChain(t *testing.T, rt Runtime, body string) (ChainResult, error) {
+	t.Helper()
 	def := flowDefinition(t, body)
 	def.Name = "default"
 	opts := startedChainOptions(t, ChainOptions{Params: map[string]string{}})
@@ -66,11 +76,7 @@ func startFlowChain(t *testing.T, rt Runtime, body string) ChainResult {
 	for name := range def.Params {
 		opts.Params[name] = workflow.RenderParams(def, "{{params."+name+"}}")
 	}
-	res, err := chainStartDefinition(context.Background(), rt, opts, def)
-	if err != nil {
-		t.Fatalf("chainStartDefinition: %v", err)
-	}
-	return res
+	return chainStartDefinition(context.Background(), rt, opts, def)
 }
 
 // flowChainRow loads shop's chain row.

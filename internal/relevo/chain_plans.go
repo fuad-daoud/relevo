@@ -21,6 +21,16 @@ func chainCopyPlans(rt Runtime, name string, bodies [][]byte) error {
 	return nil
 }
 
+// chainRemovePlans takes back the plan copies of a start that saved no chain: the
+// chain's name is free, so nothing else is in its folder. A copy that stays is named
+// by no chain, so a removal that fails is ignored.
+func chainRemovePlans(rt Runtime, name string, plans int) {
+	for i := 1; i <= plans; i++ {
+		_ = os.Remove(rt.Store.ChainPlanPath(name, i))
+	}
+	_ = os.Remove(rt.Store.ChainDir(name))
+}
+
 // chainStoredMembers reads back the stored members in part order, so the
 // caller and its document carry what was actually written: the store fills in
 // the fields it owns, like the round cap.

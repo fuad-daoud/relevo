@@ -307,8 +307,10 @@ func (s *Store) takeOffRow(d *db.DB, cur *stored, archived bool) error {
 	}); err != nil {
 		return fmt.Errorf("remove binding %q: %w", cur.row.Name, err)
 	}
-	// The binding is gone by now, and nothing reads the live document of one that is:
-	// its id never comes again.
+	// The binding is gone by now, and its id never comes again, so nothing reads its live
+	// document or its runners any more: the caller has stopped those, which RunnersRunning
+	// names. A start that is not settled stays to be looked for.
 	_ = d.LiveDelete(cur.row.ID)
+	_ = d.RunnersDeleteSettled(cur.row.ID)
 	return nil
 }

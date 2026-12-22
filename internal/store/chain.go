@@ -285,7 +285,7 @@ func (t *Tx) ChainCheckPut(name string, row db.ChainCheckRow) error {
 		return err
 	}
 	row.ChainID = c.ID
-	return t.withDB(func(dtx *db.Tx) error { return dtx.ChainCheckPut(row) })
+	return t.putChainCheck(row)
 }
 
 // ChainCheckNextRun returns the named chain's next check run number.

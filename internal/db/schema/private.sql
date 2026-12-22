@@ -29,6 +29,28 @@ CREATE TABLE live (
     doc TEXT NOT NULL
 );
 
+-- A process relevo may have started. The row is there before the process is, so a
+-- relevo that dies in between leaves something to look for.
+CREATE TABLE runner (
+    binding_id TEXT NOT NULL,      -- or the chain's id, for one of its checks
+    round INTEGER NOT NULL,        -- or the check's number in its chain
+    part TEXT NOT NULL,            -- round, gate, check, consult/<id>
+    owner TEXT NOT NULL,
+    token TEXT NOT NULL,
+    unit TEXT NOT NULL,            -- its scope, empty when it has none
+    site TEXT NOT NULL,            -- the boot, process namespace and user it was started under
+    state TEXT NOT NULL CHECK (state IN ('starting', 'running')),
+    pid INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL DEFAULT 0,
+    log_path TEXT NOT NULL,
+    at TEXT NOT NULL,
+    -- JSON of what the start was about to save, NULL once the record in the shared
+    -- file names the process.
+    intent TEXT,
+    PRIMARY KEY (binding_id, part, round)
+);
+CREATE INDEX runner_open ON runner(owner) WHERE intent IS NOT NULL;
+
 -- Why this machine alone could not use a candidate, such as a start that failed.
 CREATE TABLE local_limit (
     scope TEXT NOT NULL,           -- as usage_limit's

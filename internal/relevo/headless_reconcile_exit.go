@@ -190,66 +190,68 @@ func exitLostHead(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 func exitLostResume(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, now time.Time) (store.Binding, error) {
 	text := roundPrompt(rt, tx, b, rt.Store.PromptPath(b.Name, b.Round), rt.Store.ReportPath(b.Name, b.Round), rt.Store.DonePath(b.Name, b.Round)) +
 		"\n\n" + interruptedNote(rt.StartedAt)
-	keep := b.RoundStartedAt
 	// Read the round's session before anything clears it: startProcess
 	// clears StreamSessionID, because a new process begins a new session.
 	sess := b.Builder.StreamSessionID
 	oldKind := b.Builder.Kind
 	prior := peekUsage(ctx, rt, b, now)
+	// What the round will be once its new process runs. It is running again, so a halt
+	// the attempt lost to the daemon restart left goes with it, every field: the
+	// notification key it still carries dedups the next halt of this same round.
+	// OwedHalt is left alone -- a pending notification for an already closed round,
+	// still owed -- as the other revive paths leave it (bind.go). RoundStartedAt stays:
+	// the interruption is relevo's, so it must not buy the round more time than it had.
+	//
+	// The old session is abandoned at once. reapable waits until the new process
+	// announces its own, because the fork reads the old one.
+	open := abandonSessionID(b, oldKind, sess)
+	open.State = store.StateActive
+	open = ClearHaltFields(open)
+	entry := func(how string) store.LogEntry {
+		return store.LogEntry{
+			TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Confirmed: true,
+			Usage: prior,
+			Note: fmt.Sprintf("%s builder (lost to a daemon restart at %s): picked %s for builder: same candidate, not counted",
+				how, rt.StartedAt.UTC().Format(time.RFC3339), b.BuilderCandidate),
+		}
+	}
 	var (
 		next store.Binding
 		err  error
-		how  = "relaunched"
+		how  = entry("relaunched")
 	)
 	if sess != "" {
-		next, err = resumeRound(ctx, rt, tx, b, sess, text, false)
+		resumed := entry("resumed session " + sess)
+		next, err = resumeRound(ctx, rt, tx, open, sess, text, false, resumed)
 		switch {
 		case err == nil:
-			how = "resumed session " + sess
+			how = resumed
 		case errors.Is(err, errLoginMoved):
-			next, err = startOnMovedLogin(ctx, rt, tx, b, text)
+			next, err = startOnMovedLogin(ctx, rt, tx, open, text, how)
 		case errors.Is(err, harness.ErrResumeUnsupported):
 			// An unresumable kind falls back to a fresh relaunch, which is round
 			// 1's behaviour and needs no note.
-			next, err = startRound(ctx, rt, tx, b, text, false)
+			next, err = startRound(ctx, rt, tx, open, text, false, how)
 		default:
 			var sf spawnFailure
 			if errors.As(err, &sf) {
 				// The harness would not start with the resume selector:
 				// one fresh attempt, then the halt below if that fails too.
 				slog.Warn("resume failed; relaunching fresh", "binding", b.Name, "round", b.Round, "session", sess, "err", err)
-				next, err = startRound(ctx, rt, tx, b, text, false)
+				next, err = startRound(ctx, rt, tx, open, text, false, how)
 			}
 		}
 	} else {
-		next, err = startRound(ctx, rt, tx, b, text, false)
+		next, err = startRound(ctx, rt, tx, open, text, false, how)
 	}
 	if err != nil {
 		b = abandonSessionID(b, oldKind, sess)
 		return haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: builder lost to a daemon restart and could not be relaunched: %v", b.Name, err))
 	}
 	b = next
-	// The new process has StreamSessionID "": reapable waits until it
-	// announces its own session, because the fork reads the old one.
-	b = abandonSessionID(b, oldKind, sess)
-	// The round's budget clock survives the restart: the interruption is
-	// relevo's, so it must not buy the round more time than it had.
-	b.RoundStartedAt = keep
-	if err := tx.AppendLog(b.Name, store.LogEntry{
-		TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Confirmed: true,
-		Usage: prior,
-		Note: fmt.Sprintf("%s builder (lost to a daemon restart at %s): picked %s for builder: same candidate, not counted",
-			how, rt.StartedAt.UTC().Format(time.RFC3339), b.BuilderCandidate),
-	}); err != nil {
+	if err := tx.SaveWithLog(b, how); err != nil {
 		return b, err
 	}
-	b.State = store.StateActive
-	// The round is running again, so a halt the attempt lost to the daemon
-	// restart left goes with it, every field: the notification key it still
-	// carries dedups the next halt of this same round. OwedHalt is left
-	// alone -- a pending notification for an already closed round, still
-	// owed -- as the other revive paths leave it (bind.go).
-	b = ClearHaltFields(b)
 	slog.Info("headless builder relaunched after daemon restart", "binding", b.Name, "round", b.Round, "candidate", b.BuilderCandidate)
 	return b, nil
 }
@@ -336,7 +338,12 @@ func exitFreezeHold(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 	}
 	b = abandonSession(b)
 	text := roundPrompt(rt, tx, b, rt.Store.PromptPath(b.Name, b.Round), rt.Store.ReportPath(b.Name, b.Round), rt.Store.DonePath(b.Name, b.Round))
-	next, err := startRound(ctx, rt, tx, b, text, false)
+	held := store.LogEntry{
+		TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
+		Note: fmt.Sprintf("%s (%d/%d): relaunched %s on the same round: same candidate, not counted",
+			freezeNotePrefix, freezesSincePlan(entries, b.Round)+1, freezeHoldMax, b.BuilderCandidate),
+	}
+	next, err := startRound(ctx, rt, tx, ClearHaltFields(b), text, false, held)
 	if err != nil {
 		if spawn.IsFrozenUnitError(err.Error()) {
 			slice := frozenSliceName(rt)
@@ -347,12 +354,7 @@ func exitFreezeHold(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 		}
 		return b, true, err
 	}
-	next = ClearHaltFields(next)
-	if err := tx.AppendLog(b.Name, store.LogEntry{
-		TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
-		Note: fmt.Sprintf("%s (%d/%d): relaunched %s on the same round: same candidate, not counted",
-			freezeNotePrefix, freezesSincePlan(entries, b.Round)+1, freezeHoldMax, b.BuilderCandidate),
-	}); err != nil {
+	if err := tx.SaveWithLog(next, held); err != nil {
 		return next, true, err
 	}
 	slog.Info("headless builder held on a frozen slice", "binding", b.Name, "round", b.Round, "candidate", b.BuilderCandidate)

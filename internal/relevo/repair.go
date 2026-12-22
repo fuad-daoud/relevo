@@ -159,13 +159,14 @@ func startRepairRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bin
 		}
 	}
 
-	started, err := startRound(ctx, rt, tx, b, prompt, false)
-	if err != nil {
-		return haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: repair round %d could not start: %v", b.Name, b.Round, err))
-	}
-	b = started
-
-	if err := tx.AppendLog(b.Name, store.LogEntry{
+	open := b
+	open.RoundBaselineTree, open.RoundBaselineHead = baseline, head
+	open.RoundRepoBaselineTree = escapeRepoBaseline(ctx, rt, b, baseline)
+	open.RoundClosedTree = ""
+	open.RoundStartedAt = rt.Now().UTC()
+	open.FinishPending = true
+	open.State = store.StateActive
+	entry := store.LogEntry{
 		TS:        rt.Now().UTC(),
 		Round:     b.Round,
 		Direction: store.DirToBuilder,
@@ -174,16 +175,17 @@ func startRepairRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bin
 		Confirmed: true,
 		Tier:      string(resolve.EffectiveTier(b)),
 		Note:      fmt.Sprintf("repair %d/%d", b.RepairCount, b.Regate),
-	}); err != nil {
+	}
+
+	started, err := startRound(ctx, rt, tx, open, prompt, false, entry)
+	if err != nil {
+		return haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: repair round %d could not start: %v", b.Name, b.Round, err))
+	}
+	b = started
+	if err := tx.SaveWithLog(b, entry); err != nil {
 		return haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: repair round %d could not record its plan: %v", b.Name, b.Round, err))
 	}
 
-	b.RoundBaselineTree, b.RoundBaselineHead = baseline, head
-	b.RoundRepoBaselineTree = escapeRepoBaseline(ctx, rt, b, baseline)
-	b.RoundClosedTree = ""
-	b.RoundStartedAt = rt.Now().UTC()
-	b.FinishPending = true
-	b.State = store.StateActive
 	slog.Info("repair round started", "binding", b.Name, "round", b.Round, "repair", b.RepairCount, "of", b.Regate)
 	return b, nil
 }

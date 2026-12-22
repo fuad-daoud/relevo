@@ -92,6 +92,9 @@ func guardSendChainRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.
 	if path, found := pendingRoundFile(rt, name, cur.Round); found {
 		return b, fmt.Errorf("%s: round %d: %s exists: %w", name, cur.Round, filepath.Base(path), ErrReportPending)
 	}
+	if err := refuseUnsettled(tx, name); err != nil {
+		return b, err
+	}
 	if cur.Builder.PID != 0 {
 		if rt.Runner == nil {
 			return b, fmt.Errorf("%s: %w", name, spawn.ErrRunnerUnavailable)
@@ -144,6 +147,28 @@ func startOrQueueSendChainRound(ctx context.Context, rt Runtime, tx *store.Tx, b
 	name := b.Name
 	planPath := rt.Store.PromptPath(cur.Name, cur.Round)
 	served := cur.Owner != ""
+	open := cur
+	open.RoundBaselineTree = baseline
+	open.RoundBaselineHead = baselineHead
+	open.RoundRepoBaselineTree = repoBaseline
+	open.RoundClosedTree = ""
+	if served {
+		open.QueuedAt = rt.Now().UTC()
+	} else {
+		open.RoundStartedAt = rt.Now().UTC()
+	}
+	open.FinishPending = true
+	open.State = store.StateActive
+	// Verify off: the chain's reviewer replaces the verify consult on every
+	// member round.
+	open.RoundVerify = false
+	entries := append(pending[:len(pending):len(pending)], store.LogEntry{
+		TS: rt.Now().UTC(), Round: cur.Round,
+		Direction: store.DirToBuilder, Kind: store.KindPrompt,
+		Path: planPath, Confirmed: true,
+		Tier: string(resolve.EffectiveTier(cur)),
+		Note: chain.StepNote(tx, cur.Name),
+	})
 	if !served {
 		// A reader round runs in a throwaway scratch worktree, never in b.CWD:
 		// create it from the round's captured baseline before spawning, as
@@ -154,7 +179,7 @@ func startOrQueueSendChainRound(ctx context.Context, rt Runtime, tx *store.Tx, b
 			}
 		}
 
-		started, err := startRound(ctx, rt, tx, cur, prompt, false)
+		started, err := startRound(ctx, rt, tx, open, prompt, false, entries...)
 		if err != nil {
 			// The plan is staged and the round is open; nothing was started.
 			// NEEDS YOU says so in status, as Send's spawn failure does. A
@@ -169,35 +194,13 @@ func startOrQueueSendChainRound(ctx context.Context, rt Runtime, tx *store.Tx, b
 			}
 			return b, fmt.Errorf("%s: %w", name, err)
 		}
-		cur = started
+		open = started
 	}
 
-	pending = append(pending, store.LogEntry{
-		TS: rt.Now().UTC(), Round: cur.Round,
-		Direction: store.DirToBuilder, Kind: store.KindPrompt,
-		Path: planPath, Confirmed: true,
-		Tier: string(resolve.EffectiveTier(cur)),
-		Note: chain.StepNote(tx, cur.Name),
-	})
-
-	cur.RoundBaselineTree = baseline
-	cur.RoundBaselineHead = baselineHead
-	cur.RoundRepoBaselineTree = repoBaseline
-	cur.RoundClosedTree = ""
-	if served {
-		cur.QueuedAt = rt.Now().UTC()
-	} else {
-		cur.RoundStartedAt = rt.Now().UTC()
-	}
-	cur.FinishPending = true
-	cur.State = store.StateActive
-	// Verify off: the chain's reviewer replaces the verify consult on every
-	// member round.
-	cur.RoundVerify = false
-	if err := tx.SaveWithLog(cur, pending...); err != nil {
+	if err := tx.SaveWithLog(open, entries...); err != nil {
 		return b, fmt.Errorf("%s: %w", name, err)
 	}
-	return cur, nil
+	return open, nil
 }
 
 // chainMemberBlock is the block a chain member's final message must end with

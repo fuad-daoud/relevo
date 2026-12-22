@@ -97,6 +97,11 @@ type Store struct {
 
 	mu sync.Mutex
 
+	// settleRunners is SetRunnerSettler's, under mu.
+	settleRunners func(tx *Tx, open []Runner) []Runner
+	// badRunner is the runner row last warned about, as every lock reads it again.
+	badRunner db.RunnerKey
+
 	// The stores at <root>/.stores hold the bindings, their logs and the
 	// small kv records. It opens lazily on the first data-method call: path
 	// helpers and WithLock alone never open it, and a shared store borrows
@@ -118,6 +123,9 @@ type Tx struct {
 	// the first file is saved. See files.
 	saving  *filestore.Store
 	release func()
+
+	// unsettled are the starts that the settler gave back. See Unsettled.
+	unsettled []Runner
 }
 
 // New returns a Store rooted at root, scoped to the local owner "".
@@ -249,6 +257,9 @@ func NewName(name string) error {
 // hanging the caller forever. The in-process mutex serialises callers so they
 // block on a cheap mutex rather than each queueing for the file.
 //
+// What a relevo that died in the lock left of a start is settled before fn runs, where
+// SetRunnerSettler was called. That is all that opens the stores here.
+//
 // It is never called inside a database transaction: a writer takes this lock
 // first and the database's own write lock second, and the other order lets two
 // processes wait for each other.
@@ -271,5 +282,8 @@ func (s *Store) WithLock(fn func(tx *Tx) error) error {
 
 	tx := &Tx{s: s}
 	defer tx.letGo()
+	if err := tx.settleOpen(); err != nil {
+		return err
+	}
 	return fn(tx)
 }

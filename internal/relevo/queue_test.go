@@ -166,6 +166,9 @@ func TestAdmitSpawnFailure(t *testing.T) {
 	if !got.QueuedAt.IsZero() {
 		t.Errorf("QueuedAt = %v, want zero (never re-admitted)", got.QueuedAt)
 	}
+	if !got.RoundStartedAt.IsZero() {
+		t.Errorf("RoundStartedAt = %v, want zero: no round began", got.RoundStartedAt)
+	}
 }
 
 // TestAdmitSwitchFailureRecordsNoStart pins the guard half:

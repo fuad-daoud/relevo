@@ -62,6 +62,9 @@ func Done(ctx context.Context, rt Runtime, name string) (DoneResult, error) {
 		if err := chain.RefuseRunningMember(tx, name); err != nil {
 			return err
 		}
+		if err := refuseUnsettled(tx, name); err != nil {
+			return err
+		}
 
 		// A served binding still queued has no process to stop and no
 		// completed round to hand back; refuse the same way the wire does, so
@@ -114,6 +117,9 @@ func doneRemoteClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 		}
 		view, derr := rt.Remote.Done(ctx, b.Builder.Server, b.Name)
 		if derr != nil {
+			if refused := unsettledFromWire(derr, ErrStartUnsettled); refused != nil {
+				return "", "", refused
+			}
 			var httpErr *client.HTTPError
 			if errors.As(derr, &httpErr) && httpErr.Status == 409 {
 				return "", "", fmt.Errorf("round %d is running on %s; relevo stop %s to stop it and keep the binding, or relevo unbind %s to drop it", b.Round, b.Builder.Server, b.Name, b.Name)

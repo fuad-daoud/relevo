@@ -44,6 +44,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/mcp"
 	"github.com/fuad-daoud/relevo/internal/policy"
@@ -579,7 +580,8 @@ func newHeadlessRuntime(t *testing.T, root, configDir string) (relevo.Runtime, *
 		}
 	}
 
-	st := store.New(root)
+	st, runner := store.New(root), proc.New()
+	launch.SettleWith(st, runner, time.Now)
 	gitClient := git.NewClient("git", 10*time.Second, 0)
 
 	// Gates live in the store root's database, as buildRuntime wires them;
@@ -593,7 +595,7 @@ func newHeadlessRuntime(t *testing.T, root, configDir string) (relevo.Runtime, *
 	rt := relevo.Runtime{
 		DiskFree:    plentyDisk,
 		Git:         gitClient,
-		Runner:      proc.New(),
+		Runner:      runner,
 		Store:       st,
 		Candidates:  candidates,
 		Registry:    regRoles,

@@ -477,6 +477,7 @@ func filledUnbindResponse() UnbindResponse {
 		WorktreeKept:    "/w/kept",
 		KeptReason:      "uncommitted changes",
 		WorktreeGone:    "/w/gone",
+		ProcessErr:      "gate pid 7: still there",
 	}
 }
 

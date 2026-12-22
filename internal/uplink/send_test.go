@@ -1840,3 +1840,31 @@ func TestSendRemoteInvalidWithoutTierStaysGeneric(t *testing.T) {
 		t.Fatalf("Send err = %v, want the server message carried through", err)
 	}
 }
+
+// TestAServersUnsettledStartIsARefusal: as a plain error the CLI would call it a fault of
+// relevo, and the human would not be told what to look for.
+func TestAServersUnsettledStartIsARefusal(t *testing.T) {
+	const words = "relevo died while it started something"
+	fr := &fakeRemote{startRoundErr: &client.HTTPError{Status: 409, Body: remote.ErrorBody{Code: remote.CodeStartUnsettled, Message: words}}}
+	rt, _ := haltedSendRuntime(t, fr)
+	_, err := relevo.Send(context.Background(), rt, "api", writePlan(t, "# Plan"), relevo.SendOptions{})
+	if !errors.Is(err, relevo.ErrStartUnsettled) || err.Error() != words {
+		t.Errorf("Send = %v, want ErrStartUnsettled with the server's words", err)
+	}
+	b, err := rt.Store.Load("api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := db.ChainRow{
+		ID: db.NewID(), Name: "shop", Server: "zen", Status: "halted", Phase: "build", Step: "building",
+		Plan: 1, Plans: 1, PlanPathsJSON: []byte(`[]`), SettingsJSON: []byte(`{}`), Builder: "api",
+		CreatedAt: b.CreatedAt, UpdatedAt: b.CreatedAt,
+	}
+	if err := rt.Store.WithLock(func(tx *store.Tx) error { return tx.CreateChain(c, []store.Binding{b}) }); err != nil {
+		t.Fatal(err)
+	}
+	_, err = relevo.Send(context.Background(), rt, "api", writePlan(t, "# Plan"), relevo.SendOptions{})
+	if !errors.Is(err, relevo.ErrChainUnsettled) || err.Error() != words {
+		t.Errorf("Send to a chain's member = %v, want ErrChainUnsettled with the server's words", err)
+	}
+}

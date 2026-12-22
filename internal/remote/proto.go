@@ -369,6 +369,11 @@ const (
 	// CodeNothingToStop is a 409: the binding has no running or queued
 	// round to stop.
 	CodeNothingToStop Code = "nothing_to_stop"
+	// CodeStartUnsettled is a 409: the server cannot tell whether a process of the
+	// binding or the chain still runs, and Message is what a human does about it. It
+	// is the wire twin of relevo.ErrStartUnsettled and relevo.ErrChainUnsettled, and
+	// the client knows which from the chain it has the binding in.
+	CodeStartUnsettled Code = "start_unsettled"
 	// CodeWorktreeKept is a 409: unbind kept the binding because its
 	// worktree was kept; ?force=1 archives it anyway.
 	CodeWorktreeKept Code = "worktree_kept"
@@ -383,6 +388,9 @@ type UnbindResponse struct {
 	WorktreeKept    string `json:"worktree_kept,omitempty"`
 	KeptReason      string `json:"kept_reason,omitempty"`
 	WorktreeGone    string `json:"worktree_gone,omitempty"`
+	// ProcessErr names every process of the binding that the server could not stop,
+	// with why: it may still run there.
+	ProcessErr string `json:"process_err,omitempty"`
 }
 
 // FeatureTier is the WhoAmI.Features token a server with the permission-tier

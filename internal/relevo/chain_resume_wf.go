@@ -202,7 +202,9 @@ func chainResumeCommitRow(tx *store.Tx, row *db.ChainRow, def workflow.Definitio
 // chainResumePrepared is what the locked resume carries between its phases:
 // the row, the resumed engine state with its actions, and the undo facts.
 type chainResumePrepared struct {
-	row       db.ChainRow
+	row db.ChainRow
+	// before is the state the resume found, with the mark it goes on with.
+	before    workflow.State
 	resumed   workflow.State
 	acts      []workflow.Action
 	snap      *chainResumeSnapshot
@@ -214,8 +216,8 @@ type chainResumePrepared struct {
 }
 
 // chainResumePrepareLocked loads the row and resolves the resumed engine
-// state, still inside the caller's lock. Nothing is written yet, so its
-// errors return plain.
+// state, still inside the caller's lock. Nothing that an undo would take back
+// is written yet, so its errors return plain.
 func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, plan chainResumePlan) (chainResumePrepared, error) {
 	fail := func(err error) (chainResumePrepared, error) {
 		return chainResumePrepared{}, err
@@ -225,6 +227,9 @@ func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opt
 		return fail(err)
 	}
 	if err := resumeRefusal(row); err != nil {
+		return fail(err)
+	}
+	if err := chainResumeUnsettled(ctx, rt, tx, row); err != nil {
 		return fail(err)
 	}
 	snap, err := newChainResumeSnapshot(tx, row)
@@ -238,16 +243,9 @@ func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opt
 	if err := setChainSettings(&row, plan.set, plan.rounds); err != nil {
 		return fail(err)
 	}
-	closed, err := chainResumeClosed(ctx, rt, tx, row, plan.before)
+	closed, sameRound, err := chainResumeClose(ctx, rt, tx, row, plan.def, plan.before, opts.From, plan.from)
 	if err != nil {
 		return fail(err)
-	}
-	sameRound := false
-	if closed == nil && opts.From == "" {
-		if closed, err = chainResumeDirtyRecovery(ctx, rt, tx, row, plan.before); err != nil {
-			return fail(err)
-		}
-		sameRound = closed != nil
 	}
 	resumed, acts, err := workflow.Resume(plan.def, plan.before, workflow.ResumeOpts{From: plan.from, Closed: closed, SameRound: sameRound})
 	if err != nil {
@@ -257,7 +255,47 @@ func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opt
 	if closed != nil && !sameRound {
 		manualRound = closed.Round
 	}
-	return chainResumePrepared{row: row, resumed: resumed, acts: acts, snap: snap, toConfirm: toConfirm, manualRound: manualRound}, nil
+	before := plan.before
+	before.Starting = chainResumeStarting(before, acts, plan.from == "" && manualRound == 0)
+	if err := chainResumeRefuseMarked(tx, row, plan.before.Starting, before.Starting); err != nil {
+		return fail(err)
+	}
+	resumed.Closed, resumed.Starting = nil, nil
+	return chainResumePrepared{row: row, before: before, resumed: resumed, acts: acts, snap: snap, toConfirm: toConfirm, manualRound: manualRound}, nil
+}
+
+// chainResumeClose returns the close a resume feeds, nil for none, and whether it is the
+// one the chain awaits already. A round that was sent while the chain was down comes
+// first, then the close that the chain was broken off in, then one whose uncommitted work
+// has been committed since.
+func chainResumeClose(ctx context.Context, rt Runtime, tx *store.Tx, row db.ChainRow, def workflow.Definition, before workflow.State, asked, from string) (closed *workflow.Event, same bool, err error) {
+	if closed, err = chainResumeClosed(ctx, rt, tx, row, before); closed != nil || err != nil || asked != "" {
+		return closed, false, err
+	}
+	if from == "" && chainBrokenOff(before) {
+		closed, err = chainAwaitedClose(ctx, rt, tx, row, def, before)
+		if closed != nil && closed.Kind == workflow.EventStopped {
+			closed = nil
+		}
+		return closed, closed != nil, err
+	}
+	closed, err = chainResumeDirtyRecovery(ctx, rt, tx, row, before)
+	return closed, closed != nil, err
+}
+
+// chainResumeStarting is the mark a resume goes on with: that of the start the chain was
+// broken off in, where the resume leads to it again. Any other start is marked before
+// there is a round or a run, so that no resume, and no chain's own start, is lost between
+// its first write and that.
+func chainResumeStarting(before workflow.State, acts []workflow.Action, again bool) *workflow.Awaiting {
+	act, ok := chainFirstStart(acts)
+	if !ok {
+		return nil
+	}
+	if m := before.Starting; again && m != nil && m.Step == act.Step && m.Member == act.Actor {
+		return m
+	}
+	return &workflow.Awaiting{Step: act.Step, Member: act.Actor}
 }
 
 // chainResumeCommitLocked writes the resumed row, still inside the caller's
@@ -291,13 +329,22 @@ func chainResumeCommitLocked(ctx context.Context, rt Runtime, tx *store.Tx, prep
 			continue
 		}
 		if name, merr := chainFlowMemberName(tx, row, act.Actor); merr == nil {
+			if _, started, _ := chainStartedRound(tx, name, prep.before, act); started {
+				break
+			}
 			if rerr := resumeOpenRoundRefusal(tx, row, name); rerr != nil {
 				return chainResumePrepared{}, prep.snap.restore(tx, rerr)
 			}
 		}
 		break
 	}
-	if err := chainResumeCommitRow(tx, &row, plan.def, prep.resumed, rt.Now().UTC()); err != nil {
+	// After the last refusal: a refused resume leaves the check to the next one.
+	if err := chainResumeEndOtherChecks(ctx, rt, tx, row, prep.acts); err != nil {
+		return chainResumePrepared{}, prep.snap.restore(tx, err)
+	}
+	committed := prep.resumed
+	committed.Starting = prep.before.Starting
+	if err := chainResumeCommitRow(tx, &row, plan.def, committed, rt.Now().UTC()); err != nil {
 		return chainResumePrepared{}, prep.snap.restore(tx, err)
 	}
 	if chainResumePostWriteHook != nil {
@@ -310,23 +357,26 @@ func chainResumeCommitLocked(ctx context.Context, rt Runtime, tx *store.Tx, prep
 }
 
 // chainResumeApplyActionsLocked runs the resume's actions and settles its
-// deliveries, still inside the caller's lock. Every error goes through
-// snap.restore.
+// deliveries, still inside the caller's lock. Every error stops what an action
+// started and goes through snap.restore.
 func chainResumeApplyActionsLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, prep chainResumePrepared, plan chainResumePlan) (ChainResult, error) {
 	row := prep.row
 	resumed := prep.resumed
 	gateChanged := chainResumeChangesGate(opts)
+	undo := func(err error) error {
+		return prep.snap.restore(tx, prep.snap.stopStarted(ctx, rt, tx, err))
+	}
 	for _, act := range prep.acts {
-		if err := chainResumeRunAction(ctx, rt, tx, row, plan.def, plan.before, &resumed, act, gateChanged, prep.manualRound); err != nil {
-			return ChainResult{}, prep.snap.restore(tx, err)
+		if err := chainResumeRunAction(ctx, rt, tx, row, plan.def, prep.before, &resumed, act, gateChanged, prep.manualRound); err != nil {
+			return ChainResult{}, undo(err)
 		}
 	}
 	if err := confirmPendingChainDeliveries(tx, prep.toConfirm); err != nil {
-		return ChainResult{}, prep.snap.restore(tx, err)
+		return ChainResult{}, undo(err)
 	}
 	members, err := chainFlowStoredMembers(tx, row)
 	if err != nil {
-		return ChainResult{}, prep.snap.restore(tx, err)
+		return ChainResult{}, undo(err)
 	}
 	if current, cerr := tx.Chain(opts.Name); cerr == nil {
 		row = current
@@ -406,6 +456,12 @@ func chainResumeClosed(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 	if newest <= st.Awaiting.Round {
 		return nil, nil
 	}
+	// The round the chain was starting is its next step, and not one a human sent.
+	if m := st.Starting; m != nil && m.Member == st.Awaiting.Member && m.Round == newest {
+		if _, started, err := chainStartedRound(tx, member, st, workflow.Action{Step: m.Step, Actor: m.Member}); err != nil || started {
+			return nil, err
+		}
+	}
 	return chainResumeRoundClose(ctx, rt, tx, c, member, newest)
 }
 
@@ -423,6 +479,11 @@ func chainResumeRoundClose(ctx context.Context, rt Runtime, tx *store.Tx, c db.C
 	if err != nil {
 		return nil, err
 	}
+	return chainRoundCloseEvent(ctx, rt, tx, c, member, entry, body)
+}
+
+// chainRoundCloseEvent is the step_closed of a member's closed round, from its report entry.
+func chainRoundCloseEvent(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, member string, entry store.LogEntry, body []byte) (*workflow.Event, error) {
 	b, err := tx.Load(member)
 	if err != nil {
 		return nil, err
@@ -430,9 +491,9 @@ func chainResumeRoundClose(ctx context.Context, rt Runtime, tx *store.Tx, c db.C
 	// The close path reads the carried round, so the binding is handed the
 	// round that closed rather than the pull-advanced round: a reader's block
 	// lives in its stream, and the artifacts belong to the closed round.
-	b.Round = newest
+	b.Round = entry.Round
 	ev, err := chainEventFromCloseWF(ctx, rt, tx, c, b, chainCloseWF{
-		Body: body, Path: entry.Path, Outcome: entry.Outcome, Round: newest,
+		Body: body, Path: entry.Path, Outcome: entry.Outcome, Round: entry.Round,
 	})
 	if err != nil {
 		return nil, err

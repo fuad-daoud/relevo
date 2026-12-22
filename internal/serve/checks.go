@@ -122,7 +122,8 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, v any) error {
 // writeCheckErr answers a refused check or gate request. Each refusal gets its
 // own code, because the caller acts on it: a binding that is not there, or is
 // another tenant's, is a 404 that names nothing; a check already in flight is a
-// 409 check_running, so a client waits instead of retrying blind; and
+// 409 check_running, so a client waits instead of retrying blind; an earlier
+// start nobody can tell about is a 409 start_unsettled, for a human; and
 // everything the caller could fix -- a reader, a missing worktree, a request
 // that cannot be stored -- is a 400 invalid carrying the reason.
 func (s *Server) writeCheckErr(w http.ResponseWriter, err error) {
@@ -131,6 +132,8 @@ func (s *Server) writeCheckErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, remote.CodeNotFound, err.Error())
 	case errors.Is(err, relevo.ErrCheckRunning):
 		writeErr(w, http.StatusConflict, remote.CodeCheckRunning, err.Error())
+	case relevo.IsUnsettled(err):
+		writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, err.Error())
 	case errors.Is(err, relevo.ErrReaderHasNoCheck),
 		errors.Is(err, relevo.ErrNoWorktree),
 		errors.Is(err, relevo.ErrInvalidCheck):

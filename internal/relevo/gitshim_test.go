@@ -16,8 +16,14 @@ func startSpecEnv(t *testing.T, rt Runtime, fr *fakeRunner, b store.Binding) []s
 	b.Round, b.CWD = 1, t.TempDir()
 	b.Builder = store.Endpoint{Mode: store.ModeHeadless}
 	err := rt.Store.WithLock(func(tx *store.Tx) error {
-		_, err := startProcess(context.Background(), rt, tx, b, []string{"echo"}, candidate.Candidate{Harness: "agy"})
-		return err
+		if err := tx.Save(b); err != nil {
+			return err
+		}
+		started, err := startProcess(context.Background(), rt, tx, b, []string{"echo"}, candidate.Candidate{Harness: "agy"})
+		if err != nil {
+			return err
+		}
+		return tx.Save(started)
 	})
 	if err != nil {
 		t.Fatalf("startProcess: %v", err)
@@ -94,7 +100,7 @@ func TestGateProcessCarriesNoEnvAndReadersGetNoShim(t *testing.T) {
 	rt := newRuntime(t)
 	rt.Runner = fr
 	dir := t.TempDir()
-	if _, _, err := startGateProc(context.Background(), rt, gateProcSpec{Dir: dir, Command: "true", LogPath: filepath.Join(dir, "g.log")}, 0); err != nil {
+	if _, _, err := startCheckProc(t, rt, gateProcSpec{Dir: dir, Command: "true", LogPath: filepath.Join(dir, "g.log")}); err != nil {
 		t.Fatal(err)
 	}
 	if len(fr.specs) != 1 || fr.specs[0].Env != nil {

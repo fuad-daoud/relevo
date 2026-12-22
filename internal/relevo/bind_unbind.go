@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
+	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/text"
 )
@@ -86,8 +88,8 @@ type UnbindResult struct {
 	// tree is local. A remote binding's worktree lives on its server alone.
 	KeptOn string
 	// ProcessStopped is the headless builder process relevo stopped, or 0.
-	// ProcessErr is why a stop failed; "" when it did not. Both
-	// zero for a pane binding and for a headless one between rounds.
+	// ProcessErr names every process of the binding, of any kind, that could not be
+	// stopped, with why; "" when there is none. Both zero for a binding between rounds.
 	ProcessStopped int
 	ProcessErr     string
 }
@@ -166,8 +168,16 @@ func Unbind(ctx context.Context, rt Runtime, name string, archive bool) (UnbindR
 
 // adoptServerOutcome carries a remote binding's answer into the result. A
 // remote binding's worktree lives on its server alone, so a fully empty
-// local outcome adopts the server's answer, kept tree included.
+// local outcome adopts the server's answer, kept tree included. A process the
+// server could not stop is told of whatever the tree's answer is.
 func adoptServerOutcome(res *UnbindResult, outcome worktreeOutcome, serverResp remote.UnbindResponse, server string) {
+	if serverResp.ProcessErr != "" {
+		failed := "on " + server + ": " + serverResp.ProcessErr
+		if res.ProcessErr != "" {
+			failed = res.ProcessErr + "; " + failed
+		}
+		res.ProcessErr = failed
+	}
 	if outcome != (worktreeOutcome{}) {
 		return
 	}
@@ -193,6 +203,11 @@ func UnbindWith(ctx context.Context, rt Runtime, name string, archive, force boo
 // server is gone: it skips the server release and runs the identical local
 // steps, marking the result so the archive is never mistaken for a release.
 func unbindWithLocal(ctx context.Context, rt Runtime, name string, archive, force, localOnly bool) (UnbindResult, error) {
+	// A start that a dead relevo left is settled first, so that its process is the
+	// one stopped here.
+	if err := rt.Store.SettleRunners(); err != nil {
+		return UnbindResult{}, err
+	}
 	b, err := rt.Store.Load(name)
 	if err != nil {
 		return UnbindResult{}, err
@@ -224,6 +239,10 @@ func unbindWithLocal(ctx context.Context, rt Runtime, name string, archive, forc
 		res.ProcessStopped = pid
 	}
 
+	if err := stopOthersFirst(ctx, rt, name); err != nil {
+		return res, err
+	}
+
 	if b.Owner != "" && rt.KeepServed != nil {
 		if err := rt.KeepServed(ctx, rt, b); err != nil {
 			return res, err
@@ -250,21 +269,103 @@ func unbindWithLocal(ctx context.Context, rt Runtime, name string, archive, forc
 	removeReaderScratch(ctx, rt, b, b.Round)
 	housekeep.RemoveRoundTmp(HousekeepDeps(rt), b, b.Round)
 
-	if archive {
-		if _, err := rt.Store.Archive(name); err != nil {
-			return res, err
-		}
-		res.Archived = true
-	} else {
-		if err := rt.Store.Delete(name); err != nil {
-			return res, err
-		}
+	if err := removeRecord(ctx, rt, b, archive, &res); err != nil {
+		return res, err
 	}
 	if localOnly && b.Builder.Remote() {
 		res.ServerNotReleased = true
 	}
 
 	return res, nil
+}
+
+// stopOtherRunners stops a binding's gate, check and consults: they work in its tree too,
+// and nothing names them once the record is gone. It returns what could not be stopped.
+func stopOtherRunners(ctx context.Context, rt Runtime, running []store.Runner) []string {
+	var failed []string
+	for _, r := range running {
+		if r.Part == store.PartRound {
+			continue
+		}
+		if err := stopOtherRunner(ctx, rt, r); err != nil {
+			failed = append(failed, fmt.Sprintf("%s pid %d: %v", r.Part, r.PID, err))
+			continue
+		}
+		removeCheckTmp(rt, r.Unit)
+	}
+	return failed
+}
+
+// stopOthersFirst is stopOtherRunners outside the lock, as a stop can take seconds and
+// the tree is judged after it. removeRecord asks again and reports what is left.
+func stopOthersFirst(ctx context.Context, rt Runtime, name string) error {
+	var running []store.Runner
+	if err := rt.Store.WithLock(func(tx *store.Tx) (err error) {
+		running, err = tx.RunnersRunning(name)
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, text := range stopOtherRunners(ctx, rt, running) {
+		slog.Warn("a process of an unbound binding is not stopped yet", "binding", name, "process", text)
+	}
+	return nil
+}
+
+func stopOtherRunner(ctx context.Context, rt Runtime, r store.Runner) error {
+	if rt.Runner == nil {
+		return spawn.ErrRunnerUnavailable
+	}
+	h := spawn.ProcHandle{PID: r.PID, StartedAt: time.Unix(r.StartedAt, 0)}
+	alive, err := rt.Runner.Alive(ctx, h)
+	if err != nil {
+		return err
+	}
+	if alive {
+		if err := rt.Runner.Kill(ctx, h, r.Log); err != nil {
+			return err
+		}
+	}
+	if r.Unit == "" {
+		return nil
+	}
+	// What the process started may be in its scope still.
+	_, err = endScope(ctx, rt, r.Unit)
+	return err
+}
+
+// removeRecord archives or deletes the binding. The daemon may have started its round
+// again since b's process was stopped, as it does for one that is found dead, or a gate:
+// no process outlives the record that names it, so those are stopped under the same lock.
+func removeRecord(ctx context.Context, rt Runtime, b store.Binding, archive bool, res *UnbindResult) error {
+	return rt.Store.WithLock(func(tx *store.Tx) error {
+		running, err := tx.RunnersRunning(b.Name)
+		if err != nil {
+			return err
+		}
+		failed := stopOtherRunners(ctx, rt, running)
+		if now, err := tx.Load(b.Name); err == nil && now.Builder.PID != 0 && handleOf(now.Builder) != handleOf(b.Builder) {
+			if pid, err := stopProcess(ctx, rt, now, "unbind"); err != nil {
+				failed = append(failed, fmt.Sprintf("pid %d: %v", pid, err))
+			} else if pid != 0 {
+				res.ProcessStopped = pid
+			}
+		}
+		// Unbinding is how a human ends such a start, so it is reported and not refused.
+		if r := tx.Unsettled(b.Name); r != nil {
+			failed = append(failed, unsettledFact(*r))
+		}
+		if res.ProcessErr != "" {
+			failed = append([]string{res.ProcessErr}, failed...)
+		}
+		res.ProcessErr = strings.Join(failed, "; ")
+		if !archive {
+			return tx.Delete(b.Name)
+		}
+		_, err = tx.Archive(b.Name)
+		res.Archived = err == nil
+		return err
+	})
 }
 
 // SanitizeName coerces a directory name into relevo's binding-name rule.

@@ -70,6 +70,27 @@ What this means in practice:
   restart, a mid-round switch, a repair round and the admit of a queued round.
   Every round and gate process also carries `RELEVO_BASE=<base commit>` when
   the binding has one.
+- **No start is lost in a crash.** relevo records a round, gate, check or
+  consult in `private.db` before it starts the process, with a secret token
+  that only the process's supervisor carries. If relevo dies before it has
+  saved the pid, the next relevo that takes the state lock looks for that token,
+  first in the scope and then among the processes. One that runs is saved, and
+  the round goes on; one that has ended closes the round from what it left; with
+  no trace of one, the round is started again. Where the processes cannot be read
+  (macOS, another user) relevo does not guess, and starts nothing beside it.
+  A binding that is in no chain becomes `NEEDS YOU`, and `relevo unbind`
+  releases it. A chain halts instead, whether it was a check, a cleanup or a
+  round of a member, and its members are left alone: end the process if it runs,
+  then `relevo chain --resume --name <chain>` goes on and makes the start again,
+  or `relevo done <chain>` closes the chain. When relevo finds the process after
+  all, the binding goes on by itself, and a resumed chain waits for that same
+  round or check.
+- **A chain goes on after a crash.** A running chain saves what closed, and what
+  it starts next, before it starts it; a new chain is saved with its first step
+  and its plans. A relevo that comes after one that died
+  in between finds both, and brings the chain to the same next step by itself:
+  it waits for the round or the check that is there, and starts one only when
+  there is none. `relevo stop` and `relevo chain --resume` act on that step too.
 
 **Scopes.** A local headless round runs in its own transient systemd scope
 named `relevo-round-local-<binding>-<round>` (an owned remote binding uses its

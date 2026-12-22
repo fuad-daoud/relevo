@@ -316,6 +316,8 @@ func writeSendError(w http.ResponseWriter, rt relevo.Runtime, name string, b sto
 		writeErr(w, http.StatusServiceUnavailable, remote.CodeNoRunner, sendErr.Error())
 	case errors.Is(sendErr, relevo.ErrBuilderBusy), errors.Is(sendErr, relevo.ErrReportPending):
 		writeErr(w, http.StatusConflict, remote.CodeRoundOpen, sendErr.Error())
+	case relevo.IsUnsettled(sendErr):
+		writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, sendErr.Error())
 	case errors.Is(sendErr, resolve.ErrTierAboveMax):
 		writeErr(w, http.StatusUnprocessableEntity, remote.CodeTierAboveMax, sendErr.Error())
 	case errors.Is(sendErr, harness.ErrTierUnsupported), errors.Is(sendErr, harness.ErrExtraArgsPermission):

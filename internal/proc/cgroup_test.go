@@ -99,22 +99,6 @@ func TestMemoryEventsHigh(t *testing.T) {
 	}
 }
 
-func TestMemorySwapCurrent(t *testing.T) {
-	dir := writeCgroupFile(t, "memory.swap.current", "33554432\n")
-	if got, err := MemorySwapCurrent(dir); err != nil || got != 33554432 {
-		t.Errorf("MemorySwapCurrent = %d, %v; want 33554432, nil", got, err)
-	}
-
-	if _, err := MemorySwapCurrent(t.TempDir()); err == nil {
-		t.Error("MemorySwapCurrent on a missing file = nil error; want an error, never a zero")
-	}
-
-	bad := writeCgroupFile(t, "memory.swap.current", "lots\n")
-	if _, err := MemorySwapCurrent(bad); err == nil {
-		t.Error("MemorySwapCurrent with a malformed file = nil error; want an error")
-	}
-}
-
 func TestMemoryCurrent(t *testing.T) {
 	dir := writeCgroupFile(t, "memory.current", "134217728\n")
 	if got, err := MemoryCurrent(dir); err != nil || got != 134217728 {

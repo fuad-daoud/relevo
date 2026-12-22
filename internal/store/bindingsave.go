@@ -61,6 +61,7 @@ func (t *Tx) saveBinding(b Binding, entries []LogEntry, bodies map[string][]byte
 	if err := t.commitSave(d, save); err != nil {
 		return b, false, err
 	}
+	t.s.syncRunners(d, save.id, save.b)
 	return save.b, true, nil
 }
 
