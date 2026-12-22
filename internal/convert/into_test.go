@@ -235,7 +235,7 @@ func TestConvertStopsAtWhatItDoesNotKnow(t *testing.T) {
 		"a time":          {[]oldfixture.Row{row("secret", fieldz{"name": "a", "value": []byte("b"), "updated_at": "yesterday"})}, "secret"},
 		"a ledger":        {[]oldfixture.Row{kv("ledger", `{"entries":[{"kind":7}]}`)}, "ledger"},
 		"a section":       {[]oldfixture.Row{row("config_doc", fieldz{"name": "candidates", "body": `{"no":"list"}`, "updated_at": later(0)})}, "candidates"},
-		"a chain's parts": {[]oldfixture.Row{row("chain_member", fieldz{"chain_id": "gone", "binding": "x", "actor": "builder"})}, "chain_member"},
+		"a chain's parts": {[]oldfixture.Row{row("chain_event", fieldz{"chain_id": "gone", "seq": 1, "ts": later(0), "phase": "build", "step": "send", "event": "{}", "action": "{}"})}, "chain_event"},
 		"a file": {[]oldfixture.Row{row("round_file", fieldz{"record_id": "gone", "name": "001-report.md", "round": 1, "body": []byte("x"), "bytes": 1,
 			"sha256": "x", "mtime": later(0)})}, "gone"},
 		"an artifact":  {[]oldfixture.Row{row("artifact", fieldz{"id": "ar", "round_id": "gone", "kind": "report", "text": "x", "bytes": 1, "captured_at": later(0)})}, "ar"},

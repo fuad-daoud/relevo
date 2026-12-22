@@ -145,7 +145,7 @@ func TestWhatOnlyTheOldFilesHaveIsADifference(t *testing.T) {
 		stray("binding_event", "record_id = 'none'"):                                         "none",
 		stray("event", "id = 'e-new', binding_id = 'none'"):                                  "none",
 		stray("round", "id = 'r-new', binding_id = 'none'"):                                  "none",
-		stray("chain_member", "chain_id = 'none'"):                                           "none",
+		stray("chain_event", "chain_id = 'none'"):                                            "none",
 		`DELETE FROM binding_record WHERE id = 'rec-bare'`:                                   "rec-bare",
 		`DELETE FROM repo WHERE id = 'repo-old'`:                                             "project",
 		`DELETE FROM mastermind WHERE id = 'mm-2'`:                                           "mm-2",

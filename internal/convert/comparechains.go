@@ -60,6 +60,14 @@ func (c *comparer) compareChains(ctx context.Context) error {
 
 // chainParts compares the rows that belong to a chain.
 func (c *comparer) chainParts(ctx context.Context) error {
+	chains, err := c.oldRows(ctx, "chains")
+	if err != nil {
+		return err
+	}
+	there := map[string]bool{}
+	for _, row := range chains {
+		there[cellOf(row, "id")] = true
+	}
 	for _, t := range []struct {
 		name, time string
 		key        []string
@@ -70,6 +78,10 @@ func (c *comparer) chainParts(ctx context.Context) error {
 		}
 		want := expected{}
 		for _, row := range rows {
+			if t.name == "chain_member" && !there[cellOf(row, "chain_id")] {
+				c.dropped["members of a chain that is not there"]++
+				continue
+			}
 			w := newRow{}
 			for _, col := range row.table.cols {
 				w[col] = row.cell(col)

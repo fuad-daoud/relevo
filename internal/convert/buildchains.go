@@ -9,6 +9,11 @@ import (
 // roundSettings is the key of a chain's settings that has a column of its own now.
 const roundSettings = "round_settings"
 
+// dropMember counts the members of a chain that is not there. They hold a name and a role,
+// and the binding of that name is kept with all it has. An event or a check without its
+// chain has more to say, so that one is refused.
+const dropMember = "members of a chain that is not there"
+
 func (b *builder) buildChains(ctx context.Context) error {
 	removed, err := b.sameChainNames(ctx)
 	if err != nil {
@@ -56,6 +61,10 @@ func (b *builder) buildChains(ctx context.Context) error {
 				v[t.time] = b.shared.timed(&c, t.time)
 			}
 			if !known[c.text("chain_id")] {
+				if t.name == "chain_member" && c.err == nil {
+					b.rep.Dropped[dropMember]++
+					return nil
+				}
 				return orphanFile(row)
 			}
 			if c.err != nil {

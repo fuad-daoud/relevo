@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/convert/oldfixture"
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -370,5 +371,25 @@ func TestConvertEverything(t *testing.T) {
 		changeClash: 4, changeNote: 2, changeMerged: 2, changeText: 2, changeFiner: 1}
 	if !maps.Equal(rep.Changed, want) {
 		t.Errorf("changed on the way: %v, want %v", rep.Changed, want)
+	}
+}
+
+// A chain's row can be gone while the names of its members are still there.
+func TestMembersOfAChainThatIsNotThereAreCountedAndLeftOut(t *testing.T) {
+	spec := everything(t)
+	spec.Shared = append(spec.Shared, row("chain_member", fieldz{"chain_id": "gone", "binding": "full", "actor": "builder", "seq": 0}),
+		row("chain_member", fieldz{"chain_id": "gone", "binding": "nobody", "actor": "reviewer", "seq": 1}))
+	dir, rep := mustConvert(t, fixture(t, spec))
+	if got := rep.Dropped[dropMember]; got != 2 {
+		t.Errorf("%d members were counted as dropped, want 2", got)
+	}
+	pool, err := db.OpenRaw(db.SharedPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pool.Close() }()
+	left, err := query(t.Context(), pool, `SELECT chain_id, binding FROM chain_member`)
+	if err != nil || len(left) != 1 || left[0].text("chain_id") != "ch-1" {
+		t.Errorf("the members are %v, %v, want the one of ch-1", left, err)
 	}
 }
