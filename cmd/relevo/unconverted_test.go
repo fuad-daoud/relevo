@@ -283,8 +283,8 @@ func TestThePreflightNamesNoCommandThatIsNotThere(t *testing.T) {
 		says  string
 	}{
 		"a change that was not exchanged": {
-			more: []oldfixture.Row{{Table: "shared_pending", Values: map[string]any{"origin": oldfixture.Other, "seq": 1, "entry": "{}", "parked_at": "2026-01-01T00:00:00Z"}}},
-			says: "relevo convert --leave-unsent"},
+			local: []oldfixture.Row{{Table: "shared_pending", Values: map[string]any{"origin": oldfixture.Other, "seq": 1, "entry": "{}", "parked_at": "2026-01-01T00:00:00Z"}}},
+			says:  "relevo convert --leave-unsent"},
 		"a server with a state directory of its own": {
 			local: []oldfixture.Row{{Table: "kv", Values: map[string]any{"key": "serve.daemon", "value_json": `{"root":"` + filepath.Join(stateDir, "serve") + `"}`, "updated_at": "2026-01-01T00:00:00Z"}}},
 			says:  "relevo convert --state " + stateDir},

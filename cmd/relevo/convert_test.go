@@ -188,7 +188,7 @@ func TestConvertTakesNoArguments(t *testing.T) {
 
 func TestConvertWithoutWhatWasNotExchanged(t *testing.T) {
 	spec := oldfixture.Zen(t)
-	spec.Shared = append(spec.Shared, oldfixture.Row{Table: "shared_pending", Values: map[string]any{"origin": oldfixture.Other, "seq": 1, "entry": "{}", "parked_at": "2026-01-01T00:00:00Z"}})
+	spec.Local = append(spec.Local, oldfixture.Row{Table: "shared_pending", Values: map[string]any{"origin": oldfixture.Other, "seq": 1, "entry": "{}", "parked_at": "2026-01-01T00:00:00Z"}})
 	root, same := oldData(t, spec)
 	_, _, err := captureOutput(t, func() error { return run([]string{"convert"}) })
 	if ce := requireCLIError(t, err, codeUnmigrated, ""); !strings.Contains(ce.message, "--leave-unsent") {

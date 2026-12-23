@@ -293,7 +293,7 @@ func TestAnErrorLeavesNoHalfConversion(t *testing.T) {
 
 func TestUnsentChangesAreAPersonsDecision(t *testing.T) {
 	s := everything(t)
-	s.Shared = append(s.Shared, row("shared_pending", fieldz{"origin": oldfixture.Other, "seq": 77, "entry": "{}", "parked_at": later(0)}))
+	s.Local = append(s.Local, row("shared_pending", fieldz{"origin": oldfixture.Other, "seq": 77, "entry": "{}", "parked_at": later(0)}))
 	root := stateRoot(t, s)
 	requireRefused(t, quick(root), "1 changes", "--leave-unsent")
 	o := quick(root)
@@ -460,7 +460,7 @@ func TestConvertingIsSeenAndWaitedFor(t *testing.T) {
 func TestALookGetsPastTheOldEnginesLock(t *testing.T) {
 	busy, unsent := everything(t), everything(t)
 	busy.Shared = append(busy.Shared, working(t, fieldz{"runner": fieldz{"mode": "headless", "pid": os.Getpid(), "started_at": startOf(t).Unix()}})...)
-	unsent.Shared = append(unsent.Shared, row("shared_pending", fieldz{"origin": oldfixture.Other, "seq": 77, "entry": "{}", "parked_at": later(0)}))
+	unsent.Local = append(unsent.Local, row("shared_pending", fieldz{"origin": oldfixture.Other, "seq": 77, "entry": "{}", "parked_at": later(0)}))
 	for name, tc := range map[string]struct {
 		spec oldfixture.Spec
 		says string
