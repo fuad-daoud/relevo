@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
@@ -67,6 +68,25 @@ type LatencySample struct {
 // UsageLimitEventAdd writes one line in the transaction of the limit it is about. A
 // second write of the same id is refused.
 func (t *Tx) UsageLimitEventAdd(e LimitEvent) error { return t.limitEventAdd(usageLimitEventTable, e) }
+
+// UsageLimitEventKnown reports whether the line with this id was written.
+func (t *Tx) UsageLimitEventKnown(id string) (bool, error) { return limitEventKnown(t.ctx, t.conn, id) }
+
+func (d *DB) UsageLimitEventKnown(id string) (bool, error) {
+	return limitEventKnown(context.Background(), d.sqlDB, id)
+}
+
+func limitEventKnown(ctx context.Context, q queryer, id string) (bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM `+usageLimitEventTable+` WHERE id = ?`, id)
+	if err != nil {
+		return false, fmt.Errorf("db: find %s %s: %w", usageLimitEventTable, id, mapBusy(err))
+	}
+	ids, err := collectRows(rows, scanString)
+	if err != nil {
+		return false, fmt.Errorf("db: find %s %s: %w", usageLimitEventTable, id, mapBusy(err))
+	}
+	return len(ids) > 0, nil
+}
 
 // LocalLimitEventAdd is UsageLimitEventAdd for what concerns this machine alone. The
 // transaction has to be one of Private.

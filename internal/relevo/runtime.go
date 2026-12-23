@@ -242,6 +242,9 @@ type Runtime struct {
 	// NotesTravel is availability.Deps.NotesTravel. ForRound sets it.
 	NotesTravel bool
 
+	// LoginSent is availability.Deps.LoginSent. ForRound sets it.
+	LoginSent func(candidate, login string) bool
+
 	// RoundAgents plans how a launch runs the agents its round brought, and
 	// with write puts their files in the round's own directory. Nil means the
 	// definitions installed in the harness's home. ForRound sets it.
@@ -425,6 +428,7 @@ func AvailabilityDeps(rt Runtime) availability.Deps {
 		InFlight:     inFlightOf(rt),
 		CannotRun:    rt.CannotRun,
 		NotesTravel:  rt.NotesTravel,
+		LoginSent:    rt.LoginSent,
 	}
 }
 

@@ -148,6 +148,11 @@ func reconcileWith(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindin
 	if owedErr != nil {
 		return b, owedErr
 	}
+	// What a close owed and its relevo did not live to do comes before anything reads
+	// the round: it is the start of the next one.
+	if paid, next, err := payOwedSteps(ctx, rt, tx, b); paid || err != nil {
+		return next, err
+	}
 
 	if b.Builder.Remote() {
 		return reconcileRemote(ctx, rt, tx, b, pre)

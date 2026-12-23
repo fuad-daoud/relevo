@@ -99,6 +99,15 @@ it does not have, whose account it has no login for, whose provider is limited
 or whose window is closed, and the round's log names the reason. A round that
 already runs when the server restarts goes on with the settings it came with.
 
+**A limit that a round hits there** counts on this machine too. The server's
+answers carry the limits your own rounds hit and that still hold, and this
+machine records each of them once, as if a round here had hit it: `relevo status`
+shows it, the next pick avoids it, and your other machines learn of it. It is
+taken for an account only when this machine has one of that name for the
+provider, and for a provider without an account only when this machine names
+none for it either. What you clear here stays cleared, and a limit of a login
+that only the server has is not sent.
+
 No login is ever sent. A send whose check, actor or agent text holds a key,
 this machine's home directory, the working tree's path or the path of its
 repository is refused before the server is asked anything. An agent file may be 256 KiB, all of them together

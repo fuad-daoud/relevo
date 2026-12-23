@@ -32,6 +32,8 @@ type Event struct {
 	// removed: At - Since is how long the provider was blocked. Zero on every
 	// other kind, and omitted from the JSON when zero.
 	Since time.Time `json:"since,omitzero"`
+	// Owner is Entry.Owner.
+	Owner string `json:"-"`
 }
 
 // History holds an ordered collection of availability events.
@@ -67,6 +69,7 @@ func FromEntry(e Entry, providerOf func(token string) string) Event {
 		Source:  e.Source,
 		Binding: e.Binding,
 		Note:    e.Note,
+		Owner:   e.Owner,
 	}
 	switch e.Kind {
 	case RateLimited:

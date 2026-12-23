@@ -42,4 +42,7 @@ type Deps struct {
 	// NotesTravel says a gate's note is read on another machine, so it must not
 	// name a path of this one.
 	NotesTravel bool
+	// LoginSent reports whether the client that sent the round named this login for
+	// its candidate. Nil names none.
+	LoginSent func(candidate, login string) bool
 }

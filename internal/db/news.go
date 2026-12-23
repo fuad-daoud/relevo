@@ -15,8 +15,8 @@ import (
 // entry commits with its change or not at all, one transaction makes at most one entry of
 // a key whatever it does on the way, and no caller has to remember it.
 //
-// A row that another machine wrote, and one that belongs to a client of this server, make
-// no entry.
+// A row that another machine wrote, and one that belongs to a client of this server or is
+// a limit of this server, make no entry.
 
 // news is what one transaction did to the shared rows, in the order it began to. It is nil
 // on a handle that has no list.
@@ -88,7 +88,12 @@ func (t *Tx) touchSetting(key string) error {
 	return nil
 }
 
+// touchLimit leaves out the limits a server keeps for its clients, as their bindings are:
+// each client's own machine tells of those its rounds hit.
 func (t *Tx) touchLimit(scope, subject string) {
+	if scope == ServeScope {
+		return
+	}
 	if k := (limitKey{scope, subject}); t.news != nil && !t.news.limits.has(k) {
 		t.news.limits.add(k, nil)
 	}

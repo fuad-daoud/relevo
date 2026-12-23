@@ -79,6 +79,11 @@ type Entry struct {
 	Note    string    `json:"note,omitempty"`
 	Source  string    `json:"source"`
 	Binding string    `json:"binding,omitempty"`
+	// Owner is the client of a server whose round ran into it, "" for this machine's own.
+	Owner string `json:"owner,omitempty"`
+	// Unsent marks a login that the client's round did not name: it is one of the
+	// server's, and the client is not told of it.
+	Unsent bool `json:"unsent,omitempty"`
 }
 
 // Expired never expires on a zero Until.

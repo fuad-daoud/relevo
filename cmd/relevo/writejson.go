@@ -65,7 +65,8 @@ func sendDocOf(name string, round int, candidate, tier string, deferred bool) Se
 }
 
 // StopDoc is `relevo stop --json`: the round ended and the action taken --
-// "killed", "reaped", "gone" or "dequeued", "nothing" with no open round,
+// "killed", "reaped", "gone" or "dequeued", "cancelled" for a repair round a failed
+// check bought that is not sent now, "nothing" with no open round,
 // "stopped" for a chain whose awaited member had none. chain is set when the
 // name was a chain.
 type StopDoc struct {

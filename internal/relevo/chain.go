@@ -46,13 +46,18 @@ func chainPlanPaths(c db.ChainRow) ([]string, error) {
 // It returns the closing binding as the caller should save it, which is what the
 // store holds by then: where the next step is the same member's, its next round has
 // been saved already, and the binding from before would take its process off record.
+//
+// The close saved wf on the binding, which this clears: once the close is on the
+// chain's row, that is where a later relevo finds it. A failure leaves it there.
 func chainApply(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, wf *chainCloseWF) (store.Binding, error) {
+	owed := b
+	b.OwedChain = nil
 	c, err := tx.ChainByMember(b.Name)
 	if errors.Is(err, store.ErrNotFound) {
 		return b, nil
 	}
 	if err != nil {
-		return b, err
+		return owed, err
 	}
 	// A chain that runs on a server is advanced by that server's daemon, not by
 	// a close here: this machine mirrors it, and the chain pull moves the
@@ -65,16 +70,16 @@ func chainApply(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, 
 	}
 	fev, ferr := chainEventFromCloseWF(ctx, rt, tx, c, b, *wf)
 	if ferr != nil {
-		return b, ferr
+		return owed, ferr
 	}
 	// The round does not close a second time once the binding has left it, so the close
-	// is on the chain's row before that. The seed reads the closing member's closed tree,
-	// so persist the advanced round before the chain moves.
+	// is on the chain's row before the binding forgets it. The seed reads the closing
+	// member's closed tree, so persist the advanced round before the chain moves.
 	if c, err = chainKeepClose(tx, c, fev); err != nil {
-		return b, err
+		return owed, err
 	}
 	if err := tx.Save(b); err != nil {
-		return b, err
+		return owed, err
 	}
 	if err := chainAdvance(ctx, rt, tx, c, fev); err != nil {
 		return b, err

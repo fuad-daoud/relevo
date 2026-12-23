@@ -33,7 +33,7 @@ var bindingSides = map[string][]string{
 		progress.tree progress.tree_at progress.output progress.resumed_at
 		consults.id consults.actor consults.round consults.state consults.spawned_at consults.nudged_at consults.note`),
 	"local": strings.Fields(`
-		cwd worktree repo planner gate_run check_run abandoned_sessions
+		cwd worktree repo planner gate_run check_run abandoned_sessions owed_chain owed_repair
 		repo_ref.common_dir serve.bare_repo last_verdict.findings
 		consults.endpoint consults.ask_path consults.findings_path
 		runner.agent_name runner.pane_id runner.session_id runner.pid runner.started_at runner.log_path
@@ -138,6 +138,8 @@ func fill(v reflect.Value, r *rand.Rand, path string) {
 		v.SetInt(1 + r.Int64N(1<<40))
 	case reflect.Uint64:
 		v.SetUint(1 + r.Uint64N(1<<40))
+	case reflect.Uint8:
+		v.SetUint(1 + r.Uint64N(255))
 	case reflect.Float64:
 		v.SetFloat(1 + r.Float64())
 	default:

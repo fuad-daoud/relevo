@@ -752,6 +752,29 @@ func TestStopRemoteStillOpenReportsStopping(t *testing.T) {
 	}
 }
 
+// TestStopRemoteTellsOfACancelledRepair pins the answer of a server that had no round open,
+// only a repair round to cancel: the text says so, and names the round that is not sent
+// although this machine has not collected the one before it.
+func TestStopRemoteTellsOfACancelledRepair(t *testing.T) {
+	t.Parallel()
+
+	fr := &fakeRemote{whoAmIResp: remote.WhoAmI{Features: []string{remote.FeatureStop}}}
+	rt, _ := remoteStopFixture(t, fr)
+	fr.stopResp = remote.BindingView{Round: 2, RoundState: remote.RoundIdle, Stopped: StopActionCancelled}
+
+	res, err := Stop(context.Background(), rt, "api", StopOptions{})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	const want = "api round 2 stopped: the repair round its failed check bought is not sent"
+	if text := StopText("api", res); text != want {
+		t.Errorf("StopText = %q, want %q", text, want)
+	}
+	if b := chainBinding(t, rt, "api"); b.Round != 1 {
+		t.Errorf("Round = %d, want 1: the stop closed nothing, and the next sync collects the round", b.Round)
+	}
+}
+
 // TestStopRemotePreStopServerRefuses pins the pre-stop-server refusal: a
 // server whose WhoAmI advertises no FeatureStop is told nothing, and the hint
 // names relevo unbind.

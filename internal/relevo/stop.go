@@ -11,6 +11,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -36,12 +37,16 @@ type StopOptions struct{}
 // StopResult is what Stop did.
 type StopResult struct {
 	Round  int
-	Action string        // "killed" | "reaped" | "gone" | "dequeued" | "stopping" | "nothing"
+	Action string        // "killed" | "reaped" | "gone" | "dequeued" | "stopping" | "cancelled" | "nothing"
 	Grace  time.Duration // always zero; there is no wrap-up to wait out
 	// Shape is the stopped binding's shape, so StopText can word the close
 	// without a second store read.
 	Shape string
 }
+
+// StopActionCancelled is the StopResult.Action of a stop that came before the repair round
+// a failed check bought: no round was open, and that one is not sent.
+const StopActionCancelled = "cancelled"
 
 type stopAction int
 
@@ -105,7 +110,7 @@ func Stop(ctx context.Context, rt Runtime, name string, opts StopOptions) (StopR
 		how := ""
 		switch stopDecision(b, entries, rt.Now().UTC()) {
 		case stopNothing:
-			return ErrNothingToStop
+			return stopOwedRepair(tx, b, &out)
 		case stopKill:
 			// A stop is not a failure: signal the round's live process, then
 			// end the scope a straggler may still hold, and report what
@@ -147,6 +152,26 @@ func Stop(ctx context.Context, rt Runtime, name string, opts StopOptions) (StopR
 	})
 	afterStop(ctx, rt, name, out, err)
 	return out, err
+}
+
+// stopOwedRepair is a stop between the close of a round whose gate failed and the start of
+// the repair round it bought: the repair is not sent. Anything else is nothing to stop,
+// also the halt owed for a check that the machine failed: that one asks a person for help,
+// and stays owed.
+func stopOwedRepair(tx *store.Tx, b store.Binding, out *StopResult) error {
+	if b.OwedRepair == 0 {
+		return ErrNothingToStop
+	}
+	rec, err := chain.RoundGate(tx, b.Name, b.OwedRepair)
+	if err != nil {
+		return err
+	}
+	if rec != nil && housekeep.IsEnvironmentNote(rec.Note) {
+		return ErrNothingToStop
+	}
+	b.OwedRepair = 0
+	out.Action = StopActionCancelled
+	return tx.Save(b)
 }
 
 // afterStop runs Stop's post-lock side effect: the abandoned-scope delete
@@ -204,6 +229,12 @@ func stopRemote(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, 
 
 	out.Round = b.Round
 	out.Shape = b.Shape
+	if view.Stopped == StopActionCancelled {
+		// Nothing closed by this stop, so there is nothing of it to collect. The server
+		// names the round that is not sent: this machine may still be on the one before it.
+		out.Round, out.Action = view.Round, view.Stopped
+		return nil
+	}
 	if view.RoundState == remote.RoundQueued || view.RoundState == remote.RoundRunning {
 		// The server took the stop but the round is still open: a head that
 		// fans the stop out to a burst node answers this way and closes on

@@ -123,6 +123,7 @@ func fillStore(t *testing.T, d *db.DB) {
 			tx.SettingPut(db.Setting{Key: "a", Value: json.RawMessage(`1`), Machine: thisMachine}),
 			tx.SettingPut(db.Setting{Key: "far", Value: json.RawMessage(`1`), Machine: "01OTHER", Stamp: 9}),
 			limitPut(tx, db.Limit{Subject: "acme@work", Value: json.RawMessage(`[]`), Stamp: 1}),
+			limitPut(tx, db.Limit{Scope: db.ServeScope, Subject: "acme", Value: json.RawMessage(`[]`), Stamp: 1}),
 			limitPut(tx, db.Limit{Subject: "far", Value: json.RawMessage(`[]`), Stamp: 1, Machine: "01OTHER"}),
 		)
 	})

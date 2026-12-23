@@ -308,6 +308,10 @@ func (s *Server) runtimeWith(rt relevo.Runtime, settings remote.RoundSettings) (
 	logins := rt.Accounts
 	rt.Accounts = relevo.LoginsFor(settings, logins)
 	rt.NotesTravel = true
+	rt.LoginSent = func(token, login string) bool {
+		ref, err := candidate.ParseRef(token)
+		return err == nil && slices.Contains(settings.Logins[remote.LoginPool(ref.Harness, ref.Provider)], login)
+	}
 	rt.RoundAgents = func(b store.Binding, kind string, role harness.RoleSpec, write bool) (*harness.RoundAgents, error) {
 		return relevo.PlanRoundAgents(settings, rt.Store.Dir(b.Name), b.Round, kind, role, write)
 	}

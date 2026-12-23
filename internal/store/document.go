@@ -32,6 +32,8 @@ type sharedBinding struct {
 	Repo                   omitted `json:"repo,omitempty"`
 	RemoteUnreachableSince omitted `json:"remote_unreachable_since,omitempty"`
 	RemoteFileFailures     omitted `json:"remote_file_failures,omitempty"`
+	OwedChain              omitted `json:"owed_chain,omitempty"`
+	OwedRepair             omitted `json:"owed_repair,omitempty"`
 
 	Builder     sharedRunner    `json:"runner"`
 	RepoRef     *sharedRepoRef  `json:"repo_ref,omitempty"`
@@ -93,6 +95,8 @@ type localBinding struct {
 	LastVerdict       *localVerdict      `json:"last_verdict,omitempty"`
 	Serve             *localServe        `json:"serve,omitempty"`
 	Consults          []localConsult     `json:"consults,omitempty"`
+	OwedChain         *OwedChainClose    `json:"owed_chain,omitempty"`
+	OwedRepair        int                `json:"owed_repair,omitempty"`
 
 	// Live is the version of the live document that goes with this one.
 	Live uint64 `json:"live,omitempty"`
@@ -180,6 +184,8 @@ func localOf(b *Binding) localBinding {
 		AbandonedSessions: b.AbandonedSessions,
 		Worktree:          b.Worktree,
 		Repo:              b.Repo,
+		OwedChain:         b.OwedChain,
+		OwedRepair:        b.OwedRepair,
 	}
 	if b.RepoRef != nil {
 		out.RepoRef = &localRepoRef{CommonDir: b.RepoRef.CommonDir}
@@ -223,6 +229,7 @@ func (l localBinding) applyTo(b *Binding) {
 	b.CWD, b.MasterMind = l.CWD, l.MasterMind
 	b.GateRun, b.CheckRun, b.AbandonedSessions = l.GateRun, l.CheckRun, l.AbandonedSessions
 	b.Worktree, b.Repo = l.Worktree, l.Repo
+	b.OwedChain, b.OwedRepair = l.OwedChain, l.OwedRepair
 
 	runner := *l.Builder.Endpoint
 	runner.Kind, runner.Mode, runner.Server = b.Builder.Kind, b.Builder.Mode, b.Builder.Server

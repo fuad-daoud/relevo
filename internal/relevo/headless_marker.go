@@ -245,12 +245,19 @@ func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	return next, true, false, rec, nil
 }
 
-// markerCloseRepair runs the repair decision after a marked close: a halt the
-// environment gate owes, then a failing gate's repair round. b is the binding
-// as the tick read it, naming the member and round the wiring decided on;
-// next is the closed binding the repair stages onto.
+// markerCloseRepair runs the repair decision after a marked close. b is the binding
+// as the tick read it, naming the member and round the wiring decided on; next is the
+// closed binding the repair stages onto.
 func markerCloseRepair(ctx context.Context, rt Runtime, tx *store.Tx, b, next store.Binding, rec *store.GateRecord) (store.Binding, bool, bool, error) {
-	closedRound := b.Round
+	next, err := payRepair(ctx, rt, tx, b.Name, b.Round, next, rec)
+	return next, true, false, err
+}
+
+// payRepair carries out the repair decision that the close of closedRound owes: a halt
+// the environment gate owes, then a failing gate's repair round. It clears the mark of
+// it on next, so the save of what it decided is the one that ends it.
+func payRepair(ctx context.Context, rt Runtime, tx *store.Tx, name string, closedRound int, next store.Binding, rec *store.GateRecord) (store.Binding, error) {
+	next.OwedRepair = 0
 	// The report is queued; a failing gate may now open round N+1, exactly as
 	// Send would. A chain member's red gate is the chain's to spend: the
 	// wiring already decided this tick whether a repair can run, on this
@@ -261,23 +268,19 @@ func markerCloseRepair(ctx context.Context, rt Runtime, tx *store.Tx, b, next st
 	// halted, blocked or unstructured halts the chain instead, whatever its
 	// gate says.
 	if halted, ok, herr := housekeep.HaltOnEnvironmentGate(ctx, HousekeepDeps(rt), tx, next, rec, closedRound); ok || herr != nil {
-		return halted, true, false, herr
+		return halted, herr
 	}
 	if rec != nil && rec.Result == "fail" && next.Regate > 0 && next.State != store.StateNeedsYou {
 		repair := true
-		if chain.OwnsMember(tx, b.Name) {
+		if chain.OwnsMember(tx, name) {
 			repair, _ = repairDecision(next, gateSignature(rt.Store.ReadFile, rec.LogPath))
-			repair = repair && closedReportOutcome(tx, b.Name, closedRound) == reporttail.OutcomeDone
+			repair = repair && closedReportOutcome(tx, name, closedRound) == reporttail.OutcomeDone
 		}
 		if repair {
-			var err error
-			next, err = startRepairRound(ctx, rt, tx, next, *rec, closedRound)
-			if err != nil {
-				return next, true, false, err
-			}
+			return startRepairRound(ctx, rt, tx, next, *rec, closedRound)
 		}
 	}
-	return next, true, false, nil
+	return next, nil
 }
 
 // closedReportOutcome is the outcome the just-closed round's report entry

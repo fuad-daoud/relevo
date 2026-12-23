@@ -238,12 +238,51 @@ func chainRecover(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow) 
 		return chainAdvance(ctx, rt, tx, c, *ev)
 	case ev != nil:
 		return chainAdvance(ctx, rt, tx, c, *ev)
+	case st.Awaiting.Member != "" && st.Awaiting.Round > 0:
+		return chainPayOwedClose(ctx, rt, tx, c, st.Awaiting)
 	case st.Awaiting.Member == "" && st.Awaiting.Run > 0:
 		return chainHoldAgain(ctx, rt, tx, c, def, st.Awaiting.Run)
 	case st.Starting == nil || st.Awaiting.Round > 0 || st.Starting.Step != st.Awaiting.Step:
 		return nil
 	}
 	return chainStartAgain(ctx, rt, tx, c, def, st)
+}
+
+// chainPayOwedClose moves the chain on by the close of the round it awaits, when that
+// close was saved and its relevo died before the chain had a part in it: the member's
+// binding still holds it. The sweep does it before it looks at the members, as the close
+// itself would have.
+func chainPayOwedClose(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, awaited workflow.Awaiting) error {
+	rows, err := chainFlowMembers(tx, c)
+	if err != nil {
+		return err
+	}
+	// A member that is not on the list any more, or whose binding is gone, is the
+	// sweep's to halt the chain for.
+	i := slices.IndexFunc(rows, func(m db.ChainMemberRow) bool { return chain.FlowActorMatch(m.Actor, awaited.Member) })
+	if i < 0 {
+		return nil
+	}
+	b, err := tx.Load(rows[i].Binding)
+	if memberGone(err) {
+		return nil
+	}
+	if err != nil || b.OwedChain == nil || b.OwedChain.Round != awaited.Round {
+		return err
+	}
+	// Before the chain moves, as that may open the member's next round, and the closed one
+	// is not recorded for its owner any more once it has.
+	if err := chainServeClosed(ctx, rt, tx, b, awaited.Round); err != nil {
+		return err
+	}
+	if b, err = tx.Load(b.Name); err != nil {
+		return err
+	}
+	next, err := chainApply(ctx, rt, tx, b, b.OwedChain)
+	if err != nil {
+		return err
+	}
+	return tx.Save(next)
 }
 
 // chainHoldAgain goes on with a run that ended without a verdict, when its relevo died in

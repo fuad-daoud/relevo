@@ -188,7 +188,18 @@ func (s *Server) servedChainView(rt relevo.Runtime, name string) (remote.ChainVi
 		}
 		return id
 	}
-	return relevo.ServedChainView(rt, name, recordID, s.cfg.Installation.ID)
+	view, err := relevo.ServedChainView(rt, name, recordID, s.cfg.Installation.ID)
+	if err != nil {
+		return view, err
+	}
+	owner := ""
+	if c, err := rt.Store.Chain(name); err == nil {
+		owner = c.Owner
+	}
+	for i := range view.Members {
+		s.tellLimits(&view.Members[i].View, owner)
+	}
+	return view, nil
 }
 
 // chainRuntime resolves the caller's runtime and the path's chain name for a

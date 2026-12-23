@@ -96,7 +96,7 @@ func TestSettingsAndLimitsAreToldAtEachEdit(t *testing.T) {
 		{"a removal", put(db.Setting{Removed: true, Stamp: 7}), []string{"setting actors/builder"}},
 		{"a limit", limit(db.Limit{Subject: "acme@work", Value: json.RawMessage(`[{"kind":"rate_limited"}]`), Stamp: 1}), []string{"limit /acme@work"}},
 		{"its end", limit(db.Limit{Subject: "acme@work", Stamp: 2}), []string{"limit /acme@work"}},
-		{"a server's", limit(db.Limit{Scope: "serve", Subject: "acme", Value: json.RawMessage(`[]`), Stamp: 3}), []string{"limit serve/acme"}},
+		{"one that a server keeps for its clients", limit(db.Limit{Scope: "serve", Subject: "acme", Value: json.RawMessage(`[]`), Stamp: 3}), nil},
 		{"another machine's setting", func(tx *db.Tx) error {
 			return tx.SettingPut(db.Setting{Key: "actors/far", Value: one, Stamp: 9, Machine: "01OTHER"})
 		}, nil},

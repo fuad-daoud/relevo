@@ -518,11 +518,15 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	entries, _ := rt.Store.ReadLog(name)
 	switch remote.RoundStateOf(b, entries) {
 	case remote.RoundIdle, remote.RoundClosed:
-		writeErr(w, http.StatusConflict, remote.CodeNothingToStop, relevo.ErrNothingToStop.Error())
-		return
+		// The repair round that a failed check bought is not open yet, and a stop cancels it.
+		if b.OwedRepair == 0 {
+			writeErr(w, http.StatusConflict, remote.CodeNothingToStop, relevo.ErrNothingToStop.Error())
+			return
+		}
 	}
 
-	if _, err := relevo.Stop(r.Context(), rt, name, relevo.StopOptions{}); err != nil {
+	res, err := relevo.Stop(r.Context(), rt, name, relevo.StopOptions{})
+	if err != nil {
 		if errors.Is(err, relevo.ErrNothingToStop) {
 			writeErr(w, http.StatusConflict, remote.CodeNothingToStop, err.Error())
 			return
@@ -539,7 +543,12 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		b = reloaded
 	}
 	entries, _ = rt.Store.ReadLog(name)
-	writeJSON(w, http.StatusOK, s.servedView(rt, b, entries))
+	view := s.servedView(rt, b, entries)
+	if res.Action == relevo.StopActionCancelled {
+		// No round closed by it, so no entry of the log tells the view.
+		view.Stopped = res.Action
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 // handleAvailable lifts the server-wide ledger's rate-limit gate on a subject's

@@ -19,13 +19,15 @@ func servedLink(req remote.CreateBindingRequest) *store.RemoteLink {
 }
 
 // servedView is relevo.ServedView with the server's own facts: the binding's
-// record id, which identifies the server copy, and this server's installation
-// id. A record id that cannot be read is a warn and an empty id -- the view is
-// still the caller's answer.
+// record id, which identifies the server copy, this server's installation id, and
+// the limits its client's rounds hit here. A record id that cannot be read is a
+// warn and an empty id -- the view is still the caller's answer.
 func (s *Server) servedView(rt relevo.Runtime, b store.Binding, entries []store.LogEntry) remote.BindingView {
 	recordID, err := rt.Store.RecordID(b.Name)
 	if err != nil {
 		slog.Warn("served view record id", "binding", b.Name, "err", err)
 	}
-	return relevo.ServedView(b, entries, recordID, s.cfg.Installation.ID)
+	view := relevo.ServedView(b, entries, recordID, s.cfg.Installation.ID)
+	s.tellLimits(&view, b.Owner)
+	return view
 }

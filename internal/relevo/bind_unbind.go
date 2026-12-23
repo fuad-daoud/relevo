@@ -229,6 +229,11 @@ func unbindWithLocal(ctx context.Context, rt Runtime, name string, archive, forc
 		}
 	}
 
+	// Before the stop, so that no tick in between starts a round the close owed.
+	if err := endOwedSteps(rt, name); err != nil {
+		return UnbindResult{}, err
+	}
+
 	var res UnbindResult
 	// Stop a live headless round before touching its tree: a builder still
 	// writing would dirty the worktree under judgment. A failed stop is

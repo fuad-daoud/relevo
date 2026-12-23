@@ -193,6 +193,8 @@ func doneSettleWorktree(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 		return DoneResult{}, err
 	}
 	b.State = store.StateDone
+	// A finished binding starts nothing more, so what its last close owed ends here.
+	b.OwedChain, b.OwedRepair = nil, 0
 
 	// A headless round's process is stopped here: the
 	// mastermind has declared the work finished, so a builder still

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/text"
@@ -155,6 +156,22 @@ func closeMarkedWithoutReport(ctx context.Context, rt Runtime, tx *store.Tx, b s
 	return next, true, false, rec, nil
 }
 
+// oweCloseSteps marks on next, which the close saves, what is to follow the close: the
+// move of its chain, and the repair round of a failing gate or the halt for one that the
+// machine failed, which needs no repair budget. Each is done after the save, and a relevo
+// can die before it; only what is saved with the close is done by a later tick. A remote
+// round's repair and halt are its server's.
+func oweCloseSteps(next, b store.Binding, gate *store.GateRecord, st *queueReportState) store.Binding {
+	next.OwedChain, next.OwedRepair = st.closeWF, 0
+	if gate == nil || b.Builder.Remote() {
+		return next
+	}
+	if gate.Result == "fail" && next.Regate > 0 || housekeep.IsEnvironmentNote(gate.Note) {
+		next.OwedRepair = st.closedRound
+	}
+	return next
+}
+
 // closeExtra is what a caller knows of a close that queueReport cannot find out itself.
 type closeExtra struct {
 	log []store.LogEntry // saved after the close's own entries
@@ -202,7 +219,7 @@ func queueReportWith(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 			Kind: store.KindStop, Note: "stopped/graceful", Confirmed: true,
 		})
 	}
-	next := advanceToNextRound(rt, b, gate, verdict, st)
+	next := oweCloseSteps(advanceToNextRound(rt, b, gate, verdict, st), b, gate, st)
 	stripped := strippedOutput(rt, b, st.path)
 	next, err := tx.SaveClose(next, stripped, append(st.log, extra.log...)...)
 	if err != nil {

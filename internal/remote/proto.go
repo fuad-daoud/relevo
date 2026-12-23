@@ -179,7 +179,9 @@ type BindingView struct {
 	GateResult string `json:"gate_result,omitempty"`
 	// Stopped is how the closed round (ClosedRound) was stopped: "killed",
 	// "reaped", "gone" or "dequeued". It is "" when that round closed any
-	// other way, on a pre-stop server, or when ClosedRound is 0.
+	// other way, on a pre-stop server, or when ClosedRound is 0. The answer to a stop
+	// that came before the repair round of a failed check is "cancelled": it closed no
+	// round, and Round is the one that is not sent.
 	Stopped string `json:"stopped,omitempty"`
 	// ReportNote is the closed round's report entry note verbatim, the one
 	// the server's own log holds. A client keys a round's completion marker
@@ -260,6 +262,12 @@ type BindingView struct {
 
 	WorktreeKept string `json:"worktree_kept,omitempty"`
 	KeptReason   string `json:"kept_reason,omitempty"`
+
+	// Limits are those the caller's rounds hit on this server, whichever binding this
+	// view is of: the one that hit it may be gone before anybody asks. None says nothing
+	// about a limit the client holds. LimitsAt is the server's clock when it answered.
+	Limits   []Limit   `json:"limits,omitempty"`
+	LimitsAt time.Time `json:"limits_at,omitzero"`
 }
 
 type QueueView struct {

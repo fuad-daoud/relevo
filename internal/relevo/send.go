@@ -387,6 +387,9 @@ func stampSentRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 	// the human answering that halt, so the entry it still owes would land
 	// under a round the human has already moved past.
 	b.OwedHalt = nil
+	// What the last close owed goes with it too: this round takes the place of the
+	// repair, and a chain does not move on by a close a person has sent past.
+	b.OwedChain, b.OwedRepair = nil, 0
 	b.RoundSwitches = 0
 	b.RoundExcluded = nil
 	b.RoundOOMKills = 0

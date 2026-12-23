@@ -28,6 +28,8 @@ type GateStore interface {
 	// ev.At, and records ev with their number and the age of the oldest. With none to
 	// remove it writes nothing.
 	Clear(match func(subject string) bool, ev Event) (removed int, err error)
+	// Hear takes in the limits that a server's answer named.
+	Hear(now time.Time, heard []Heard) (recorded int, err error)
 }
 
 // errStaleEdit reports an edit that a newer one already replaced.

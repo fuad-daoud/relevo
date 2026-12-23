@@ -64,6 +64,7 @@ func chainPullOne(ctx context.Context, rt Runtime, c db.ChainRow) error {
 		}
 		return err
 	}
+	takeChainLimits(rt, c.Server, view)
 	c, err = chainPullMembers(rt, c, view)
 	if err != nil {
 		return err

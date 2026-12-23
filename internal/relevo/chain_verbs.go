@@ -1,6 +1,7 @@
 package relevo
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,7 +24,7 @@ const (
 	chainStopNoRoundReason = "no open member round"
 	// ChainStopActionStopped is the StopResult.Action a chain stop reports
 	// when its member had no open round and the chain was stopped directly:
-	// nothing on the member was stopped and the chain ended.
+	// no round of the member was stopped and the chain ended.
 	ChainStopActionStopped = "stopped"
 	chainDoneReason        = "done"
 )
@@ -149,39 +150,45 @@ func chainStoppedNothing(c db.ChainRow) error {
 // chainStopWorkflow stops a workflow chain's awaited member, resolved through
 // chain_member; stopping that member's round raises the chain's stopped event.
 // An awaited check, a removed or missing member, and an already-closed round
-// each stop directly under the lock instead.
+// each stop directly under the lock instead. c is a running chain.
 func chainStopWorkflow(ctx context.Context, rt Runtime, c db.ChainRow) (StopResult, error) {
 	st, err := chain.WorkflowState(c)
 	if err != nil {
 		return StopResult{}, err
 	}
 	if st.Awaiting.Member == "" {
-		if derr := chainStopWorkflowDirect(ctx, rt, c.Name); derr != nil {
-			return StopResult{}, derr
-		}
-		return StopResult{Round: st.Awaiting.Round, Action: ChainStopActionStopped}, nil
+		return chainStopNoRound(ctx, rt, c, st.Awaiting.Round)
 	}
 	memberName, err := chainStoredMemberName(rt, c, st.Awaiting.Member)
 	if err != nil {
 		return StopResult{}, err
 	}
 	if memberName == "" {
-		if derr := chainStopWorkflowDirect(ctx, rt, c.Name); derr != nil {
-			return StopResult{}, derr
-		}
-		return StopResult{Round: st.Awaiting.Round, Action: ChainStopActionStopped}, nil
+		return chainStopNoRound(ctx, rt, c, st.Awaiting.Round)
 	}
 	res, err := Stop(ctx, rt, memberName, StopOptions{})
-	if errors.Is(err, ErrNothingToStop) || memberGone(err) {
-		if derr := chainStopWorkflowDirect(ctx, rt, c.Name); derr != nil {
-			return StopResult{}, derr
-		}
-		return StopResult{Round: st.Awaiting.Round, Action: ChainStopActionStopped}, nil
+	// A cancelled repair round closes nothing either, so no close stops the chain.
+	if errors.Is(err, ErrNothingToStop) || memberGone(err) || res.Action == StopActionCancelled {
+		return chainStopNoRound(ctx, rt, c, st.Awaiting.Round)
 	}
 	if err != nil {
 		return StopResult{}, err
 	}
 	return res, nil
+}
+
+// chainStopNoRound stops a chain whose awaited step had no open round when the stop read c.
+// The daemon may have had the state lock since, and have moved the chain on to a round that
+// runs: then the stop starts over from where the chain is now.
+func chainStopNoRound(ctx context.Context, rt Runtime, c db.ChainRow, round int) (StopResult, error) {
+	moved, err := chainStopWorkflowDirect(ctx, rt, c)
+	if err != nil {
+		return StopResult{}, err
+	}
+	if moved {
+		return ChainStop(ctx, rt, c.Name)
+	}
+	return StopResult{Round: round, Action: ChainStopActionStopped}, nil
 }
 
 // chainStoredMemberName resolves the binding that runs actor on a stored chain,
@@ -203,14 +210,16 @@ func chainStoredMemberName(rt Runtime, c db.ChainRow, actor string) (string, err
 // it awaits has no open member round to end: the engine's stopped state, one
 // trace row and the one end delivery, written under the state lock in the
 // shape the engine's own stop uses. A check still in flight is killed and
-// recorded as stopped first.
-func chainStopWorkflowDirect(ctx context.Context, rt Runtime, name string) error {
-	return rt.Store.WithLock(func(tx *store.Tx) error {
-		c, err := tx.Chain(name)
+// recorded as stopped first. It writes nothing and answers moved when the chain's state,
+// its status included, is not as the stop saw it: a round may be open by then.
+func chainStopWorkflowDirect(ctx context.Context, rt Runtime, seen db.ChainRow) (moved bool, err error) {
+	err = rt.Store.WithLock(func(tx *store.Tx) error {
+		c, err := tx.Chain(seen.Name)
 		if err != nil {
 			return err
 		}
-		if c.Status != string(chain.StatusRunning) {
+		if !bytes.Equal(c.StateJSON, seen.StateJSON) {
+			moved = true
 			return nil
 		}
 		if err := chainKillRunningChecks(ctx, rt, tx, c); err != nil {
@@ -234,6 +243,7 @@ func chainStopWorkflowDirect(ctx context.Context, rt Runtime, name string) error
 		act := workflow.Action{Kind: workflow.ActionStop, Step: before.Awaiting.Step, Reason: chainStopNoRoundReason}
 		return chainTerminalWF(ctx, rt, tx, c, def, before, next, ev, act)
 	})
+	return moved, err
 }
 
 // ChainDone releases a chain the human is finished with: `relevo done <n>`

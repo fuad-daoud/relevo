@@ -22,6 +22,8 @@ func limitEntry(d availability.Deps, b store.Binding, now time.Time, m availabil
 		Note:    availability.LimitLineNote(d, m.Whole),
 		Source:  "relevo",
 		Binding: b.Name,
+		Owner:   b.Owner,
+		Unsent:  b.Owner != "" && b.BuilderAccount != "" && (d.LoginSent == nil || !d.LoginSent(b.BuilderCandidate, b.BuilderAccount)),
 	}
 }
 

@@ -1,6 +1,8 @@
 package availability
 
 import (
+	"strings"
+
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
@@ -8,10 +10,27 @@ import (
 // machine that made it, a fresh ULID and its time as Unix milliseconds. The rows are
 // append-only: nothing updates or deletes one.
 
+// ownerMark stands between a row's ULID and the client of a server whose round it is
+// about: two clients can give their bindings one name, and the binding is all else that a
+// row says of it.
+const ownerMark = "~"
+
+func eventID(owner string) string {
+	if owner == "" {
+		return db.NewID()
+	}
+	return db.NewID() + ownerMark + owner
+}
+
+func ownerOfEvent(id string) string {
+	_, owner, _ := strings.Cut(id, ownerMark)
+	return owner
+}
+
 // eventRow is one observation as the row the limits' history keeps.
 func eventRow(ev Event) db.LimitEvent {
 	row := db.LimitEvent{
-		ID:       db.NewID(),
+		ID:       eventID(ev.Owner),
 		AtMS:     db.UnixMS(ev.At),
 		Kind:     string(ev.Kind),
 		Provider: ev.Provider,

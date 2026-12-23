@@ -94,7 +94,7 @@ func eventOf(row db.LimitEvent) Event {
 // LimitRecorded reports whether this machine's history since a time holds the rate limit
 // e: of the same binding, provider and account and with the same reason, also when its
 // gate was cleared or ran out after that. A server's clients can give two bindings one
-// name, so the name alone does not say it.
+// name, so the name counts with its owner.
 func LimitRecorded(d Deps, e Entry, since time.Time) (bool, error) {
 	if d.History == nil {
 		return false, nil
@@ -107,6 +107,6 @@ func LimitRecorded(d Deps, e Entry, since time.Time) (bool, error) {
 	want := FromEntry(e, ProviderOf)
 	return slices.ContainsFunc(rows, func(row db.LimitEvent) bool {
 		return Kind(row.Kind) == want.Kind && row.Binding == want.Binding && row.Provider == want.Provider &&
-			row.Account == want.Account && row.Note == want.Note && row.Machine == d.History.Machine()
+			row.Account == want.Account && row.Note == want.Note && row.Machine == d.History.Machine() && ownerOfEvent(row.ID) == e.Owner
 	}), nil
 }

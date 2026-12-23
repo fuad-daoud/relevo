@@ -431,7 +431,8 @@ observed itself, rate limits you report. It shows the ledger, and an omitted
 candidate](#choosing-a-candidate)). It is in the database, not a file. A rate
 limit is in the shared half: in the reason it keeps, an account's directory
 becomes the account's name and anything that looks like a key or a token is
-removed. A spawn failure says something of one machine alone and stays in the
+removed. A limit that your round hit on a server is recorded here as well (see
+[remote.md](remote.md)). A spawn failure says something of one machine alone and stays in the
 private half.
 
 Report a limit with:

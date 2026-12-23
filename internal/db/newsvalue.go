@@ -302,7 +302,7 @@ func (t *Tx) tellEverything(now time.Time) error {
 	rows, err := t.conn.QueryContext(t.ctx, `
 		SELECT 1, first_seen AS at, 'project', id, 0 FROM project WHERE machine = ?1
 		UNION ALL SELECT 2, '', 'setting', key, 0 FROM setting WHERE machine = ?1
-		UNION ALL SELECT 3, '', 'limit', scope || '/' || subject, 0 FROM usage_limit WHERE machine = ?1
+		UNION ALL SELECT 3, '', 'limit', scope || '/' || subject, 0 FROM usage_limit WHERE machine = ?1 AND scope <> '`+ServeScope+`'
 		UNION ALL SELECT 4, created_at, 'binding', id, 0 FROM binding WHERE machine = ?1 AND owner = ''
 		UNION ALL SELECT 4, MAX(r.started_at, b.created_at), 'round', r.binding_id, r.number
 			FROM round r JOIN binding b ON b.id = r.binding_id WHERE b.machine = ?1 AND b.owner = ''

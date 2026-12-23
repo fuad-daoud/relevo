@@ -225,7 +225,7 @@ func (w *teller) items() {
 	for _, r := range w.rows("setting", `machine = ?`, w.machine) {
 		w.same(entry.KindSetting, "setting", r, text(r["key"]), w.value(entry.KindSetting, text(r["key"])))
 	}
-	for _, r := range w.rows("usage_limit", `machine = ?`, w.machine) {
+	for _, r := range w.rows("usage_limit", `machine = ? AND scope <> '`+db.ServeScope+`'`, w.machine) {
 		key := text(r["scope"]) + "/" + text(r["subject"])
 		w.same(entry.KindLimit, "usage_limit", r, key, w.value(entry.KindLimit, key))
 	}

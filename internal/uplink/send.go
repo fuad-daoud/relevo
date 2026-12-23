@@ -353,6 +353,9 @@ func resetResendRound(cur *store.Binding, view remote.BindingView, heads map[str
 	// human answering that halt, so the entry it still owes would land under a
 	// round the human has already moved past.
 	cur.OwedHalt = nil
+	// What the last close owed goes with it too: this round takes the place of the
+	// repair, and a chain does not move on by a close a person has sent past.
+	cur.OwedChain, cur.OwedRepair = nil, 0
 	cur.RoundSwitches = 0
 	cur.RoundExcluded = nil
 	cur.RoundOOMKills = 0

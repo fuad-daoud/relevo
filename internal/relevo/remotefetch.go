@@ -95,6 +95,7 @@ func fetchRemoteWithin(ctx context.Context, rt Runtime, b store.Binding, head ti
 		return f
 	}
 	f.View = view
+	takeServerLimits(rt, f.Server, view)
 	if !f.Observe && closeOwed(rt, b, view) {
 		f.CatchUp = fetchCatchUp(ctx, rt, b, view)
 		return f

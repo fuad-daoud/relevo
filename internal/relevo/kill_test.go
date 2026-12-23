@@ -27,6 +27,13 @@ import (
 // killServed is the actor of a reviewer's round that ran on a server and is collected here.
 const killServed = "served reviewer"
 
+// killChain is a builder whose two rounds a chain sends, and killRegate a builder whose
+// failing check buys it a repair round: their close owes what follows it.
+const (
+	killChain  = "chain builder"
+	killRegate = "builder with a repair"
+)
+
 // The state folder a re-executed test binary works on, the step it dies at, 0 for one that
 // only counts them, and the actor whose round it is.
 const (
@@ -40,13 +47,15 @@ const (
 // whole, and the next process must get the round to the same end. A reader's round is
 // another case, because its close changes the working copy of its output after it is saved,
 // and so is a round of a server, because its close holds all that the server tells of it.
+// So are a chain's round and a round whose check fails: their close is saved before the
+// chain moves on or the repair round starts, and the next process must do that once.
 func TestKillAtEveryStepOfSavingARound(t *testing.T) {
 	if dir := os.Getenv(killDirEnv); dir != "" {
 		workUntilKilled(t, dir, os.Getenv(killActorEnv))
 		return
 	}
 	t.Parallel()
-	for _, actor := range []string{"builder", "reviewer", killServed} {
+	for _, actor := range []string{"builder", "reviewer", killServed, killChain, killRegate} {
 		t.Run(actor, func(t *testing.T) {
 			t.Parallel()
 			killAtEveryStep(t, actor)
@@ -81,14 +90,22 @@ func killAtEveryStep(t *testing.T, actor string) {
 				t.Fatalf("the child was not killed: %v", at)
 			}
 			w := settling(reopenedWorld(t, killRuntime(t, dir, actor)))
+			// A process of the killed one is not this one's, which would otherwise make one
+			// with the same pid and take it for that.
+			w.fr.nextPID += 1000
 			w.requireWhole(t)
 			w.workThrough(t, dir, actor, func(string) {})
 			w.requireWhole(t)
-			if actor == killServed {
+			switch actor {
+			case killServed:
 				w.requireCollected(t)
-				return
+			case killChain:
+				w.requireChainDone(t)
+			case killRegate:
+				w.requireRepaired(t)
+			default:
+				w.requireFinished(t, actor)
 			}
-			w.requireFinished(t, actor)
 		})
 	}
 }
@@ -98,9 +115,12 @@ func killRuntime(t *testing.T, dir, actor string) Runtime {
 	t.Helper()
 	rt := newTestRuntime(t, &fakeGit{headCommitID: "head1"})
 	rt.Store = storetest.At(t, filepath.Join(dir, "state"))
-	if actor == killServed {
+	switch actor {
+	case killServed:
 		mb := 1
 		rt.Policy.ArtifactMaxMB, rt.Remote = &mb, stoppedOverTheCap()
+	case killChain:
+		rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, chainRows())
 	}
 	return rt
 }
@@ -189,8 +209,15 @@ func workUntilKilled(t *testing.T, dir, actor string) {
 // is saved late. A reader ends with its report, as its round does not close before.
 func (w *toldWorld) workThrough(t *testing.T, dir, actor string, phase func(string)) {
 	t.Helper()
-	if actor == killServed {
+	switch actor {
+	case killServed:
 		w.collectThrough(t, phase)
+		return
+	case killChain:
+		w.chainThrough(t, phase)
+		return
+	case killRegate:
+		w.repairThrough(t, dir, phase)
 		return
 	}
 	ctx := context.Background()
