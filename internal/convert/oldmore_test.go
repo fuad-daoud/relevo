@@ -3,6 +3,7 @@ package convert
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -13,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/convert/oldfixture"
-	"github.com/fuad-daoud/relevo/internal/db"
 )
 
 // keptNowhere are the old columns no new store has a word of. Every table of
@@ -34,7 +34,7 @@ var keptNowhere = []string{
 // stores were built. A column of which no change is seen is one whose loss would not be
 // seen either. Not every row counts: some are dropped by a rule.
 func TestEveryOldColumnIsLookedAt(t *testing.T) {
-	made, dir := unmarked(t)
+	made, dir := compared(t)
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	eachOldTable(t, made, func(t *testing.T, root, name string, table oldTable) {
@@ -76,17 +76,25 @@ func otherValue(table, col string, row int) string {
 		WHERE rowid = (SELECT rowid FROM "%[1]s" WHERE "%[2]s" IS NOT NULL AND CAST("%[2]s" AS TEXT) != '' ORDER BY rowid LIMIT 1 OFFSET %[3]d)`, table, col, row)
 }
 
-// unmarked converts everything and takes the mark of the finished stores away again,
-// which no comparison expects. What is left has no difference.
-func unmarked(t *testing.T) (root, dir string) {
+// compared converts everything as far as the comparison: the finished stores also have a
+// mark and a list of changes, which the old data has not. What is left has no difference.
+func compared(t *testing.T) (root, dir string) {
 	t.Helper()
 	root = fixture(t, everything(t))
-	built, _ := mustConvert(t, root)
+	enough := errors.New("compared")
+	built, _, err := convertTo(t, root, func(step string) error {
+		if step == StepCompared {
+			return enough
+		}
+		return nil
+	})
+	if !errors.Is(err, enough) {
+		t.Fatal(err)
+	}
 	dir = filepath.Join(t.TempDir(), filepath.Base(built)) // so that root is the old data alone
 	if err := os.Rename(built, dir); err != nil {
 		t.Fatal(err)
 	}
-	write(t, db.SharedPath(dir), `DELETE FROM store_meta WHERE key LIKE 'converted_%'`)
 	if found, err := compareOnce(root, dir); err != nil || len(found) != 0 {
 		t.Fatal(found, err)
 	}
@@ -135,7 +143,7 @@ func stray(table, set string) string {
 // TestWhatOnlyTheOldFilesHaveIsADifference adds to the old files after the stores were
 // built.
 func TestWhatOnlyTheOldFilesHaveIsADifference(t *testing.T) {
-	root, dir := unmarked(t)
+	root, dir := compared(t)
 	for statement, want := range map[string]string{
 		"CREATE TABLE mystery AS SELECT 1 AS a":                                              "mystery",
 		stray("kv", "key = 'who.knows'"):                                                     "who.knows",

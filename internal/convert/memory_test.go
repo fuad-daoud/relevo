@@ -8,39 +8,36 @@ import (
 	"maps"
 	"reflect"
 	"runtime"
-	"runtime/debug"
 	"runtime/metrics"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/convert/oldfixture"
 )
 
-// mostHeld runs do and returns by how much the heap in use grew at most.
-func mostHeld(do func()) int {
-	defer debug.SetGCPercent(debug.SetGCPercent(20))
+// mostHeld runs do and returns by how much more was reachable at most as another log was
+// read. It is measured at places of the program and after a collection each time, so it
+// does not depend on how much garbage a busy machine lets pile up.
+func mostHeld(t *testing.T, do func()) (most, looks int) {
+	t.Helper()
 	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
-	runtime.GC()
-	metrics.Read(live)
-	before := live[0].Value.Uint64()
-	done, most := make(chan struct{}), make(chan uint64)
-	go func() {
-		top := before
-		for {
-			metrics.Read(live)
-			top = max(top, live[0].Value.Uint64())
-			select {
-			case <-done:
-				most <- top - before
-				return
-			case <-time.After(time.Millisecond):
-			}
+	reachable := func() int {
+		runtime.GC()
+		metrics.Read(live)
+		return int(live[0].Value.Uint64())
+	}
+	was := beforeALog
+	defer func() { beforeALog = was }()
+	before, logs := reachable(), 0
+	beforeALog = func() {
+		// Every one would only take longer: what is held of all logs grows from one to the next.
+		if logs++; logs%5 == 0 {
+			most = max(most, reachable()-before)
+			looks++
 		}
-	}()
+	}
 	do()
-	close(done)
-	return int(<-most)
+	return most, looks
 }
 
 // The logs of a busy server are larger than the memory a small one has, so neither half
@@ -64,8 +61,14 @@ func TestTheLogsAreNotHeldAtOnce(t *testing.T) {
 	}
 	root := fixture(t, spec)
 	spec = oldfixture.Spec{} // it holds the same texts
-	if most := mostHeld(func() { mustConvert(t, root) }); most > total/4 {
+	most, looks := mostHeld(t, func() { mustConvert(t, root) })
+	t.Logf("held %d kB for logs of %d kB, after %d looks", most>>10, total>>10, looks)
+	if most > total/4 {
 		t.Errorf("it held %d kB for logs of %d kB", most>>10, total>>10)
+	}
+	// Each half reads both logs of a binding once at least.
+	if looks < 2*2*bindings/5 {
+		t.Errorf("looked %d times, which is not all through both halves", looks)
 	}
 }
 

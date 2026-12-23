@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -29,12 +30,13 @@ const (
 // shadow is a folder of second names for the old files, so SQLite can read
 // them without a trace beside them.
 //
-// Opening a file in WAL mode writes a -shm next to the name it was opened by,
-// read-only or not, and rewrites one that is there. v0.27.3 takes a -shm as a
-// sign that another engine used the file and converts it again. Opened by a
-// second name, the engine still reads the real file and its real -wal, but
-// what it writes lands in this folder. A killed run leaves only the folder,
-// whose name no old version looks at and the next run removes.
+// An engine that opens a file in WAL mode writes a -shm next to the name it was
+// opened by, read-only or not, and rewrites one that is there. v0.27.3 takes a
+// -shm as a sign that another engine used the file and converts it again.
+// shadowDSN asks for none, and opened by a second name the engine still reads
+// the real file and its real -wal, but whatever it writes after all lands in
+// this folder. A killed run leaves only the folder, whose name no old version
+// looks at and the next run removes.
 type shadow struct {
 	dir  string
 	lock *os.File
@@ -182,7 +184,18 @@ func (s *shadow) remove() {
 
 // shadowDSN opens path read-only. Sorting happens in memory, so no temporary
 // file is made anywhere.
+//
+// It asks for no lock of SQLite's. The engine of v0.27.3 holds a write lock on
+// the whole database for as long as it runs, so while the old daemon does, every
+// read would fail as busy, and nobody could look before it is stopped. What was
+// read is therefore worth nothing until unchanged said so after it. Without a
+// lock the engine reads a WAL only in exclusive mode, where it keeps the index
+// to it in memory.
 func shadowDSN(path string) string {
+	noLocks := "unix-none"
+	if runtime.GOOS == "windows" {
+		noLocks = "win32-none"
+	}
 	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String() +
-		"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=temp_store(MEMORY)"
+		"?mode=ro&vfs=" + noLocks + "&_pragma=locking_mode(EXCLUSIVE)&_pragma=query_only(1)&_pragma=temp_store(MEMORY)"
 }

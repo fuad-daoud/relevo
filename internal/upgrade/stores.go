@@ -14,6 +14,11 @@ import (
 // keeps its data in the stores folder.
 const StoresCapability = "stores=1"
 
+// SplitCapability is the token beside it that a daemon of v0.27.3 looks for before it
+// becomes a candidate. Without it that daemon would stay, on data nothing converts until
+// somebody types a command.
+const SplitCapability = "split=1"
+
 // CheckStoresCapability refuses a re-exec candidate whose --preflight output lacks
 // the token. An older relevo reads and writes the databases the stores were made
 // from: a daemon that became one would go on from the day of the conversion, on

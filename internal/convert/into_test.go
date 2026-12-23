@@ -163,7 +163,7 @@ func TestNothingOfThisMachineIsInTheSharedHalf(t *testing.T) {
 	}
 	defer func() { _ = pool.Close() }()
 	for _, what := range []string{`SELECT value AS text FROM setting`, `SELECT value AS text FROM usage_limit`, `SELECT note AS text FROM usage_limit_event`,
-		`SELECT doc AS text FROM binding`} {
+		`SELECT doc AS text FROM binding`, `SELECT value AS text FROM entry`} {
 		rows, err := query(context.Background(), pool, what)
 		if err != nil || len(rows) == 0 {
 			t.Fatalf("%s: %v, %v", what, rows, err)
@@ -279,7 +279,7 @@ func marked(t *testing.T, dir string) bool {
 
 func TestAStepThatFailsEndsTheConversionThere(t *testing.T) {
 	stop := errors.New("stop")
-	for at, step := range []string{StepBuilt, StepCompared, StepFinished} {
+	for at, step := range []string{StepBuilt, StepCompared, StepListed, StepFinished} {
 		var seen []string
 		dir, _, err := convertTo(t, released(t), func(name string) error {
 			seen = append(seen, name)

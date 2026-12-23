@@ -13,6 +13,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
+	"github.com/fuad-daoud/relevo/internal/convert"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -49,7 +50,19 @@ func databaseCheck(st *store.Store) Check {
 	}
 	c.Detail = fmt.Sprintf("%s · %s · format %d · %d live, %d archived",
 		path, view.HumanBytes(size), db.Format, live, archived)
+	if change, err := convert.OldChange(st.Root()); err != nil || change != "" {
+		c.Severity = SevWarn
+		c.Detail += " · " + oldChangeText(change, err)
+		c.Fix = "to take the older relevo's data instead: relevo convert --set-aside, and then relevo convert; the rounds that only the stores have are listed then"
+	}
 	return c
+}
+
+func oldChangeText(change string, err error) string {
+	if err != nil {
+		return fmt.Sprintf("the old databases could not be looked at: %v", err)
+	}
+	return "an older relevo ran after the conversion, and nothing it did since is here: " + change
 }
 
 // engineCheck is doctor's `engine` row. It cannot fail: the engine is compiled

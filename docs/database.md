@@ -43,19 +43,6 @@ process's place in that queue when the process ends, so a killed writer never
 blocks the others. Each file carries the number of its format, and a relevo that
 does not know that format does not open it.
 
-A `relevo.db` in the state root is the data of relevo 0.27 or older. Where it
-lies and there are no stores, every command, the daemon and `relevo serve` say
-that the data must be converted first and stop, without making, changing or
-opening anything.
-`relevo convert` builds the stores from that data in a folder named
-`.stores.building-<random>` beside it, reads both again and compares every row,
-every field and every file. It prints what it converted, what it left out
-because nothing reads it, and what it had to change. Any difference is an error
-that names the row, and the folder is kept as `.stores.failed-<time>`, to look at
-and then delete by hand. It never changes the old files, and it does not take the new
-stores into use. It also copies the files of rounds that are still on the disk: a server
-with a state directory of its own is named with `--state`.
-
 A process that may not write the state root, as inside a harness's sandbox,
 stops with `owner_sandbox_denied`.
 
@@ -94,6 +81,66 @@ follows the new URL on the next bind.
 live binding's open round, so a round from months ago renders the same way a
 live one does (see [relevo history](commands.md#relevo-history) and
 [relevo show](commands.md#relevo-show)).
+
+## An older relevo's data
+
+A `relevo.db` in the state root is the data of relevo 0.27 or older. Where it lies and
+there are no stores, the daemon, `relevo serve` and every command that needs data
+convert it before they do anything else, and say on stderr how far they are.
+`relevo convert` does it by hand. What a harness starts by itself never does: a hook
+prints nothing, the status line at most `relevo is converting its data`, and a tool
+call of `relevo mcp` answers what to do.
+
+A conversion goes through these steps. Another command that comes meanwhile waits, and
+then goes on with the stores.
+
+1. It looks whether it can convert now: the disk has room for both databases, the
+   files of rounds and a tenth more, no round or chain of this machine runs, nothing
+   waits to be exchanged with another machine, and both databases are of v0.27.3.
+   Otherwise it says what to do, and nothing has changed.
+2. It stops the older `relevo serve` and daemon that run on these files, through
+   systemd where a unit runs them, and holds the lock files of the old databases to the
+   end, so none that is started meanwhile can write. Then it looks again.
+3. It builds the stores in `.stores.building-<random>`, reads both again, and compares
+   every row, every field and every file. Then it opens the list of changes, marks the
+   stores as whole and flushes them to the disk.
+4. It renames the folder to `.stores`.
+
+The old files are never changed. Until the rename there is no `.stores`, so a run that
+was killed or lost its power changed nothing, and the next one removes what it left.
+Stores that differ from the old data are not taken into use: the folder stays as
+`.stores.failed-<time>` until you delete it, and only `relevo convert` tries again. The
+report of a conversion, with what it left out because nothing reads it and what it had
+to change, is in `.stores/conversion.txt`.
+
+A daemon of v0.27.3 becomes this version by itself after `relevo update`, as after any
+other release, and then converts: it asks the new binary first, which says yes only when
+the conversion could begin at that moment. `relevo update` asks the same before it
+replaces the binary, and otherwise says what is in the way and leaves the old one in
+place. Where that is something only `relevo convert` gets past, put the release's binary
+in place by hand (see [Install](../README.md#install)) and then run the command. A daemon
+that was told no does not ask about the same binary again: it goes on with the old data
+until the next command that you type, or a restart of its service, converts it.
+
+The conversion stops an older `relevo serve` too, also when the daemon converts in the
+background, and nothing starts the server again: until you do, its clients reach nobody.
+Start it with this version once the data is converted, with `systemctl --user restart
+relevo-serve` where [its unit](remote.md) runs it.
+
+A server with a state directory of its own names it with `--state`, as `relevo serve`
+does. `--leave-unsent` goes on without what was not exchanged with your other machines.
+
+To go back, stop the daemon and the server, run `relevo convert --set-aside`, and install
+the older release with `relevo update --to v0.27.3` before any other command. The stores
+are then in `.stores.aside-<time>`, and the older relevo goes on from the day of the
+conversion. The files of rounds that only the stores know move into that folder too, under
+`round-files`: the older relevo uses the same round numbers again, and would take them for
+its own. While a process relevo started for a round or a chain is alive, a runner, a
+gate, a check or a consult, the command refuses. A later conversion
+begins with the old databases again, and its report lists the rounds that only a folder
+set aside has, by binding, number and start.
+When an older relevo has written to the old databases while the stores are in use, the
+daemon's log and `relevo doctor` say so.
 
 ## Running the daemon
 

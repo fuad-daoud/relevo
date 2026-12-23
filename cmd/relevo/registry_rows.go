@@ -56,12 +56,12 @@ var registryDaemonVerb = []verbEntry{
 var registryConvertVerb = []verbEntry{
 	{
 		Name:    "convert",
-		Summary: "build the new stores from an older relevo's databases in a folder of their own, and compare the two",
-		Args:    "[--state <dir>] [--json]",
-		Flags:   []string{"--json", "--state"},
-		Output:  "json:{folder,counts,dropped,changed,notes,differences}",
+		Summary: "convert an older relevo's data, or take the stores out of use before an older relevo is installed again",
+		Args:    "[--state <dir>] [--leave-unsent] [--set-aside] [--json]",
+		Flags:   []string{"--json", "--leave-unsent", "--set-aside", "--state"},
+		Output:  "json:{folder,counts,dropped,changed,notes,differences,aside}",
 		Exit:    []int{0, 1, 2},
-		Errors:  []string{"internal", "unmigrated", "usage"},
+		Errors:  []string{"conflict", "internal", "owner_sandbox_denied", "refused", "unmigrated", "usage"},
 	},
 }
 

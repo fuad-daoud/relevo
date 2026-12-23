@@ -195,9 +195,10 @@
   rename or remove them. See [Your machines](machines.md).
 - `relevo doctor` — preflight check: plugin, daemon, harness binaries, roles
   and the database. See [First run on a clean machine](../README.md#first-run-on-a-clean-machine).
-- `relevo convert [--state DIR] [--json]` — build the new stores from an older
-  relevo's databases in a folder of their own and compare the two (see
-  [the database](database.md#the-database))
+- `relevo convert [--state DIR] [--leave-unsent] [--set-aside] [--json]` — convert an
+  older relevo's data, which every other command does by itself before anything else,
+  or take the stores out of use to go back (see
+  [an older relevo's data](database.md#an-older-relevos-data))
 - `relevo bugreport [--name N] [--round N] [--logs] [--raw] [--out PATH] [--stdout|--json|--gh]` —
   assemble a local, redacted bug-report bundle and print the `gh issue create` line.
   The default writes a new dated file under `<state root>/bugreports/`; `--stdout` and

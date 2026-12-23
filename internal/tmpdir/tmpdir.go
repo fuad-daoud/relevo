@@ -16,8 +16,9 @@ const StateRootMode = 0o700
 // DefaultRoot resolves $XDG_STATE_HOME/relevo, falling back to
 // ~/.local/state/relevo.
 func DefaultRoot() (string, error) {
-	if xdg := os.Getenv("XDG_STATE_HOME"); xdg != "" {
-		return filepath.Join(xdg, "relevo"), nil
+	xdg := os.Getenv("XDG_STATE_HOME")
+	if xdg != "" {
+		return RootFor(xdg, ""), nil
 	}
 
 	home, err := os.UserHomeDir()
@@ -25,7 +26,15 @@ func DefaultRoot() (string, error) {
 		return "", fmt.Errorf("resolve home directory: %w", err)
 	}
 
-	return filepath.Join(home, ".local", "state", "relevo"), nil
+	return RootFor("", home), nil
+}
+
+// RootFor is the state root of a process with this $XDG_STATE_HOME and home directory.
+func RootFor(xdgState, home string) string {
+	if xdgState != "" {
+		return filepath.Join(xdgState, "relevo")
+	}
+	return filepath.Join(home, ".local", "state", "relevo")
 }
 
 // TempDir returns <root>/tmp, created StateRootMode (0700). If root is empty, DefaultRoot is used.

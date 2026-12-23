@@ -340,7 +340,7 @@ func TestTheNewerOfOneNameStaysLive(t *testing.T) {
 // What one half of a conversion leaves out, the other half must miss. Here the old
 // files gain what the stores were not made from.
 func TestWhatTheOldFilesGainIsMissed(t *testing.T) {
-	root, dir := unmarked(t)
+	root, dir := compared(t)
 	path := filepath.Join(root, oldfixture.LocalFile)
 	whole, err := os.ReadFile(path)
 	if err != nil {

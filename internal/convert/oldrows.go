@@ -41,9 +41,15 @@ func (r oldRow) light() oldRow {
 	return r
 }
 
+// beforeALog is called before the texts of one more log are read. A test measures there
+// what of the logs before it is still held: nothing outside a loop over the bindings could
+// see that.
+var beforeALog = func() {}
+
 // whole reads light rows again. Each was picked out of both files before, so its place
 // in its file is all that is asked for.
 func whole(ctx context.Context, rows []oldRow) ([]oldRow, error) {
+	beforeALog()
 	again := map[*oldFile]*sql.Stmt{}
 	defer func() {
 		for _, stmt := range again {

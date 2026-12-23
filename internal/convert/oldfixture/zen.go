@@ -1,10 +1,23 @@
 package oldfixture
 
 import (
+	"crypto/ed25519"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/keys"
 )
+
+// ClientKey is the key a machine was enrolled with, as the old version stored it. It is
+// the same each time, so two fixtures are equal.
+func ClientKey(t testing.TB) []byte {
+	t.Helper()
+	private := ed25519.NewKeyFromSeed([]byte(strings.Repeat("k", ed25519.SeedSize)))
+	raw, err := keys.MarshalPrivate(keys.Keypair{Public: private.Public().(ed25519.PublicKey), Private: private})
+	must(t, err)
+	return raw
+}
 
 // Zen is a small copy of what zen's databases were measured to hold: each kind
 // of row that needs a rule of its own is there once.
@@ -70,7 +83,7 @@ func Zen(t testing.TB) Spec {
 		{"config_revision", map[string]any{"rev": 1, "at": Stored(day(1)), "source": "cli", "message": "one more round", "version": 12, "changes": "[]", "snapshot": "{}"}},
 		{"config_write_stamp", map[string]any{"key": "policy", "stamp": "115000000000000000"}},
 		{"shared_applied", map[string]any{"doc": "config", "key": "policy", "origin": Other, "stamp": "99000000000000000"}},
-		{"secret", map[string]any{"name": "client.key", "value": []byte{0, 1, 2}, "updated_at": Stored(day(2))}},
+		{"secret", map[string]any{"name": "client.key", "value": ClientKey(t), "updated_at": Stored(day(2))}},
 		{"kv", map[string]any{"key": "ledger", "value_json": `{"entries":[]}`}},
 	}
 	s.Loose = map[string][]byte{

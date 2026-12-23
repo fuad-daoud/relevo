@@ -37,7 +37,7 @@ func prepared(t *testing.T, root string) *builder {
 // whichever table it is of: the comparison is no reason to go on.
 func TestARowThatCannotBeWrittenIsAnError(t *testing.T) {
 	root := fixture(t, everything(t))
-	whole, _ := mustConvert(t, fixture(t, everything(t)))
+	_, whole := compared(t)
 	for _, pathOf := range []func(string) string{db.SharedPath, db.PrivatePath} {
 		pool, err := db.OpenRaw(pathOf(whole))
 		if err != nil {

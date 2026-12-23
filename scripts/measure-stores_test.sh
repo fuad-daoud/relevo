@@ -41,6 +41,7 @@ wants 'an unknown option' 2 'unknown option --nope' --nope
 wants 'an option with no value' 2 '--runs takes a whole number' --runs
 wants 'a count that is no number' 2 "not 'x'" --idle x
 wants 'no runs' 2 'at least 1' --runs 0 a=/bin/sh
+wants 'a mastermind with no name' 2 '--mastermind takes a name' --mastermind
 
 out=$(env -u RELEVO_SANDBOX SB="$sb" XDG_STATE_HOME="$sb/state" sh "$script" a=/bin/sh 2>&1) && got=0 || got=$?
 if [ "$got" -ne 2 ] || ! printf '%s' "$out" | grep -qF 'not a sandbox'; then
@@ -112,6 +113,13 @@ fi
 wants 'two binaries' 0 'other ' --runs 1 --idle 0 "good=$work/good" "other=$work/good"
 if [ "$(wc -l <"$work/log.pid")" -ne 3 ] || daemon_lives; then
 	echo "FAIL: a daemon outlived its run, or did not start"
+	fail=1
+fi
+
+: >"$work/log"
+wants 'a mastermind' 0 'relevo status --line ' --runs 1 --idle 0 --mastermind 'the first' "good=$work/good"
+if [ "$(grep -cFx 'status --line --mastermind the first data' "$work/log")" -ne 2 ] || [ "$(grep -cFx 'status --mastermind the first data' "$work/log")" -ne 2 ]; then
+	echo "FAIL: the verbs ran without the mastermind: $(sort "$work/log" | uniq -c)"
 	fail=1
 fi
 

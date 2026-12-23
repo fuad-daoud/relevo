@@ -57,7 +57,8 @@ Commands:
   bugreport assemble a local, redacted bug-report bundle and print the gh line
   db        query '<SQL>' [--json]
             read the shared database with one read-only SQL statement
-  convert   build the new stores from an older relevo's databases and compare them [--state DIR] [--json]
+  convert   convert an older relevo's data, which every command does first by itself [--state DIR] [--leave-unsent] [--json]
+              --set-aside takes the stores out of use, before an older relevo is installed again
   chain     start a chain: build, review and correct across an ordered list of plans
               --plan F (repeatable) --feature L | --no-feature [--security[=false]] [--base R]
   update    replace this release binary with the latest release, checksum-verified [--check] [--to vX.Y.Z] [--release]
@@ -190,7 +191,7 @@ func jsonRequested(args []string) bool {
 
 // prepareRun applies run's pre-dispatch handling: the bare invocation's
 // usage, the agy capture, the sandbox banner and the active verb. It
-// returns the args the dispatch table runs.
+// returns the args the dispatch table runs, nil when there is nothing left to do.
 func prepareRun(args []string) ([]string, error) {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
@@ -201,7 +202,7 @@ func prepareRun(args []string) ([]string, error) {
 	// whichever runs after an agy restart refreshes them. The peek verbs must
 	// not: the capture writes to the database.
 	verbArgs = args
-	if err := refuseUnconverted(args); err != nil {
+	if answered, err := convertFirst(args); answered || err != nil {
 		return nil, err
 	}
 	if !isPeekArgs(args) {
@@ -225,7 +226,7 @@ func prepareRun(args []string) ([]string, error) {
 
 func run(args []string) error {
 	var err error
-	if args, err = prepareRun(args); err != nil {
+	if args, err = prepareRun(args); err != nil || args == nil {
 		return err
 	}
 

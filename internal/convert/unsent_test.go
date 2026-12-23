@@ -2,7 +2,6 @@ package convert
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/convert/oldfixture"
@@ -23,12 +22,9 @@ func TestUnsent(t *testing.T) {
 		"on":                   {[]oldfixture.Row{repo, marker("true")}, func(n int) bool { return n > 0 }},
 		"an edit not taken in": {[]oldfixture.Row{pending}, func(n int) bool { return n == 1 }},
 	} {
-		n, err := Unsent(context.Background(), fixture(t, oldfixture.Spec{Shared: tc.rows, KeepOutbox: true}))
+		n, err := mustOpen(t, fixture(t, oldfixture.Spec{Shared: tc.rows, KeepOutbox: true})).unsent(context.Background())
 		if err != nil || !tc.want(n) {
 			t.Errorf("%s: %d, %v", name, n, err)
 		}
-	}
-	if _, err := Unsent(context.Background(), filepath.Join(t.TempDir(), "none")); err == nil {
-		t.Error("a folder that is not there has nothing unsent")
 	}
 }

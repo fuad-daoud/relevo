@@ -2,10 +2,14 @@
 # scripts/measure-stores.sh -- what a verb costs and what an idle daemon costs,
 # for two or more relevo binaries over the same data.
 #
-# Usage: measure-stores.sh [--runs N] [--idle SECONDS] NAME=BINARY...
+# Usage: measure-stores.sh [--runs N] [--idle SECONDS] [--mastermind NAME] NAME=BINARY...
 #   --runs   timed runs of each verb (default 50)
 #   --idle   how long the daemon is watched with nothing to do (default 3600;
 #            0 skips it)
+#   --mastermind
+#            whose bindings both verbs show. A sandbox resolves no session, and
+#            without one status refuses to guess; relevo mastermind list names
+#            them
 #   NAME     what the binary is called in the output: lowercase letters and
 #            digits, at most 12, because it is part of a socket path that an
 #            older binary binds
@@ -29,6 +33,7 @@ set -eu
 prog=measure-stores
 runs=50
 idle=3600
+mastermind=
 pid=
 sleeper=
 work=
@@ -64,7 +69,9 @@ relevo_in() {
 }
 
 # start_daemon starts the binary's daemon and returns once it holds its lock. A
-# verb timed before that would pay for the daemon's start, or start its own.
+# verb timed before that would pay for the daemon's start, or start its own. A
+# binary that keeps its data otherwise converts the copy before it takes the
+# lock, which takes minutes on a large one.
 start_daemon() {
 	_state=$1
 	_bin=$2
@@ -73,7 +80,7 @@ start_daemon() {
 	_i=0
 	while flock -n "$_state/relevo/.daemon.lock" true 2>/dev/null; do
 		kill -0 "$pid" 2>/dev/null || die "the daemon of $_bin exited: $(tail -n 3 "$_state/daemon.log")"
-		[ "$_i" -lt 600 ] || die "the daemon of $_bin did not take its lock within a minute"
+		[ "$_i" -lt 18000 ] || die "the daemon of $_bin did not take its lock within half an hour"
 		sleep 0.1
 		_i=$((_i + 1))
 	done
@@ -87,11 +94,11 @@ time_verb() {
 	_times="$_state/times"
 	: >"$_times"
 	# The first run settles the copy and fills the page cache, so it is not timed.
-	relevo_in "$_state" "$@" >"$_state/out" 2>&1 || die "$* failed: $(tail -n 3 "$_state/out")"
+	relevo_in "$_state" "$@" ${mastermind:+--mastermind "$mastermind"} >"$_state/out" 2>&1 || die "$* failed: $(tail -n 3 "$_state/out")"
 	_i=0
 	while [ "$_i" -lt "$runs" ]; do
 		_from=$(date +%s%N)
-		relevo_in "$_state" "$@" >"$_state/out" 2>&1 || die "$* failed: $(tail -n 3 "$_state/out")"
+		relevo_in "$_state" "$@" ${mastermind:+--mastermind "$mastermind"} >"$_state/out" 2>&1 || die "$* failed: $(tail -n 3 "$_state/out")"
 		_to=$(date +%s%N)
 		echo $(((_to - _from) / 1000)) >>"$_times"
 		_i=$((_i + 1))
@@ -137,12 +144,17 @@ while [ $# -gt 0 ]; do
 		if [ "$1" = --runs ]; then runs=$2; else idle=$2; fi
 		shift 2
 		;;
+	--mastermind)
+		[ $# -ge 2 ] && [ -n "$2" ] || refuse "--mastermind takes a name"
+		mastermind=$2
+		shift 2
+		;;
 	-*) refuse "unknown option $1" ;;
 	*) break ;;
 	esac
 done
 [ "$runs" -gt 0 ] || refuse "--runs must be at least 1"
-[ $# -gt 0 ] || refuse "usage: measure-stores.sh [--runs N] [--idle SECONDS] NAME=BINARY..."
+[ $# -gt 0 ] || refuse "usage: measure-stores.sh [--runs N] [--idle SECONDS] [--mastermind NAME] NAME=BINARY..."
 
 [ -n "${RELEVO_SANDBOX:-}" ] && [ -n "${SB:-}" ] && [ -f "$SB/sandbox" ] && [ "${XDG_STATE_HOME:-}" = "$SB/state" ] ||
 	refuse "this is not a sandbox; enter one with scripts/relevo-sandbox.sh shell <name>"

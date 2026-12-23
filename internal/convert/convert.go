@@ -29,12 +29,28 @@ type Options struct {
 	// Step is called after each step with its name, and an error from it ends the
 	// conversion there.
 	Step func(string) error
+	// Asked says that a person asked for this conversion, and not a command that needs the
+	// stores. Only then is it tried again after one that was found to be wrong.
+	Asked bool
+	// LeaveUnsent converts although changes wait to be exchanged with other machines.
+	LeaveUnsent bool
+
+	// serveTold says that somebody named ServeRoot.
+	serveTold bool
+	// stopped are the old processes that were stopped for this conversion.
+	stopped []process
+	// stopOld ends the old processes that were found; nil is stopAll.
+	stopOld func(context.Context, []process) error
+	// stopLimit bounds the wait for one process that was asked to end, and graceLimit that
+	// for a short command of the old version to be done. 0 stands for the usual ones.
+	stopLimit, graceLimit time.Duration
 }
 
 // The steps Options.Step is told of.
 const (
 	StepBuilt    = "built"
 	StepCompared = "compared"
+	StepListed   = "listed"
 	StepFinished = "finished"
 )
 
@@ -113,6 +129,13 @@ func into(ctx context.Context, o Options, dir string, rep *Report) error {
 	if err := errors.Join(old.unchanged(), sameFingerprints(before, after)); err != nil {
 		return err
 	}
+	o.Progress("opening the list of changes")
+	if err := openList(dir, old.self, now); err != nil {
+		return err
+	}
+	if err := errors.Join(ctx.Err(), o.Step(StepListed)); err != nil {
+		return err
+	}
 	if err := finish(ctx, dir, before, now); err != nil {
 		return err
 	}
@@ -120,6 +143,7 @@ func into(ctx context.Context, o Options, dir string, rep *Report) error {
 }
 
 func (o Options) withDefaults() Options {
+	o.serveTold = o.serveTold || o.ServeRoot != ""
 	if o.ServeRoot == "" {
 		o.ServeRoot = filepath.Join(o.Root, "serve")
 	}
@@ -134,6 +158,15 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Step == nil {
 		o.Step = func(string) error { return nil }
+	}
+	if o.stopLimit == 0 {
+		o.stopLimit = defaultStopLimit
+	}
+	if o.graceLimit == 0 {
+		o.graceLimit = defaultGraceLimit
+	}
+	if o.stopOld == nil {
+		o.stopOld = o.stopAll
 	}
 	return o
 }

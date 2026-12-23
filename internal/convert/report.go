@@ -11,6 +11,9 @@ import (
 // Report is what a conversion did, for the owner to read. It names rows by their
 // keys and never holds a value: a value can be a secret.
 type Report struct {
+	// Folder is where the stores are: in use, kept because they differ, or set aside. It is
+	// empty where there are none.
+	Folder string `json:"folder"`
 	// Counts are numbers by what they count.
 	Counts map[string]int `json:"counts"`
 	// Dropped are old rows and fields that nothing keeps, by the rule that says so.
@@ -21,11 +24,13 @@ type Report struct {
 	Notes []string `json:"notes"`
 	// Differences is empty unless the stores do not hold what the old files do.
 	Differences []Difference `json:"differences"`
+	// Aside are the rounds that are only in stores set aside before.
+	Aside []AsideRound `json:"aside"`
 }
 
 // NewReport is a report of nothing.
 func NewReport() *Report {
-	return &Report{Counts: map[string]int{}, Dropped: map[string]int{}, Changed: map[string]int{}, Notes: []string{}, Differences: []Difference{}}
+	return &Report{Counts: map[string]int{}, Dropped: map[string]int{}, Changed: map[string]int{}, Notes: []string{}, Differences: []Difference{}, Aside: []AsideRound{}}
 }
 
 func (r *Report) note(format string, args ...any) {
@@ -37,6 +42,8 @@ const (
 	// counts are whole either way.
 	maxNotes       = 200
 	maxDifferences = 200
+	// maxAside is larger: each is work that is in use nowhere.
+	maxAside = 5000
 )
 
 // Write prints the report.
@@ -54,6 +61,11 @@ func (r *Report) Write(w io.Writer) error {
 			fmt.Fprintf(&out, "  %8d  %s\n", part.of[what], what)
 		}
 	}
+	var aside []string
+	for _, r := range r.Aside {
+		aside = append(aside, r.String())
+	}
+	lines(&out, "Only in stores that were set aside", aside, maxAside)
 	lines(&out, "To look at", r.Notes, maxNotes)
 	var found []string
 	for _, d := range r.Differences {

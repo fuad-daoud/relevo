@@ -3,7 +3,6 @@ package convert
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -84,21 +83,12 @@ func (b *builder) looseFiles(ctx context.Context, yield func(source) bool) error
 // else. They are not read without a word from a person: the databases may be a copy
 // that was taken to another place, and the folders those of a server at work.
 func (b *builder) noteServer(ctx context.Context) error {
-	value, ok, err := b.old.kvValue(ctx, serverPointer)
-	if err != nil || !ok {
-		return err
+	root, err := b.old.serverRoot(ctx)
+	if err == nil && root != "" && filepath.Clean(root) != filepath.Clean(b.serve) {
+		b.rep.note("the server of this machine last kept its folders in %s, which was not read: --state names another one", root)
 	}
-	var at struct {
-		Root string `json:"root"`
-	}
-	if json.Unmarshal(value, &at) == nil && at.Root != "" && filepath.Clean(at.Root) != filepath.Clean(b.serve) {
-		b.rep.note("the server of this machine last kept its folders in %s, which was not read: --state names another one", at.Root)
-	}
-	return nil
+	return err
 }
-
-// serverPointer is the kv row in which a server says where it runs.
-const serverPointer = "serve.daemon"
 
 // holder is the binding a folder is of. finished is how many that only the history knows
 // had the folder's name.

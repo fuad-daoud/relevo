@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 	"time"
@@ -237,9 +236,7 @@ func cmdStatus(args []string) error {
 // never fail one. The scope is the exception: a statusline that cannot say whose
 // builders it is would read like a healthy session.
 func runStatusline(asJSON bool, mastermindRef string) error {
-	if fi, err := os.Stdin.Stat(); err != nil || view.ShouldDrainStdin(fi.Mode()) {
-		_, _ = io.Copy(io.Discard, os.Stdin)
-	}
+	drainStdin()
 	rt, err := newRuntime()
 	if err != nil {
 		// A sandboxed refusal is silence too: the prompt is not the place to

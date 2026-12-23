@@ -91,7 +91,8 @@ func mark(ctx context.Context, dir string, from []fingerprint, now time.Time) er
 	if err != nil {
 		return fmt.Errorf("mark the stores: %w", err)
 	}
-	_, err = pool.ExecContext(ctx, `INSERT INTO store_meta (key, value) VALUES (?, ?), (?, ?)`,
+	// An interruption in the middle of it could be reported although the mark is there.
+	_, err = pool.ExecContext(context.WithoutCancel(ctx), `INSERT INTO store_meta (key, value) VALUES (?, ?), (?, ?)`,
 		convertedAtKey, now.Format(newTime), convertedFromKey, string(raw))
 	if err := errors.Join(err, pool.Close()); err != nil {
 		return fmt.Errorf("mark the stores: %w", err)

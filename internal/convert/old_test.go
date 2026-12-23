@@ -33,6 +33,9 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if code, played := playChild(); played {
+		os.Exit(code)
+	}
 	if root := os.Getenv(readerEnv); root != "" {
 		if _, err := readEverything(root); err != nil {
 			fmt.Println(err)
@@ -226,7 +229,7 @@ func TestNoShmIsLeftBehind(t *testing.T) {
 	}
 
 	mustOpen(t, root).close()
-	if _, err := os.Stat(filepath.Join(left, "relevo.db-shm")); err != nil {
+	if _, err := os.Stat(filepath.Join(left, "relevo.db")); err != nil {
 		t.Errorf("a live reader lost its folder: %v", err)
 	}
 

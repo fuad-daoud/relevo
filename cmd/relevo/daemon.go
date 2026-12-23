@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/convert"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -106,7 +107,7 @@ func runDaemonPeek(preflight, check bool) (bool, error) {
 		// newRuntimePeek took no lock and opened no DB: a candidate
 		// binary's --preflight runs against the live database, so this
 		// returns before the DB open below.
-		fmt.Printf("ok %s %s\n", buildVersion(), upgrade.StoresCapability)
+		printPreflightOK()
 		return true, nil
 	}
 
@@ -120,6 +121,22 @@ func runDaemonPeek(preflight, check bool) (bool, error) {
 		return true, exitCodeErr{code: 1}
 	}
 	return true, nil
+}
+
+func printPreflightOK() {
+	fmt.Printf("ok %s %s %s\n", buildVersion(), upgrade.SplitCapability, upgrade.StoresCapability)
+}
+
+// warnOldVersionRan says when somebody worked with an older relevo after the conversion:
+// nothing of that is in the stores.
+func warnOldVersionRan(root string) {
+	change, err := convert.OldChange(root)
+	if err != nil {
+		slog.Warn("the old databases could not be looked at", "err", err)
+	}
+	if change != "" {
+		slog.Warn("an older relevo ran after its data was converted, and nothing it did since is in the stores; relevo convert --set-aside and then relevo convert take its data instead", "change", change)
+	}
 }
 
 // daemonHandles carries runDaemon's open state across its phases: the lock
@@ -257,6 +274,7 @@ func initDaemonRuntime(h *daemonHandles) error {
 		return err
 	}
 	h.rt = rt
+	go warnOldVersionRan(h.root) // it may have to read the whole old databases
 
 	// Nowhere else: a CLI one-shot (any other command) must not relaunch a
 	// builder it merely happens to observe as "exited, code unknown".
