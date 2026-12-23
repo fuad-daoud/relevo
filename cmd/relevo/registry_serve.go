@@ -58,6 +58,15 @@ var registryServeVerbs = []verbEntry{
 		Errors:  []string{"internal", "usage"},
 	},
 	{
+		Name:    "serve reassign",
+		Summary: "give the rounds a revoked client has not collected to another client",
+		Args:    "<lost> <other> [--state <dir>] [--json]",
+		Flags:   []string{"--json", "--state"},
+		Output:  "json:ServeReassignDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"client_not_found", "conflict", "internal", "not_available", "refused", "usage"},
+	},
+	{
 		Name:    "serve remove-stray",
 		Summary: "remove one stray worktree no binding owns on the server host",
 		Args:    "--owner <label|id> <name> [--state <dir>] [--json]",

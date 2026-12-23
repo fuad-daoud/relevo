@@ -359,8 +359,15 @@ func (s *Server) pruneOwnerRepos(id remote.ClientID, ownerRepoDir string, rt rel
 		slog.Warn("prune unused repos: list removed bindings failed", "owner", id, "err", err)
 		return 0
 	}
+	// One that was given to another client stays in the repository it was made in. Read
+	// last: a binding that is given away right now is in one of the two answers.
+	handed, err := rt.Store.HandedOver()
+	if err != nil {
+		slog.Warn("prune unused repos: list the bindings handed over failed", "owner", id, "err", err)
+		return 0
+	}
 	used := live
-	for _, held := range waiting {
+	for _, held := range append(waiting, handed...) {
 		used = append(used, held.Binding)
 	}
 

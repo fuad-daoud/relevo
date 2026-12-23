@@ -127,6 +127,9 @@ func (c roundCollector) collect(ctx context.Context, w remote.UnconfirmedRound) 
 	if w.ClientInstallation != "" && w.ClientInstallation != c.me {
 		return false, nil
 	}
+	if err := c.adopt(ctx, w); err != nil {
+		return false, err
+	}
 	own, err := c.ownCopy(w)
 	if err != nil {
 		return false, err
@@ -189,7 +192,7 @@ func (c roundCollector) round(ctx context.Context, own store.ArchivedBinding, w 
 	if err != nil {
 		return err
 	}
-	take := store.CollectedRound{RecordID: own.RecordID, Round: m.Round, Manifest: raw}
+	take := store.CollectedRound{RecordID: own.RecordID, Round: m.Round, Events: m.Events, Manifest: raw}
 	for _, f := range m.Files {
 		take.Files = append(take.Files, db.RoundFile{Name: f.Name, Round: m.Round, Hash: f.Hash, Bytes: f.Bytes, MTime: f.MTime})
 	}

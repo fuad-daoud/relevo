@@ -205,12 +205,35 @@ func (s *Server) handleUnconfirmed(w http.ResponseWriter, r *http.Request) {
 	}
 	out := remote.UnconfirmedRounds{Rounds: make([]remote.UnconfirmedRound, 0, len(waiting))}
 	for _, round := range waiting {
+		handed, err := handedOver(rt, round)
+		if err != nil {
+			writeCollectErr(w, err)
+			return
+		}
 		out.Rounds = append(out.Rounds, remote.UnconfirmedRound{
 			Binding: round.BindingID, Name: round.Name, Round: round.Number, ClosedAt: round.ClosedAt,
-			ClientInstallation: round.LinkMachine, ClientBindingID: round.LinkID,
+			ClientInstallation: round.LinkMachine, ClientBindingID: round.LinkID, HandedOver: handed,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handedOver describes the binding of a round that came from a lost client, nil for any
+// other. Such a binding is linked to itself.
+func handedOver(rt relevo.Runtime, round db.WaitingRound) (*remote.HandedOver, error) {
+	if round.LinkID != round.BindingID {
+		return nil, nil
+	}
+	held, err := rt.Store.Copy(round.BindingID)
+	if err != nil {
+		return nil, err
+	}
+	b := held.Binding
+	out := &remote.HandedOver{Role: b.Role, Shape: b.Shape, Feature: b.Feature, Ticket: b.Ticket}
+	if b.Serve != nil {
+		out.RepoID = b.Serve.RepoID
+	}
+	return out, nil
 }
 
 var errNotClosed = errors.New("the round is not closed")

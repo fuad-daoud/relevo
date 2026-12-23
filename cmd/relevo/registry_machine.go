@@ -3,8 +3,8 @@ package main
 var registryMachineVerbs = []verbEntry{
 	{
 		Name:    "machine",
-		Summary: "pair the machines of one owner, and list, rename or remove them",
-		Args:    "list|invite|join|rename|remove",
+		Summary: "pair the machines of one owner, and list, rename or remove them, and make this one a new one",
+		Args:    "list|invite|join|rename|remove|renew",
 		Flags:   []string{},
 		Exit:    []int{0, 2},
 		Errors:  []string{"usage"},
@@ -53,5 +53,14 @@ var registryMachineVerbs = []verbEntry{
 		Output:  "json:MachineRenameDoc",
 		Exit:    []int{0, 1, 2},
 		Errors:  []string{"internal", "refused", "usage"},
+	},
+	{
+		Name:    "machine renew",
+		Summary: "make this machine a new one, with its old data set aside",
+		Args:    "[--yes] [--json]",
+		Flags:   []string{"--json", "--yes"},
+		Output:  "json:MachineRenewDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"conflict", "internal", "refused", "usage"},
 	},
 }

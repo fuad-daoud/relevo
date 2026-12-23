@@ -129,7 +129,7 @@ func TestARefusalNamesTheCommandToRun(t *testing.T) {
 		"`relevo machine join`":                {ErrSameMachine},
 		"`relevo machine rename <name>`":       {ErrSameName},
 		"`relevo machine remove <name>`":       {ErrKnownThere, ErrKnownHere},
-		"docs/machines.md":                     {ErrSpentThere, ErrSpentHere},
+		"relevo machine renew":                 {ErrSpentThere, ErrSpentHere},
 		"`relevo config secret rm client.key`": {ErrSameKey},
 	} {
 		for _, err := range refusals {

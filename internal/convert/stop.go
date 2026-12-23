@@ -132,10 +132,10 @@ func (o Options) proved(ctx context.Context, p process) (ours bool, began time.T
 	}
 	f, known := factsOf(p.pid)
 	switch {
-	case known && f.same:
+	case known && f.same && o.own == nil:
 		return false, began, nil // it followed an upgrade, and waits for this conversion
 	case known:
-		return f.uid == os.Getuid() && f.runs(p.verb()) && (f.holds(o.oldLocks()) || sameFile(f.root, o.Root)), began, nil
+		return f.uid == os.Getuid() && f.runs(p.verb()) && (f.holds(o.locks()) || sameFile(f.root, o.Root)), began, nil
 	case handle.Signal(nothing) != nil:
 		return false, began, nil // it ended meanwhile
 	case p.serves:
@@ -213,6 +213,14 @@ func (o Options) oldLocks() []string {
 	return paths
 }
 
+// locks are the files that whoever has to be stopped holds.
+func (o Options) locks() []string {
+	if o.own != nil {
+		return o.own
+	}
+	return o.oldLocks()
+}
+
 // oldAtWork reports whether a process of the old version has one of the databases open.
 func (o Options) oldAtWork() bool {
 	for _, path := range o.oldLocks() {
@@ -252,7 +260,7 @@ func (o Options) holdOld(ctx context.Context, found []process) (release func(), 
 	got := make(chan held, 1)
 	limit := o.graceLimit + time.Duration(len(found))*o.stopLimit
 	go func() {
-		release, err := lockAll(ctx, o.oldLocks(), limit)
+		release, err := lockAll(ctx, o.locks(), limit)
 		got <- held{release, err}
 	}()
 	// Whatever is left of the wait must be over before this returns: it would take the
@@ -265,6 +273,10 @@ func (o Options) holdOld(ctx context.Context, found []process) (release func(), 
 		return nil, err
 	}
 	for _, p := range found {
+		if o.own != nil {
+			o.Progress(fmt.Sprintf("stopping the %s", p))
+			continue
+		}
 		o.Progress(fmt.Sprintf("stopping the older %s", p))
 	}
 	if err := o.stopOld(ctx, found); err != nil {
@@ -274,18 +286,21 @@ func (o Options) holdOld(ctx context.Context, found []process) (release func(), 
 		return giveUp(err)
 	}
 	h := <-got
+	if errors.Is(h.err, flock.ErrTimeout) && o.own != nil {
+		return nil, refuse("something still has the data open: %s, and then run this again", o.endTheRest(ctx))
+	}
 	if errors.Is(h.err, flock.ErrTimeout) {
-		return nil, refuse("a process of the older relevo still has the data open: %s, and then run this again", endTheRest(ctx, o.oldLocks()))
+		return nil, refuse("a process of the older relevo still has the data open: %s, and then run this again", o.endTheRest(ctx))
 	}
 	return h.release, h.err
 }
 
-// endTheRest says how to end who has paths open, which are none of the processes that the
+// endTheRest says how to end who has the files open, which are none of the processes that the
 // old data names. A person cannot be asked to find them where they can be found here.
-func endTheRest(ctx context.Context, paths []string) string {
+func (o Options) endTheRest(ctx context.Context) string {
 	var with []string
-	for _, pid := range processIDs() {
-		if f, known := factsOf(pid); known && !f.same && f.holds(paths) {
+	for _, pid := range o.holders() {
+		if f, known := factsOf(pid); known {
 			with = append(with, fmt.Sprintf("%s (it is %s)", howToEnd(ctx, pid), f.command()))
 		}
 	}
@@ -293,6 +308,21 @@ func endTheRest(ctx context.Context, paths []string) string {
 		return "end every daemon, server and command of it"
 	}
 	return "end it with " + strings.Join(with, " and with ")
+}
+
+// holders are the other processes that have one of the files open, none where the kernel
+// does not say. An older version is never the program that asks.
+func (o Options) holders() (all []int) {
+	paths := o.locks()
+	for _, pid := range processIDs() {
+		if pid == os.Getpid() {
+			continue
+		}
+		if f, known := factsOf(pid); known && (o.own != nil || !f.same) && f.holds(paths) {
+			all = append(all, pid)
+		}
+	}
+	return all
 }
 
 func lockAll(ctx context.Context, paths []string, limit time.Duration) (release func(), err error) {
@@ -306,7 +336,7 @@ func lockAll(ctx context.Context, paths []string, limit time.Duration) (release 
 		one, err := flock.Acquire(ctx, path, limit)
 		if err != nil {
 			release()
-			return nil, fmt.Errorf("keep the older relevo away: %w", err)
+			return nil, fmt.Errorf("keep relevo away: %w", err)
 		}
 		all = append(all, one)
 	}

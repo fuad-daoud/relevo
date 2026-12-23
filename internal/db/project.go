@@ -2,6 +2,7 @@ package db
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -273,4 +274,17 @@ func (t *Tx) answerMoves(from, to Project) (bool, error) {
 		return is < was, nil
 	}
 	return given > formatTime(hlc.Stamp(is).Time()), nil
+}
+
+// CommonDirs returns every git common directory of this machine that relevo has seen.
+func (d *DB) CommonDirs() ([]string, error) {
+	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT common_dir FROM project_dir ORDER BY common_dir`)
+	if err != nil {
+		return nil, fmt.Errorf("db: clones: %w", mapBusy(err))
+	}
+	dirs, err := collectRows(rows, scanString)
+	if err != nil {
+		return nil, fmt.Errorf("db: clones: %w", mapBusy(err))
+	}
+	return dirs, nil
 }

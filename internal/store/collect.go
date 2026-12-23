@@ -24,6 +24,8 @@ type CollectedRound struct {
 	// Row is the round as the server's history has it, nil when it has none.
 	Row   *db.Round
 	Files []db.RoundFile
+	// Events are the round's log entries on the server, in order.
+	Events []json.RawMessage
 	// Manifest is everything the server said of the round. It is kept as a file beside
 	// the others, as this machine's own entries may say less.
 	Manifest []byte
@@ -86,7 +88,8 @@ func (s *Store) Arriving(hash string, size int64) (*filestore.Partial, error) {
 // error, and nothing is saved then. Taking the same round again changes nothing.
 //
 // This machine's own file of a name stays what it is. One of the server's with other
-// contents is kept beside it.
+// contents is kept beside it. The same goes for its own log: only a binding that is here
+// for nothing but what it collects takes the server's.
 func (t *Tx) TakeRound(c CollectedRound) error {
 	d, err := t.s.dbForWrite()
 	if err != nil {
@@ -135,7 +138,55 @@ func (t *Tx) TakeRound(c CollectedRound) error {
 		}
 		take = append(take, f)
 	}
-	return d.Tx(func(tx *db.Tx) error { return tx.RoundTake(c.RecordID, c.Round, c.Row, take) })
+	log, err := t.s.adoptedLog(d, held, c)
+	if err != nil {
+		return err
+	}
+	return d.Tx(func(tx *db.Tx) error {
+		if log != nil {
+			if err := tx.BindingSave(*log); err != nil {
+				return err
+			}
+		}
+		return tx.RoundTake(c.RecordID, c.Round, c.Row, take)
+	})
+}
+
+// adoptedLog is what a round adds to a binding that was made here only to collect it, nil
+// for any other: its log, without which nothing here counts it as a round, and its number
+// when it is the newest. The server only ever adds to a log, so of a round that was taken
+// before, what follows its entries here is new. They are numbered as they come, because the
+// rounds need not come in their order.
+func (s *Store) adoptedLog(d *db.DB, held ArchivedBinding, c CollectedRound) (*db.BindingWrite, error) {
+	b := held.Binding
+	if b.Link == nil || b.Link.ID != held.RecordID {
+		return nil, nil
+	}
+	b.Round = max(b.Round, c.Round)
+	row, err := s.rowOf(held.RecordID, b, 0)
+	if err != nil {
+		return nil, err
+	}
+	log, err := d.Events(held.RecordID, 0)
+	if err != nil {
+		return nil, err
+	}
+	w, last, taken := &db.BindingWrite{Binding: row}, 0, 0
+	for _, e := range log {
+		last = e.Seq
+		if e.Round == c.Round {
+			taken++
+		}
+	}
+	for _, text := range c.Events[min(taken, len(c.Events)):] {
+		last++
+		e, err := ArrivedEvent(c.Round, last, string(text))
+		if err != nil {
+			return nil, err
+		}
+		w.Events = append(w.Events, e)
+	}
+	return w, nil
 }
 
 // besideOwn is the name of a server's file whose own name this machine uses for other

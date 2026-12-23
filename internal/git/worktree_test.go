@@ -131,6 +131,24 @@ func TestAddWorktreeCleansUpOnError(t *testing.T) {
 	}
 }
 
+// TestAddWorktreeLeavesATreeThatWasThere pins that a failed add removes nothing it did not
+// make: the tree of a binding that is no more can lie at the path, with work in it.
+func TestAddWorktreeLeavesATreeThatWasThere(t *testing.T) {
+	repoDir, first, _ := repoWithTwoCommits(t)
+	wtDir := t.TempDir()
+	work := filepath.Join(wtDir, "main.go")
+	if err := os.WriteFile(work, []byte("not committed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient("git", 5*time.Second, DefaultMaxPatchBytes)
+	if err := client.AddWorktree(context.Background(), repoDir, wtDir, "relevo/api", first); err == nil {
+		t.Error("a worktree was added over files")
+	}
+	if body, err := os.ReadFile(work); string(body) != "not committed" {
+		t.Errorf("the file that was there = %q, %v", body, err)
+	}
+}
+
 // slowCheckoutRepo is a repo whose checkouts stall: a smudge filter sleeps,
 // so a short-timeout client kills worktree add mid-checkout and leaves the
 // locked initializing registration the cleanup must clear.

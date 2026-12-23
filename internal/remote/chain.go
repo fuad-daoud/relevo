@@ -112,6 +112,9 @@ type ChainMemberView struct {
 	Name  string      `json:"name"`
 	Actor string      `json:"actor,omitempty"`
 	View  BindingView `json:"view"`
+	// ClientBindingID is the id the member's rounds are kept for: the one the sender's own
+	// member has, or gets when it makes one after a resume added it.
+	ClientBindingID string `json:"client_binding_id,omitempty"`
 	// Pinned says a person named View.Candidate. The chain's machine keeps it
 	// first in what a resume sends, also when its actor has it switched off.
 	Pinned bool              `json:"pinned,omitempty"`
@@ -175,6 +178,10 @@ type ChainResumeRequest struct {
 	// Params overrides the workflow's params, keyed by param name: the check, the
 	// budgets and the actors of the steps are among them.
 	Params map[string]string `json:"params,omitempty"`
+	// ClientInstallation and ClientActorIDs link the members this resume adds to the
+	// sender's own, as in a create. A member the chain has keeps the link it has.
+	ClientInstallation string            `json:"client_installation,omitempty"`
+	ClientActorIDs     map[string]string `json:"client_actor_ids,omitempty"`
 }
 
 type ChainStopResponse struct {

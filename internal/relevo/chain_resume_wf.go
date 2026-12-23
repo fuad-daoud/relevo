@@ -148,7 +148,7 @@ func chainResumeCommitWorkflow(ctx context.Context, rt Runtime, opts ResumeOptio
 		if err != nil {
 			return err
 		}
-		if prep, err = chainResumeCommitLocked(ctx, rt, tx, prep, plan); err != nil {
+		if prep, err = chainResumeCommitLocked(ctx, rt, tx, prep, plan, opts); err != nil {
 			return err
 		}
 		out, err = chainResumeApplyActionsLocked(ctx, rt, tx, opts, prep, plan)
@@ -302,12 +302,12 @@ func chainResumeStarting(before workflow.State, acts []workflow.Action, again bo
 // lock: the added members, what every member runs with, the raised caps, and the
 // committed engine state.
 // Every error goes through snap.restore.
-func chainResumeCommitLocked(ctx context.Context, rt Runtime, tx *store.Tx, prep chainResumePrepared, plan chainResumePlan) (chainResumePrepared, error) {
+func chainResumeCommitLocked(ctx context.Context, rt Runtime, tx *store.Tx, prep chainResumePrepared, plan chainResumePlan, opts ResumeOptions) (chainResumePrepared, error) {
 	row := prep.row
 	plans := len(plan.before.Iter["plans"].Items)
 	if len(plan.params) > 0 {
 		var err error
-		if row, err = chainResumeSyncMembers(ctx, rt, tx, row, plan.def, prep.snap); err != nil {
+		if row, err = chainResumeSyncMembers(ctx, rt, tx, row, plan.def, prep.snap, opts); err != nil {
 			return chainResumePrepared{}, prep.snap.restore(tx, err)
 		}
 	}

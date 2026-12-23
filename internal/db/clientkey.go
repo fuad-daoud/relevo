@@ -17,7 +17,7 @@ var (
 	// ErrPairedBefore refuses a new key for a machine that another one can know by the key it
 	// has: that one holds it to the key for ever.
 	ErrPairedBefore = refusal.Sentinel("this machine was paired, and its other machines know it by its key, so it keeps that one; " +
-		"for another key it has to become a new machine: see docs/machines.md")
+		"for another key it has to become a new machine, with `relevo machine renew`")
 	// ErrOpenOnServer refuses one while a server works for the key this machine has.
 	ErrOpenOnServer = refusal.Sentinel("a server still works for this machine's key; wait for the round or the chain there to end, or stop it")
 )

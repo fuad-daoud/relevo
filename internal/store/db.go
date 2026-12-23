@@ -1,6 +1,8 @@
 package store
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/flock"
 	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
@@ -28,6 +31,14 @@ func (s *Store) dbForWrite() (*db.DB, error) {
 	return s.dbh, s.dbErr
 }
 
+// inUseLimit is how long an open waits while the stores are replaced.
+const inUseLimit = time.Minute
+
+// InUseLock is the file that whoever has the stores under root open to write shares a lock
+// on until it closes them. Who holds it alone can put other stores in their place: no
+// process goes on in the old ones, and none opens the new ones as the old machine.
+func InUseLock(root string) string { return db.StoresDir(root) + ".in-use" }
+
 // OpenStores opens the stores under root for the machine the installation file
 // beside them names, making root, the file and the stores when they are absent.
 // busy bounds each wait for a turn to write; zero keeps the defaults.
@@ -41,11 +52,23 @@ func OpenStores(root string, busy time.Duration) (*db.DB, error) {
 	if err := os.MkdirAll(root, tmpdir.StateRootMode); err != nil {
 		return nil, fmt.Errorf("create %s: %w", root, db.NotWritable(err))
 	}
-	inst, err := installation.Load(root)
+	release, err := flock.AcquireShared(context.Background(), InUseLock(root), cmp.Or(busy, inUseLimit))
+	if errors.Is(err, flock.ErrTimeout) {
+		return nil, fmt.Errorf("relevo machine renew replaces the stores: %w: %w", db.ErrBusy, err)
+	}
 	if err != nil {
 		return nil, db.NotWritable(err)
 	}
-	return db.Open(dir, db.Options{Machine: inst.ID, Label: inst.Label, Busy: busy})
+	inst, err := installation.Load(root)
+	if err != nil {
+		release()
+		return nil, db.NotWritable(err)
+	}
+	d, err := db.Open(dir, db.Options{Machine: inst.ID, Label: inst.Label, Busy: busy, Closed: release})
+	if err != nil {
+		release()
+	}
+	return d, err
 }
 
 // dbForRead returns the store's database handle without creating the database:

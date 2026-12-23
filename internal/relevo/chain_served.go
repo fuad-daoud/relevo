@@ -426,6 +426,9 @@ func servedChainViewMembers(rt Runtime, c db.ChainRow, view remote.ChainView, re
 			// The server alone knows when a limit moved the member off its pin.
 			Pinned: b.BuilderPinned,
 		}
+		if b.Link != nil {
+			mv.ClientBindingID = b.Link.ID
+		}
 		if b.Serve != nil {
 			for n := b.Serve.ConfirmedRound + 1; n <= b.Serve.ClosedRound; n++ {
 				f := servedRoundFacts(entries, n)

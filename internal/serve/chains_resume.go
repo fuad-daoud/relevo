@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,7 +74,7 @@ func readChainResume(w http.ResponseWriter, r *http.Request, name string, limits
 		writeErr(w, http.StatusUpgradeRequired, remote.CodeVersion, upgradeChainSender)
 		return refused()
 	}
-	if bad := badChainParams(func(name string) string { return req.Params[name] }); bad != "" {
+	if bad := cmp.Or(badChainParams(func(name string) string { return req.Params[name] }), validateChainActorIDs(req.ClientActorIDs)); bad != "" {
 		writeErr(w, http.StatusBadRequest, remote.CodeInvalid, bad)
 		return refused()
 	}
@@ -82,7 +83,10 @@ func readChainResume(w http.ResponseWriter, r *http.Request, name string, limits
 		writeChainPreflightError(w, err)
 		return refused()
 	}
-	return relevo.ResumeOptions{Name: name, Rounds: req.Settings, Named: req.Named, From: req.From, Params: req.Params}, notice, true
+	return relevo.ResumeOptions{
+		Name: name, Rounds: req.Settings, Named: req.Named, From: req.From, Params: req.Params,
+		ClientInstallation: req.ClientInstallation, ClientActorIDs: req.ClientActorIDs,
+	}, notice, true
 }
 
 // badChainWorkflow holds the budgets a create's workflow carries to the bounds a

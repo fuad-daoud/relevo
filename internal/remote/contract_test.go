@@ -379,6 +379,9 @@ func filledChainMemberView() ChainMemberView {
 		Actor:  "builder",
 		View:   filledBindingView(),
 		Pinned: true,
+
+		ClientBindingID: "01CLIENTBINDING0000000000",
+
 		Rounds: []ClosedRoundView{filledClosedRoundView()},
 	}
 }
@@ -429,6 +432,9 @@ func filledChainResumeRequest() ChainResumeRequest {
 		Named:    []string{"builder"},
 		From:     "review",
 		Params:   map[string]string{"gate": "make check"},
+
+		ClientInstallation: "01CLIENTINSTALLATION00000",
+		ClientActorIDs:     map[string]string{"builder": "01CLIENTBINDING0000000000"},
 	}
 }
 
@@ -496,10 +502,15 @@ func filledManifest() Manifest {
 	}
 }
 
+func filledHandedOver() *HandedOver {
+	return &HandedOver{RepoID: strings.Repeat("a", 64), Role: "builder", Shape: "writer", Feature: "billing", Ticket: "o/r#1"}
+}
+
 func filledUnconfirmedRounds() UnconfirmedRounds {
 	return UnconfirmedRounds{Rounds: []UnconfirmedRound{{
 		Binding: "01BINDING00000000000000000", Name: "test-binding", Round: 2, ClosedAt: fixedTime,
 		ClientInstallation: "01MACHINE00000000000000000", ClientBindingID: "01COPY00000000000000000000",
+		HandedOver: filledHandedOver(),
 	}}}
 }
 
@@ -543,6 +554,7 @@ var protoCases = []protoTypeCase{
 	{"UnbindResponse", filledUnbindResponse(), func() any { return new(UnbindResponse) }},
 	{"Manifest", filledManifest(), func() any { return new(Manifest) }},
 	{"ManifestFile", filledManifest().Files[0], func() any { return new(ManifestFile) }},
+	{"HandedOver", *filledHandedOver(), func() any { return new(HandedOver) }},
 	{"UnconfirmedRound", filledUnconfirmedRounds().Rounds[0], func() any { return new(UnconfirmedRound) }},
 	{"UnconfirmedRounds", filledUnconfirmedRounds(), func() any { return new(UnconfirmedRounds) }},
 	{"ConfirmRequest", ConfirmRequest{

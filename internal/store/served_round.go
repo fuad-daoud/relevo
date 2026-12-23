@@ -235,11 +235,15 @@ func (s *Store) WaitingRounds() ([]db.WaitingRound, error) {
 // RemovedServed returns the bindings of this store's client that left the live list and
 // were not purged.
 func (s *Store) RemovedServed() ([]ArchivedBinding, error) {
+	return s.archivedRows(func(d *db.DB) ([]db.Binding, error) { return d.RemovedServed(s.owner) })
+}
+
+func (s *Store) archivedRows(query func(*db.DB) ([]db.Binding, error)) ([]ArchivedBinding, error) {
 	d, err := s.dbForRead()
 	if err != nil || d == nil {
 		return nil, err
 	}
-	rows, err := d.RemovedServed(s.owner)
+	rows, err := query(d)
 	if err != nil {
 		return nil, err
 	}

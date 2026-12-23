@@ -230,7 +230,7 @@ func TestRemovedMachineIsRefusedThroughAThird(t *testing.T) {
 	}
 }
 
-const becomesNew = "it has to become a new machine: see docs/machines.md"
+const becomesNew = "it has to become a new machine, with `relevo machine renew` there"
 
 // TestAMachineHasOneIDAndOneKeyForLife sends what a machine would say that came back with another
 // key, after it was removed, or under another id. Each is refused, straight and through a third

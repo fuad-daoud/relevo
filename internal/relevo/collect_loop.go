@@ -3,9 +3,13 @@ package relevo
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/config"
+	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -29,7 +33,7 @@ func (l *collectLoop) begin(ctx context.Context, rt Runtime, closed map[string]b
 	if rt.Remote == nil {
 		return
 	}
-	servers, err := rt.Store.CollectServers()
+	servers, err := collectFrom(rt)
 	if err != nil {
 		slog.Warn("list the servers to collect from", "err", err)
 		return
@@ -59,6 +63,26 @@ func (l *collectLoop) begin(ctx context.Context, rt Runtime, closed map[string]b
 	}
 }
 
+// collectFrom returns every server that ran rounds for this machine, and every configured
+// one: its admin can give a machine the rounds of a lost one.
+func collectFrom(rt Runtime) ([]string, error) {
+	servers, err := rt.Store.CollectServers()
+	if err != nil || rt.Config == nil {
+		return servers, err
+	}
+	body, ok, err := rt.Config.Body(config.Servers)
+	if err != nil || !ok {
+		return servers, err
+	}
+	configured, err := remote.ParseServers(body)
+	if err != nil {
+		return servers, err
+	}
+	servers = slices.AppendSeq(servers, maps.Keys(configured))
+	slices.Sort(servers)
+	return slices.Compact(servers), nil
+}
+
 func (l *collectLoop) finished(server string) {
 	if r := recover(); r != nil {
 		slog.Error("collecting rounds panicked", "server", server, "panic", r)
@@ -82,8 +106,15 @@ func uncollected(rt Runtime) ([]store.CollectProblem, error) {
 	if err != nil {
 		return nil, err
 	}
+	used, err := rt.Store.CollectServers()
+	if err != nil {
+		return nil, err
+	}
 	var out []store.CollectProblem
 	for _, p := range all {
+		if p.Round == 0 && !slices.Contains(used, p.Server) {
+			continue // it may have nothing for this machine, which never used it
+		}
 		var grace time.Duration
 		switch {
 		case p.Unsettled:

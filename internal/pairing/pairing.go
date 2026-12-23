@@ -111,14 +111,14 @@ var (
 	ErrStartAgain  = refusal.Sentinel("the join has to start again; run the same command once more")
 	ErrVersion     = refusal.Sentinel("the two machines speak different sync versions")
 	ErrSameMachine = refusal.Sentinel("both machines have the same id: one state directory is a copy of the other. " +
-		"Start the copy with an empty state directory, then run `relevo machine invite` and `relevo machine join` again")
+		"Run `relevo machine renew --yes` on the copy, then `relevo machine invite` and `relevo machine join` again")
 	ErrSameName = refusal.Sentinel("both machines have the same name; rename one with `relevo machine rename <name>`")
 	ErrSameKey  = refusal.Sentinel("both machines hold the same key, and the other one could not take a new one; the log of its daemon says why. " +
 		"Put that right there, or run `relevo config secret rm client.key` on this machine if it was never paired, and join again")
 	ErrKnownThere = refusal.Sentinel("the other machine already trusts a different machine with this one's name; " +
 		"rename this one with `relevo machine rename <name>`, or remove that one there first with `relevo machine remove <name>`")
 	ErrSpentThere = refusal.Sentinel("the other machine removed this one, or knows its id with another key or its key with another id; " +
-		"this machine has to become a new one: see docs/machines.md")
+		"this machine has to become a new one, with `relevo machine renew`")
 )
 
 // The reasons only the joining machine gives.
@@ -127,7 +127,7 @@ var (
 	ErrKnownHere        = refusal.Sentinel("this machine already trusts a different machine with that name; " +
 		"rename one of the two with `relevo machine rename <name>`, or remove it here first with `relevo machine remove <name>`")
 	ErrSpentHere = refusal.Sentinel("this machine removed the other one, or knows its id with another key or its key with another id; " +
-		"the other machine has to become a new one: see docs/machines.md")
+		"the other machine has to become a new one, with `relevo machine renew` there")
 	ErrBadAnswer   = refusal.Sentinel("the other machine did not give a valid answer")
 	ErrFailedThere = errors.New("the other machine failed at its own work; the log of its daemon says why")
 	// ErrUnproven is the one to stop at: whoever answered does not hold the code.

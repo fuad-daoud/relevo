@@ -73,7 +73,10 @@ func (s *Store) DaemonRunning() (bool, error) {
 	return !free, nil
 }
 
-func (s *Store) daemonLockPath() string { return filepath.Join(s.root, daemonLockFileName) }
+func (s *Store) daemonLockPath() string { return DaemonLockFile(s.root) }
+
+// DaemonLockFile is the file that the daemon of root has locked while it runs.
+func DaemonLockFile(root string) string { return filepath.Join(root, daemonLockFileName) }
 
 func (s *Store) openDaemonLockFile() (*os.File, error) {
 	if err := os.MkdirAll(s.root, tmpdir.StateRootMode); err != nil {

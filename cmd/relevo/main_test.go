@@ -11,10 +11,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,6 +109,9 @@ func runCmdTestDaemonHelper() int {
 		return 1
 	}
 	defer func() { _ = d.Close() }()
+	if os.Getenv(cmdTestDaemonHelperEnv) == daemonHolds {
+		return holdAsDaemon(root, d)
+	}
 	rt, err := newRuntimeOn(root, d)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon helper: runtime: %v\n", err)
@@ -1905,4 +1910,31 @@ func TestStatusLineFlags(t *testing.T) {
 			}
 		}
 	})
+}
+
+// daemonHolds, as the value of cmdTestDaemonHelperEnv, has the child be the daemon of its
+// state root until it is asked to end.
+const daemonHolds = "holds"
+
+func holdAsDaemon(root string, d *db.DB) int {
+	st := store.NewShared(root, "", d)
+	lock, err := st.AcquireDaemonLock()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "daemon helper: lock: %v\n", err)
+		return 1
+	}
+	defer func() { _ = lock.Close() }()
+	asked := make(chan os.Signal, 1)
+	signal.Notify(asked, syscall.SIGTERM)
+	if err := st.WriteDaemonInfo(store.DaemonInfo{PID: os.Getpid(), StartedAt: time.Now()}); err != nil {
+		fmt.Fprintf(os.Stderr, "daemon helper: info: %v\n", err)
+		return 1
+	}
+	fmt.Println("ready")
+	select {
+	case <-asked:
+		return 0
+	case <-time.After(time.Minute):
+		return 1
+	}
 }

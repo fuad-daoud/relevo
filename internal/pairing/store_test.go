@@ -289,7 +289,7 @@ func TestAKeyThatIsReplacedOnTheJoinerIsNotSaved(t *testing.T) {
 	defer cancel()
 	_, err := Join(ctx, &replaced{Pairing: desk.Pairing}, time.Now, to)
 	if !errors.Is(err, refusal.ErrRefused) || !strings.Contains(err.Error(), "run `relevo machine remove desk` there") ||
-		!strings.Contains(err.Error(), "docs/machines.md") {
+		!strings.Contains(err.Error(), "relevo machine renew") {
 		t.Fatalf("the join whose key changed = %v, want a refusal that says what to do", err)
 	}
 	if desk.self().Key.Public.Equal(old.Public) {
@@ -552,7 +552,7 @@ func TestARemovedMachineStaysOut(t *testing.T) {
 	sameKey.giveKey(them.Key)
 	for name, h := range map[string]*home{"the machine": laptop, "its key under another id": sameKey} {
 		for range 2 {
-			if _, err := h.join(zen.offer()); !errors.Is(err, ErrSpentThere) || !strings.Contains(err.Error(), "docs/machines.md") {
+			if _, err := h.join(zen.offer()); !errors.Is(err, ErrSpentThere) || !strings.Contains(err.Error(), "relevo machine renew") {
 				t.Errorf("%s joins again = %v, want ErrSpentThere and what to do", name, err)
 			}
 			h.restart()

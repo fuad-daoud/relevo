@@ -139,7 +139,7 @@ func chainPullMembers(rt Runtime, c db.ChainRow, view remote.ChainView) (db.Chai
 // lock: a missing binding gets a mirror built from the start plan, and every
 // member's column is written. With every member gone there is no sibling to
 // model a new binding on, so an unbuildable member is skipped.
-func chainPullAddedBindings(tx *store.Tx, cur *db.ChainRow, view remote.ChainView, plan chainServerPlan, repoRef *store.RepoRef, haveSibling bool, existing []db.ChainMemberRow) ([]db.ChainMemberRow, bool, error) {
+func chainPullAddedBindings(st *store.Store, tx *store.Tx, cur *db.ChainRow, view remote.ChainView, plan chainServerPlan, repoRef *store.RepoRef, haveSibling bool, existing []db.ChainMemberRow) ([]db.ChainMemberRow, bool, error) {
 	var added []db.ChainMemberRow
 	changed := false
 	for _, mv := range view.Members {
@@ -151,7 +151,11 @@ func chainPullAddedBindings(tx *store.Tx, cur *db.ChainRow, view remote.ChainVie
 				continue
 			}
 			opts := ChainOptions{Name: cur.Name, Feature: cur.Feature, Ticket: cur.Ticket}
-			nb := chainMirrorMember(opts, plan, mv, db.NewID(), repoRef)
+			id, err := chainMirrorID(st, mv.ClientBindingID)
+			if err != nil {
+				return nil, false, err
+			}
+			nb := chainMirrorMember(opts, plan, mv, id, repoRef)
 			// A fresh mirror holds none of this member's rounds: the install
 			// in this same pass walks them from the first.
 			nb.Round = 1
@@ -168,6 +172,19 @@ func chainPullAddedBindings(tx *store.Tx, cur *db.ChainRow, view remote.ChainVie
 		changed = true
 	}
 	return added, changed, nil
+}
+
+// chainMirrorID is the id of a new mirror member: the one the server keeps its rounds
+// for, unless the server names none or one that a binding here has already.
+func chainMirrorID(st *store.Store, kept string) (string, error) {
+	if !recordIDRe.MatchString(kept) {
+		return db.NewID(), nil
+	}
+	_, err := st.Copy(kept)
+	if errors.Is(err, store.ErrNotFound) {
+		return kept, nil
+	}
+	return db.NewID(), err
 }
 
 // chainPullPersistMembers writes the view's members in one lock section: the
@@ -187,7 +204,7 @@ func chainPullPersistMembers(rt Runtime, c db.ChainRow, view remote.ChainView, p
 		if err != nil {
 			return err
 		}
-		added, changed, err := chainPullAddedBindings(tx, &cur, view, plan, repoRef, haveSibling, existing)
+		added, changed, err := chainPullAddedBindings(rt.Store, tx, &cur, view, plan, repoRef, haveSibling, existing)
 		if err != nil {
 			return err
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/bugreport"
 	"github.com/fuad-daoud/relevo/internal/config"
+	"github.com/fuad-daoud/relevo/internal/convert"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/pairing"
@@ -211,7 +213,7 @@ func TestEveryMachineRefusalNamesWhatToRun(t *testing.T) {
 		code errorCode
 		says string
 	}{
-		"no verb":                  {[]string{"machine"}, codeUsage, "wants list, invite, join, rename or remove"},
+		"no verb":                  {[]string{"machine"}, codeUsage, "wants list, invite, join, rename, remove or renew"},
 		"a join without its verb":  {append([]string{"machine"}, join...), codeUsage, "wants list"},
 		"list takes nothing":       {[]string{"machine", "list", "x"}, codeUsage, "no argument"},
 		"list has no such flag":    {[]string{"machine", "list", "--yes"}, codeUsage, "yes"},
@@ -480,6 +482,10 @@ func TestContractMachineDocs(t *testing.T) {
 		"machine-join-json":   machineJoinDocOf(zen),
 		"machine-rename-json": MachineRenameDoc{ID: "m_laptop", Name: "laptop", OldName: "arch"},
 		"machine-remove-json": machineRemoveDocOf(pairing.Gone{ID: "m_zen", Name: "zen", Client: "SHA256:2b3c4d5e6f70", Servers: []string{"contabo"}}),
+		"machine-renew-json": machineRenewDocOf(&convert.Renewed{
+			ID: "m_new", Name: "laptop", Key: keys.MarshalPublic(bytes.Repeat([]byte{1}, 32), ""), OldID: "m_laptop", OldKey: keys.MarshalPublic(bytes.Repeat([]byte{2}, 32), ""),
+			Folder: "/state/relevo/.stores.renewed-20260929T121000.000Z", Bindings: 3, Rounds: 41, Uncollected: 2, Servers: []string{"contabo"},
+		}),
 	} {
 		t.Run(golden, func(t *testing.T) { assertGolden(t, golden, encodeDoc(t, doc)) })
 	}

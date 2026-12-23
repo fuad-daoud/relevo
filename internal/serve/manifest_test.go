@@ -323,6 +323,23 @@ func TestRoundContentServesOnlyTheRoundsFiles(t *testing.T) {
 			}
 		}
 	}
+	// Another round of the same binding has files that this one does not name.
+	form, ct := makeRoundForm(t, 2, "# Plan 2", nil)
+	next, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds", form, ct)
+	requireStatus(t, next, body, http.StatusCreated)
+	if err := os.WriteFile(rt.Store.CheckLogPath("api", 2, 1), []byte("of round 2 alone\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	finishRound(t, env, rt, "api", 2)
+	settleStreams(t, rt, "api")
+	second := askManifest(t, env, "api", 2)
+	i := slices.IndexFunc(second.Files, func(f remote.ManifestFile) bool { return f.Bytes == int64(len("of round 2 alone\n")) })
+	if i < 0 {
+		t.Fatalf("round 2 names %+v", second.Files)
+	}
+	if resp, _ := ask(second.Files[i].Hash, ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a file of round 2 asked for as one of round 1 = %d, want 404", resp.StatusCode)
+	}
 	for _, f := range web.Files {
 		shared := slices.ContainsFunc(m.Files, func(own remote.ManifestFile) bool { return own.Hash == f.Hash })
 		if resp, _ := ask(f.Hash, ""); !shared && resp.StatusCode != http.StatusNotFound {

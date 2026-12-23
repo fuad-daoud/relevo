@@ -21,7 +21,7 @@ import (
 // pairingIsPower is said before anything is paired, on both machines.
 const pairingIsPower = "A paired machine can decide what runs here: the settings it shares hold commands and the instructions of the agents."
 
-const machineWants = "relevo machine wants list, invite, join, rename or remove"
+const machineWants = "relevo machine wants list, invite, join, rename, remove or renew"
 
 // cmdMachine dispatches the verbs about the owner's other machines.
 func cmdMachine(args []string) error {
@@ -39,6 +39,8 @@ func cmdMachine(args []string) error {
 		return machineError(cmdMachineRename(args[1:]))
 	case "remove":
 		return machineError(cmdMachineRemove(args[1:]))
+	case "renew":
+		return machineError(cmdMachineRenew(args[1:]))
 	case "help", "-h", "--help":
 		fmt.Println(machineWants)
 		return nil

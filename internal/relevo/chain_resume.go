@@ -53,6 +53,10 @@ type ResumeOptions struct {
 	Rounds remote.ChainRoundSettings
 	// Named are the actors of Rounds whose first candidate a person named.
 	Named []string
+	// ClientInstallation and ClientActorIDs are the sender's link facts, for the members
+	// this resume adds.
+	ClientInstallation string
+	ClientActorIDs     map[string]string
 }
 
 // ChainResume continues a chain a human has looked at. The flags override the

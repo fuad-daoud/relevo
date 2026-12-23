@@ -12,6 +12,9 @@ import (
 // replaced whole, because an installation without one would take another id.
 func Rename(root, label string) (err error) {
 	path := filepath.Join(root, FileName)
+	if _, _, err := Read(root); err != nil {
+		return err
+	}
 	inst, err := read(path)
 	if err != nil {
 		return err

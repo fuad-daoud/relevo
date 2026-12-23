@@ -287,7 +287,7 @@ func TestAPairedMachineTakesNoOtherKey(t *testing.T) {
 	writeFile(t, file, string(newClientKey(t)), 0o600)
 	_, imports := s.ImportFiles(dir, time.Now())
 	for name, err := range map[string]error{"set": s.PutSecret(SecretClientKey, newClientKey(t)), "rm": s.SecretDelete(SecretClientKey), "import": imports} {
-		if !errors.Is(err, db.ErrPairedBefore) || !strings.Contains(err.Error(), "docs/machines.md") {
+		if !errors.Is(err, db.ErrPairedBefore) || !strings.Contains(err.Error(), "relevo machine renew") {
 			t.Errorf("%s = %v, want ErrPairedBefore and what to do", name, err)
 		}
 	}

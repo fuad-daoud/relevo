@@ -3,7 +3,9 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -236,6 +238,74 @@ func TestTakeRoundAddsToABindingThatIsGone(t *testing.T) {
 	}
 	if servers, err := s.CollectServers(); err != nil || !slices.Equal(servers, []string{"zen"}) {
 		t.Errorf("CollectServers = %v, %v, want zen, though its binding is gone", servers, err)
+	}
+}
+
+// TestTakeRoundGivesItsLogToABindingMadeToCollectIt takes rounds out of their order, and one
+// again after the server had more of it. A binding that is here for more keeps its own log
+// and round.
+func TestTakeRoundGivesItsLogToABindingMadeToCollectIt(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	const given = "01GIVEN"
+	if err := s.WithLock(func(tx *Tx) error {
+		return tx.SaveRemoved(Binding{
+			RecordID: given, Name: "api", CWD: t.TempDir(), State: StateDone, Round: 1,
+			Builder: Endpoint{Mode: ModeRemote, Server: "zen"}, Link: &RemoteLink{ID: given},
+		}, "zen")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	save(t, s, Binding{Name: "webshop", CWD: t.TempDir(), Round: 4, State: StateActive, Link: &RemoteLink{ID: "01THEIRS"}})
+	own, err := s.RecordID("webshop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := func(round int, kinds ...Kind) (out []json.RawMessage) {
+		for _, k := range kinds {
+			out = append(out, fmt.Appendf(nil, `{"ts":"2026-01-02T03:04:05Z","round":%d,"direction":"to_planner","kind":%q,"confirmed":false}`, round, k))
+		}
+		return out
+	}
+	for _, c := range []CollectedRound{
+		{Round: 3, Events: said(3, KindPrompt, KindReport)},
+		{Round: 2, Events: said(2, KindPrompt)},
+		{Round: 2, Events: said(2, KindPrompt)},
+		{Round: 2, Events: said(2, KindPrompt, KindReport)},
+	} {
+		c.Manifest = []byte("{}")
+		for _, c.RecordID = range []string{given, own} {
+			if err := take(s, c); err != nil {
+				t.Fatalf("TakeRound of round %d of %s: %v", c.Round, c.RecordID, err)
+			}
+		}
+	}
+	broken := CollectedRound{RecordID: given, Round: 4, Manifest: []byte("{}"), Events: []json.RawMessage{[]byte(`"rain"`)}}
+	if err := take(s, broken); err == nil {
+		t.Error("TakeRound took an entry that is none")
+	}
+	for id, want := range map[string]struct {
+		round int
+		log   string
+	}{given: {3, "1:3 prompt true, 2:3 report true, 3:2 prompt true, 4:2 report true"}, own: {4, ""}} {
+		held, err := s.Copy(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, err := s.ArchivedLog(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range log {
+			got = append(got, fmt.Sprintf("%d:%d %s %v", e.Seq, e.Round, e.Kind, e.Confirmed))
+		}
+		if held.Binding.Round != want.round || strings.Join(got, ", ") != want.log {
+			t.Errorf("%s is on round %d with the log %v, want round %d and %s", id, held.Binding.Round, got, want.round, want.log)
+		}
+	}
+	if _, err := s.RecordID("api"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the binding is on the live list: %v", err)
 	}
 }
 

@@ -133,9 +133,14 @@ func TestABindingThatEndsIsHeldWhole(t *testing.T) {
 // which order.
 func TestWaitingRoundsAreTheOwnersOldestFirst(t *testing.T) {
 	d := openTestDB(t)
-	for i, name := range []string{"c", "a", "b"} {
+	// They close in another order than they were made in, and than their ids have.
+	for _, made := range []struct {
+		name   string
+		closed time.Duration
+	}{{"c", time.Hour}, {"a", 2 * time.Hour}, {"b", 0}, {"d", 0}} {
+		name := made.name
 		b := newTestBinding(name, repoSeenAt)
-		b.Owner, b.Round, b.ServedClosed, b.UpdatedAt = "c1", 2, 1, repoSeenAt.Add(time.Duration(i)*time.Hour)
+		b.Owner, b.Round, b.ServedClosed, b.UpdatedAt = "c1", 2, 1, repoSeenAt.Add(made.closed)
 		b.LinkMachine, b.LinkID = "m1", "link-"+name
 		if name == "b" {
 			b.Owner = "c2"
@@ -150,7 +155,7 @@ func TestWaitingRoundsAreTheOwnersOldestFirst(t *testing.T) {
 	for _, w := range waiting {
 		got = append(got, w.Name+" "+w.LinkMachine+" "+w.LinkID)
 	}
-	if want := []string{"c m1 link-c", "a m1 link-a"}; !slices.Equal(got, want) {
+	if want := []string{"d m1 link-d", "c m1 link-c", "a m1 link-a"}; !slices.Equal(got, want) {
 		t.Errorf("waiting = %q, want %q", got, want)
 	}
 }

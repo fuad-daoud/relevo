@@ -45,8 +45,21 @@ type Installation struct {
 // not write -- `relevo bugreport` opens the machine read-only -- calls this
 // rather than Load, which mints the file, and a read must never mint. A file
 // that is present but not this shape is still an error.
+//
+// Stores that took the place of others hold the file of the machine they belong to until the
+// first reader puts it here, so nobody opens them as the machine that was here before.
 func Read(root string) (Installation, bool, error) {
-	inst, err := read(filepath.Join(root, FileName))
+	path, came := filepath.Join(root, FileName), filepath.Join(db.StoresDir(root), FileName)
+	// Looked for first: a rename can fail for the file system, as on one that is read-only,
+	// before it says that there is no such file. Another reader can still be quicker.
+	_, err := os.Lstat(came)
+	if err == nil {
+		err = os.Rename(came, path)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Installation{}, false, fmt.Errorf("installation: take over the one of the stores: %w", err)
+	}
+	inst, err := read(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Installation{}, false, nil
 	}
@@ -60,8 +73,6 @@ func Read(root string) (Installation, bool, error) {
 // The file is authoritative: a second Load returns the same id, and two roots
 // get different ids because each mints its own.
 func Load(root string) (Installation, error) {
-	path := filepath.Join(root, FileName)
-
 	inst, ok, err := Read(root)
 	if err != nil {
 		return Installation{}, err
@@ -69,7 +80,7 @@ func Load(root string) (Installation, error) {
 	if ok {
 		return inst, nil
 	}
-	return mint(path)
+	return Mint(root, hostname())
 }
 
 // read decodes the installation file at path. A missing file reports
@@ -90,17 +101,17 @@ func read(path string) (Installation, error) {
 	return inst, nil
 }
 
-// mint creates the installation file at path. The id is written to a temp
+// Mint creates the installation file in dir, with a new id. The id is written to a temp
 // file and linked into place, so a racing loader sees no file or the whole
 // file, never a partial one. Link rather than rename: a link fails on an
 // existing file, so every loser keeps the winner's id instead of replacing it.
-func mint(path string) (Installation, error) {
-	dir := filepath.Dir(path)
+func Mint(dir, label string) (Installation, error) {
+	path := filepath.Join(dir, FileName)
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return Installation{}, fmt.Errorf("installation: create %s: %w", dir, err)
 	}
 
-	inst := Installation{ID: db.NewID(), Label: hostname(), CreatedAt: time.Now().UTC()}
+	inst := Installation{ID: db.NewID(), Label: label, CreatedAt: time.Now().UTC()}
 	raw, err := json.Marshal(inst)
 	if err != nil {
 		return Installation{}, fmt.Errorf("installation: encode %s: %w", path, err)

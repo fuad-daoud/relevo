@@ -27,7 +27,7 @@ var ErrNoList = errors.New("this handle writes no list of changes")
 // others know it by, so none of them would take what it signs. Its list ends, and it goes on
 // alone.
 var ErrKeyLost = refusal.Sentinel("this machine does not have the key any more that its other machines know it by; " +
-	"it has to become a new machine: see docs/machines.md")
+	"it has to become a new machine, with `relevo machine renew`")
 
 // ownList is this machine's list as this transaction has left it.
 type ownList struct {

@@ -238,7 +238,7 @@ func chainResumeSwapLocal(ctx context.Context, rt Runtime, tx *store.Tx, c db.Ch
 	return c, tx.ChainPut(c)
 }
 
-func chainResumeSwapServed(rt Runtime, tx *store.Tx, c db.ChainRow, builder store.Binding, add, swap []chainMember, rows []db.ChainMemberRow, snap *chainResumeSnapshot) (db.ChainRow, error) {
+func chainResumeSwapServed(rt Runtime, tx *store.Tx, c db.ChainRow, builder store.Binding, add, swap []chainMember, rows []db.ChainMemberRow, snap *chainResumeSnapshot, opts ResumeOptions) (db.ChainRow, error) {
 	if builder.Serve == nil {
 		return c, fmt.Errorf("chain %s has a served builder with no serve facts", c.Name)
 	}
@@ -262,6 +262,7 @@ func chainResumeSwapServed(rt Runtime, tx *store.Tx, c db.ChainRow, builder stor
 		bare: builder.Serve.BareRepo, base: builder.Base, feature: c.Feature, ticket: c.Ticket,
 		subdir:     builder.Subdir,
 		authorName: builder.Serve.AuthorName, authorEmail: builder.Serve.AuthorEmail,
+		installation: opts.ClientInstallation, clientIDs: opts.ClientActorIDs,
 		plans: c.Plans, settings: set,
 		now: rt.Now().UTC(),
 	}
@@ -282,7 +283,7 @@ func chainResumeSwapServed(rt Runtime, tx *store.Tx, c db.ChainRow, builder stor
 
 // chainResumeSyncMembers adds or swaps the planned members the definition now
 // needs, validating candidate gating and shapes before writing anything.
-func chainResumeSyncMembers(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, snap *chainResumeSnapshot) (db.ChainRow, error) {
+func chainResumeSyncMembers(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, snap *chainResumeSnapshot, opts ResumeOptions) (db.ChainRow, error) {
 	members, err := chainMembersOf(rt, c.Name, def)
 	if err != nil {
 		return c, err
@@ -300,7 +301,7 @@ func chainResumeSyncMembers(ctx context.Context, rt Runtime, tx *store.Tx, c db.
 		return c, fmt.Errorf("chain %s has no builder member to place the new members beside: %w", c.Name, err)
 	}
 	if builder.Owner != "" {
-		return chainResumeSwapServed(rt, tx, c, builder, add, swap, rows, snap)
+		return chainResumeSwapServed(rt, tx, c, builder, add, swap, rows, snap, opts)
 	}
 	return chainResumeSwapLocal(ctx, rt, tx, c, builder, add, swap, rows, snap)
 }

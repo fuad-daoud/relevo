@@ -64,6 +64,8 @@ type DB struct {
 	// signer signs the entries this handle adds to the machine's list. It is nil on a
 	// handle that adds none.
 	signer *signer
+	// closed is Options.Closed until it ran.
+	closed func()
 }
 
 // Private is the private database beside this one, and the handle itself when it
@@ -117,6 +119,10 @@ func (d *DB) Close() error {
 	if d.tracked != "" {
 		untrackHandle(d.tracked)
 		d.tracked = ""
+	}
+	if d.closed != nil {
+		d.closed()
+		d.closed = nil
 	}
 	if closeErr != nil {
 		closeErr = fmt.Errorf("db: close: %w", closeErr)

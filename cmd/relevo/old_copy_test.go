@@ -44,7 +44,7 @@ func TestAPairedMachineKeepsItsKeyAndTellsWhenItIsGone(t *testing.T) {
 	}
 	_, _, set := runWithStdin(t, string(raw), "config", "secret", "set", "client.key")
 	for name, err := range map[string]error{"set": set, "rm": run([]string{"config", "secret", "rm", "client.key"})} {
-		if got := requireCLIError(t, err, codeRefused, ""); !strings.Contains(got.message, "docs/machines.md") {
+		if got := requireCLIError(t, err, codeRefused, ""); !strings.Contains(got.message, "relevo machine renew") {
 			t.Errorf("%s: message %q, want what to do", name, got.message)
 		}
 	}

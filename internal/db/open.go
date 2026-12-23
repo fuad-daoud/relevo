@@ -60,6 +60,8 @@ type Options struct {
 	// Busy bounds how long a write waits for its turn, so that a caller that must
 	// fail fast does not wait out the defaults.
 	Busy time.Duration
+	// Closed runs once the handle is closed.
+	Closed func()
 }
 
 // CheckConverted returns ErrConvertFirst when dir does not exist and the
@@ -123,6 +125,7 @@ func Open(dir string, o Options) (*DB, error) {
 			return nil, err
 		}
 	}
+	shared.closed = o.Closed
 	return shared, nil
 }
 

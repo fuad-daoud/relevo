@@ -192,8 +192,8 @@
   `relevo mastermind list [--json]`; `relevo mastermind rename <id|name> <new-name>`;
   `relevo mastermind forget <id|name>` — register this MasterMind, or list, rename
   or forget its records.
-- `relevo machine list|invite|join|rename|remove` — pair the machines of one owner, and list,
-  rename or remove them. See [Your machines](machines.md).
+- `relevo machine list|invite|join|rename|remove|renew` — pair the machines of one owner, list,
+  rename or remove them, or make this one a new one. See [Your machines](machines.md).
 - `relevo doctor` — preflight check: plugin, daemon, harness binaries, roles
   and the database. See [First run on a clean machine](../README.md#first-run-on-a-clean-machine).
 - `relevo convert [--state DIR] [--leave-unsent] [--set-aside] [--json]` — convert an
@@ -207,7 +207,7 @@
   capped report, diff and transcript tails, `--raw` skips the redaction pass, and `--gh`
   runs the printed line. Nothing is sent automatically.
 - `relevo serve [--listen :7777] [--state <dir>] [--interval 2s] [--insecure-http] [--max-bundle-bytes N] [--max-builders N] [--public-host <h>]...` — run the remote-builder server (listener + daemon).
-- `relevo serve init|enroll|clients|revoke|fingerprint|status|gc|unbind` — server administration, on the server host. `relevo show --owner` reads one owner's round on that host.
+- `relevo serve init|enroll|clients|revoke|reassign|fingerprint|status|gc|unbind` — server administration, on the server host. `relevo show --owner` reads one owner's round on that host.
 - `relevo gate --serve [--state DIR]` — list the gates on the server's own ledger.
 - `relevo gate --serve --clear <provider|token> [--state DIR]` — clear a recorded rate limit on the server's ledger.
 - `relevo gate --serve <token> [--for D] [--reason S] [--state DIR]` — record a provider rate limit on the server's ledger.

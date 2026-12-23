@@ -73,6 +73,20 @@ type UnconfirmedRound struct {
 	// the binding. Another machine with the same key leaves the round to it.
 	ClientInstallation string `json:"client_installation,omitempty"`
 	ClientBindingID    string `json:"client_binding_id,omitempty"`
+	// HandedOver is set on a round of a client that is lost, which the server's admin gave
+	// to this one. No machine of this client has a binding that asked for it.
+	HandedOver *HandedOver `json:"handed_over,omitempty"`
+}
+
+// HandedOver is what a machine needs to make its own binding for a round that it never
+// asked for.
+type HandedOver struct {
+	// RepoID names the repository, by which the machine finds its clone of it.
+	RepoID  string `json:"repo_id"`
+	Role    string `json:"role,omitempty"`
+	Shape   string `json:"shape,omitempty"`
+	Feature string `json:"feature,omitempty"`
+	Ticket  string `json:"ticket,omitempty"`
 }
 
 // UnconfirmedRounds is the answer to GET /v1/unconfirmed, the oldest round first.

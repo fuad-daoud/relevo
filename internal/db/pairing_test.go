@@ -173,7 +173,7 @@ func TestAMachineIsTakenInAndOut(t *testing.T) {
 func refuses(t *testing.T, d *db.DB, id, key, why string) {
 	t.Helper()
 	err := d.Tx(func(tx *db.Tx) error { return tx.MachinePair(listedAt, id, "zen", key) })
-	if !errors.Is(err, db.ErrInvalid) || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "has to become a new machine: see docs/machines.md") {
+	if !errors.Is(err, db.ErrInvalid) || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "has to become a new machine, with `relevo machine renew` there") {
 		t.Errorf("MachinePair of %s with the key %s = %v, want %q", id, key, err, why)
 	}
 }

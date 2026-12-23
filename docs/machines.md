@@ -20,6 +20,7 @@ says, and send each other no rounds and no settings yet.
 | `relevo machine join <address>:<port> <fingerprint> [<code>] [--yes] [--json]` | Pairs this machine with the one that printed the command. |
 | `relevo machine rename <name> [--json]` | Gives this machine another name. |
 | `relevo machine remove <name or id> [--json]` | Stops trusting a machine, and prints what to run on each server. |
+| `relevo machine renew [--yes] [--json]` | Makes this machine a new one, and sets aside what it had. |
 
 A machine is named after its host until you rename it. A name has up to 64 letters, digits,
 dots, dashes and underscores.
@@ -70,10 +71,10 @@ paired machine is answered `not found` for now.
 | It says | What to do |
 | --- | --- |
 | Both machines have the same name | `relevo machine rename <name>` on one of them. |
-| Both machines have the same id | One state directory is a copy of the other. Start the copy with an empty state directory, then run `relevo machine invite` and the join again. |
+| Both machines have the same id | One state directory is a copy of the other. Run `relevo machine renew --yes` on the copy and `relevo machine rename <name>` there, then `relevo machine invite` and the join again. While the other one lives, [do not remove the old id](#becoming-a-new-machine). |
 | The two machines speak different sync versions | Update the one it names. |
 | One machine already trusts a different one with this name | `relevo machine rename <name>` on one of the two, or `relevo machine remove <name>` on the machine that trusts the other one. |
-| One machine removed the other, or knows its id with another key or its key with another id | The refused machine has to [become a new one](#becoming-a-new-machine). |
+| One machine removed the other, or knows its id with another key or its key with another id | `relevo machine renew` on the refused machine: see [Becoming a new machine](#becoming-a-new-machine). |
 | The join has to start again | Run the same join command once more. |
 | No invite is valid there | `relevo machine invite` on the other machine. |
 
@@ -138,12 +139,43 @@ other machine was removed.
 
 A machine that the others refuse for good comes back as another one, with a new id and key:
 
-1. Let its rounds end, and run `relevo daemon stop`.
-2. Move its state directory, `~/.local/state/relevo` by default, to another place. Keep it:
-   what it had is still in there, and the new machine begins without it.
-3. Run `relevo machine remove <name>` on one of the others, if they still list it.
-4. Pair the machine as in [Pairing two machines](#pairing-two-machines), and enroll it again
-   on each server it uses: its key is another one.
+```
+relevo machine renew
+```
+
+It works on an old copy, on a machine whose key is gone and on one that was removed. Where
+nothing is wrong, or where this machine does not know that it was removed, it changes
+nothing without `--yes`. It refuses while a round, a chain or a check runs here, also one
+of a client, and while another process has the data open: it names that one. It stops the
+daemon by itself.
+
+| What | Where it is afterwards |
+| --- | --- |
+| The machine-only settings and the secrets, and the clients of a server here | In the new machine. Its key, its certificate and its id are new. |
+| The bindings, rounds, chains, shared settings and pairings | In `.stores.renewed-<time>` in the state directory, whose path is printed. Nothing removes it. |
+| The worktrees and their branches | Where they were. |
+
+The command prints what to run next:
+
+1. On each server: `relevo serve enroll` for the new key.
+2. **Only when no other computer still runs as the old machine:** `relevo machine remove <old id>`
+   on one of the other machines, which until then refuse the new one if it has the same name.
+   On each server `relevo serve revoke` for the old key, and `relevo serve reassign`, which
+   gives the new machine the rounds that the server still has for the old one.
+3. `relevo machine invite` on one of the other machines and the join here, as in
+   [Pairing two machines](#pairing-two-machines).
+
+When this data was a copy of a machine that is still in use, the old id and key are that
+machine's. Leave out all of step 2: it would shut that one out for good and give away its
+rounds. Run `relevo machine rename <name>` here instead, if both have the same name.
+
+What no other machine had got from the old one is only in that folder. That holds also for
+the rounds of a server here that its clients have not collected: the command counts them,
+and no command gives them to the clients afterwards. Let the clients collect them first.
+
+When the command is stopped half way, run it again. The machine is then either the old one
+with all its data, or the new one, and the command says once more what it did. Until you run
+it again, the files of the old one's open rounds and chains can be in `.stores/round-files`.
 
 ## What is stored
 

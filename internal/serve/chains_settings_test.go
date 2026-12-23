@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -243,6 +244,59 @@ func TestResumedChainUsesCurrentSettings(t *testing.T) {
 		}
 	}
 	requireChainStatus(t, env, chain.StatusDone)
+}
+
+// A resume adds the security member. Its round is kept for the binding the sender named
+// for it, as those of a create are, and the members that were there keep their links.
+func TestAMemberAddedByAResumeIsLinkedToItsSender(t *testing.T) {
+	env := setupTestEnv(t)
+	ids := func(when string) map[string]string {
+		out := map[string]string{}
+		for _, actor := range []string{"builder", "reviewer", "lite-planner", "security"} {
+			out[actor] = when + actor
+		}
+		return out
+	}
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+	req.ClientInstallation, req.ClientActorIDs = "laptop", ids("create-")
+	resp, body := postChain(t, env, req)
+	requireStatus(t, resp, body, http.StatusCreated)
+	tick(t, env)
+	closeChainRoundWith(t, env, env.runtime(t), "shop", 1, chainHaltedReport)
+	requireChainStatus(t, env, chain.StatusHalted)
+
+	resume := remote.ChainResumeRequest{
+		Settings: securitySettings(), Params: map[string]string{"scan": "true"},
+		ClientInstallation: "laptop", ClientActorIDs: map[string]string{"": "x"},
+	}
+	resp, body = postResume(t, env, "shop", resume)
+	requireStatus(t, resp, body, http.StatusBadRequest)
+	resume.ClientActorIDs = ids("resume-")
+	resp, body = postResume(t, env, "shop", resume)
+	requireStatus(t, resp, body, http.StatusOK)
+	told := map[string]string{}
+	for _, m := range decodeChainView(t, body).Members {
+		told[m.Name] = m.ClientBindingID
+	}
+	tick(t, env)
+	walkSecurityChain(t, env)
+
+	want := map[string]string{
+		"shop": "create-builder", "shop-rev": "create-reviewer", "shop-plan": "create-lite-planner", "shop-sec": "resume-security",
+	}
+	if !maps.Equal(told, want) {
+		t.Errorf("the view names %v, want %v", told, want)
+	}
+	kept := map[string]string{}
+	for _, w := range unconfirmed(t, env, env.kp) {
+		kept[w.Name] = w.ClientBindingID
+		if w.ClientInstallation != "laptop" {
+			t.Errorf("round %d of %s is kept for %q", w.Round, w.Name, w.ClientInstallation)
+		}
+	}
+	if !maps.Equal(kept, want) {
+		t.Errorf("the rounds are kept for %v, want %v", kept, want)
+	}
 }
 
 // The step a resume names is the one the chain goes on at. Without a name it is

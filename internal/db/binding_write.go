@@ -103,12 +103,13 @@ func (t *Tx) putBinding(b Binding, s *Session) error {
 	}
 	// What says whose and which binding it is, and when it was made, never changes. Nor
 	// does its project here: an id that was given once follows the repository's rename
-	// and not what the document remembers.
+	// and not what the document remembers. Leaving the live list is BindingRemove's, and
+	// only a new row may begin off it.
 	res, err := t.exec(`INSERT INTO binding (id, machine, owner, name, project, project_url, feature, ticket, state, round,
-			mastermind_id, server, created_at, updated_at, finished_at, doc, local_doc, cwd, link_machine, link_id)
+			mastermind_id, server, created_at, updated_at, finished_at, doc, local_doc, cwd, link_machine, link_id, removed_at)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
 			COALESCE((SELECT id FROM session WHERE machine = ?2 AND harness_kind = ?18 AND session_id = ?19), ?11),
-			?12, ?13, ?14, CASE WHEN ?9 = 'done' THEN ?14 END, ?15, ?16, ?17, ?20, ?21)
+			?12, ?13, ?14, CASE WHEN ?9 = 'done' THEN ?14 END, ?15, ?16, ?17, ?20, ?21, ?22)
 		ON CONFLICT (id) DO UPDATE SET
 			project = COALESCE(excluded.project, project), project_url = COALESCE(excluded.project_url, project_url),
 			feature = excluded.feature, ticket = excluded.ticket, state = excluded.state, round = excluded.round,
@@ -120,7 +121,7 @@ func (t *Tx) putBinding(b Binding, s *Session) error {
 		b.ID, t.machine, b.Owner, b.Name, nullIfEmpty(b.Project), nullIfEmpty(b.ProjectURL),
 		nullIfEmpty(b.Feature), nullIfEmpty(b.Ticket), b.State, b.Round, nullIfEmpty(b.MasterMindID), nullIfEmpty(b.Server),
 		formatTime(b.CreatedAt), formatTime(updatedAt), b.Doc, localDocOf(b), b.CWD, s.HarnessKind, s.SessionID,
-		b.LinkMachine, b.LinkID)
+		b.LinkMachine, b.LinkID, timeOrNull(b.RemovedAt))
 	if err != nil {
 		return fmt.Errorf("db: save binding %q: %w", b.Name, mapBusy(err))
 	}

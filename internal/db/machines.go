@@ -96,16 +96,16 @@ func (t *Tx) MayKnow(id, publicKey string) error {
 	what := "machine " + id
 	switch {
 	case was.Removed:
-		return notStorable(what, errors.New("it was removed; it has to become a new machine: see docs/machines.md"))
+		return notStorable(what, errors.New("it was removed; it has to become a new machine, with `relevo machine renew` there"))
 	case was.PublicKey != "" && was.PublicKey != publicKey:
-		return notStorable(what, errors.New("it is known here by another key; it has to become a new machine: see docs/machines.md"))
+		return notStorable(what, errors.New("it is known here by another key; it has to become a new machine, with `relevo machine renew` there"))
 	}
 	var other string
 	if err := t.queryRow(`SELECT COALESCE(MAX(id), '') FROM machine WHERE public_key = ? AND id <> ?`, publicKey, id).Scan(&other); err != nil {
 		return fmt.Errorf("db: %s: %w", what, mapBusy(err))
 	}
 	if other != "" {
-		return notStorable(what, fmt.Errorf("its key is that of the machine %s; it has to become a new machine: see docs/machines.md", other))
+		return notStorable(what, fmt.Errorf("its key is that of the machine %s; it has to become a new machine, with `relevo machine renew` there", other))
 	}
 	return nil
 }

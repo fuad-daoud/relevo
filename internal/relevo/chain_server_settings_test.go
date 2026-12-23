@@ -15,6 +15,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -130,6 +131,13 @@ func TestServerChainResumeSendsTheCurrentSettings(t *testing.T) {
 	}
 	if fr.chainResumeReq.Params["scan"] != "true" {
 		t.Errorf("params = %v, want the scan on", fr.chainResumeReq.Params)
+	}
+	inst, err := installation.Load(rt.Store.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fr.chainResumeReq.ClientInstallation != inst.ID || !recordIDRe.MatchString(fr.chainResumeReq.ClientActorIDs["security"]) {
+		t.Errorf("links = %q %v, want this machine's and an id for the security member", fr.chainResumeReq.ClientInstallation, fr.chainResumeReq.ClientActorIDs)
 	}
 }
 

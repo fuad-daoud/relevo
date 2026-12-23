@@ -46,5 +46,9 @@
   "from": "review",
   "params": {
     "gate": "make check"
+  },
+  "client_installation": "01CLIENTINSTALLATION00000",
+  "client_actor_ids": {
+    "builder": "01CLIENTBINDING0000000000"
   }
 }

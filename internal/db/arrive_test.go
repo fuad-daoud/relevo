@@ -373,7 +373,7 @@ func TestAMachineHasOneList(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := (&peerOf{d: d, list: "01B"}).take(entry.KindBinding, "b", aBinding("b", ""))
-	if !errors.Is(err, db.ErrInvalid) || !strings.Contains(err.Error(), "has to become a new machine: see docs/machines.md") {
+	if !errors.Is(err, db.ErrInvalid) || !strings.Contains(err.Error(), "has to become a new machine, with `relevo machine renew` there") {
 		t.Errorf("a second list = %v, want ErrInvalid with the way out", err)
 	}
 	if got := liveNames(t, d, "binding"); !slices.Equal(got, []string{"a"}) {
@@ -629,7 +629,7 @@ func TestAMachineIsOutOnceAnyMachineSaysSo(t *testing.T) {
 	never := func(who *peerOf, about, value, why string) {
 		t.Helper()
 		err := who.take(entry.KindMachine, about, value)
-		if !errors.Is(err, db.ErrInvalid) || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "has to become a new machine: see docs/machines.md") {
+		if !errors.Is(err, db.ErrInvalid) || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "has to become a new machine, with `relevo machine renew` there") {
 			t.Errorf("%s of %s = %v, want %q", value, about, err, why)
 		}
 	}

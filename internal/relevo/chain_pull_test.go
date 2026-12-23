@@ -664,6 +664,58 @@ func TestChainPullCreatesAMemberTheServerAdded(t *testing.T) {
 	}
 }
 
+// TestAnAddedMemberIsTheOneTheServerKeepsRoundsFor pins that a member a resume added on
+// the server gets the id its rounds are kept for, so they are collected also after a
+// person took it off the list. An id that something here has already, or that is none, is
+// not taken from the server.
+func TestAnAddedMemberIsTheOneTheServerKeepsRoundsFor(t *testing.T) {
+	t.Parallel()
+	const kept = "01SENTWITHTHERESUME"
+	for name, c := range map[string]struct {
+		id    func(rt Runtime) string
+		taken bool
+	}{
+		"the sent one":    {func(Runtime) string { return kept }, true},
+		"none":            {func(Runtime) string { return "" }, false},
+		"no id":           {func(Runtime) string { return "../shop" }, false},
+		"another binding": {func(rt Runtime) string { return mustID(t, rt, "shop") }, false},
+	} {
+		fr := chainPullFake(chainPullView("shop", string(chain.StatusRunning), 1, 0, 0))
+		rt := chainPullRuntime(t, fr)
+		seedServerChain(t, rt, "shop")
+		sent := c.id(rt)
+		sec := chainPullMemberView(chain.MemberSecurity, "shop-sec", 1, store.ShapeReader)
+		sec.ClientBindingID, sec.View.ID = sent, "01ONTHESERVER"
+		fr.getChainResp.Members = append(fr.getChainResp.Members, sec)
+		pullRounds(t, rt, "shop")
+		id := mustID(t, rt, "shop-sec")
+		if (id == sent) != c.taken || id == mustID(t, rt, "shop") {
+			t.Errorf("%s: the member is %q, the server keeps its rounds for %q", name, id, sent)
+		}
+		if !c.taken {
+			continue
+		}
+		if _, err := rt.Store.Archive("shop-sec"); err != nil {
+			t.Fatal(err)
+		}
+		own, err := roundCollector{rt: rt, server: "zen"}.ownCopy(remote.UnconfirmedRound{
+			Binding: "01ONTHESERVER", Name: "shop-sec", Round: 1, ClientBindingID: sent,
+		})
+		if err != nil || own.RecordID != sent {
+			t.Errorf("the collector finds %+v, %v for the removed member", own, err)
+		}
+	}
+}
+
+func mustID(t *testing.T, rt Runtime, name string) string {
+	t.Helper()
+	id, err := rt.Store.RecordID(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // TestChainPullAddedMemberGetsAMemberRow pins the chain_member write for a late
 // member: a server member the mirror creates gets its chain_member row beside
 // its binding, so view.ReadMembers and view.EndMembers include it.

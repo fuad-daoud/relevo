@@ -247,7 +247,7 @@ func (r *receiver) follows(t *db.Tx, prev [32]byte) (why string, err error) {
 	}
 	if removed && r.e.Number > through[r.e.List] {
 		name, err := r.name(t)
-		return fmt.Sprintf("the machine %s was removed; it has to become a new machine: see docs/machines.md", name), err
+		return fmt.Sprintf("the machine %s was removed; it has to become a new machine, with `relevo machine renew` there", name), err
 	}
 	if err := changes.Verify(r.key, prev, r.e); err != nil {
 		return err.Error(), nil

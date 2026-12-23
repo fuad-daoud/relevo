@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,6 +44,10 @@ func playChild() (code int, played bool) {
 		return 0, false
 	case "converter":
 		err = childConverts(root)
+	case "renewer":
+		err = childRenews(root)
+	case "user":
+		err = childUses(root)
 	case "old", "upgraded":
 		err = childIsOld(root, 0)
 	case "stubborn":
@@ -244,7 +249,7 @@ func command(t *testing.T, part, root string, args ...string) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if part != "converter" && part != "upgraded" {
+	if !slices.Contains([]string{"converter", "upgraded", "renewer", "user"}, part) {
 		// A process of the older version runs another program than this one.
 		older := filepath.Join(t.TempDir(), "relevo")
 		copyFile(t, exe, older)

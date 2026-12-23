@@ -163,6 +163,7 @@ func cmdServe(args []string) error {
        relevo serve enroll --label <label> --key "<ed25519 line>" [--state <dir>]
        relevo serve clients [--state <dir>]
        relevo serve revoke <id> [--state <dir>]
+       relevo serve reassign <lost> <other> [--state <dir>] [--json]
        relevo serve fingerprint [--state <dir>]
        relevo serve status [--json] [--state <dir>]
        relevo gate --serve [--state <dir>]        (gates, available and unavailable moved to relevo gate)
@@ -184,6 +185,8 @@ func cmdServe(args []string) error {
 		return cmdServeClients(args[1:])
 	case "revoke":
 		return cmdServeRevoke(args[1:])
+	case "reassign":
+		return cmdServeReassign(args[1:])
 	case "fingerprint":
 		return cmdServeFingerprint(args[1:])
 	case "status":

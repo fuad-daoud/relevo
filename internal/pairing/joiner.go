@@ -76,7 +76,7 @@ func Join(ctx context.Context, store JoinerStore, now func() time.Time, to Invit
 		// The other machine let in the key the hello carried, and refuses this id with
 		// another key for good.
 		return Peer{}, refusal.New("this machine took a new key while it joined, and %s let in the one before; "+
-			"run `relevo machine remove %s` there, and this machine has to become a new one: see docs/machines.md", inviter.Name, self.Name)
+			"run `relevo machine remove %s` there, and this machine has to become a new one, with `relevo machine renew`", inviter.Name, self.Name)
 	}
 	if err != nil {
 		return Peer{}, fmt.Errorf("%w: %w", ErrUnfinished, err)

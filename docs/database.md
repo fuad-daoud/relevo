@@ -50,6 +50,10 @@ The state root holds only what cannot be a row:
 
 - `.stores/`, with `shared.db` and `private.db`, each with its `-wal`, `-shm` and
   `.lock`, and `files/`, with its `files.lock`;
+- `.stores.in-use`, which every process that can write shares a lock on while it has the
+  databases open, so `relevo machine renew` replaces them under nobody;
+- `.stores.renewed-<time>/`, what this machine had before it
+  [became a new one](machines.md#becoming-a-new-machine), which nothing removes;
 - `installation.json`, this installation's id and label (the machine stamped on
   the shared rows it writes), authoritative;
 - `.daemon.lock` and the per-root `.lock`, the two flocks the daemon and every

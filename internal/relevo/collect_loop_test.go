@@ -3,14 +3,20 @@ package relevo
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
 // splitRemote answers the collection from a fake of its own, as no fake takes calls from
@@ -208,5 +214,66 @@ func TestACloseThatCameHomeHasItsServerAskedAtOnce(t *testing.T) {
 	}
 	if tick(); len(d.closed) != 1 || !d.closed["zen"] {
 		t.Errorf("after the close came home the daemon names %v, want zen", d.closed)
+	}
+}
+
+// TestAConfiguredServerIsAskedToo has a server this machine never used, whose admin may
+// have given it a lost machine's rounds. That it cannot be reached is nobody's concern.
+func TestAConfiguredServerIsAskedToo(t *testing.T) {
+	t.Parallel()
+	rt, _, _ := keptRound(t)
+	if from, err := collectFrom(rt); err != nil || !slices.Equal(from, []string{"zen"}) {
+		t.Errorf("without a config: %v, %v, want zen", from, err)
+	}
+	rt.Config = auditStore(t)
+	entry := `{"url":"https://10.0.0.1:7777","fingerprint":"sha256:` + strings.Repeat("a", 64) + `"}`
+	putConfig(t, rt, config.Servers, `{"mars":`+entry+`,"zen":`+entry+`}`)
+	if from, err := collectFrom(rt); err != nil || !slices.Equal(from, []string{"mars", "zen"}) {
+		t.Errorf("collectFrom = %v, %v, want both once", from, err)
+	}
+	for _, server := range []string{"mars", "zen"} {
+		if err := rt.Store.SetCollectProblem(server, &store.CollectProblem{Reason: "unreachable", Since: baseTime}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt.Now = func() time.Time { return baseTime.Add(2 * unreachableGrace) }
+	if shown, err := uncollected(rt); err != nil || len(shown) != 1 || shown[0].Server != "zen" {
+		t.Errorf("told of %+v, %v, want zen alone", shown, err)
+	}
+}
+
+// TestARoundGivenToAMachineWithoutTheRepositoryWaits pins that nothing is confirmed until
+// there is a clone to put the commits in, and which clones count: one of another
+// repository and a bare one do not.
+func TestARoundGivenToAMachineWithoutTheRepositoryWaits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rt, k, _ := keptRound(t)
+	rt.Store = storetest.New(t)
+	id, ok, err := RepoKey(ctx, rt.Git, k.repo)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	k.unconfirmedResp = []remote.UnconfirmedRound{{
+		Binding: keptID, Name: "api", Round: 1, ClosedAt: baseTime, ClientBindingID: keptID,
+		HandedOver: &remote.HandedOver{RepoID: id},
+	}}
+	bare := filepath.Join(t.TempDir(), id+".git")
+	runGit(t, k.repo, "clone", "--bare", k.repo, bare)
+	unrelated := t.TempDir()
+	runGit(t, unrelated, "init")
+	runGit(t, unrelated, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "another root")
+	for name, dir := range map[string]string{"bare": bare, "web": unrelated} {
+		b := remoteBinding("mars")
+		b.Name, b.CWD, b.Repo, b.Branch, b.RepoRef = name, dir, dir, "relevo/"+name, captureRepo(ctx, rt, dir)
+		if err := rt.Store.Save(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := CollectServer(ctx, rt, "zen"); n != 0 || err == nil || !strings.Contains(err.Error(), "no clone") || len(k.confirmed) != 0 {
+		t.Errorf("CollectServer = %d, %v, confirmed %+v", n, err, k.confirmed)
+	}
+	if _, err := rt.Store.Copy(keptID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a binding was made without a repository: %v", err)
 	}
 }

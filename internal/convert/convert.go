@@ -41,6 +41,9 @@ type Options struct {
 	stopped []process
 	// stopOld ends the old processes that were found; nil is stopAll.
 	stopOld func(context.Context, []process) error
+	// own are the files that this version locks while it has the stores open, when it is
+	// the one to stop and not an older one.
+	own []string
 	// stopLimit bounds the wait for one process that was asked to end, and graceLimit that
 	// for a short command of the old version to be done. 0 stands for the usual ones.
 	stopLimit, graceLimit time.Duration

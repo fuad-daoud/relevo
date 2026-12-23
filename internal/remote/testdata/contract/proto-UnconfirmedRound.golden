@@ -4,5 +4,12 @@
   "round": 2,
   "closed_at": "2026-01-02T03:04:05Z",
   "client_installation": "01MACHINE00000000000000000",
-  "client_binding_id": "01COPY00000000000000000000"
+  "client_binding_id": "01COPY00000000000000000000",
+  "handed_over": {
+    "repo_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "role": "builder",
+    "shape": "writer",
+    "feature": "billing",
+    "ticket": "o/r#1"
+  }
 }

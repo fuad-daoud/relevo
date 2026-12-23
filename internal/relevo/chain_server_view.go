@@ -277,7 +277,15 @@ func chainServerResumeRequest(rt Runtime, c db.ChainRow, opts ResumeOptions) (re
 	if err := checkBudgetsToSend(func(name string) string { return params[name] }, opts.Params, opts.MaxCorrections, opts.Regate); err != nil {
 		return fail(err)
 	}
-	return remote.ChainResumeRequest{Settings: rounds, Named: slices.Sorted(maps.Keys(pins)), From: opts.From, Params: params}, nil
+	// Every server that takes a chain's settings keeps the links too.
+	ids, err := chainServerBindingIDs(rt, chainServerPlan{def: def, origin: true})
+	if err != nil {
+		return fail(err)
+	}
+	return remote.ChainResumeRequest{
+		Settings: rounds, Named: slices.Sorted(maps.Keys(pins)), From: opts.From, Params: params,
+		ClientInstallation: ids.installation, ClientActorIDs: ids.byActor,
+	}, nil
 }
 
 // chainServerResumeError is the server's refusal of a resume as the local resume

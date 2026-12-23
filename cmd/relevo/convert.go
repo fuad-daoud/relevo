@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -115,6 +114,8 @@ func convertError(err error) error {
 	return failWrap(codeUnmigrated, err, "the data of the older relevo was not converted and is as it was (%v): run relevo convert to try again, or %s to go on with the older version", err, goBack)
 }
 
+var errUnseen = errors.New("whether a server or a round still runs could not be seen")
+
 // setAside takes the stores out of use. No daemon can begin to use them meanwhile, because
 // its lock is held.
 func setAside(ctx context.Context, o convert.Options, asJSON bool) error {
@@ -128,7 +129,10 @@ func setAside(ctx context.Context, o convert.Options, asJSON bool) error {
 			return fail(codeInternal, "%v", err)
 		}
 		defer func() { _ = lock.Close() }()
-		if err := unusedStores(ctx, o); err != nil {
+		// Stores that cannot be read are the best reason to go back.
+		if err := unusedStores(ctx, o.Root); errors.Is(err, errUnseen) {
+			o.Progress(fmt.Sprintf("make sure yourself that nothing runs: %v", err))
+		} else if err != nil {
 			return err
 		}
 	}
@@ -152,13 +156,12 @@ Then start the daemon and the server again, and every agent session that was ope
 }
 
 // unusedStores refuses while a server or a runner goes on in root's stores and the folders
-// beside them. Stores that cannot be read say nothing of either, and are no reason to
-// stop: they are the best one to go back.
-func unusedStores(ctx context.Context, o convert.Options) error {
-	pid, names, err := atWork(ctx, o.Root)
+// beside them, and with errUnseen where that cannot be told.
+func unusedStores(ctx context.Context, root string) error {
+	pid, names, err := atWork(ctx, root)
 	switch {
 	case err != nil:
-		o.Progress(fmt.Sprintf("whether a server or a round still runs could not be seen, so make sure yourself that none does: %v", err))
+		return fmt.Errorf("%w: %w", errUnseen, err)
 	case pid != 0:
 		return fail(codeConflict, "the server (process %d) uses the stores: stop it, and then run this again", pid)
 	case len(names) > 0:
@@ -184,38 +187,52 @@ func atWork(ctx context.Context, root string) (server int, rounds []string, err 
 	} else if ok && serves(ctx, at) {
 		server = at.PID
 	}
-	var owners []string
-	names, named := map[string]string{}, map[int]bool{}
-	if err := d.QueryReadOnly(ctx, `SELECT owner, id, name, removed_at IS NULL FROM binding`, func(_ []string, v []any) error {
-		if owner := fmt.Sprint(v[0]); asInt(v[3]) == 1 && !slices.Contains(owners, owner) {
-			owners = append(owners, owner)
+	bindings, err := liveBindings(ctx, root, d)
+	if err != nil {
+		return 0, nil, err
+	}
+	named := map[int]bool{}
+	for _, b := range bindings {
+		if b.Builder.PID <= 0 {
+			continue
 		}
-		names[fmt.Sprint(v[1])] = fmt.Sprint(v[2])
+		alive, err := processAlive(ctx, b.Builder.PID, b.Builder.StartedAt)
+		if err != nil {
+			return 0, nil, err
+		}
+		if alive {
+			rounds = append(rounds, fmt.Sprintf("%s round %d", b.Name, b.Round))
+			named[b.Builder.PID] = true
+		}
+	}
+	names := map[string]string{}
+	if err := d.QueryReadOnly(ctx, `SELECT id, name FROM binding`, func(_ []string, v []any) error {
+		names[fmt.Sprint(v[0])] = fmt.Sprint(v[1])
 		return nil
 	}); err != nil {
 		return 0, nil, err
 	}
-	for _, owner := range owners {
-		bindings, err := store.NewShared(root, owner, d).List()
-		if err != nil {
-			return 0, nil, err
-		}
-		for _, b := range bindings {
-			if b.Builder.PID <= 0 {
-				continue
-			}
-			alive, err := processAlive(ctx, b.Builder.PID, b.Builder.StartedAt)
-			if err != nil {
-				return 0, nil, err
-			}
-			if alive {
-				rounds = append(rounds, fmt.Sprintf("%s round %d", b.Name, b.Round))
-				named[b.Builder.PID] = true
-			}
-		}
-	}
 	more, err := startedAlive(ctx, d, names, named)
 	return server, append(rounds, more...), err
+}
+
+// liveBindings are the live bindings of this machine, its own and those of its clients.
+func liveBindings(ctx context.Context, root string, d *db.DB) (all []store.Binding, err error) {
+	var owners []string
+	if err := d.QueryReadOnly(ctx, `SELECT DISTINCT owner FROM binding WHERE removed_at IS NULL`, func(_ []string, v []any) error {
+		owners = append(owners, fmt.Sprint(v[0]))
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, owner := range owners {
+		some, err := store.NewShared(root, owner, d).List()
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, some...)
+	}
+	return all, nil
 }
 
 // serves reports whether the server that wrote at is alive. A killed one leaves its row,

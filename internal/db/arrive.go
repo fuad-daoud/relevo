@@ -57,7 +57,7 @@ func (t *Tx) ListBegan(machine string) (at time.Time, err error) {
 func (t *Tx) ListPut(id, machine, publicKey string) error {
 	_, err := t.exec(`INSERT INTO list (id, machine, public_key) VALUES (?, ?, ?)`, id, machine, publicKey)
 	if err != nil && isConstraint(err) {
-		return notStorable("list "+id, fmt.Errorf("the machine %s has another one here; it has to become a new machine: see docs/machines.md", machine))
+		return notStorable("list "+id, fmt.Errorf("the machine %s has another one here; it has to become a new machine, with `relevo machine renew` there", machine))
 	}
 	if err != nil {
 		return fmt.Errorf("db: list %s: %w", id, mapBusy(err))

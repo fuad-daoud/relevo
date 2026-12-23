@@ -233,7 +233,7 @@ func TestWithoutItsKeyAPairedMachinePairsWithNoOther(t *testing.T) {
 			_, joins := zen.join(to)
 			letsIn := zen.Admit(invite.ID, Peer{ID: "x", PairedAt: start}, zen.self().Key.Public)
 			for what, err := range map[string]error{"Offer": offers, "Join": joins, "Admit": letsIn} {
-				if !errors.Is(err, db.ErrKeyLost) || !strings.Contains(err.Error(), "docs/machines.md") {
+				if !errors.Is(err, db.ErrKeyLost) || !strings.Contains(err.Error(), "relevo machine renew") {
 					t.Errorf("%s = %v, want ErrKeyLost and what to do", what, err)
 				}
 			}
