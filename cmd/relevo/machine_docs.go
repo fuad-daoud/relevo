@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/pairing"
+	"github.com/fuad-daoud/relevo/internal/view"
 )
 
 // MachineServerCommand is a command the owner has to run on one server.
@@ -29,6 +31,14 @@ type MachineRow struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 	State   string `json:"state"`
+	// Sync says how the exchange with a paired machine stands, and the rest is that in parts:
+	// how many changes this machine has not got from it, how many that one has not got, and why
+	// nothing is exchanged.
+	Sync     string `json:"sync"`
+	SyncedAt string `json:"synced_at"`
+	Behind   int64  `json:"behind"`
+	Ahead    int64  `json:"ahead"`
+	Problem  string `json:"problem"`
 }
 
 // MachineListDoc is `machine list --json`. Enroll names the servers that do not know this
@@ -38,11 +48,19 @@ type MachineListDoc struct {
 	Enroll   []MachineServerCommand `json:"enroll"`
 }
 
-func machineListDocOf(machines []pairing.Machine, toEnroll []string, key string) MachineListDoc {
+func machineListDocOf(machines []pairing.Machine, syncs []view.MachineStatus, toEnroll []string, key string) MachineListDoc {
 	rows := make([]MachineRow, 0, len(machines))
 	self := ""
 	for _, m := range machines {
-		rows = append(rows, MachineRow{ID: m.ID, Name: m.Name, Address: m.Address, State: string(m.State)})
+		row := MachineRow{ID: m.ID, Name: m.Name, Address: m.Address, State: string(m.State)}
+		if i := slices.IndexFunc(syncs, func(s view.MachineStatus) bool { return s.ID == m.ID }); i >= 0 {
+			s := syncs[i]
+			row.Sync, row.Behind, row.Ahead, row.Problem = s.Sync(), s.Behind, s.Ahead, s.Problem
+			if s.SyncedAt != nil {
+				row.SyncedAt = s.SyncedAt.UTC().Format(time.RFC3339)
+			}
+		}
+		rows = append(rows, row)
 		if m.State == pairing.This {
 			self = m.Name
 		}

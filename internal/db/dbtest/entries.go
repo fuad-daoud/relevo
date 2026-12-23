@@ -28,7 +28,7 @@ func entries(d *db.DB) (out []entry.Entry, err error) {
 	var prev [32]byte
 	for {
 		// A small bound, so that every test reads in several parts.
-		part, err := d.ListRead(own.List, int64(len(out)), 4096)
+		part, err := d.ListRead(own.List, int64(len(out)), 1<<30, 4096)
 		if err != nil || len(part) == 0 {
 			return out, err
 		}
@@ -52,7 +52,7 @@ func said(d *db.DB) (map[string][]entry.Entry, error) {
 	}
 	out := map[string][]entry.Entry{}
 	for _, h := range heads {
-		list, err := d.ListRead(h.List, 0, 1<<30)
+		list, err := d.ListRead(h.List, 0, 1<<30, 1<<30)
 		if err != nil {
 			return nil, err
 		}

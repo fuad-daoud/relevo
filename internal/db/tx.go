@@ -27,6 +27,8 @@ type Tx struct {
 	// has no list, and own that list once something was added.
 	news *news
 	own  *ownList
+	// added is whether an entry was added to some list.
+	added bool
 }
 
 // Tx runs fn inside one BEGIN IMMEDIATE transaction on this handle's file:
@@ -45,7 +47,8 @@ func (d *DB) Tx(fn func(*Tx) error) error {
 }
 
 func (d *DB) tx(ctx context.Context, fn func(*Tx) error) error {
-	return d.locked(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	added := false
+	err := d.locked(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		have, err := formatOf(ctx, conn)
 		if err != nil {
 			return fmt.Errorf("db: tx: format: %w", err)
@@ -60,8 +63,14 @@ func (d *DB) tx(ctx context.Context, fn func(*Tx) error) error {
 		if err := fn(t); err != nil {
 			return err
 		}
-		return t.tell(time.Now())
+		err = t.tell(time.Now())
+		added = t.added
+		return err
 	})
+	if err == nil && added {
+		d.added.ring()
+	}
+	return err
 }
 
 // Try runs a part of the transaction and undoes what it wrote when it fails. The rest goes

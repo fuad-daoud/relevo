@@ -110,7 +110,7 @@ func handOver(t *testing.T, from, d *db.DB) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, err := from.ListRead(h.List, has.Number, 1<<20)
+		list, err := from.ListRead(h.List, has.Number, 1<<30, 1<<20)
 		if err != nil {
 			t.Fatal(err)
 		}

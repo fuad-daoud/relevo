@@ -34,6 +34,11 @@ func exchangeChecks(d *db.DB) (out []Check) {
 		row("removed machine", "", fmt.Sprintf("this machine has changes of %s that the other machines do not get; "+
 			"to pass them on, run `relevo machine remove %s` here as well", m.Name, m.ID), true, nil)
 	}
+	news, err := machineNews(d)
+	row("machines", "how the exchange with the other machines stands", "", false, err)
+	for _, sentence := range news {
+		row("machines", "", sentence, true, nil)
+	}
 	_, err = d.Conflicts()
 	row("setting conflicts", "a setting conflict", "", false, err)
 	return out

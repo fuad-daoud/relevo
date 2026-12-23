@@ -41,6 +41,33 @@ func TestExchangeChecksAreRowsOnlyWhenThereIsNews(t *testing.T) {
 			}
 		}
 	}
+	peer := func(s db.PeerSync) func(d *db.DB) {
+		return func(d *db.DB) {
+			t.Helper()
+			paired(d)
+			if err := d.Private().Tx(func(tx *db.Tx) error { return tx.PeerPut(db.Peer{Machine: "01TOWER", PairedAt: time.Now()}) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.PeerSynced("01TOWER", s, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// untold has a binding of each of two machines whose list is here and does not have it.
+	untold := func(d *db.DB) {
+		t.Helper()
+		raw := dbtest.RawOpen(t, db.SharedPath(d.Dir()))
+		for _, machine := range []string{"01TOWER", "01UNNAMED"} {
+			for _, stmt := range []string{
+				`INSERT INTO list (id, machine, public_key) VALUES ('L' || ?1, ?1, 'k')`,
+				`INSERT INTO binding (id, machine, name, state, round, created_at, doc, updated_at) VALUES ('B' || ?1, ?1, 'old', 'done', 1, '', '{}', '')`,
+			} {
+				if _, err := raw.Exec(stmt, machine); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
 	type want struct {
 		name, detail string
 		failed       bool
@@ -79,6 +106,18 @@ func TestExchangeChecksAreRowsOnlyWhenThereIsNews(t *testing.T) {
 				}
 			}
 		}, []want{{"removed machine", "changes of tower that the other machines do not get; to pass them on, run `relevo machine remove 01TOWER` here", false}}},
+		"clocks that are apart":           {peer(db.PeerSync{Version: 1, Skew: -61 * time.Second}), []want{{"machines", "the clock of tower is 1m behind the one here", false}}},
+		"clocks that are nearly the same": {peer(db.PeerSync{Version: 1, Skew: time.Minute}), nil},
+		"a clock that stops the exchange": {peer(db.PeerSync{Version: 1, Skew: time.Hour, Error: "clock"}), []want{{"machines", "nothing is exchanged: the clock of tower is 1h 0m ahead", false}}},
+		"another version":                 {peer(db.PeerSync{Version: 2}), []want{{"machines", "upgrade this machine: it speaks sync 1, tower 2", false}}},
+		"bindings of another way": {func(d *db.DB) { peer(db.PeerSync{Version: 1})(d); untold(d) },
+			[]want{{"machines", "1 binding(s) of tower came here through an older relevo", false}, {"machines", "1 binding(s) of 01UNNAMED came", false}}},
+		"bindings that may still be told of": {func(d *db.DB) { peer(db.PeerSync{Version: 1, Behind: 1})(d); untold(d) }, nil},
+		"machines that cannot be read": {func(d *db.DB) {
+			if _, err := dbtest.RawOpen(t, db.PrivatePath(d.Dir())).Exec(`DROP TABLE peer`); err != nil {
+				t.Fatal(err)
+			}
+		}, []want{{"machines", "how the exchange with the other machines stands cannot be read", true}}},
 		"notes that cannot be read": {func(d *db.DB) {
 			if err := d.KVPut("sync.notes", []byte("[]")); err != nil {
 				t.Fatal(err)

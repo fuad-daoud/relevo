@@ -1,8 +1,9 @@
-// Package machinesync applies the lists of changes of the owner's other machines to this
-// machine's store, so that all of them end with the same rows.
+// Package machinesync keeps the lists of changes of the owner's machines the same: it exchanges
+// them with a paired machine and applies what came to this machine's store, so that all of them
+// end with the same rows.
 //
-// It gets a handle from db.DB.SharedOnly, which cannot read this machine's secrets, and
-// knows nothing of how an entry came here.
+// It gets a handle from db.DB.SharedOnly, which cannot read this machine's secrets. Who the
+// other machine is, the keys and TLS are internal/pairing's.
 package machinesync
 
 import (
@@ -25,6 +26,8 @@ import (
 type PeerStore interface {
 	SyncNotes() (db.SyncNotes, error)
 	NoteSync(change func(*db.SyncNotes)) error
+	Peers() ([]db.Peer, error)
+	PeerSynced(machine string, s db.PeerSync, heads []changes.Head) error
 }
 
 // Deps is what an exchange needs. Config must be over DB, and none of it may be left out.

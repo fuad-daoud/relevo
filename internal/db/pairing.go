@@ -19,16 +19,24 @@ type Peer struct {
 	// Dials is whether this machine connects to the peer, and not the other way round.
 	Dials    bool
 	PairedAt time.Time
+	PeerSync
 }
 
 func (d *DB) Peers() ([]Peer, error) {
 	rows, err := d.privateHalf().sqlDB.QueryContext(context.Background(),
-		`SELECT machine, address, fingerprint, dials, paired_at FROM peer ORDER BY machine`)
+		`SELECT machine, address, fingerprint, dials, paired_at, synced_at, behind, skew_ms, version, error FROM peer ORDER BY machine`)
 	if err != nil {
 		return nil, fmt.Errorf("db: peers: %w", mapBusy(err))
 	}
 	out, err := collectRows(rows, func(s rowScanner) (p Peer, err error) {
-		err = s.Scan(&p.Machine, &p.Address, &p.Fingerprint, &p.Dials, textTime{&p.PairedAt})
+		var skew int64
+		var synced *time.Time
+		err = s.Scan(&p.Machine, &p.Address, &p.Fingerprint, &p.Dials, textTime{&p.PairedAt},
+			textTimePtr{&synced}, &p.Behind, &skew, &p.Version, &p.Error)
+		if synced != nil {
+			p.SyncedAt = *synced
+		}
+		p.Skew = time.Duration(skew) * time.Millisecond
 		return p, err
 	})
 	if err != nil {
@@ -37,7 +45,9 @@ func (d *DB) Peers() ([]Peer, error) {
 	return out, nil
 }
 
-// PeerPut saves a peer over the one with the same machine.
+// PeerPut saves a peer over the one with the same machine. How the exchanges with that one went
+// goes: a machine that joins again may be reached another way and begins anew. How far it said it
+// has each list stays, as a daemon that runs saves that only when it changes.
 func (t *Tx) PeerPut(p Peer) error {
 	if _, err := t.exec(`INSERT OR REPLACE INTO peer (machine, address, fingerprint, dials, paired_at) VALUES (?, ?, ?, ?, ?)`,
 		p.Machine, p.Address, p.Fingerprint, p.Dials, formatTime(p.PairedAt)); err != nil {
@@ -54,8 +64,10 @@ func (t *Tx) hasPeer() (yes bool, err error) {
 }
 
 func (t *Tx) PeerDelete(machine string) error {
-	if _, err := t.exec(`DELETE FROM peer WHERE machine = ?`, machine); err != nil {
-		return fmt.Errorf("db: delete peer %s: %w", machine, mapBusy(err))
+	for _, table := range []string{"peer", "peer_head"} {
+		if _, err := t.exec(`DELETE FROM `+table+` WHERE machine = ?`, machine); err != nil {
+			return fmt.Errorf("db: delete peer %s: %w", machine, mapBusy(err))
+		}
 	}
 	return nil
 }

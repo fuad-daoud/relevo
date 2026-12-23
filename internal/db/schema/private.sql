@@ -94,7 +94,21 @@ CREATE TABLE peer (
     address TEXT NOT NULL DEFAULT '',      -- empty on the machine that invited
     fingerprint TEXT NOT NULL DEFAULT '',
     dials INTEGER NOT NULL,                -- 1 on the machine that joined
-    paired_at TEXT NOT NULL
+    paired_at TEXT NOT NULL,
+    -- What the last exchange left.
+    synced_at TEXT,
+    behind INTEGER NOT NULL DEFAULT 0,     -- entries it had that this machine had not
+    skew_ms INTEGER NOT NULL DEFAULT 0,    -- how far its clock is ahead
+    version INTEGER NOT NULL DEFAULT 0,    -- the sync version it speaks
+    error TEXT NOT NULL DEFAULT ''         -- a word, never the text of an error
+);
+
+-- How far each peer said it has each list.
+CREATE TABLE peer_head (
+    machine TEXT NOT NULL,
+    list TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    PRIMARY KEY (machine, list)
 );
 
 CREATE TABLE invite (

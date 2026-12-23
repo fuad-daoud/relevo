@@ -218,6 +218,17 @@ func cmdAgentInstallRun(args []string) error {
 	return reportAgentInstall(noticeWriter(in.asJSON), results, in.asJSON)
 }
 
+// renderArrived writes the files of the agents that other machines sent. It is never fatal.
+func renderArrived(cfg *config.Store, env setup.SetupEnv) {
+	kept, err := relevo.RenderArrivedAgents(cfg, env)
+	for _, path := range kept {
+		slog.Info("an agent of another machine was not written over an edited file", "path", path)
+	}
+	if err != nil {
+		slog.Warn("agents of another machine not written", "err", err)
+	}
+}
+
 // refreshRoles lands relevo's shipped agent definitions and the
 // config-rendered custom agents once per image start, with the same selection
 // and env the config agents verb uses, so both share the one manifest at
@@ -236,13 +247,7 @@ func refreshRoles(cfg *config.Store) {
 
 	// Those that arrived come first: until their files are written, nothing reads what is on
 	// disk as an edit of them.
-	kept, aerr := relevo.RenderArrivedAgents(cfg, env)
-	for _, path := range kept {
-		slog.Info("an agent of another machine was not written over an edited file", "path", path)
-	}
-	if aerr != nil {
-		slog.Warn("agents of another machine not written", "err", aerr)
-	}
+	renderArrived(cfg, env)
 
 	custom, cerr := relevo.InstallCustomAgents(cfg, env, harness.InstallOptions{})
 	if cerr != nil {

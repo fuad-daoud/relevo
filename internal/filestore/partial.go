@@ -1,8 +1,10 @@
 package filestore
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -43,6 +45,21 @@ func (s *Store) Partial(hash string, size int64) (*Partial, error) {
 		return nil, fmt.Errorf("filestore: %w", err)
 	}
 	return &Partial{store: s, hash: hash, size: size, file: f, offset: offset}, nil
+}
+
+// Arrived is how much of hash an arrival that was not finished has left, without opening it.
+func (s *Store) Arrived(hash string) (int64, error) {
+	if err := checkHash(hash); err != nil {
+		return 0, err
+	}
+	info, err := os.Stat(filepath.Join(s.temp(), hash+partExt))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("filestore: %w", err)
+	}
+	return info.Size(), nil
 }
 
 // Offset is how much has arrived, which is where the next piece starts.

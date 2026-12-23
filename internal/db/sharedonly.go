@@ -17,7 +17,7 @@ var ErrSharedOnly = errors.New("this handle cannot reach the private database")
 func (d *DB) SharedOnly() *DB {
 	return &DB{
 		sqlDB: d.sqlDB, beginRetry: d.beginRetry, machine: d.machine, path: d.path, lockPath: d.lockPath,
-		signer: d.signer, sharedOnly: true,
+		signer: d.signer, added: d.added, sharedOnly: true,
 	}
 }
 

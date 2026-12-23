@@ -44,7 +44,7 @@
   `relevo show --diff` defaults to the newest completed one. Pass `--anchors` to prefix
   each hunk and each `' '`/`'+'` line with its `path:line`, ready to quote into a
   review comment (see [Reviewing a round](#reviewing-a-round)).
-- `relevo status [NAME|--name N] [--json] [--all] [--line]` — one row per binding: round, display state, the builder's own status, the last relayed event and anything pending. `--line` is the one-row-per-binding form Claude Code's status line runs (see [Status line](#status-line)). Rows are attention-first -- NEEDS YOU, ACTIVE, PAUSED, DONE, stale first within a group, newest last-event first. Naming a binding shows only that one. Bindings marked DONE are hidden by default and the footer names how many are hidden.
+- `relevo status [NAME|--name N] [--json] [--all] [--line]` — one row per binding: round, display state, the builder's own status, the last relayed event and anything pending. `--line` is the one-row-per-binding form Claude Code's status line runs (see [Status line](#status-line)). Rows are attention-first -- NEEDS YOU, ACTIVE, PAUSED, DONE, stale first within a group, newest last-event first. Naming a binding shows only that one. Bindings marked DONE are hidden by default and the footer names how many are hidden. Below them is a line for each [paired machine](machines.md#what-is-exchanged): when it last synced, and what keeps it from it. `--all` also lists the bindings of the other machines, as `<machine>/<name>`. `--json` has the two as `machines` and `elsewhere`.
   While a round is open a row also shows the round's live diff against its baseline (`+120/-30 in 6`, `(shared tree)` for a `--cwd` binding sharing the MasterMind's own working tree), an ACTIVE row's `quiet <age>` since its last progress sample, and `●new` when the binding's newest report is unread (its record's `viewed_at` stamp is older than the newest report).
   `--json` also carries fields the prose above does not spell out:
   ```
@@ -147,7 +147,7 @@
   commit or discard the work and unbind again, or pass `--force` to archive the binding anyway
   (`--force` goes with a named binding or `--done`). The refusal prints the reason and a
   `next:` line with the `--force` form; for a served binding `relevo serve unbind --force` runs on the server.
-  A binding another machine writes is not listed here. `<machine>/<name>` names it:
+  A binding another machine writes is listed only by `relevo status --all`. `<machine>/<name>` names it:
   `relevo show` reads this machine's copy of its rounds, and every verb that would write it
   refuses and names the machine.
 

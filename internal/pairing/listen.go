@@ -13,17 +13,23 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/changes"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
 const (
-	// maxPeerBody bounds the body of a request that is not of a join. It is only read for a
-	// machine that says it is a paired one.
-	maxPeerBody = 64 << 10
+	// smallBody is the most a request that is not of a join has as a rule. Of the larger ones,
+	// up to changes.MaxMessage, only largeBodies are read at once for one machine, each for no
+	// longer than largeBodyTime. A body is only read for a machine that says it is a paired one,
+	// but anyone who has seen its key can say that.
+	smallBody     = 64 << 10
+	largeBodies   = 2
+	largeBodyTime = 2 * time.Minute
 	// drainTime is how long the listener waits for its requests once it is to stop. It is well
 	// under the five seconds that `relevo daemon stop` waits for the daemon.
 	drainTime = 2 * time.Second
@@ -85,6 +91,9 @@ func (p *Pairing) bind(addr string) (listener, error) {
 // can still be at work in the stores when serve has returned. That is no more than a process
 // which ends there: each step of a join leaves what the same commands finish.
 func (l listener) serve(ctx context.Context) error {
+	// A request that waits for news ends with ctx, and so holds no drain up. A join looks at no
+	// context, and is finished.
+	l.srv.BaseContext = func(net.Listener) context.Context { return ctx }
 	stopped := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(stopped)
@@ -114,9 +123,13 @@ func (p *Pairing) handler(fingerprint string) (http.Handler, error) {
 		return nil, err
 	}
 	join := inviter.Handler()
-	paired := p.onlyPaired(Audience(self.ID), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		refuse(w, http.StatusNotFound, remote.CodeNotFound, "not found")
-	}))
+	paired := p.onlyPaired(Audience(self.ID), func(peer Peer, w http.ResponseWriter, r *http.Request) {
+		if p.Exchange == nil {
+			refuse(w, http.StatusNotFound, remote.CodeNotFound, "not found")
+			return
+		}
+		p.Exchange.Answer(peer.ID, w, r)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && (r.URL.Path == HelloPath || r.URL.Path == ProvePath) {
 			join.ServeHTTP(w, r)
@@ -129,20 +142,34 @@ func (p *Pairing) handler(fingerprint string) (http.Handler, error) {
 // onlyPaired lets a request of a paired machine through to next. Every other one gets the
 // same answer, which says nothing of who is known here. Only a machine that signed with its
 // key is told that its clock is wrong.
-func (p *Pairing) onlyPaired(audience string, next http.Handler) http.Handler {
+func (p *Pairing) onlyPaired(audience string, next func(Peer, http.ResponseWriter, *http.Request)) http.Handler {
 	// Twice, because a request of a clock that is ahead is good for that much longer.
 	nonces := remote.NewNonceWindow(2 * remote.MaxClockSkew)
+	large := &slots{taken: map[string]int{}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Before the body, which nobody unknown can make this machine read.
-		if _, status := p.lookup(remote.ClientID(r.Header.Get(remote.HeaderClient))); status != remote.KeyActive {
+		peer, ok := p.peerWith(remote.ClientID(r.Header.Get(remote.HeaderClient)))
+		if !ok {
 			refuseUnknown(w)
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPeerBody))
+		conn := http.NewResponseController(w) // it is the server's own, which has both deadlines
+		if r.ContentLength > smallBody {
+			if !large.take(peer.ID) {
+				w.Header().Set("Connection", "close")
+				refuse(w, http.StatusServiceUnavailable, codeBusy, "other requests of this machine are still read")
+				return
+			}
+			defer large.give(peer.ID)
+			_ = conn.SetReadDeadline(time.Now().Add(largeBodyTime))
+		}
+		body, err := readBody(w, r)
 		if err != nil {
 			refuse(w, http.StatusRequestEntityTooLarge, remote.CodeTooLarge, "the request cannot be read")
 			return
 		}
+		// Past the time to read, the server would take a request that waits for one that was cut.
+		_ = conn.SetReadDeadline(time.Time{})
 		sum := sha256.Sum256(body)
 		_, err = remote.Verify(r.Header, r.Method, r.URL.RequestURI(), sum[:], p.now(), p.lookup, nonces, []string{audience})
 		if errors.Is(err, remote.ErrStale) {
@@ -154,27 +181,68 @@ func (p *Pairing) onlyPaired(audience string, next http.Handler) http.Handler {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		next.ServeHTTP(w, r)
+		next(peer, w, r)
 	})
+}
+
+const codeBusy remote.Code = "busy"
+
+// readBody reads as much as the request says it has. One that does not say gets no more than
+// a small one.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	most := int64(smallBody)
+	if r.ContentLength > smallBody {
+		most = changes.MaxMessage
+	}
+	return io.ReadAll(http.MaxBytesReader(w, r.Body, most))
+}
+
+// slots counts the large bodies that are in memory for each machine.
+type slots struct {
+	mu    sync.Mutex
+	taken map[string]int
+}
+
+func (s *slots) take(machine string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.taken[machine] == largeBodies {
+		return false
+	}
+	s.taken[machine]++
+	return true
+}
+
+func (s *slots) give(machine string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.taken[machine]--
 }
 
 // lookup returns the key of a paired machine. It reads the stores every time, so that a
 // machine that was taken out is refused at once, on a connection that is open too.
 func (p *Pairing) lookup(id remote.ClientID) (ed25519.PublicKey, remote.KeyStatus) {
+	if peer, ok := p.peerWith(id); ok {
+		return peer.Key, remote.KeyActive
+	}
+	return nil, remote.KeyUnknown
+}
+
+func (p *Pairing) peerWith(id remote.ClientID) (Peer, bool) {
 	if id == "" {
-		return nil, remote.KeyUnknown
+		return Peer{}, false
 	}
 	trusted, err := p.trusted()
 	if err != nil {
 		slog.Error("a machine was refused: the paired machines cannot be read", "error", err)
-		return nil, remote.KeyUnknown
+		return Peer{}, false
 	}
 	for _, t := range trusted {
 		if remote.IDOf(t.Key) == id {
-			return t.Key, remote.KeyActive
+			return t, true
 		}
 	}
-	return nil, remote.KeyUnknown
+	return Peer{}, false
 }
 
 func refuseUnknown(w http.ResponseWriter) {
@@ -188,15 +256,26 @@ func refuse(w http.ResponseWriter, status int, code remote.Code, message string)
 }
 
 // Run keeps the listener as the stores want it until ctx ends: on while an invite is valid or
-// a peer connects to this one, off otherwise, and at the place the last invite named.
+// a peer connects to this one, off otherwise, and at the place the last invite named. It also
+// keeps this machine connected to every peer that it joined.
 func (p *Pairing) Run(ctx context.Context) {
 	tick := time.NewTicker(p.every)
 	defer tick.Stop()
 	var on listening
-	defer on.stop()
+	var drains sync.WaitGroup
+	connected := connections{}
+	defer func() {
+		on.leave(&drains)
+		connected.keep(nil)
+		drains.Wait()
+	}()
 	said := ""
 	for {
-		err := p.follow(ctx, &on)
+		at, peers, err := p.wanted()
+		if err == nil {
+			p.connect(ctx, connected, peers)
+			err = p.follow(ctx, &on, at, &drains)
+		}
 		switch now := fmt.Sprint(err); {
 		case err == nil:
 			said = ""
@@ -222,19 +301,19 @@ type listening struct {
 	ended chan error
 }
 
-func (l *listening) stop() {
+// leave lets go of the address at once, so that it or another one like it can be listened on
+// while the requests that are at work here have their time. drains ends after the last of them.
+func (l *listening) leave(drains *sync.WaitGroup) {
 	if l.cancel != nil {
 		l.cancel()
-		<-l.ended
+		_ = l.sock.Close() // the drain closes it as well, and may be the first
+		ended := l.ended
+		drains.Go(func() { <-ended })
 	}
 	*l = listening{}
 }
 
-func (p *Pairing) follow(ctx context.Context, on *listening) error {
-	at, err := p.wanted()
-	if err != nil {
-		return err
-	}
+func (p *Pairing) follow(ctx context.Context, on *listening, at string, drains *sync.WaitGroup) error {
 	if on.cancel != nil {
 		select {
 		case err := <-on.ended:
@@ -255,7 +334,7 @@ func (p *Pairing) follow(ctx context.Context, on *listening) error {
 		}
 		slog.Info("no longer listening for other machines", "address", on.at)
 	}
-	on.stop()
+	on.leave(drains)
 	if at == "" {
 		return nil
 	}
@@ -270,34 +349,30 @@ func (p *Pairing) follow(ctx context.Context, on *listening) error {
 	return nil
 }
 
-// wanted is where to listen, empty for nowhere. An invite that ran out is deleted, so its code
-// is kept no longer than it is good for.
-func (p *Pairing) wanted() (string, error) {
+// wanted is where to listen, empty for nowhere, and the peers that there are. An invite that ran
+// out is deleted, so its code is kept no longer than it is good for.
+func (p *Pairing) wanted() (at string, peers []Peer, err error) {
 	invite, ok, err := p.Invite()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	open := ok && invite.Valid(p.now())
 	if ok && !open {
 		drop := func(Invite) (Invite, bool) { return Invite{}, false }
 		if err := p.ChangeInvite(invite.ID, drop); err != nil && !errors.Is(err, ErrNoInvite) {
-			return "", err
+			return "", nil, err
 		}
 	}
-	if on, err := p.needed(open); err != nil || !on {
-		return "", err
+	if peers, err = p.peersIn(); err != nil || !needed(open, peers) {
+		return "", peers, err
 	}
-	at, _, err := p.place()
-	return at.Listen, err
+	to, _, err := p.place()
+	return to.Listen, peers, err
 }
 
 // needed says whether the listener has to be on: for a valid invite, or a peer that connects.
-func (p *Pairing) needed(invited bool) (bool, error) {
-	if invited {
-		return true, nil
-	}
-	peers, err := p.peersIn()
-	return slices.ContainsFunc(peers, func(v Peer) bool { return !v.Dials }), err
+func needed(invited bool, peers []Peer) bool {
+	return invited || slices.ContainsFunc(peers, func(v Peer) bool { return !v.Dials })
 }
 
 // quiet closes the listener's socket if it is still not needed, inside a write transaction of
@@ -320,7 +395,7 @@ func (p *Pairing) quiet(on *listening) (bool, error) {
 			}
 			invited = invite.Valid(p.now())
 		}
-		if need, err := p.needed(invited); err != nil || need {
+		if peers, err := p.peersIn(); err != nil || needed(invited, peers) {
 			return err
 		}
 		on.cancel()

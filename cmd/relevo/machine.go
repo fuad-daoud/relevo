@@ -102,7 +102,7 @@ func cmdMachineList(args []string) error {
 	if fs.NArg() != 0 {
 		return fail(codeUsage, "machine list takes no argument")
 	}
-	p, _, err := openMachines()
+	p, rt, err := openMachines()
 	if err != nil {
 		return err
 	}
@@ -110,11 +110,19 @@ func cmdMachineList(args []string) error {
 	if err != nil {
 		return err
 	}
+	d, err := rt.Store.DB()
+	if err != nil {
+		return err
+	}
+	syncs, err := relevo.MachineStatuses(d, time.Now())
+	if err != nil {
+		return err
+	}
 	servers, key, err := p.ToEnroll()
 	if err != nil {
 		return err
 	}
-	doc := machineListDocOf(machines, servers, key)
+	doc := machineListDocOf(machines, syncs, servers, key)
 	if *v.asJSON {
 		return printDoc(doc)
 	}
@@ -123,9 +131,9 @@ func cmdMachineList(args []string) error {
 
 func printMachines(w io.Writer, doc MachineListDoc) error {
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(table, "NAME\tID\tADDRESS\tSTATE") // Flush returns its error
+	_, _ = fmt.Fprintln(table, "NAME\tID\tADDRESS\tSTATE\tSYNC") // Flush returns its error
 	for _, m := range doc.Machines {
-		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", orDash(m.Name), m.ID, orDash(m.Address), m.State)
+		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", orDash(m.Name), m.ID, orDash(m.Address), m.State, orDash(m.Sync))
 	}
 	if err := table.Flush(); err != nil || len(doc.Enroll) == 0 {
 		return err
@@ -166,8 +174,12 @@ func machineInviteFlagSet(fs *flag.FlagSet) *machineInviteFlags {
 // machineReachable is replaced by tests, where no daemon listens.
 var machineReachable = pairing.Reachable
 
-// listenWait is how long an invite waits for the daemon to listen.
-const listenWait = 10 * time.Second
+// listenWait is how long an invite waits for the daemon to listen, and inviteLooksEvery how often
+// it looks meanwhile whether there is one.
+const (
+	listenWait       = 10 * time.Second
+	inviteLooksEvery = 200 * time.Millisecond
+)
 
 func cmdMachineInvite(args []string) error {
 	fs := flag.NewFlagSet("relevo machine invite", flag.ContinueOnError)
@@ -186,10 +198,13 @@ func cmdMachineInvite(args []string) error {
 	if err != nil {
 		return err
 	}
-	// An idle daemon may have left before the invite was there to keep it.
-	ensureDaemonFor(rt.Store.Root())
+	// An idle daemon may have left before the invite was there to keep it, or be about to: then it
+	// still counts as one that runs.
+	ensure := func() { ensureDaemonFor(rt.Store.Root()) }
+	ensure()
 	ctx, cancel := context.WithTimeout(context.Background(), listenWait)
 	defer cancel()
+	defer keepDaemon(ctx, ensure, inviteLooksEvery)()
 	// The invite is made and stays good, so this is no failure.
 	unreachable := machineReachable(ctx, offered.Invitation)
 	if *v.asJSON {

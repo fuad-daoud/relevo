@@ -1,21 +1,18 @@
 # Your machines
 
-Two or more machines of one owner can be paired, so that each knows the others and takes
-their word. This page covers how to pair them, how to rename one and take one out, and what
-is stored for it. A paired machine is not a server: where a round runs on another host, see
+Two or more machines of one owner can be paired, so that each has the settings, bindings,
+rounds and chains of the others. This page covers how to pair them, what they exchange, how to
+rename one and take one out, and what is stored for it. A paired machine is not a server: where a round runs on another host, see
 [Remote builders](remote.md).
 
 **A paired machine can decide what runs here.** The settings that machines share hold
 commands and the instructions of the agents. Pair only machines you own.
 
-Pairing is all there is for now: paired machines know and refuse each other as this page
-says, and send each other no rounds and no settings yet.
-
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `relevo machine list [--json]` | This machine and the ones it knows: name, id, address and state. |
+| `relevo machine list [--json]` | This machine and the ones it knows: name, id, address, state and how the exchange stands. |
 | `relevo machine invite [--address A] [--listen L] [--json]` | Lets one machine pair with this one, and prints the command to run there. |
 | `relevo machine join <address>:<port> <fingerprint> [<code>] [--yes] [--json]` | Pairs this machine with the one that printed the command. |
 | `relevo machine rename <name> [--json]` | Gives this machine another name. |
@@ -63,8 +60,43 @@ move to another one, `invite` names the machines that still look for the old one
 to join again.
 
 Every request but the two of a join has to be signed by a paired machine, and for this
-machine. The key of a machine that is a client of `relevo serve` here opens nothing. A
-paired machine is answered `not found` for now.
+machine. The key of a machine that is a client of `relevo serve` here opens nothing.
+
+## What is exchanged
+
+The daemon of the machine that joined connects to the one that invited, and both directions use
+that connection, so only one of the two needs an address that the other can reach. A change is
+on the other machine within about a second. Two machines that are each paired with a third one
+get each other's changes through it.
+
+| Exchanged | Stays on its machine |
+| --- | --- |
+| Settings, agents, and when each was edited | Secrets, and what `--local` sets |
+| Bindings and chains, when they begin, end or are edited | The progress of a running round |
+| Each closed round with its log and its files, as they were saved | Directories, processes and sessions |
+| Limits of a provider, and which repositories relevo is for | Requests to a server, and its clients' rounds |
+
+Text that a person or an agent wrote goes as it is, and can name a path. A machine only reads
+the bindings of another one: see [Commands](commands.md) for `relevo status --all` and
+`relevo show <machine>/<name>`. `relevo serve` takes no part in this.
+
+A machine that cannot be reached is looked for again after a second, then less and less often,
+down to once a minute. That is no error. What was cut goes on at the last change that was saved,
+and a large file part way. `relevo status` and `relevo machine list` show for each paired machine
+when the two last had the same, and how many changes are still to come or to send. They also say
+what keeps two machines apart:
+
+| It says | What to do |
+| --- | --- |
+| `upgrade <name>`, or `upgrade this machine` | The two speak different sync versions and exchange nothing. Update the one it names. |
+| The clock of the other machine is ahead or behind | Set the clock that is wrong. Beyond five minutes nothing is exchanged, and `relevo doctor` tells from one minute on. |
+| The other machine does not know this one any more | It was removed there, and has to [become a new one](#becoming-a-new-machine). If that machine has no other peer, it does not listen any more and looks as if it were away. |
+| The data of the other machine is an old copy | See [Data that is an old copy](#data-that-is-an-old-copy), on that machine. |
+| The exchange failed | Read the log of both daemons. It is tried again by itself. |
+
+A saved file that is damaged or missing is fetched from a paired machine that has it. relevo
+notes such a file when `relevo doctor` or the other machine asks for it. It looks for 256 of them
+at a time: where more are lost, run `relevo doctor` again for others.
 
 ## When a join is refused
 
@@ -183,6 +215,8 @@ it again, the files of the old one's open rounds and chains can be in `.stores/r
 | --- | --- |
 | The invite with its code, until it is used or has run out | `private.db` |
 | Each peer's address and fingerprint, and who connects to whom | `private.db` |
+| When the last exchange with a peer was, what is left of it, and how far the peer said it has each list | `private.db` |
+| Which lost files are looked for | `private.db` |
 | This machine's key, its certificate and the certificate's key | `private.db`, as secrets |
 | That this data is an old copy, and whose changes are not exchanged with whom | `private.db` |
 | Each machine's id, name and public key, and when it was taken out | `shared.db` |

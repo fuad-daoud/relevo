@@ -42,6 +42,7 @@ func ScopedStatus(ctx context.Context, rt Runtime, sc Scope) (view.Report, error
 	if !sc.Named && !sc.All {
 		rep.DoneHidden = doneHiddenBy(rt.Store, bindings, chains, sc)
 	}
+	addMachines(rt, &rep, sc)
 	return rep, nil
 }
 

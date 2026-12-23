@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/changes"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -206,7 +207,7 @@ func TestTheListenerStaysBetweenTheInviteAndTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if at, err := zen.wanted(); err != nil || at == "" {
+	if at, _, err := zen.wanted(); err != nil || at == "" {
 		t.Errorf("wanted = %q, %v, want the listener on", at, err)
 	}
 	if waits, err := zen.Waiting(); err != nil || !waits {
@@ -215,7 +216,7 @@ func TestTheListenerStaysBetweenTheInviteAndTheKey(t *testing.T) {
 	if _, err := zen.Remove(half.ID); err != nil {
 		t.Fatal(err)
 	}
-	if at, err := zen.wanted(); err != nil || at != "" {
+	if at, _, err := zen.wanted(); err != nil || at != "" {
 		t.Errorf("wanted after the removal = %q, %v, want the listener off", at, err)
 	}
 }
@@ -286,10 +287,10 @@ func TestAPairedMachinesRequestIsChecked(t *testing.T) {
 	c.requireUnknown("an old request that was not signed")
 	c.header, c.at = nil, time.Time{}
 
-	if status, _ := c.send(http.MethodPost, "/v1/sync", make([]byte, maxPeerBody)); status != http.StatusNotFound {
+	if status, _ := c.send(http.MethodPost, "/v1/sync", make([]byte, changes.MaxMessage)); status != http.StatusNotFound {
 		t.Errorf("the largest body = %d", status)
 	}
-	if status, _ := c.send(http.MethodPost, "/v1/sync", make([]byte, maxPeerBody+1)); status != http.StatusRequestEntityTooLarge {
+	if status, _ := c.send(http.MethodPost, "/v1/sync", make([]byte, changes.MaxMessage+1)); status != http.StatusRequestEntityTooLarge {
 		t.Errorf("a larger body = %d", status)
 	}
 }
@@ -414,7 +415,7 @@ func TestTheListenerIsOffWhenThisMachineOnlyConnectsItself(t *testing.T) {
 	}
 	pair(t, desk, zen)
 	zen.trusts(desk, true)
-	if to, err := zen.wanted(); err != nil || to != "" {
+	if to, _, err := zen.wanted(); err != nil || to != "" {
 		t.Errorf("wanted = %q, %v, want the listener off", to, err)
 	}
 	eventually(t, "the listener is off", func() bool { return !answers(at) })

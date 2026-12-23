@@ -88,7 +88,7 @@ func cmdWait(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	defer keepDaemon(ctx, func() { ensureDaemon(rt.Store.Root(), verbArgs) })()
+	defer keepDaemon(ctx, func() { ensureDaemon(rt.Store.Root(), verbArgs) }, daemonKeepEvery)()
 
 	if chain != "" {
 		return waitChain(ctx, rt, chain, *timeout, *peek, *asJSON)

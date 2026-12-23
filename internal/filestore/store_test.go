@@ -662,3 +662,24 @@ func TestAReaderMakesNothing(t *testing.T) {
 	put(t, s, []byte("x"))
 	wantStored(t, At(dir), []byte("x"))
 }
+
+// TestOpenAtReadsFromAnOffset reads both stored forms from each part on, with the whole size.
+func TestOpenAtReadsFromAnOffset(t *testing.T) {
+	s := newStore(t)
+	for form, b := range map[string][]byte{"packed": text(5000, "a"), "plain": noise(5000, 2)} {
+		hash := put(t, s, b)
+		for _, offset := range []int{0, 1, 4999, 5000, 6000} {
+			r, size, err := s.OpenAt(hash, int64(offset))
+			if err != nil {
+				t.Fatalf("%s from %d: %v", form, offset, err)
+			}
+			got, err := io.ReadAll(r)
+			if err = errors.Join(err, r.Close()); err != nil || size != 5000 || !bytes.Equal(got, b[min(offset, len(b)):]) {
+				t.Errorf("%s from %d: %d bytes of %d, %v", form, offset, len(got), size, err)
+			}
+		}
+	}
+	if _, _, err := s.OpenAt(hashOf([]byte("x")), 0); !errors.Is(err, ErrMissing) {
+		t.Errorf("a file that is not there = %v", err)
+	}
+}

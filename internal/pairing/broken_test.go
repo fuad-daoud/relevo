@@ -81,7 +81,7 @@ func TestAStoreThatFailsIsToldAndMended(t *testing.T) {
 			[]string{"read machine", "read peer"}},
 		"stay": {paired, func(zen *home) error { _, err := zen.Waiting(); return err },
 			[]string{"read invite", "read peer"}},
-		"where to listen": {paired, func(zen *home) error { _, err := zen.wanted(); return err },
+		"where to listen": {paired, func(zen *home) error { _, _, err := zen.wanted(); return err },
 			[]string{"read invite", "read peer", "read kv"}},
 		"stop listening": {nil, func(zen *home) error { return zen.quietNow() },
 			[]string{"read invite", "read peer", "read machine"}},
@@ -89,7 +89,7 @@ func TestAStoreThatFailsIsToldAndMended(t *testing.T) {
 			zen.offer()
 			zen.halt()
 			zen.now = func() time.Time { return time.Now().Add(Life) }
-		}, func(zen *home) error { _, err := zen.wanted(); return err }, []string{"delete invite"}},
+		}, func(zen *home) error { _, _, err := zen.wanted(); return err }, []string{"delete invite"}},
 		"invite": {nil, func(zen *home) error { _, err := zen.Offer(OfferOptions{Address: "127.0.0.1"}); return err },
 			[]string{"read secret", "read list", "read kv", "read peer", "insert secret", "insert kv", "insert invite"}},
 		"rename": {paired, func(zen *home) error { return zen.Rename("berlin") },

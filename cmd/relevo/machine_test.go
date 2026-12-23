@@ -24,6 +24,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/pairing"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/view"
 )
 
 // machineAt is one machine of a test: a home whose verbs run in this process.
@@ -169,6 +171,21 @@ func TestMachineVerbs(t *testing.T) {
 		}
 		if len(list.Enroll) != 0 {
 			t.Errorf("a machine with the key it always had is to be enrolled: %+v", list.Enroll)
+		}
+	}
+	at, _ := laptop.open()
+	if err := at.PeerSynced(joined.ID, db.PeerSync{SyncedAt: time.Now().Add(-time.Hour - time.Second), Behind: 2, Version: 2}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const stands = "synced 1h 0m ago, 2 behind, 2 to send, upgrade this machine: it speaks sync 1, zen 2"
+	var list MachineListDoc
+	laptop.doc(&list, "machine", "list")
+	if row := list.Machines[1]; row.Sync != stands || row.SyncedAt == "" || row.Behind != 2 || row.Ahead != 2 || !strings.HasPrefix(row.Problem, "upgrade") || list.Machines[0].Sync != "" {
+		t.Errorf("how the exchange stands: %+v", list.Machines)
+	}
+	for _, args := range [][]string{{"machine", "list"}, {"status", "--all-masterminds"}} {
+		if out := laptop.run(args...); !strings.Contains(out, stands) {
+			t.Errorf("%v does not say how the exchange stands:\n%s", args, out)
 		}
 	}
 	if table := laptop.run("machine", "list"); !strings.Contains(table, "zen") || !strings.Contains(table, join[0]) {
@@ -326,6 +343,38 @@ func TestInviteStartsTheDaemon(t *testing.T) {
 	}
 }
 
+// TestInviteStartsADaemonInThePlaceOfOneThatLeaves has a daemon that still holds its lock when the
+// invite is stored, and then ends.
+func TestInviteStartsADaemonInThePlaceOfOneThatLeaves(t *testing.T) {
+	zen := newMachineAt(t, "zen")
+	zen.use()
+	starts := countStarts(t)
+	lock, err := store.New(machineRoot()).AcquireDaemonLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machineReachable = func(ctx context.Context, _ pairing.Invitation) error {
+		if got := starts(); len(got) != 0 {
+			t.Errorf("a second daemon was started beside the first: %v", got)
+		}
+		if err := lock.Close(); err != nil {
+			t.Error(err)
+		}
+		for ; len(starts()) == 0; time.Sleep(time.Millisecond) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	if out, stderr, err := captureOutput(t, func() error {
+		verbArgs = []string{"machine", "invite"}
+		return cmdMachine([]string{"invite", "--address", "127.0.0.1"})
+	}); err != nil || len(starts()) != 1 {
+		t.Errorf("starts = %v, %v\n%s%s", starts(), err, out, stderr)
+	}
+}
+
 // TestAMachineWithItsKeyIsTold has a machine with a copy of another one's key join it: the
 // other one takes a new key, and `machine list` there says what that asks of its servers until
 // they were seen to know it.
@@ -468,13 +517,14 @@ func TestContractMachineDocs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	synced := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
 	zen := pairing.Peer{ID: "m_zen", Name: "zen", Address: "192.168.1.7:7433"}
 	for golden, doc := range map[string]any{
 		"machine-list-json": machineListDocOf([]pairing.Machine{
 			{Peer: pairing.Peer{ID: "m_laptop", Name: "laptop"}, State: pairing.This},
 			{Peer: zen, State: pairing.Paired},
 			{Peer: pairing.Peer{ID: "m_old"}, State: pairing.JoinAgain},
-		}, []string{"contabo"}, "ed25519 AAAA laptop"),
+		}, []view.MachineStatus{{ID: "m_zen", Name: "zen", SyncedAt: &synced, SyncedAgo: "2m", Behind: 3, Ahead: 1}}, []string{"contabo"}, "ed25519 AAAA laptop"),
 		"machine-invite-json": machineInviteDocOf(pairing.Offered{
 			Invitation: pairing.Invitation{Address: zen.Address, Fingerprint: "sha256:0f1e", Code: code},
 			ExpiresAt:  time.Date(2026, 9, 29, 12, 10, 0, 0, time.UTC),

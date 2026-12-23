@@ -244,3 +244,27 @@ func TestAClosedPartialTakesNothing(t *testing.T) {
 		t.Errorf("Has = %v, %v; want false", has, err)
 	}
 }
+
+// TestArrivedSaysWhereToGoOn asks how much is there without beginning an arrival.
+func TestArrivedSaysWhereToGoOn(t *testing.T) {
+	s := newStore(t)
+	b := noise(1000, 1)
+	hash := hashOf(b)
+	arrived := func(want int64) {
+		t.Helper()
+		if got, err := s.Arrived(hash); err != nil || got != want {
+			t.Errorf("Arrived = %d, %v, want %d", got, err, want)
+		}
+	}
+	arrived(0)
+	wantNoTemps(t, s)
+	p := partial(t, s, hash, len(b))
+	write(t, p, b[:400])
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	arrived(400)
+	if _, err := s.Arrived("../" + hash); err == nil {
+		t.Error("a name that is no hash is looked for")
+	}
+}

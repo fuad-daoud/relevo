@@ -111,6 +111,7 @@ func (t *Tx) EntryPut(e entry.Entry, applied bool) error {
 		e.Hash[:], e.Signature, applied); err != nil {
 		return fmt.Errorf("db: entry %s/%d: %w", e.List, e.Number, mapBusy(err))
 	}
+	t.added = true
 	return nil
 }
 

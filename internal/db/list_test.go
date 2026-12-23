@@ -321,12 +321,12 @@ func TestListReadIsBounded(t *testing.T) {
 		maxBytes int
 		want     int
 	}{{0, 0, 1}, {1, 100, 1}, {1, 11_000, 2}, {1, 1 << 20, 3}, {4, 1 << 20, 0}} {
-		got, err := d.ListRead(heads[0].List, c.after, c.maxBytes)
+		got, err := d.ListRead(heads[0].List, c.after, 1<<30, c.maxBytes)
 		if err != nil || len(got) != c.want {
 			t.Errorf("after %d with %d bytes: %d entries, %v, want %d", c.after, c.maxBytes, len(got), err, c.want)
 		}
 	}
-	if got, err := d.ListRead("no list", 0, 100); err != nil || got != nil {
+	if got, err := d.ListRead("no list", 0, 1<<30, 100); err != nil || got != nil {
 		t.Errorf("a list that is not there = %v, %v", got, err)
 	}
 }

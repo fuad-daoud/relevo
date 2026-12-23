@@ -78,6 +78,13 @@ daemon)
 	exec flock -F "$root/.daemon.lock" sleep 60
 	;;
 status) echo "$* $(cat "$root/.stores/shared.db")" >>"$STUB_LOG" ;;
+machine)
+	echo "${root#"$SB"/m*/} $*" >>"$STUB_LOG"
+	case $2 in
+	invite) printf 'Run this:\n\n  relevo machine join %s print code\n' "$4" ;;
+	list) echo "second  id  -  paired  synced 0s ago" ;;
+	esac
+	;;
 esac
 STUB
 printf '#!/bin/sh\necho no such luck\nexit 1\n' >"$work/dead"
@@ -113,6 +120,22 @@ fi
 wants 'two binaries' 0 'other ' --runs 1 --idle 0 "good=$work/good" "other=$work/good"
 if [ "$(wc -l <"$work/log.pid")" -ne 3 ] || daemon_lives; then
 	echo "FAIL: a daemon outlived its run, or did not start"
+	fail=1
+fi
+
+wants 'a paired one' 0 'the second, paired' --runs 1 --idle 1 --paired "good=$work/good"
+for want in 'daemon, idle ' 'daemon, paired ' 'daemon, its peer away ' 'KB written'; do
+	if ! printf '%s' "$out" | grep -qF -- "$want"; then
+		echo "FAIL: the paired table has no \"$want\": $out"
+		fail=1
+	fi
+done
+if [ "$(printf '%s\n' "$out" | grep -c ' cpu ')" -ne 4 ] || ! grep -qE '^good/relevo machine join 127\.0\.0\.1:[0-9]+ print code --yes$' "$work/log"; then
+	echo "FAIL: the pairing: $out $(cat "$work/log")"
+	fail=1
+fi
+if daemon_lives; then
+	echo "FAIL: a paired daemon outlived its run"
 	fail=1
 fi
 

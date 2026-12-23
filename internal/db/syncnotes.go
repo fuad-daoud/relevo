@@ -20,6 +20,9 @@ type SyncNotes struct {
 	// Stopped are the lists that are not exchanged with a machine, by its id, because the two
 	// hold them in different versions. The owner was told of each.
 	Stopped map[string][]string `json:"stopped,omitempty"`
+	// Wanted are the hashes of files that a row names and that are not here, or not whole. Each
+	// exchange asks for them.
+	Wanted []string `json:"wanted,omitempty"`
 }
 
 // SyncNotes leaves out what was noted with a machine that was removed since: no exchange with it

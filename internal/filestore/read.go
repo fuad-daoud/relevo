@@ -21,6 +21,8 @@ type contents struct {
 	io.Reader
 	file *os.File
 	dec  *zstd.Decoder
+	// size is that of the contents, known once they were checked.
+	size int64
 }
 
 func (c *contents) Close() error {
@@ -60,12 +62,14 @@ func (c *contents) check(hash string) error {
 		return err
 	}
 	sum := sha256.New()
-	if _, err := io.Copy(sum, c.Reader); err != nil {
+	size, err := io.Copy(sum, c.Reader)
+	if err != nil {
 		return err
 	}
 	if hex.EncodeToString(sum.Sum(nil)) != hash {
 		return errContents
 	}
+	c.size = size
 	return c.rewind()
 }
 

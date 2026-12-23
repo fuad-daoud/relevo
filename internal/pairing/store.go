@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/changes"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/keys"
 )
-
-// SyncVersion is the version of the messages two paired machines send each other. A join
-// between two that speak different ones is refused.
-const SyncVersion = 1
 
 // Pairing keeps in the stores which machines this one trusts. It is the InviterStore and
 // the JoinerStore of a real machine.
@@ -31,6 +28,9 @@ type Pairing struct {
 	net    network
 	// every is how soon the listener follows what is stored.
 	every time.Duration
+	// Exchange is what the paired machines give each other. Without one they are paired and no
+	// more.
+	Exchange Exchange
 }
 
 // New takes the state root that d is the database of.
@@ -59,7 +59,7 @@ func (p *Pairing) Self() (Self, error) {
 	if err != nil {
 		return Self{}, fmt.Errorf("this machine's key cannot be read: %w", err)
 	}
-	return Self{ID: inst.ID, Name: inst.Label, Key: key, Version: SyncVersion}, nil
+	return Self{ID: inst.ID, Name: inst.Label, Key: key, Version: changes.SyncVersion}, nil
 }
 
 func (p *Pairing) installation() (installation.Installation, error) {

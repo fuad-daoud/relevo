@@ -48,7 +48,7 @@ func listsUnder(t *testing.T, d *db.DB, publicKey string) map[string][]entry.Ent
 		if h.PublicKey != publicKey {
 			t.Errorf("list %s has the key %s, want %s", h.List, h.PublicKey, publicKey)
 		}
-		all, err := d.ListRead(h.List, 0, 1<<30)
+		all, err := d.ListRead(h.List, 0, 1<<30, 1<<30)
 		if err != nil {
 			t.Fatal(err)
 		}

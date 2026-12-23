@@ -41,6 +41,12 @@ func (m *machine) SyncNotes() (db.SyncNotes, error) { return m.db.SyncNotes() }
 
 func (m *machine) NoteSync(change func(*db.SyncNotes)) error { return m.db.NoteSync(change) }
 
+func (m *machine) Peers() ([]db.Peer, error) { return m.db.Peers() }
+
+func (m *machine) PeerSynced(machine string, s db.PeerSync, heads []changes.Head) error {
+	return m.db.PeerSynced(machine, s, heads)
+}
+
 func (m *machine) deps() Deps {
 	return Deps{DB: m.db, Peers: m, Files: m.files, Config: m.cfg, Now: func() time.Time { return m.now }}
 }

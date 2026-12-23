@@ -68,12 +68,12 @@ func ensureDaemonAtExit(args []string) {
 
 // keepDaemon runs keep beside the caller until stop is called. stop returns once
 // the look that is under way is over, so none outlives the wait it belongs to.
-func keepDaemon(ctx context.Context, ensure func()) (stop func()) {
+func keepDaemon(ctx context.Context, ensure func(), every time.Duration) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
-		keep(ctx, ensure, daemonKeepEvery)
+		keep(ctx, ensure, every)
 	}()
 	return func() {
 		cancel()

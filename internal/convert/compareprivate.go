@@ -50,6 +50,9 @@ func (c *comparer) comparePairings(ctx context.Context) error {
 	if err := c.table(ctx, c.private, "peer", []string{"machine"}, expected{}); err != nil {
 		return err
 	}
+	if err := c.table(ctx, c.private, "peer_head", []string{"machine", "list"}, expected{}); err != nil {
+		return err
+	}
 	return c.table(ctx, c.private, "invite", []string{"id"}, expected{})
 }
 

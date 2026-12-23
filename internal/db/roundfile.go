@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/entry"
 )
 
 // rfc3339Nano is how a round file's mtime is stored: it keeps the file's own
@@ -121,6 +123,37 @@ func readRoundFiles(ctx context.Context, q queryer, bindingID, query string, arg
 		return nil, fmt.Errorf("db: round file list %s: %w", bindingID, mapBusy(err))
 	}
 	return files, nil
+}
+
+// NamedFiles returns the hash of every file that a round names.
+func (d *DB) NamedFiles() ([]string, error) {
+	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT DISTINCT hash FROM round_file`)
+	if err != nil {
+		return nil, fmt.Errorf("db: named files: %w", mapBusy(err))
+	}
+	out, err := collectRows(rows, scanString)
+	if err != nil {
+		return nil, fmt.Errorf("db: named files: %w", mapBusy(err))
+	}
+	return out, nil
+}
+
+// EntriesNaming returns where in the lists here a file is named, as heads with a list and a number
+// alone. It leaves out what no other machine gets, see ListHeads.
+func (d *DB) EntriesNaming(hash string) ([]entry.Head, error) {
+	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT e.list, e.number FROM entry e JOIN list l ON l.id = e.list, json_each(e.files) f
+		WHERE f.value = ? AND e.number <= COALESCE(l.ends_at, e.number) ORDER BY e.list, e.number`, hash)
+	if err != nil {
+		return nil, fmt.Errorf("db: entries with file %s: %w", hash, mapBusy(err))
+	}
+	out, err := collectRows(rows, func(s rowScanner) (h entry.Head, err error) {
+		err = s.Scan(&h.List, &h.Number)
+		return h, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db: entries with file %s: %w", hash, mapBusy(err))
+	}
+	return out, nil
 }
 
 // FileUsed reports whether any row names the file stored under hash, or an entry of another

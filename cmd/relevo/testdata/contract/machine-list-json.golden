@@ -4,19 +4,34 @@
       "id": "m_laptop",
       "name": "laptop",
       "address": "",
-      "state": "this machine"
+      "state": "this machine",
+      "sync": "",
+      "synced_at": "",
+      "behind": 0,
+      "ahead": 0,
+      "problem": ""
     },
     {
       "id": "m_zen",
       "name": "zen",
       "address": "192.168.1.7:7433",
-      "state": "paired"
+      "state": "paired",
+      "sync": "synced 2m ago, 3 behind, 1 to send",
+      "synced_at": "2026-09-29T12:00:00Z",
+      "behind": 3,
+      "ahead": 1,
+      "problem": ""
     },
     {
       "id": "m_old",
       "name": "",
       "address": "",
-      "state": "join again"
+      "state": "join again",
+      "sync": "",
+      "synced_at": "",
+      "behind": 0,
+      "ahead": 0,
+      "problem": ""
     }
   ],
   "enroll": [

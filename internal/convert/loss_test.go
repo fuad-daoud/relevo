@@ -106,7 +106,7 @@ func change(t testing.TB, path, statement string, args ...any) {
 
 // alwaysEmpty are filled by machines that are paired and exchange changes, which no old one did,
 // and by processes relevo started.
-var alwaysEmpty = []string{"setting_conflict", "list", "entry", "peer", "invite", "runner"}
+var alwaysEmpty = []string{"setting_conflict", "list", "entry", "peer", "peer_head", "invite", "runner"}
 
 func damages(t *testing.T, dir string) []damage {
 	t.Helper()
@@ -219,6 +219,7 @@ func craftedDamages(t *testing.T) []damage {
 		out = append(out, damage{name: name, table: table, key: key, do: func(t *testing.T, dir string) { change(t, db.PrivatePath(dir), statement) }})
 	}
 	private("peer/one of nobody", "peer", "m1", `INSERT INTO peer (machine, dials, paired_at) VALUES ('m1', 0, '')`)
+	private("peer_head/one of nobody", "peer_head", "m1 l1", `INSERT INTO peer_head (machine, list, number) VALUES ('m1', 'l1', 1)`)
 	private("invite/one of nobody", "invite", "i1", `INSERT INTO invite (id, code, expires_at) VALUES ('i1', x'00', '')`)
 	binding := func(name, set, id string) {
 		shared("binding/"+name, "binding", id, `UPDATE binding SET `+set+` WHERE id = '`+id+`'`)

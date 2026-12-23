@@ -25,8 +25,9 @@ setting, limit, repository, machine, binding, round or chain that began, ended o
 was edited, with its whole new value. It commits with the change or not at all, each
 entry's hash covers the one before it, and this machine's key signs it. Progress, a
 status call and a delivery make none, nor do a client's rows on a server. The key
-is the secret `client.key`, which relevo makes on the first start. Nothing of the
-list is sent anywhere yet.
+is the secret `client.key`, which relevo makes on the first start.
+[Paired machines](machines.md#what-is-exchanged) send each other their lists, and
+`shared.db` holds a copy of each.
 
 The files themselves are in `.stores/files`, mode 0700, each once under the
 SHA-256 of its contents and packed with zstd where that makes it smaller. A file
@@ -70,9 +71,10 @@ Nothing else is used. A file dropped into `~/.config/relevo` is imported on the
 next command and removed. `relevo doctor`
 prints the `database` row: the folder, the size of both files, their format,
 and the live and archived binding counts. Its `saved files` row reads every file
-of `.stores/files` and counts the damaged ones and those that no round names. A
-round's files are saved in the moment it closes, and what is still written then,
-such as the log of a running gate, as soon as its writer has ended.
+of `.stores/files` and counts the damaged ones, those that no round names, and those
+that a round names and that are missing. A round's files are saved in the moment it
+closes, and what is still written then, such as the log of a running gate, as soon as
+its writer has ended.
 `relevo db query` reads `shared.db` ad hoc and reaches neither `private.db` nor the text of a
 round's files, which `relevo show` prints; and `relevo db rename-repo` and
 `relevo db relabel` repair a renamed remote and finished labels. A renamed remote

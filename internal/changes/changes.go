@@ -9,6 +9,7 @@
 package changes
 
 import (
+	"math"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -50,5 +51,24 @@ func Heads(d *db.DB) ([]Head, error) { return d.ListHeads() }
 // Read returns the entries of a list after a number, as many as fit in maxBytes and at
 // least one when there is one.
 func Read(d *db.DB, list string, after int64, maxBytes int) ([]Entry, error) {
-	return d.ListRead(list, after, maxBytes)
+	return d.ListRead(list, after, math.MaxInt, maxBytes)
+}
+
+const (
+	// batchEntries and batchBytes bound what one message holds. Whoever gets it stores each entry
+	// in a transaction of its own, before the one who sent it stops to wait.
+	batchEntries = 256
+	batchBytes   = 4 << 20
+	// MaxMessage bounds every message. One entry is sent whatever its size, and base64 makes it
+	// larger by a third; the largest that relevo writes is the settings of a chain.
+	MaxMessage = 32 << 20
+)
+
+// SyncVersion is the version of the messages that two paired machines send each other. Two that
+// speak different ones are not paired, and exchange nothing.
+const SyncVersion = 1
+
+// Batch is Read for one message.
+func Batch(d *db.DB, list string, after int64) ([]Entry, error) {
+	return d.ListRead(list, after, batchEntries, batchBytes)
 }

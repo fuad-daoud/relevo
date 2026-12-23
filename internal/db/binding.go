@@ -183,6 +183,35 @@ func (d *DB) OtherMachinesBinding(label, name string) (Binding, bool, error) {
 			ORDER BY removed_at IS NULL DESC, created_at DESC LIMIT 1`, d.machine, name, label, label)
 }
 
+// OtherMachinesBindings returns the live bindings that other machines write, by machine and name.
+// Those of a machine that was taken out stay live for ever, and are left out.
+func (d *DB) OtherMachinesBindings() ([]Binding, error) {
+	return d.listBindings("bindings of other machines", `machine <> ? AND owner = '' AND removed_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM machine m WHERE m.id = binding.machine AND m.removed_at IS NOT NULL) ORDER BY machine, name`, d.machine)
+}
+
+// UntoldBindings returns how many bindings each other machine is said to have written that its
+// own list, which is here, does not have. An older relevo got them in another way.
+func (d *DB) UntoldBindings() (map[string]int, error) {
+	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT machine, COUNT(*) FROM binding
+		WHERE machine <> ? AND owner = '' AND EXISTS (SELECT 1 FROM list WHERE list.machine = binding.machine)
+			AND NOT EXISTS (SELECT 1 FROM entry WHERE kind = 'binding' AND key = binding.id)
+		GROUP BY machine`, d.machine)
+	if err != nil {
+		return nil, fmt.Errorf("db: bindings no machine told of: %w", mapBusy(err))
+	}
+	out := map[string]int{}
+	if _, err := collectRows(rows, func(s rowScanner) (id string, err error) {
+		n := 0
+		err = s.Scan(&id, &n)
+		out[id] = n
+		return id, err
+	}); err != nil {
+		return nil, fmt.Errorf("db: bindings no machine told of: %w", mapBusy(err))
+	}
+	return out, nil
+}
+
 // BindingCounts returns how many bindings of this machine are live and how many are archived.
 func (d *DB) BindingCounts() (live, archived int, err error) {
 	if err := d.sqlDB.QueryRowContext(context.Background(),

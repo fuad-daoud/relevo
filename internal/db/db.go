@@ -66,6 +66,8 @@ type DB struct {
 	signer *signer
 	// closed is Options.Closed until it ran.
 	closed func()
+	// added is rung after every commit through this handle that added an entry.
+	added *bell
 }
 
 // Private is the private database beside this one, and the handle itself when it

@@ -20,7 +20,11 @@ func mastermindNameOrID(b BindingStatus) string {
 
 // RenderStatus formats a Report for a terminal.
 func RenderStatus(r Report) string {
-	return OldCopyLine(r.OldCopy) + renderStatus(r)
+	var sb strings.Builder
+	sb.WriteString(OldCopyLine(r.OldCopy))
+	sb.WriteString(renderStatus(r))
+	writeMachines(&sb, r)
+	return sb.String()
 }
 
 func renderStatus(r Report) string {

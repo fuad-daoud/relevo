@@ -296,6 +296,10 @@ type Report struct {
 	SettingConflicts []SettingConflict `json:"setting_conflicts,omitempty"`
 	// OldCopy is whether another machine has more of this machine's own changes than it has.
 	OldCopy bool `json:"old_copy,omitempty"`
+	// Machines are the paired machines, and Elsewhere the live bindings that the owner's other
+	// machines write. Only `relevo status` fills them, the second with --all.
+	Machines  []MachineStatus    `json:"machines,omitempty"`
+	Elsewhere []ElsewhereBinding `json:"elsewhere,omitempty"`
 }
 
 func ApplyRemoteLive(row *BindingStatus, lf *store.LiveFacts, stalled bool, logPath string, now time.Time) {
@@ -457,6 +461,7 @@ func HideDone(r Report) Report {
 		// These are machine-wide, not per binding: hiding DONE rows must not
 		// hide a rate limit.
 		Gated: r.Gated, Uncollected: r.Uncollected, SettingConflicts: r.SettingConflicts, OldCopy: r.OldCopy,
+		Machines: r.Machines, Elsewhere: r.Elsewhere,
 	}
 	for _, b := range r.Bindings {
 		if b.State == string(store.StateDone) {

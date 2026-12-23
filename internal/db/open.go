@@ -142,7 +142,7 @@ func openFile(path, schema string, o Options) (_ *DB, err error) {
 	if o.Busy > 0 {
 		busy, retry = o.Busy, o.Busy
 	}
-	d := &DB{path: path, machine: o.Machine, beginRetry: retry}
+	d := &DB{path: path, machine: o.Machine, beginRetry: retry, added: &bell{}}
 	if o.ReadOnly {
 		// SQLite reports a missing file in words that do not say it is missing.
 		if _, err := os.Stat(path); err != nil {

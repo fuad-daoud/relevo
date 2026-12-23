@@ -33,15 +33,19 @@ const (
 // Free text may name a path, because it is history: a halt reason, a note, the command of
 // a check. None of these is planted here.
 func TestNothingPrivateIsSent(t *testing.T) {
-	for name, remote := range map[string]string{
-		"a login in the remote":     "https://oauth2:" + private + "token@gitlab.com/o/r.git",
-		"a directory as the remote": "/home/me/" + private + "remotes/r.git",
+	for name, c := range map[string]struct {
+		remote string
+		joins  bool
+	}{
+		"a login in the remote":     {"https://oauth2:" + private + "token@gitlab.com/o/r.git", false},
+		"a directory as the remote": {"/home/me/" + private + "remotes/r.git", true},
 	} {
-		t.Run(name, func(t *testing.T) { requireNothingPrivateWith(t, remote) })
+		t.Run(name, func(t *testing.T) { requireNothingPrivateWith(t, c.remote, c.joins) })
 	}
 }
 
-func requireNothingPrivateWith(t *testing.T, remote string) {
+// requireNothingPrivateWith has the machine join another one, or be the one that is joined.
+func requireNothingPrivateWith(t *testing.T, remote string, joins bool) {
 	ctx := context.Background()
 	// A chain starts in the directory its command runs in.
 	repo := filepath.Join(t.TempDir(), private+"cwd", "repo")
@@ -112,6 +116,7 @@ func requireNothingPrivateWith(t *testing.T, remote string) {
 		}
 	}
 	requireNothingPrivate(t, w.db)
+	requireNothingPrivateOnTheWire(t, w, joins)
 }
 
 // plantMarkers fills what belongs to this machine before any round runs.
@@ -165,13 +170,18 @@ var planted = map[string][]string{
 	},
 }
 
-func requireNothingPrivate(t *testing.T, d *db.DB) {
-	t.Helper()
+// markersOf returns whether a text holds something that is of the machine of d alone.
+func markersOf(d *db.DB) func(string) bool {
 	markers := []string{private, strconv.Itoa(firstPrivatePID / 1000), d.Dir()}
 	// The host of a remote is written in lower case, and a login beside it was once too.
-	holds := func(s string) bool {
+	return func(s string) bool {
 		return slices.ContainsFunc(markers, func(m string) bool { return strings.Contains(strings.ToLower(s), strings.ToLower(m)) })
 	}
+}
+
+func requireNothingPrivate(t *testing.T, d *db.DB) {
+	t.Helper()
+	holds := markersOf(d)
 	for file, path := range map[string]string{"private": db.PrivatePath(d.Dir()), "shared": db.SharedPath(d.Dir())} {
 		raw := dbtest.RawOpen(t, path)
 		for _, at := range planted[file] {

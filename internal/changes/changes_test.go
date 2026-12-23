@@ -39,6 +39,11 @@ func TestAListIsReadAndCheckedWithoutSecrets(t *testing.T) {
 	if err != nil || len(heads) != 1 || heads[0].Number != 3 || heads[0].Hash != last.Hash || heads[0].Machine != "01MACHINE" {
 		t.Fatalf("Heads = %+v, %v, want one list that ends with entry 3", heads, err)
 	}
+	for after, want := range map[int64]int{0: 3, 2: 1, 3: 0} {
+		if got, err := changes.Batch(d, heads[0].List, after); err != nil || len(got) != want {
+			t.Errorf("a batch after %d has %d entries, %v, want %d", after, len(got), err, want)
+		}
+	}
 	var prev [32]byte
 	for n := int64(0); n < heads[0].Number; n++ {
 		got, err := changes.Read(d, heads[0].List, n, 1)

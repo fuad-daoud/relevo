@@ -42,6 +42,6 @@ func (v *daemonVerbs) Gate(ctx context.Context, session string, a mcp.GateArgs) 
 // Wait waits for what only the daemon does, so it keeps looking for one.
 func (v *daemonVerbs) Wait(ctx context.Context, session string, a mcp.WaitArgs) (any, error) {
 	v.ensure()
-	defer keepDaemon(ctx, v.ensure)()
+	defer keepDaemon(ctx, v.ensure, daemonKeepEvery)()
 	return v.Verbs.Wait(ctx, session, a)
 }

@@ -147,8 +147,11 @@ func (s *Store) shard(hash string) string { return filepath.Join(s.dir, hash[:sh
 
 func (s *Store) path(hash, ext string) string { return filepath.Join(s.shard(hash), hash+ext) }
 
+// IsHash is false for what every method here answers with ErrBadHash.
+func IsHash(hash string) bool { return len(hash) == hashLen && isLowerHex(hash) }
+
 func checkHash(hash string) error {
-	if len(hash) != hashLen || !isLowerHex(hash) {
+	if !IsHash(hash) {
 		return fmt.Errorf("%w: %.80q", ErrBadHash, hash)
 	}
 	return nil
@@ -234,6 +237,25 @@ func (s *Store) walkShard(shard string, fn func(hash string, stored int64) error
 // checks it first, so a caller never sees part of a damaged one: that is
 // ErrDamaged, and a hash with no file is ErrMissing.
 func (s *Store) Open(hash string) (io.ReadCloser, error) {
+	r, _, err := s.OpenAt(hash, 0)
+	return r, err
+}
+
+// OpenAt is Open from an offset on, with the size of the whole contents, which a sender has to
+// name before the first piece. An offset past the end leaves nothing to read.
+func (s *Store) OpenAt(hash string, offset int64) (io.ReadCloser, int64, error) {
+	c, err := s.open(hash)
+	if err != nil {
+		return nil, 0, err
+	}
+	if _, err := io.CopyN(io.Discard, c, offset); err != nil && !errors.Is(err, io.EOF) {
+		_ = c.Close() // only read
+		return nil, 0, fmt.Errorf("filestore: %w", err)
+	}
+	return c, c.size, nil
+}
+
+func (s *Store) open(hash string) (*contents, error) {
 	if err := checkHash(hash); err != nil {
 		return nil, err
 	}

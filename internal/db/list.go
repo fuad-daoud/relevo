@@ -185,7 +185,7 @@ func (t *Tx) appendEntry(now time.Time, kind entry.Kind, key string, value any, 
 		e.Hash[:], e.Signature); err != nil {
 		return entry.Entry{}, fmt.Errorf("db: entry %d: %w", e.Number, mapBusy(err))
 	}
-	t.own.number, t.own.hash = e.Number, e.Hash
+	t.own.number, t.own.hash, t.added = e.Number, e.Hash, true
 	return e, nil
 }
 
@@ -229,12 +229,12 @@ func (d *DB) ListHeads() ([]entry.Head, error) {
 // numbers, hash and signature.
 const entryOverhead = 256
 
-// ListRead returns the entries of a list after a number, in order, as many as fit in
-// maxBytes. The first one comes whatever its size: a reader asks on from the last entry it
+// ListRead returns the entries of a list after a number, in order, at most max and as many as fit
+// in maxBytes. The first one comes whatever its size: a reader asks on from the last entry it
 // got, and with none it would ask for the same for ever.
-func (d *DB) ListRead(list string, after int64, maxBytes int) (out []entry.Entry, err error) {
+func (d *DB) ListRead(list string, after int64, max, maxBytes int) (out []entry.Entry, err error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT number, at, kind, key, value, files, hash, signature
-		FROM entry WHERE list = ?1 AND number > ?2 AND number <= COALESCE((SELECT ends_at FROM list WHERE id = ?1), number) ORDER BY number`, list, after)
+		FROM entry WHERE list = ?1 AND number > ?2 AND number <= COALESCE((SELECT ends_at FROM list WHERE id = ?1), number) ORDER BY number LIMIT ?3`, list, after, max)
 	if err != nil {
 		return nil, fmt.Errorf("db: read list %s: %w", list, mapBusy(err))
 	}

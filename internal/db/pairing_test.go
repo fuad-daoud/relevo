@@ -271,7 +271,7 @@ func TestAListIsPassedOnUpToItsEnd(t *testing.T) {
 				last = h.Number
 			}
 		}
-		if got, err := d.ListRead("one", 0, 1<<20); err != nil || int64(len(got)) != want || last != want || len(heads) > 0 != (want > 0) {
+		if got, err := d.ListRead("one", 0, 1<<30, 1<<20); err != nil || int64(len(got)) != want || last != want || len(heads) > 0 != (want > 0) {
 			t.Errorf("ended at %v: %d entries of a list that ends with %d, %v, want %d", end, len(got), last, err, want)
 		}
 	}
