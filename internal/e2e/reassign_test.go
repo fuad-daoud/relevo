@@ -78,6 +78,8 @@ func TestReassignedRoundsAreCollected(t *testing.T) {
 
 	clone := t.TempDir()
 	runGit(t, clone, "clone", repo, ".")
+	runGit(t, clone, "config", "user.name", "Test")
+	runGit(t, clone, "config", "user.email", "test@example.com")
 	other, otherKey := newClient(t, url, fp)
 	other.Now = clock.Now
 	heir := enroll(keys.MarshalPublic(otherKey.Public, "zen"))
