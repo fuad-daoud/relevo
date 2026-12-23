@@ -153,7 +153,7 @@ func killChild(t *testing.T, dir, actor string, at int) (steps []string, done bo
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestKillAtEveryStepOfSavingARound$", "-test.v")
-	cmd.Env = append(os.Environ(), killDirEnv+"="+dir, killActorEnv+"="+actor, killStepEnv+"="+strconv.Itoa(at), "TMPDIR="+tmp, "TMP="+tmp)
+	cmd.Env = append(os.Environ(), killDirEnv+"="+dir, killActorEnv+"="+actor, killStepEnv+"="+strconv.Itoa(at), "TMPDIR="+tmp, "GOTMPDIR="+tmp, "TMP="+tmp)
 	out, err := cmd.CombinedOutput()
 	for line := range strings.Lines(string(out)) {
 		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "step: "); ok {
