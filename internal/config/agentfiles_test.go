@@ -433,7 +433,7 @@ func (s *Store) applyAgent(t *testing.T, name, item string) (bool, error) {
 	t.Helper()
 	var landed bool
 	err := s.db.Tx(func(tx *db.Tx) error {
-		refusal, err := s.applyKeyIn(tx, Agents, name, json.RawMessage(item), Arrival{Stamp: 1 << 40, Machine: "01PEER"})
+		refusal, err := s.Doc().ApplyIn(tx, itemKey(Agents, name), json.RawMessage(item), Arrival{Stamp: 1 << 40, Machine: "01PEER"})
 		landed = refusal == nil && err == nil
 		if refusal != nil {
 			return nil
@@ -443,7 +443,8 @@ func (s *Store) applyAgent(t *testing.T, name, item string) (bool, error) {
 	if err != nil {
 		return landed, err
 	}
-	return landed, nil
+	_, err = s.RenderArrived(func(string) error { return nil })
+	return landed, err
 }
 
 // agentDoc reads one stored agents item as the document carries it.
@@ -559,10 +560,8 @@ func TestAgentCaptureSkipsWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// TestSafeAgentComponentAndRenderBinding pins the two seams the document
-// exposes to the applier: the component rule, and the binding that lets an
-// arriving agents item queue its re-render.
-func TestSafeAgentComponentAndRenderBinding(t *testing.T) {
+// TestSafeAgentComponent pins which names can be a part of the path of an agent's file.
+func TestSafeAgentComponent(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"fine", "my-native", "a.b_c"} {
 		if err := SafeAgentComponent(name); err != nil {
@@ -574,17 +573,6 @@ func TestSafeAgentComponentAndRenderBinding(t *testing.T) {
 			t.Errorf("SafeAgentComponent(%q) = nil, want a refusal", name)
 		}
 	}
-
-	base := openStore(t)
-	var queued []string
-	bound := base.WithAgentRenders(func(agent string) { queued = append(queued, agent) })
-	bound.queueAgentRender("my-agent")
-	if len(queued) != 1 || queued[0] != "my-agent" {
-		t.Errorf("the renderer saw %v, want [my-agent]", queued)
-	}
-	// A store with no renderer still lands its items; only the render is
-	// skipped, so this must not panic.
-	base.queueAgentRender("my-agent")
 }
 
 // TestAnAgentNameIsOnePathComponent pins the refusal on the agent's own name, which

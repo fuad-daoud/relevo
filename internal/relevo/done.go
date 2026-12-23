@@ -203,7 +203,7 @@ func doneSettleWorktree(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 	// the pid stays on the endpoint so the human can find it.
 	pid, stopErr := stopProcess(ctx, rt, b, "done")
 	if stopErr == nil {
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 		if pid != 0 {
 			b = abandonSession(b)
 		}

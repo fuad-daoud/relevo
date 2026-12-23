@@ -427,7 +427,7 @@ func TestTheWireIsPinned(t *testing.T) {
 	for word, err := range map[string]error{
 		"malformed": ErrMalformed, "too_large": ErrTooLarge, "no_invite": ErrNoInvite, "wrong_proof": ErrWrongProof,
 		"start_again": ErrStartAgain, "version": ErrVersion, "same_machine": ErrSameMachine, "same_name": ErrSameName,
-		"same_key": ErrSameKey, "known": ErrKnownThere,
+		"same_key": ErrSameKey, "known": ErrKnownThere, "spent": ErrSpentThere,
 	} {
 		f := newFake(t, func(w http.ResponseWriter, _ *http.Request) { writeAnswer(w, 403, refusalBody{Refused: word}) })
 		if _, got := f.join(joinerStore(machine(t, "laptop"))); got == nil || got.Error() != err.Error() {

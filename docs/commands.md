@@ -129,8 +129,9 @@
   `config repo set <name|gate|trimpath|builder_actor|reviewer_actor|planner_actor|cleanup|cleanup_after> <value>` stores one field,
   `config repo unset <key>` clears it, and `config repo list` prints one row
   per repository that has settings.
-- `relevo config secret set|rm|list` — store, forget or list the `client.key`
-  secret (the value is read from stdin).
+- `relevo config secret set|rm|list` — store the `client.key` secret (the value is read
+  from stdin), replace it with a new one, or list the names of what is stored. A machine
+  that was paired keeps its key: see [One key for life](machines.md#one-key-for-life).
 - `relevo gate` — list this machine's active gates.
 - `relevo gate <harness/provider/model> [--for D] [--reason S]` — record
   that a candidate's provider is rate-limited; gates every candidate on that

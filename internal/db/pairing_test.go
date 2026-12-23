@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,8 +127,7 @@ func endsOf(t *testing.T, d *db.DB) map[string]int64 {
 }
 
 // TestAMachineIsTakenInAndOut pins what is told of one: that it is in, once for however
-// often it is saved, and that it is out with the last number held of each of its lists. One
-// that comes back goes on with them.
+// often it is saved, and that it is out with the last number held of its list, for good.
 func TestAMachineIsTakenInAndOut(t *testing.T) {
 	d := openMachine(t, filepath.Join(t.TempDir(), "stores"))
 	pair := func(name string) {
@@ -139,7 +139,7 @@ func TestAMachineIsTakenInAndOut(t *testing.T) {
 	present := func(name string) entry.Machine {
 		return entry.Machine{Name: name, PublicKey: "k", State: entry.MachinePresent, Through: map[string]int64{}}
 	}
-	gone := entry.Machine{Name: "zen2", PublicKey: "k", State: entry.MachineRemoved, Through: map[string]int64{"one": 2, "none": 0}}
+	gone := entry.Machine{Name: "zen2", PublicKey: "k", State: entry.MachineRemoved, Through: map[string]int64{"one": 2}}
 
 	pair("zen")
 	pair("zen")
@@ -148,35 +148,53 @@ func TestAMachineIsTakenInAndOut(t *testing.T) {
 		t.Errorf("KnownMachine = %+v, %t, %v", m, ok, err)
 	}
 	listOfAnother(t, d, "one", 2)
-	listOfAnother(t, d, "none", 0)
 	unpair()
 	unpair()
 	if got, want := saidOf(t, d, "01FAR"), []entry.Machine{present("zen"), present("zen2"), gone}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the list says %+v, want %+v", got, want)
 	}
 	if got := endsOf(t, d); !reflect.DeepEqual(got, gone.Through) {
-		t.Errorf("its lists end at %v, want %v", got, gone.Through)
+		t.Errorf("its list ends at %v, want %v", got, gone.Through)
 	}
 	if all, err := d.KnownMachines(); err != nil || len(all) != 2 || all[0].ID != thisMachine || !all[1].Removed || all[1].Name != "zen2" {
 		t.Errorf("KnownMachines = %+v, %v", all, err)
 	}
 
-	pair("zen2")
-	if m, _, err := d.KnownMachine("01FAR"); err != nil || m.Removed {
-		t.Errorf("one that came back = %+v, %v", m, err)
-	}
-	if got := endsOf(t, d); got["one"] != -1 || got["none"] != -1 {
-		t.Errorf("its lists still end at %v", got)
-	}
-	if said := saidOf(t, d, "01FAR"); len(said) != 4 || said[3].State != entry.MachinePresent {
-		t.Errorf("the list says %+v, want it in again", said)
+	before := dbtest.SharedRows(t, d)
+	refuses(t, d, "01FAR", "k", "it was removed")
+	refuses(t, d, "01FAR", "another", "it was removed")
+	refuses(t, d, "01NEW", "k", "its key is that of the machine 01FAR")
+	if after := dbtest.SharedRows(t, d); !slices.Equal(before, after) || !reflect.DeepEqual(endsOf(t, d), gone.Through) || len(saidOf(t, d, "01FAR")) != 3 {
+		t.Errorf("the refusals left\n%v\nof\n%v", after, before)
 	}
 }
 
-// TestAChangeByAnotherMachineIsAnswered has what another machine says change who is in between
-// two acts of this one. The act is told of again, though this machine's own last word on it is
-// the same: without that the others would go on with what the other machine said.
-func TestAChangeByAnotherMachineIsAnswered(t *testing.T) {
+// refuses wants a machine not to be paired, for the one reason, and the owner to be told what to do.
+func refuses(t *testing.T, d *db.DB, id, key, why string) {
+	t.Helper()
+	err := d.Tx(func(tx *db.Tx) error { return tx.MachinePair(listedAt, id, "zen", key) })
+	if !errors.Is(err, db.ErrInvalid) || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "has to become a new machine: see docs/machines.md") {
+		t.Errorf("MachinePair of %s with the key %s = %v, want %q", id, key, err, why)
+	}
+}
+
+// TestAMachineHasOneKey pins that a machine that is in is known by the key it was introduced
+// with, and that nobody else can have that.
+func TestAMachineHasOneKey(t *testing.T) {
+	d := openMachine(t, filepath.Join(t.TempDir(), "stores"))
+	write(t, d, func(tx *db.Tx) error { return tx.MachinePair(listedAt, "01FAR", "zen", "k") })
+	refuses(t, d, "01FAR", "another", "it is known here by another key")
+	refuses(t, d, "01NEW", "k", "its key is that of the machine 01FAR")
+	refuses(t, d, "01NEW", storedKey(t, d), "its key is that of the machine "+thisMachine)
+	if all, err := d.KnownMachines(); err != nil || len(all) != 2 {
+		t.Errorf("KnownMachines = %+v, %v", all, err)
+	}
+}
+
+// TestARemovalIsToldByEveryMachineThatSaysSo takes a machine out that another one took out already.
+// This one may have more of its list, and says so once. Its name is told of again when another
+// machine gave it one.
+func TestARemovalIsToldByEveryMachineThatSaysSo(t *testing.T) {
 	d := openMachine(t, filepath.Join(t.TempDir(), "stores"))
 	raw := dbtest.RawOpen(t, db.SharedPath(d.Dir()))
 	arrives := func(stmt string) {
@@ -185,44 +203,27 @@ func TestAChangeByAnotherMachineIsAnswered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	requireStates := func(want ...string) {
+	said := func(want ...string) {
 		t.Helper()
 		var got []string
 		for _, v := range saidOf(t, d, "01FAR") {
-			got = append(got, v.State)
+			got = append(got, v.Name+" "+v.State)
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("the list says %v, want %v", got, want)
 		}
 	}
-	in, out := entry.MachinePresent, entry.MachineRemoved
 	pair := func(tx *db.Tx) error { return tx.MachinePair(listedAt, "01FAR", "zen", "k") }
 	unpair := func(tx *db.Tx) error { return tx.MachineUnpair(listedAt, "01FAR") }
 
 	write(t, d, pair)
+	arrives(`UPDATE machine SET name = 'attic'`)
+	write(t, d, pair)
+	said("zen present", "zen present")
 	arrives(`UPDATE machine SET removed_at = '2026-12-01T08:00:00.000Z'`)
-	write(t, d, pair)
-	requireStates(in, in)
-	write(t, d, pair)
-	requireStates(in, in)
-
-	write(t, d, unpair)
-	arrives(`UPDATE machine SET removed_at = NULL`)
-	write(t, d, unpair)
-	requireStates(in, in, out, out)
-	write(t, d, unpair)
-	requireStates(in, in, out, out)
-
-	// Another machine let it in again, which this one has not said.
-	arrives(`UPDATE machine SET removed_at = NULL`)
-	write(t, d, pair)
-	requireStates(in, in, out, out, in)
-	for n, stmt := range []string{`UPDATE machine SET name = 'attic'`, `UPDATE machine SET public_key = 'other'`} {
-		arrives(stmt)
-		write(t, d, pair)
-		if said := saidOf(t, d, "01FAR"); len(said) != 6+n || said[5+n].Name != "zen" || said[5+n].PublicKey != "k" {
-			t.Errorf("after %s the list says %+v, want its name and key again", stmt, said)
-		}
+	for range 2 {
+		write(t, d, unpair)
+		said("zen present", "zen present", "zen removed")
 	}
 }
 
@@ -241,6 +242,38 @@ func TestAnEarlierEndOfAListStays(t *testing.T) {
 	}
 	if said := saidOf(t, d, "01FAR"); said[len(said)-1].Through["one"] != 2 {
 		t.Errorf("the list says %+v, want what is held here", said)
+	}
+}
+
+// TestAListIsPassedOnUpToItsEnd pins what a machine that joins late can get of one that was
+// removed, from this one which has more of it.
+func TestAListIsPassedOnUpToItsEnd(t *testing.T) {
+	d := openMachine(t, filepath.Join(t.TempDir(), "stores"))
+	write(t, d, func(tx *db.Tx) error {
+		err := tx.ListPut("one", "01FAR", "k")
+		for n := range int64(3) {
+			err = errors.Join(err, tx.EntryPut(entry.Entry{List: "one", Number: n + 1, At: listedAt, Kind: "note", Value: []byte("{}"), Signature: []byte("s")}, true))
+		}
+		return err
+	})
+	raw := dbtest.RawOpen(t, db.SharedPath(d.Dir()))
+	for end, want := range map[any]int64{nil: 3, 7: 3, 2: 2, 0: 0} {
+		if _, err := raw.Exec(`UPDATE list SET ends_at = ? WHERE id = 'one'`, end); err != nil {
+			t.Fatal(err)
+		}
+		heads, err := d.ListHeads()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var last int64
+		for _, h := range heads {
+			if h.List == "one" {
+				last = h.Number
+			}
+		}
+		if got, err := d.ListRead("one", 0, 1<<20); err != nil || int64(len(got)) != want || last != want || len(heads) > 0 != (want > 0) {
+			t.Errorf("ended at %v: %d entries of a list that ends with %d, %v, want %d", end, len(got), last, err, want)
+		}
 	}
 }
 

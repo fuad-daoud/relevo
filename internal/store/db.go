@@ -145,3 +145,15 @@ func logEntriesOf(events []db.Event) ([]LogEntry, error) {
 	}
 	return out, nil
 }
+
+// ArrivedEvent is the row of a log entry that another machine wrote, whose text is kept as
+// it came. It was delivered there, and nothing here may take it for one that is still owed.
+func ArrivedEvent(round, seq int, text string) (db.Event, error) {
+	ev := db.Event{Seq: seq, Round: round, Entry: text, Confirmed: true}
+	e, err := EntryOf(ev)
+	if err != nil {
+		return db.Event{}, err
+	}
+	ev.TS, ev.Kind, ev.Direction = e.TS, string(e.Kind), string(e.Direction)
+	return ev, nil
+}

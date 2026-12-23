@@ -11,6 +11,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/convert/oldfixture"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
 // Where the two halves of a conversion have a rule each for one thing, they must come to
@@ -104,6 +105,59 @@ func TestWhichRepositoryADirectoryIsOf(t *testing.T) {
 			dir, _ := mustConvert(t, fixture(t, oldfixture.Spec{Shared: tc.rows}))
 			if got := projectsOf(t, dir); !maps.Equal(got, tc.want) {
 				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The old version had two rows for one repository where one clone has a login in its remote. They
+// become one, with the directories, the bindings and the answer of both, and nothing in the
+// store that leaves this machine has the login. The comparison finds nothing missing.
+func TestARemoteWithALoginIsTheSameRepository(t *testing.T) {
+	const plain, login = "https://example.com/a/x", "https://me:tok@example.com/a/x"
+	repo := func(id, url, dir string, answers fieldz) oldfixture.Row {
+		values := fieldz{"id": id, "common_dir": dir, "origin": oldfixture.Self, "first_seen": later(time.Hour), "origin_url": url}
+		maps.Copy(values, answers)
+		return row("repo", values)
+	}
+	stamp := func(url, n string) oldfixture.Row {
+		return row("config_write_stamp", fieldz{"key": "consent/" + url, "stamp": n})
+	}
+	yes := fieldz{"mastermind_consent": "yes", "consent_at": later(2 * time.Hour)}
+	no := fieldz{"mastermind_consent": "no", "consent_at": later(3 * time.Hour)}
+	bound := boundRows(t, boundIn(t, "r1", 1, login, "/a/.git"), boundIn(t, "r2", 2, plain, "/b/.git"), boundIn(t, "r3", 3, login, "/c/.git"))
+	for name, tc := range map[string]struct {
+		rows    []oldfixture.Row
+		consent any
+		stamp   string
+	}{
+		"the answer is under the login":     {[]oldfixture.Row{repo("repo-1", login, "/a/.git", yes), repo("repo-2", plain, "/b/.git", nil), stamp(login, "7")}, "yes", "7"},
+		"the answer is under the plain one": {[]oldfixture.Row{repo("repo-1", login, "/a/.git", nil), repo("repo-2", plain, "/b/.git", yes), stamp(plain, "7")}, "yes", "7"},
+		"the later of two answers":          {[]oldfixture.Row{repo("repo-1", login, "/a/.git", yes), repo("repo-2", plain, "/b/.git", no), stamp(login, "7"), stamp(plain, "8")}, "no", "8"},
+		"an answer that was taken back":     {[]oldfixture.Row{stamp(login, "7")}, nil, "7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := mustConvert(t, fixture(t, oldfixture.Spec{Shared: append(slices.Clone(bound), tc.rows...)}))
+			want := map[string]string{"/a/.git": plain, "/b/.git": plain, "/c/.git": plain, "r1": plain, "r2": plain, "r3": plain}
+			if got := projectsOf(t, dir); !maps.Equal(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+			got := one(t, db.SharedPath(dir), `SELECT id, consent, CAST(stamp AS TEXT) AS stamp FROM project`)
+			if got["id"] != db.ProjectID("", plain, "") || got["consent"] != tc.consent || got["stamp"] != tc.stamp {
+				t.Errorf("the project is %v, want the answer %v with the stamp %s", got, tc.consent, tc.stamp)
+			}
+			d, err := db.Open(dir, db.Options{Machine: oldfixture.Self})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = d.Close() }() // it was only read, but for the list
+			if _, err := d.ListOpen(clock()); err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range dbtest.Entries(t, d) {
+				if strings.Contains(string(e.Value), "me:tok") {
+					t.Errorf("entry %s %s has the login: %s", e.Kind, e.Key, e.Value)
+				}
 			}
 		})
 	}

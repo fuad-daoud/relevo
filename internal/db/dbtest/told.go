@@ -163,6 +163,10 @@ type teller struct {
 	raw     queryer
 	machine string
 	last    map[entry.Kind]map[string]map[string]any
+	// ends is the last entry about the end of each round. copied is whether the rows are another
+	// machine's: it need not have told of an end last, as a binding that was done can go on.
+	ends    map[string]map[string]any
+	copied  bool
 	missing []string
 	// err is the first failure to read, after which nothing is compared.
 	err error
@@ -187,23 +191,26 @@ func Untold(d *db.DB) ([]string, error) {
 		if err != nil || (ok && own.Machine != d.Machine()) {
 			return nil, err
 		}
-		list, err := entries(d)
+		if _, err := entries(d); err != nil {
+			return nil, err
+		}
+		list, err := said(d)
 		if err != nil {
 			return nil, err
 		}
-		missing, err := compare(raw, d.Machine(), list)
+		missing, err := compare(raw, d.Machine(), list[d.Machine()], false)
 		if err != nil || len(missing) == 0 {
 			return missing, err
 		}
-		after, err := entries(d)
-		if err != nil || len(after) == len(list) {
+		after, err := said(d)
+		if err != nil || len(after[d.Machine()]) == len(list[d.Machine()]) {
 			return missing, err
 		}
 	}
 }
 
-func compare(raw queryer, machine string, list []entry.Entry) ([]string, error) {
-	w := &teller{raw: raw, machine: machine, last: map[entry.Kind]map[string]map[string]any{}}
+func compare(raw queryer, machine string, list []entry.Entry, copied bool) ([]string, error) {
+	w := &teller{raw: raw, machine: machine, last: map[entry.Kind]map[string]map[string]any{}, ends: map[string]map[string]any{}, copied: copied}
 	for _, e := range list {
 		value, ok := parse(string(e.Value)).(map[string]any)
 		if !ok {
@@ -213,6 +220,9 @@ func compare(raw queryer, machine string, list []entry.Entry) ([]string, error) 
 			w.last[e.Kind] = map[string]map[string]any{}
 		}
 		w.last[e.Kind][e.Key] = value
+		if value["phase"] == "finished" || value["phase"] == "later" {
+			w.ends[e.Key] = value
+		}
 	}
 	w.items()
 	w.bindings()
@@ -273,7 +283,7 @@ func (w *teller) round(id string, r map[string]any, closed bool) {
 		return
 	}
 	told := w.value(entry.KindRound, key)
-	if told != nil && told["phase"] != "finished" && told["phase"] != "later" {
+	if told != nil && told["phase"] != "finished" && told["phase"] != "later" && !w.copied {
 		w.missing = append(w.missing, fmt.Sprintf("the end of round %s", key))
 		return
 	}
@@ -281,8 +291,8 @@ func (w *teller) round(id string, r map[string]any, closed bool) {
 		return
 	}
 	w.same(entry.KindRound, "round", r, key, inner(told, "row"))
-	w.list(entry.KindRound, "event", `binding_id = ? AND round = ? ORDER BY seq`, key, told["events"], id, n)
-	w.list(entry.KindRound, "round_file", `binding_id = ? AND round = ? ORDER BY name`, key, told["files"], id, n)
+	w.list(entry.KindRound, "event", `binding_id = ? AND round = ? ORDER BY seq`, key, w.ends[key]["events"], id, n)
+	w.list(entry.KindRound, "round_file", `binding_id = ? AND round = ? ORDER BY name`, key, w.ends[key]["files"], id, n)
 }
 
 func (w *teller) chains() {

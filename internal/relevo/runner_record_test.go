@@ -143,7 +143,7 @@ func startKinds() []startKind {
 			return rt, func(t *testing.T, rt Runtime) {
 				locked(t, rt, "webshop", func(tx *store.Tx, b store.Binding) error {
 					b.Round, b.Regate = 2, 1
-					b.Builder = clearProcess(b.Builder)
+					b.Builder = b.Builder.WithoutProcess()
 					if err := tx.Save(b); err != nil {
 						return err
 					}

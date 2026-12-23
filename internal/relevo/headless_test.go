@@ -1079,17 +1079,6 @@ func TestLogTailReturnsTheLastLines(t *testing.T) {
 	}
 }
 
-func TestClearProcessKeepsIdentity(t *testing.T) {
-	t.Parallel()
-
-	e := store.Endpoint{AgentName: "x-builder", Kind: "agy", Mode: store.ModeHeadless, PID: 7, StartedAt: 9, LogPath: "/l", StreamRound: 3, StreamOffset: 99}
-	got := clearProcess(e)
-	want := store.Endpoint{AgentName: "x-builder", Kind: "agy", Mode: store.ModeHeadless, StreamRound: 3, StreamOffset: 99}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("clearProcess = %+v, want %+v", got, want)
-	}
-}
-
 // streamWrite appends raw to webshop's round-1 stream file, creating it.
 
 func streamWrite(t *testing.T, rt Runtime, raw string) {

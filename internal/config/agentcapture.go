@@ -106,6 +106,10 @@ func (s *Store) captureAgents() (*capturedAgents, error) {
 	if err != nil {
 		return nil, err
 	}
+	arrived, err := arrivedAgents(s.db)
+	if err != nil {
+		return nil, err
+	}
 	cache := s.readAgentHashes()
 	captured := &capturedAgents{
 		items:  map[string]json.RawMessage{},
@@ -118,6 +122,14 @@ func (s *Store) captureAgents() (*capturedAgents, error) {
 			return nil, err
 		}
 		if !doc.Native() {
+			continue
+		}
+		if slices.Contains(arrived, it.name) {
+			// Its files here are still the ones from before it arrived, and reading them
+			// would make them a newer edit than the one that arrived.
+			if err := s.keepHashes(doc, cache, captured.hashes); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		changed, err := s.readAgentFiles(doc, cache, captured.hashes)
@@ -208,72 +220,6 @@ func storedAgents(t docReader) (itemList, error) {
 	return items, invalidValueOf(err)
 }
 
-// applyAgentFiles writes the harness files an arriving agents item carries, keeping
-// a file a person edited: only a missing file, or one still holding what the capture
-// last recorded, is written. A kind the native map names and the files member does
-// not is skipped, so a peer that captured fewer kinds still lands.
-//
-// It runs inside the applying transaction, so the item and its files land as one
-// decision; the item lands in every case, so a peer's other agents travel even when
-// this machine keeps one of its own.
-func (s *Store) applyAgentFiles(t *db.Tx, name string, body json.RawMessage) error {
-	if s.files == nil {
-		return nil
-	}
-	doc, err := ParseAgentEntryDoc(name, body)
-	if err != nil {
-		return invalidValueOf(err)
-	}
-	if err := ValidateAgentEntryDoc(doc); err != nil {
-		return invalidValueOf(err)
-	}
-	if !doc.Native() {
-		return nil
-	}
-	cache := s.readAgentHashesIn(t)
-	for _, kind := range sortedAgentKinds(doc.Files) {
-		file := doc.Files[kind]
-		path, err := s.files.AgentFilePath(kind, doc.Entry.Native[kind].Agent)
-		if err != nil {
-			return err
-		}
-		current, ok, err := s.files.ReadAgentFile(path)
-		if err != nil {
-			return err
-		}
-		if ok {
-			if bytes.Equal(current, file.Contents) {
-				// Equal bytes are left alone: rewriting a file with itself is churn a
-				// re-apply must not cause.
-				continue
-			}
-			// Differing bytes are a peer's update only while the cache still
-			// vouches for what is on disk: that is a file this machine has not
-			// changed since the capture read it or a write put it there. A
-			// cache that disagrees is a hand edit, which is kept -- the item
-			// still lands, and `relevo doctor` names this one.
-			if !agentFileUnchanged(path, current, cache) {
-				continue
-			}
-		}
-		if _, err := s.files.WriteAgentFile(path, file.Contents); err != nil {
-			return err
-		}
-		// What is on disk is now what the item carried, so the cache says so: a
-		// file this machine wrote joins the capture that will read it back, and
-		// the next arriving copy of it is an update rather than a hand edit.
-		cache[path] = agentFileValue{Hash: file.Hash(), Size: int64(len(file.Contents))}
-	}
-	return s.recordAgentHashes(t, cache)
-}
-
-// agentFileUnchanged reports whether the bytes on disk still match the cache for
-// path, which makes an arriving copy safe to write; an unvouched entry is a hand edit.
-func agentFileUnchanged(path string, current []byte, cache map[string]agentFileValue) bool {
-	seen, held := cache[path]
-	return held && AgentFile{Contents: current}.Hash() == seen.Hash
-}
-
 // readAgentHashes reads the capture's hash cache. An unparsable row is an empty
 // cache rather than an error: the cache is only a shortcut, and a miss costs a
 // read per file rather than a refusal.
@@ -302,23 +248,6 @@ func decodeAgentHashes(raw string) map[string]agentFileValue {
 		return map[string]agentFileValue{}
 	}
 	return out
-}
-
-// recordAgentHashes stores the cache back, and only when it changed: an apply that
-// wrote nothing must leave no trace for the next capture to read as a change.
-func (s *Store) recordAgentHashes(t *db.Tx, cache map[string]agentFileValue) error {
-	encoded, err := json.Marshal(cache)
-	if err != nil {
-		return err
-	}
-	existing, ok, err := t.MetaGet(agentHashKey)
-	if err != nil {
-		return err
-	}
-	if ok && sameValue([]byte(existing), encoded) {
-		return nil
-	}
-	return t.MetaPut(agentHashKey, string(encoded))
 }
 
 // EditedAgentFile is one harness file on disk that no longer holds what the document

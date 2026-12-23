@@ -80,7 +80,7 @@ func TestAPairingThatStopsAnywhereIsMendedByTheSameCommands(t *testing.T) {
 					}
 					zen.restart()
 					laptop.restart()
-					if err := zen.settle(); err != nil {
+					if err := zen.ready(); err != nil {
 						t.Fatal(err)
 					}
 					zen.verifies()

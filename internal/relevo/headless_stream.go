@@ -214,13 +214,6 @@ func logTail(path string, n int) string {
 	}
 }
 
-// clearProcess drops the endpoint's process fields; identity -- name, kind,
-// mode -- stays.
-func clearProcess(e store.Endpoint) store.Endpoint {
-	e.PID, e.StartedAt, e.LogPath = 0, 0, ""
-	return e
-}
-
 // exitEntry is the log record of a headless builder that exited without a
 // report: relevo → log only, Confirmed, never a pending payload. codeText is the exit
 // code, or "unknown" when the supervisor's trailer is missing. payload is the

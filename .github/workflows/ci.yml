@@ -299,6 +299,21 @@ jobs:
         run: |
           GOOS=${TARGET%/*} GOARCH=${TARGET#*/} go build ./...
 
+  # The random runs of machines that exchange their changes: many more than go test makes, and
+  # without -race, which the test job has on the few.
+  converge:
+    name: converge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: make converge
+        run: make converge
+
   # The one check the main branch ruleset requires. A required check that is
   # skipped counts as passed, and a skipped matrix job reports under its
   # unexpanded name, so naming the jobs themselves would let a failing test
@@ -306,7 +321,7 @@ jobs:
   # fails when any job failed or was cancelled.
   ci-ok:
     name: ci-ok
-    needs: [lint, test, test-macos, coverage, portability]
+    needs: [lint, test, test-macos, coverage, portability, converge]
     if: always()
     runs-on: ubuntu-latest
     steps:

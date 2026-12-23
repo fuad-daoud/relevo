@@ -12,7 +12,8 @@ import (
 // How a change becomes an entry. A function here that writes a shared row says so first,
 // with one of the touch functions, which note what the row was. Before the transaction
 // commits, tell reads what became of the rows and adds the entries that are due. So an
-// entry commits with its change or not at all, one transaction makes at most one entry of
+// entry commits with its change or not at all, and only a machine that lost its key has none
+// for a change, see ErrKeyLost. One transaction makes at most one entry of
 // a key whatever it does on the way, and no caller has to remember it.
 //
 // A row that another machine wrote, and one that belongs to a client of this server or is
@@ -207,8 +208,11 @@ func (t *Tx) tell(now time.Time) error {
 	n := t.news
 	t.news = nil
 	err := t.tellNews(now, n)
-	if errors.Is(err, errAllTold) {
+	switch {
+	case errors.Is(err, errAllTold):
 		return nil
+	case errors.Is(err, ErrKeyLost):
+		return t.endList(t.machine)
 	}
 	return err
 }

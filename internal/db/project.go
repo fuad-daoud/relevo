@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/entry"
 	"github.com/fuad-daoud/relevo/internal/hlc"
 )
 
@@ -19,10 +21,16 @@ type Project struct {
 	OriginURL string
 }
 
-// ProjectID is the same on every machine for a repository that has a remote. One that
-// has none exists on one machine only, so its id is made from its place there.
+// ProjectRemote is the remote that a project is known by: its URL as every machine is told of
+// it, without the login of whoever asks. A remote that only this machine can reach stays as it is.
+func ProjectRemote(url string) string {
+	return cmp.Or(entry.Remote(url), url)
+}
+
+// ProjectID is the same on every machine for a repository that has a remote, whoever logs in to
+// it. One that has none exists on one machine only, so its id is made from its place there.
 func ProjectID(machine, url, commonDir string) string {
-	from := "url\x00" + url
+	from := "url\x00" + ProjectRemote(url)
 	if url == "" {
 		from = "dir\x00" + machine + "\x00" + commonDir
 	}
@@ -52,12 +60,14 @@ func ProjectLabel(url, commonDir string) string {
 // directory, either of which may be empty, and makes it if there is none.
 //
 // A directory this machine knows may have another remote than before. It is its first
-// one, or the old one was renamed, and when the project of the new URL is news too,
-// everything of the old project moves to it. But where this machine has another clone of
+// one, or the old one was renamed, and when this machine has nothing in the project of the
+// new URL, everything of the old project moves to it. That one can have a row all the same:
+// another machine told of it, or a rename that is taken back left it. But where this machine has another clone of
 // the old project, the new remote may as well be a fork, and the history is that clone's
 // too: then the directory alone changes its project, and a rename is for ProjectRename.
 // A directory whose remote is gone is still the project it was.
 func (t *Tx) ProjectSeen(url, commonDir string, at time.Time) (Project, error) {
+	url = ProjectRemote(url)
 	if url == "" && commonDir == "" {
 		return Project{}, fmt.Errorf("db: project: a URL or a directory is required: %w", ErrInvalid)
 	}
@@ -69,16 +79,19 @@ func (t *Tx) ProjectSeen(url, commonDir string, at time.Time) (Project, error) {
 		return was, nil
 	}
 	p := Project{ID: ProjectID(t.machine, url, commonDir), OriginURL: url}
-	made, err := t.projectMake(p, commonDir, at)
-	if err != nil {
+	if err := t.projectMake(p, commonDir, at); err != nil {
 		return Project{}, err
 	}
-	if was.ID != "" && was.ID != p.ID && (made || was.OriginURL == "") {
+	if was.ID != "" && was.ID != p.ID {
+		used, err := t.projectUsed(p.ID)
+		if err != nil {
+			return Project{}, err
+		}
 		shared, err := t.projectHasOtherDir(was, commonDir)
 		if err != nil {
 			return Project{}, err
 		}
-		if !shared {
+		if !shared && (!used || was.OriginURL == "") {
 			if err := t.projectMove(was, p); err != nil {
 				return Project{}, err
 			}
@@ -94,25 +107,46 @@ func (t *Tx) ProjectSeen(url, commonDir string, at time.Time) (Project, error) {
 	return p, nil
 }
 
-// projectMake gives a project a row and reports whether it had none.
-func (t *Tx) projectMake(p Project, commonDir string, at time.Time) (bool, error) {
+// projectMake gives a project a row if it has none. Where another one has its remote, as after a
+// machine told of it under another id, the two are one repository: this one takes the remote, as
+// on every machine, and all that this machine has in the other.
+func (t *Tx) projectMake(p Project, commonDir string, at time.Time) error {
 	if at.IsZero() {
 		at = time.Now()
 	}
 	if err := t.touchProject(p.ID); err != nil {
-		return false, err
+		return err
 	}
-	res, err := t.exec(`INSERT INTO project (id, origin_url, label, first_seen, machine) VALUES (?, ?, ?, ?, ?)
+	had, err := t.projectOfURL(p.OriginURL)
+	if err != nil {
+		return err
+	}
+	other := had.ID != "" && had.ID != p.ID
+	if other {
+		if _, err := t.giveRemote("project "+p.ID, p.ID, p.OriginURL); err != nil {
+			return err
+		}
+	}
+	if _, err := t.exec(`INSERT INTO project (id, origin_url, label, first_seen, machine) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO NOTHING`,
-		p.ID, nullIfEmpty(p.OriginURL), ProjectLabel(p.OriginURL, commonDir), formatTime(at), t.machine)
-	if err != nil {
-		return false, fmt.Errorf("db: project %s: %w", p.ID, mapBusy(err))
+		p.ID, nullIfEmpty(p.OriginURL), ProjectLabel(p.OriginURL, commonDir), formatTime(at), t.machine); err != nil {
+		return fmt.Errorf("db: project %s: %w", p.ID, mapBusy(err))
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("db: project %s: %w", p.ID, err)
+	if other {
+		return t.projectMove(had, p)
 	}
-	return n > 0, nil
+	return nil
+}
+
+// projectUsed reports whether this machine has anything in a project: a directory, a binding
+// or a chain.
+func (t *Tx) projectUsed(id string) (used bool, err error) {
+	if err := t.queryRow(`SELECT EXISTS (SELECT 1 FROM project_dir WHERE project_id = ?1)
+		OR EXISTS (SELECT 1 FROM binding WHERE project = ?1 AND machine = ?2)
+		OR EXISTS (SELECT 1 FROM chain WHERE project = ?1 AND machine = ?2)`, id, t.machine).Scan(&used); err != nil {
+		return false, fmt.Errorf("db: project %s: %w", id, mapBusy(err))
+	}
+	return used, nil
 }
 
 // projectOfDir is the project a directory of this machine belongs to, the zero value
@@ -146,6 +180,9 @@ func (t *Tx) findProject(where string, arg string) (Project, error) {
 // projectMove gives a project's directories, its answer, and what this machine wrote of
 // it to another one, and forgets it unless another machine still names it.
 //
+// One that any machine told of keeps its row. No entry says that a project is gone, so every
+// other machine has it for good, and all of them are to have the same.
+//
 // The moved answer keeps its stamp and becomes this machine's, which is the one that
 // tells of it under the new project.
 func (t *Tx) projectMove(from, to Project) error {
@@ -162,6 +199,10 @@ func (t *Tx) projectMove(from, to Project) error {
 	if err != nil {
 		return err
 	}
+	told, err := t.toldByAny(entry.KindProject, from.ID)
+	if err != nil {
+		return err
+	}
 	for _, w := range []struct {
 		what, stmt string
 		args       []any
@@ -174,8 +215,8 @@ func (t *Tx) projectMove(from, to Project) error {
 		{"rounds", `UPDATE round SET project = ?1, project_url = ?3 WHERE project = ?2 AND machine = ?4`,
 			[]any{to.ID, from.ID, nullIfEmpty(to.OriginURL), t.machine}},
 		{"chains", `UPDATE chain SET project = ?1 WHERE project = ?2 AND machine = ?3`, []any{to.ID, from.ID, t.machine}},
-		{"row", `DELETE FROM project WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM binding WHERE project = ?1)
-			AND NOT EXISTS (SELECT 1 FROM chain WHERE project = ?1)`, []any{from.ID}},
+		{"row", `DELETE FROM project WHERE id = ?1 AND NOT ?2 AND NOT EXISTS (SELECT 1 FROM binding WHERE project = ?1)
+			AND NOT EXISTS (SELECT 1 FROM chain WHERE project = ?1)`, []any{from.ID, told}},
 	} {
 		if _, err := t.exec(w.stmt, w.args...); err != nil {
 			return fmt.Errorf("db: move project %s to %s: %s: %w", from.ID, to.ID, w.what, mapBusy(err))
@@ -211,7 +252,9 @@ func (t *Tx) stampAnswer(p Project) error {
 }
 
 // answerMoves reports whether a project that has no answer takes the moving one's. It does
-// not when its own was taken back later: an older answer must not bring itself back.
+// not when its own was taken back later: an older answer must not bring itself back. Nor does it
+// where it has that answer from an earlier move already, which another machine may have made:
+// each of the two would then hold its own for the last word.
 //
 // An answer given without a remote has no stamp, so the time it was given is compared. A
 // clock that was set back can then make it look older than it is, and relevo asks again.
@@ -227,7 +270,7 @@ func (t *Tx) answerMoves(from, to Project) (bool, error) {
 		return false, nil
 	}
 	if was != 0 {
-		return is <= was, nil
+		return is < was, nil
 	}
 	return given > formatTime(hlc.Stamp(is).Time()), nil
 }

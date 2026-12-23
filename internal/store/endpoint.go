@@ -110,3 +110,10 @@ func (e Endpoint) Headless() bool { return e.Mode == ModeHeadless }
 
 // Remote reports whether this endpoint is hosted on a remote relevo server.
 func (e Endpoint) Remote() bool { return e.Mode == ModeRemote }
+
+// WithoutProcess drops the endpoint's process fields; identity -- name, kind,
+// mode -- stays.
+func (e Endpoint) WithoutProcess() Endpoint {
+	e.PID, e.StartedAt, e.LogPath = 0, 0, ""
+	return e
+}

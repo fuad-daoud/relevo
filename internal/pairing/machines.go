@@ -100,7 +100,7 @@ func machineOf(m db.KnownMachine, v db.Peer, paired bool) Machine {
 	key, err := keys.ParsePublic(m.PublicKey)
 	switch {
 	case m.Removed:
-		out.State = Removed
+		out.State, out.Key, out.Removed = Removed, key, true
 		return out
 	case err != nil:
 		out.State = JoinAgain

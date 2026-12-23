@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -67,65 +68,56 @@ func applyOnce(s *Store, key, value string) (refusal, hard error) {
 	return refusal, hard
 }
 
-// TestAFileThatCannotLandIsARefusalOnlyWhenThisMachineWillNotTakeIt pins which
-// result of ApplyIn each file error is. A failed disk is the second one, so the item
-// is tried again and never recorded as lost; a target that is not a regular file
-// stays a refusal, or one such item would stop everything behind it. Once rolled
-// back, neither leaves a trace and neither asks for a render.
-func TestAFileThatCannotLandIsARefusalOnlyWhenThisMachineWillNotTakeIt(t *testing.T) {
-	t.Parallel()
+const sourcedAgent = `{"source":"---\nname: my-agent\ndescription: does the work\nshape: writer\noutput: report\n---\nbody\n"}`
 
+// TestAFileThatCannotBeWrittenIsTriedAgainOrKept pins what RenderArrived does with each
+// file error. After a failed disk, and where the path is not found, the agent stays to be
+// rendered: a document that names no path is refused before it is stored. What is at the
+// path and is no regular file is kept and named, or it would be tried for ever. The other
+// agents are written all the same.
+func TestAFileThatCannotBeWrittenIsTriedAgainOrKept(t *testing.T) {
+	t.Parallel()
 	diskFull := errors.New("disk full")
-	cases := []struct {
-		call, key, value string
-		err              error
-		refused          bool
+	for _, tc := range []struct {
+		call  string
+		err   error
+		again bool
 	}{
-		{"find agent", "agents/x", arrivingAgent, diskFull, false},
-		{"read agent", "agents/x", arrivingAgent, diskFull, false},
-		{"write agent", "agents/x", arrivingAgent, diskFull, false},
-		{"find agent", "agents/x", arrivingAgent, fmt.Errorf("no home: %w", ErrAgentPath), true},
-		{"read agent", "agents/x", arrivingAgent, fmt.Errorf("a link: %w", ErrAgentPath), true},
-		{"write agent", "agents/x", arrivingAgent, fmt.Errorf("a link: %w", ErrAgentPath), true},
-	}
-	for _, tc := range cases {
+		{"find agent", diskFull, true},
+		{"read agent", diskFull, true},
+		{"write agent", diskFull, true},
+		{"find agent", fmt.Errorf("no home: %w", ErrAgentPath), true},
+		{"read agent", fmt.Errorf("a link: %w", ErrAgentPath), false},
+		{"write agent", fmt.Errorf("a link: %w", ErrAgentPath), false},
+	} {
 		t.Run(tc.call+": "+tc.err.Error(), func(t *testing.T) {
 			t.Parallel()
 			healthy, applier := boundStore(t)
 			seedDocConfig(t, healthy)
-			before, version, revisions := mustCurrent(t, healthy), mustVersion(t, healthy), revisionCount(t, healthy)
-
-			renders := 0
-			s := healthy.WithFiles(failingApplier{newMemApplier(applier.root), tc.call, tc.err}).
-				WithAgentRenders(func(string) { renders++ })
-			refusal, hard := applyOnce(s, tc.key, tc.value)
-			got, other := hard, refusal
-			if tc.refused {
-				got, other = refusal, hard
+			for key, value := range map[string]string{"agents/x": arrivingAgent, "agents/my-agent": sourcedAgent} {
+				if refusal, hard := applyOnce(healthy, key, value); refusal != nil || hard != nil {
+					t.Fatalf("%s = refusal %v, failure %v", key, refusal, hard)
+				}
 			}
-			if !errors.Is(got, tc.err) || other != nil {
-				t.Fatalf("ApplyIn = refusal %v, failure %v; want %v as a refusal: %v", refusal, hard, tc.err, tc.refused)
+			var rendered []string
+			render := func(name string) error { rendered = append(rendered, name); return nil }
+			kept, err := healthy.WithFiles(failingApplier{newMemApplier(applier.root), tc.call, tc.err}).RenderArrived(render)
+			if tc.again != errors.Is(err, tc.err) || tc.again != (len(kept) == 0) {
+				t.Fatalf("RenderArrived = kept %v, %v", kept, err)
 			}
-			if tc.refused && !errors.Is(refusal, ErrInvalidValue) {
-				t.Errorf("refusal %v does not carry ErrInvalidValue", refusal)
+			if !slices.Equal(rendered, []string{"my-agent"}) {
+				t.Errorf("rendered %v, want the agent with a source", rendered)
 			}
-
-			if got := mustCurrent(t, healthy); got != before {
-				t.Errorf("config = %s, want the unchanged %s", got, before)
+			left, err := arrivedAgents(healthy.db)
+			if err != nil || tc.again != slices.Equal(left, []string{"x"}) {
+				t.Errorf("still to render: %v, %v", left, err)
 			}
-			if got := mustVersion(t, healthy); got != version {
-				t.Errorf("version = %d, want the unchanged %d", got, version)
+			if _, err := healthy.RenderArrived(render); err != nil {
+				t.Fatalf("the next try: %v", err)
 			}
-			if got := revisionCount(t, healthy); got != revisions {
-				t.Errorf("revisions = %d, want the unchanged %d", got, revisions)
-			}
-			if renders != 0 {
-				t.Errorf("an item that did not land asked for %d renders", renders)
-			}
-
-			// The same item lands once the cause is gone.
-			if refusal, hard := applyOnce(healthy, tc.key, tc.value); refusal != nil || hard != nil {
-				t.Errorf("the next try = refusal %v, failure %v; want it landed", refusal, hard)
+			path, _ := applier.AgentFilePath("claude", "n")
+			if _, ok, _ := applier.ReadAgentFile(path); ok != tc.again {
+				t.Errorf("the definition is there: %v, want %v", ok, tc.again)
 			}
 		})
 	}
@@ -138,7 +130,7 @@ func TestAFailingStoreIsNeverARefusal(t *testing.T) {
 	t.Parallel()
 	for name, breakage := range map[string]string{
 		"reading the local layer":    `ALTER TABLE setting_local RENAME COLUMN key TO gone`,
-		"clearing a stale directory": `CREATE TRIGGER full BEFORE INSERT ON setting_local BEGIN SELECT RAISE(ABORT, 'full'); END`,
+		"clearing a stale directory": `CREATE TRIGGER full BEFORE DELETE ON setting_local BEGIN SELECT RAISE(ABORT, 'full'); END`,
 		"recording the change":       `DROP TABLE setting_revision`,
 	} {
 		t.Run(name, func(t *testing.T) {

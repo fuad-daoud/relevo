@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"crypto/ed25519"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,14 +16,18 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/entry"
 	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/refusal"
 )
-
-// ownListKey is the store_meta row naming the list this machine writes.
-const ownListKey = "own_list"
 
 // ErrNoList refuses an entry on a handle that has no list of its own: one opened for no
 // machine, one opened for reading, or one of the private database.
 var ErrNoList = errors.New("this handle writes no list of changes")
+
+// ErrKeyLost reports a machine that was paired and does not have the key any more that the
+// others know it by, so none of them would take what it signs. Its list ends, and it goes on
+// alone.
+var ErrKeyLost = refusal.Sentinel("this machine does not have the key any more that its other machines know it by; " +
+	"it has to become a new machine: see docs/machines.md")
 
 // ownList is this machine's list as this transaction has left it.
 type ownList struct {
@@ -45,9 +50,15 @@ func (t *Tx) EntryAppend(now time.Time, kind entry.Kind, key string, value any, 
 }
 
 // ListOpen makes this machine's list, beginning with everything stored that this machine
-// would have told of, and reports whether it did. With a list already there it does
-// nothing.
+// would have told of, and reports whether it did. A list that is there already has the stored
+// key after it, also where this handle holds the one before in memory, which still fits a list
+// that nobody has signed again yet.
 func (d *DB) ListOpen(now time.Time) (opened bool, err error) {
+	if d.signer != nil {
+		if err := d.signer.load(); err != nil {
+			return false, err
+		}
+	}
 	err = d.Tx(func(t *Tx) error {
 		opened, err = t.openList(now)
 		return err
@@ -57,6 +68,10 @@ func (d *DB) ListOpen(now time.Time) (opened bool, err error) {
 
 // openList finds this machine's list for the rest of the transaction, and makes it when
 // there is none. opened is whether this call made it.
+//
+// A list that has another key than this machine is signed again with that one as long as no
+// other machine can have any of it, so a process that died after it stored a new key left
+// nothing to mend. After that it is ErrKeyLost.
 func (t *Tx) openList(now time.Time) (opened bool, err error) {
 	if t.own != nil {
 		return false, nil
@@ -64,56 +79,47 @@ func (t *Tx) openList(now time.Time) (opened bool, err error) {
 	if t.signer == nil {
 		return false, fmt.Errorf("db: entry: %w", ErrNoList)
 	}
-	id, ok, err := t.MetaGet(ownListKey)
-	if err != nil {
-		return false, err
-	}
-	if !ok {
-		key, err := t.signer.keyFor("")
-		if err != nil {
-			return false, err
-		}
-		if err := t.newList(now, key); err != nil {
-			return false, err
-		}
-		if t.news != nil {
-			// What this transaction did so far is told with everything else.
-			t.news = &news{}
-		}
-		return true, t.tellEverything(now)
-	}
-	return false, t.resumeList(now, id)
-}
-
-// resumeList goes on with a list that is there. Where the machine has another key by now
-// it ends there and a new one begins, because nobody could check both halves with one key.
-func (t *Tx) resumeList(now time.Time, id string) error {
-	l := &ownList{id: id}
+	l := &ownList{}
 	var publicKey string
 	var hash []byte
-	err := t.queryRow(`SELECT l.public_key, e.number, e.hash FROM list l JOIN entry e ON e.list = l.id
-		WHERE l.id = ? ORDER BY e.number DESC LIMIT 1`, id).Scan(&publicKey, &l.number, &hash)
-	if err != nil {
-		return fmt.Errorf("db: the end of this machine's list: %w", mapBusy(err))
+	var ended bool
+	err = t.queryRow(`SELECT l.id, l.public_key, l.ends_at IS NOT NULL, e.number, e.hash FROM list l JOIN entry e ON e.list = l.id
+		WHERE l.machine = ? ORDER BY e.number DESC LIMIT 1`, t.machine).Scan(&l.id, &publicKey, &ended, &l.number, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, t.beginList(now)
 	}
-	key, err := t.signer.keyFor(publicKey)
 	if err != nil {
-		return err
+		return false, fmt.Errorf("db: the end of this machine's list: %w", mapBusy(err))
 	}
-	if keys.MarshalPublic(key.Public, "") == publicKey {
+	key, fits, keyErr := t.signer.keyFor(publicKey)
+	if keyErr != nil && !errors.Is(keyErr, errUnusableKey) {
+		return false, keyErr
+	}
+	if fits && !ended {
 		copy(l.hash[:], hash)
 		l.key = key.Private
 		t.own = l
-		return nil
+		return false, nil
 	}
-	if _, err := t.exec(`UPDATE list SET ends_at = ? WHERE id = ?`, l.number, id); err != nil {
-		return fmt.Errorf("db: end this machine's list: %w", mapBusy(err))
+	if paired, err := t.everPaired(); err != nil {
+		return false, err
+	} else if paired {
+		return false, fmt.Errorf("db: entry: %w", ErrKeyLost)
 	}
-	return t.newList(now, key)
+	if keyErr != nil {
+		return false, keyErr
+	}
+	t.own, err = t.signAgain(l.id, key)
+	return false, err
 }
 
-// newList begins a list for this machine, with the entry that says which machine it is.
-func (t *Tx) newList(now time.Time, key keys.Keypair) error {
+// beginList makes this machine's list, with the entry that says which machine it is and
+// everything that is stored.
+func (t *Tx) beginList(now time.Time) error {
+	key, _, err := t.signer.keyFor("")
+	if err != nil {
+		return err
+	}
 	publicKey := keys.MarshalPublic(key.Public, "")
 	l := &ownList{id: NewID(), key: key.Private}
 	for _, w := range []struct {
@@ -129,11 +135,28 @@ func (t *Tx) newList(now time.Time, key keys.Keypair) error {
 			return fmt.Errorf("db: open this machine's list: %w", mapBusy(err))
 		}
 	}
-	if err := t.MetaPut(ownListKey, l.id); err != nil {
+	t.own = l
+	if err := t.tellMachine(now); err != nil {
 		return err
 	}
-	t.own = l
-	return t.tellMachine(now)
+	if t.news != nil {
+		// What this transaction did so far is told with everything else.
+		t.news = &news{}
+	}
+	return t.tellEverything(now)
+}
+
+// endList ends the list of a machine where it is now: of another one that was removed, or of
+// this one, when a change was made that is not in its list as its key is lost. A key that came
+// back would leave a gap there that nobody could see, so the list never goes on. One that ended
+// earlier than here ends here now, and one that ended later stays so: another machine may have
+// more of it than this one.
+func (t *Tx) endList(machine string) error {
+	if _, err := t.exec(`UPDATE list SET ends_at = MAX(COALESCE(ends_at, 0), (SELECT COALESCE(MAX(e.number), 0) FROM entry e WHERE e.list = list.id))
+		WHERE machine = ?`, machine); err != nil {
+		return fmt.Errorf("db: end the list of machine %s: %w", machine, mapBusy(err))
+	}
+	return nil
 }
 
 func (t *Tx) appendEntry(now time.Time, kind entry.Kind, key string, value any, files []string) (entry.Entry, error) {
@@ -178,10 +201,13 @@ var unpacker = sync.OnceValue(func() *zstd.Decoder {
 	return dec
 })
 
-// ListHeads returns the last entry of every list here, this machine's and the others'.
+// ListHeads returns the last entry of every list here, this machine's and the others'. A list that
+// ended is told of and read up to its end alone: this machine may have taken more of it before it
+// heard that its machine was removed, which nobody who gets the list later is to have. One that
+// ended before its first entry is left out.
 func (d *DB) ListHeads() ([]entry.Head, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT l.id, l.machine, l.public_key, e.number, e.hash
-		FROM list l LEFT JOIN entry e ON e.list = l.id AND e.number = (SELECT MAX(number) FROM entry WHERE list = l.id)
+		FROM list l JOIN entry e ON e.list = l.id AND e.number = (SELECT MAX(number) FROM entry WHERE list = l.id AND number <= COALESCE(l.ends_at, number))
 		ORDER BY l.id`)
 	if err != nil {
 		return nil, fmt.Errorf("db: list heads: %w", mapBusy(err))
@@ -189,7 +215,7 @@ func (d *DB) ListHeads() ([]entry.Head, error) {
 	out, err := collectRows(rows, func(s rowScanner) (entry.Head, error) {
 		var h entry.Head
 		var hash []byte
-		err := s.Scan(&h.List, &h.Machine, &h.PublicKey, orZero[int64]{&h.Number}, &hash)
+		err := s.Scan(&h.List, &h.Machine, &h.PublicKey, &h.Number, &hash)
 		copy(h.Hash[:], hash)
 		return h, err
 	})
@@ -208,7 +234,7 @@ const entryOverhead = 256
 // got, and with none it would ask for the same for ever.
 func (d *DB) ListRead(list string, after int64, maxBytes int) (out []entry.Entry, err error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT number, at, kind, key, value, files, hash, signature
-		FROM entry WHERE list = ? AND number > ? ORDER BY number`, list, after)
+		FROM entry WHERE list = ?1 AND number > ?2 AND number <= COALESCE((SELECT ends_at FROM list WHERE id = ?1), number) ORDER BY number`, list, after)
 	if err != nil {
 		return nil, fmt.Errorf("db: read list %s: %w", list, mapBusy(err))
 	}
@@ -259,7 +285,15 @@ func scanEntry(s rowScanner) (entry.Entry, error) {
 func (t *Tx) told(kind entry.Kind, key string) (bool, error) {
 	var yes bool
 	if err := t.queryRow(`SELECT EXISTS (SELECT 1 FROM entry WHERE kind = ? AND key = ?
-		AND list = (SELECT value FROM store_meta WHERE key = ?))`, string(kind), key, ownListKey).Scan(&yes); err != nil {
+		AND list = (SELECT id FROM list WHERE machine = ?))`, string(kind), key, t.machine).Scan(&yes); err != nil {
+		return false, fmt.Errorf("db: entries of %s %s: %w", kind, key, mapBusy(err))
+	}
+	return yes, nil
+}
+
+// toldByAny reports whether any list that is here has an entry of a key, whoever made it.
+func (t *Tx) toldByAny(kind entry.Kind, key string) (yes bool, err error) {
+	if err := t.queryRow(`SELECT EXISTS (SELECT 1 FROM entry WHERE kind = ? AND key = ?)`, string(kind), key).Scan(&yes); err != nil {
 		return false, fmt.Errorf("db: entries of %s %s: %w", kind, key, mapBusy(err))
 	}
 	return yes, nil

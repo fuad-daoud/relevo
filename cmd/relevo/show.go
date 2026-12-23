@@ -282,6 +282,8 @@ func classifyReadErr(err error) error {
 	case errors.Is(err, store.ErrOtherMachine):
 		// The sections only a live binding answers: another machine has it.
 		return fail(codeRefused, "%v", err)
+	case errors.Is(err, store.ErrNotHereYet):
+		return fail(codeNotAvailable, "%v", err)
 	case errors.Is(err, refusal.ErrRoundNotFound):
 		// An out-of-range --round names a round that is not there: same code
 		// as an unreadable round, different cause.

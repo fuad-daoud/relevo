@@ -188,7 +188,7 @@ func resumedRound(next store.Binding, prior *usage.Usage, note string, now time.
 	// next halt of this same round, so leaving it behind swallows it silently.
 	// OwedHalt is left alone -- a pending notification for an already closed
 	// round, still owed -- as the other revive paths leave it (bind.go).
-	next = ClearHaltFields(next)
+	next = next.WithoutHalt()
 	next.Progress = &store.Progress{SampledAt: now, TreeAt: now, OutputAt: now, ResumedAt: now}
 	return next, store.LogEntry{
 		TS: now, Round: next.Round, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Confirmed: true,

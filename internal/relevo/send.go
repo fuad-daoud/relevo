@@ -382,7 +382,7 @@ func stampSentRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 	// The halt that stopped the previous attempt goes with the attempt, all
 	// of it: reason, stamp and the kind naming its episode. A human re-send
 	// is a fresh attempt, so the next halt in this round notifies again.
-	b = ClearHaltFields(b)
+	b = b.WithoutHalt()
 	// An owed notification goes with the halt it was about: the re-send is
 	// the human answering that halt, so the entry it still owes would land
 	// under a round the human has already moved past.

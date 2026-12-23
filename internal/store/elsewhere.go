@@ -13,6 +13,10 @@ import (
 // copy of it, which it reads, and never sends to, saves or ends it.
 var ErrOtherMachine = errors.New("binding of another machine")
 
+// ErrNotHereYet reports a file of another machine's round whose contents did not come here.
+// It is neither damaged nor lost: the machine that wrote it has it.
+var ErrNotHereYet = errors.New("the contents are not here yet, and only the machine that wrote them may have them")
+
 // OtherMachineError names the machine that writes a binding.
 type OtherMachineError struct {
 	// Name is the binding's own, and Asked how it was asked for: machine/name.

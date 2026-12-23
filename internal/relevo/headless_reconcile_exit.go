@@ -166,7 +166,7 @@ func exitLostHead(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 		b.QueuedAt = b.RoundStartedAt
 		b.RoundStartedAt = time.Time{}
 		b = abandonSession(b)
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 		if err := tx.AppendLog(b.Name, store.LogEntry{
 			TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
 			Note: "re-queued (builder lost to a restart)",
@@ -206,7 +206,7 @@ func exitLostResume(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 	// announces its own, because the fork reads the old one.
 	open := abandonSessionID(b, oldKind, sess)
 	open.State = store.StateActive
-	open = ClearHaltFields(open)
+	open = open.WithoutHalt()
 	entry := func(how string) store.LogEntry {
 		return store.LogEntry{
 			TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Confirmed: true,
@@ -343,7 +343,7 @@ func exitFreezeHold(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 		Note: fmt.Sprintf("%s (%d/%d): relaunched %s on the same round: same candidate, not counted",
 			freezeNotePrefix, freezesSincePlan(entries, b.Round)+1, freezeHoldMax, b.BuilderCandidate),
 	}
-	next, err := startRound(ctx, rt, tx, ClearHaltFields(b), text, false, held)
+	next, err := startRound(ctx, rt, tx, b.WithoutHalt(), text, false, held)
 	if err != nil {
 		if spawn.IsFrozenUnitError(err.Error()) {
 			slice := frozenSliceName(rt)

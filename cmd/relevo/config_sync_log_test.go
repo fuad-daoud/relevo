@@ -44,7 +44,8 @@ func seedSyncedRevisions(t *testing.T) {
 		if err != nil || refusal != nil {
 			t.Fatalf("ApplyIn: refusal %v, err %v", refusal, err)
 		}
-		return doc.SupersedeIn(tx, "servers/zen", json.RawMessage(syncZenA), "contabo", "older than the value in force")
+		_, err = doc.LoseIn(tx, "servers/zen", json.RawMessage(syncZenA), "contabo", "older than the value in force")
+		return err
 	}); err != nil {
 		t.Fatalf("seed synced revisions: %v", err)
 	}
@@ -163,9 +164,10 @@ func TestConfigLogRendersAHostilePeerLabelInert(t *testing.T) {
 	doc := config.Open(d).Doc()
 	const label = "evil\x1b[2J\nforged line"
 	if err := d.Tx(func(tx *db.Tx) error {
-		return doc.SupersedeIn(tx, "servers/zen", json.RawMessage(syncZenA), label, "why\x1b[31m\nforged message")
+		_, err = doc.LoseIn(tx, "servers/zen", json.RawMessage(syncZenA), label, "why\x1b[31m\nforged message")
+		return err
 	}); err != nil {
-		t.Fatalf("SupersedeIn: %v", err)
+		t.Fatalf("LoseIn: %v", err)
 	}
 	raw := revisionOf(t, "sync-superseded:"+label)
 

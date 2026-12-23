@@ -113,8 +113,12 @@ func TestStoreAcceptsAWriteThatRepairsTheDocument(t *testing.T) {
 		t.Fatalf("seed dangling reference: %v", err)
 	}
 
-	if _, err := s.Load(); err == nil {
-		t.Fatal("Load with a dangling actor reference: want error, got nil")
+	loaded, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load with a dangling actor reference: %v", err)
+	}
+	if len(loaded.Actors) != 0 || len(loaded.Warnings) == 0 || !strings.Contains(loaded.Warnings[0], "actors/security is not used") {
+		t.Errorf("Load = actors %v, warnings %v; want the actor left out and told", loaded.Actors, loaded.Warnings)
 	}
 
 	// The repair names a shipped agent, so the document resolves again.

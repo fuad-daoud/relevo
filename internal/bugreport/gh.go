@@ -1,6 +1,10 @@
 package bugreport
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/fuad-daoud/relevo/internal/text"
+)
 
 // GhBodyLimit is GitHub's issue-body limit in bytes: a file handed to
 // `gh issue create --body-file` must fit inside it. Bytes are conservative
@@ -23,25 +27,7 @@ func IssueArgv(title, path string) []string {
 func ShellLine(argv []string) string {
 	parts := make([]string, 0, len(argv))
 	for _, a := range argv {
-		parts = append(parts, shellQuote(a))
+		parts = append(parts, text.ShellArg(a))
 	}
 	return strings.Join(parts, " ")
-}
-
-// shellQuote leaves an argument alone when a shell passes every byte through
-// unchanged, and quotes it otherwise; the empty argument is quoted so it
-// still reaches the command.
-func shellQuote(a string) string {
-	if a != "" && strings.IndexFunc(a, unsafeShellByte) < 0 {
-		return a
-	}
-	return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-}
-
-func unsafeShellByte(r rune) bool {
-	switch {
-	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		return false
-	}
-	return !strings.ContainsRune("-._/:@%+=,~", r)
 }

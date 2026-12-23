@@ -215,7 +215,7 @@ func (t *Tx) BindingPurge(id string) error {
 // One that was told of stays, and so does one with a remote: a rename can put a client's
 // binding there, and the row and its answer are then of whoever else has that repository.
 func (t *Tx) projectPurge(id string) error {
-	if told, err := t.told(entry.KindProject, id); err != nil || told {
+	if told, err := t.toldByAny(entry.KindProject, id); err != nil || told {
 		return err
 	}
 	for _, stmt := range []string{

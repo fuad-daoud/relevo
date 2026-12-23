@@ -51,7 +51,6 @@ func HousekeepDeps(rt Runtime) housekeep.Deps {
 		ErrKept:         ErrWorktreeKept,
 		KeptReason:      KeptReasonOf,
 		Abandon:         abandonSession,
-		ClearProcess:    clearProcess,
 		Halt:            housekeepHalt(rt),
 		Preflight:       housekeepPreflight(rt),
 		ShowCommand:     text.ShowCommand,

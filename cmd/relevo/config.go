@@ -20,6 +20,8 @@ const configUsage = `usage: relevo config [--probe [token...]]
        relevo config edit
        relevo config log [-n N] [--rev N] [--json]
        relevo config rollback <rev> [--yes] [-m <message>]
+       relevo config conflicts [--json]
+       relevo config restore <section>[/<item>] --rev N [--json]
        relevo config init [--force] [--no-agents]
        relevo config agents [--kind <agy|claude|opencode>] [--agent <name>] [--force] [--dry-run]
        relevo config server add <name> <url> [--fingerprint F] [--ca system] [--insecure]
@@ -58,6 +60,10 @@ func cmdConfig(args []string) error {
 		return cmdConfigLog(args[1:])
 	case "rollback":
 		return cmdConfigRollback(args[1:])
+	case "conflicts":
+		return cmdConfigConflicts(args[1:])
+	case "restore":
+		return cmdConfigRestore(args[1:])
 	case "init":
 		return cmdInit(args[1:])
 	case "roles-init":

@@ -64,6 +64,26 @@ func (d *DB) tx(ctx context.Context, fn func(*Tx) error) error {
 	})
 }
 
+// Try runs a part of the transaction and undoes what it wrote when it fails. The rest goes
+// on either way. A failure to undo it is one of the whole transaction.
+func (t *Tx) Try(part func() error) error {
+	if _, err := t.exec("SAVEPOINT part"); err != nil {
+		return fmt.Errorf("db: tx part: %w", mapBusy(err))
+	}
+	failed := part()
+	if failed != nil {
+		t.own = nil // it can be at an entry that is undone
+		if _, err := t.exec("ROLLBACK TO part"); err != nil {
+			// Only the text of the first failure: what could not be undone must not pass for it.
+			return fmt.Errorf("db: tx part: undo after %s: %w", failed.Error(), mapBusy(err))
+		}
+	}
+	if _, err := t.exec("RELEASE part"); err != nil {
+		return fmt.Errorf("db: tx part: %w", mapBusy(err))
+	}
+	return failed
+}
+
 // locked runs fn on one connection inside a write transaction.
 func (d *DB) locked(ctx context.Context, fn func(context.Context, *sql.Conn) error) (err error) {
 	// A write borrows a pooled connection and gives it back, like a read. There

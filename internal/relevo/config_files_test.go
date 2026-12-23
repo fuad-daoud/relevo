@@ -2,12 +2,16 @@ package relevo
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
@@ -58,8 +62,8 @@ func (m *filesMachine) items(t *testing.T) map[string]json.RawMessage {
 	return items
 }
 
-// apply lands one of from's items here.
-func (m *filesMachine) apply(t *testing.T, from *filesMachine, key string) {
+// apply lands one of from's items here, and returns the files that were kept for it.
+func (m *filesMachine) apply(t *testing.T, from *filesMachine, key string) (kept []string) {
 	t.Helper()
 	from.use(t)
 	value, ok := from.items(t)[key]
@@ -76,6 +80,11 @@ func (m *filesMachine) apply(t *testing.T, from *filesMachine, key string) {
 	}); err != nil {
 		t.Fatalf("apply %s: %v", key, err)
 	}
+	kept, err := RenderArrivedAgents(m.cfg, harness.OSInstallEnvKV(m.d))
+	if err != nil {
+		t.Fatalf("render %s: %v", key, err)
+	}
+	return kept
 }
 
 func (m *filesMachine) definition(agent string) string {
@@ -139,7 +148,9 @@ func TestADefinitionEditedHereIsKept(t *testing.T) {
 
 	writeFileAt(t, b.definition("my-native"), "what b's person wrote\n", 0o644)
 	for _, name := range []string{"my-native", "beta-agent"} {
-		b.apply(t, a, agentItem(name))
+		if kept := b.apply(t, a, agentItem(name)); !slices.Equal(kept, []string{b.definition("my-native")}) {
+			t.Errorf("%s: kept %v, want the definition of b's person", name, kept)
+		}
 	}
 	wantFile(t, b.definition("my-native"), "what b's person wrote\n", false)
 
@@ -152,4 +163,90 @@ func TestADefinitionEditedHereIsKept(t *testing.T) {
 			t.Errorf("%s names the definition %q, want my-native", name, got)
 		}
 	}
+}
+
+// TestAKeptDefinitionIsNoEditUntilItIsEditedAgain pins what follows from keeping a file: the
+// next write of the section does not send it out over the agent that arrived, and a change
+// the person makes after that is an edit like any other.
+func TestAKeptDefinitionIsNoEditUntilItIsEditedAgain(t *testing.T) {
+	a, b := newFilesMachine(t), newFilesMachine(t)
+	a.use(t)
+	writeFileAt(t, a.definition("my-native"), "a's definition\n", 0o644)
+	a.set(t, config.Agents, `{"my-native":`+nativeAgentBody+`}`)
+	writeFileAt(t, b.definition("my-native"), "what b's person wrote\n", 0o644)
+	b.apply(t, a, agentItem("my-native"))
+
+	a.use(t)
+	arrived := string(a.items(t)[agentItem("my-native")])
+	b.use(t)
+	b.set(t, config.Agents, string(mustAgents(t, b)))
+	if got := string(b.items(t)[agentItem("my-native")]); got != arrived {
+		t.Errorf("the agent is %s after another write, want it as it arrived: %s", got, arrived)
+	}
+	writeFileAt(t, b.definition("my-native"), "what b's person wrote later\n", 0o644)
+	if changed, err := b.cfg.CaptureAgentFiles(); err != nil || !changed {
+		t.Fatalf("CaptureAgentFiles of a new edit = %t, %v", changed, err)
+	}
+	a.apply(t, b, agentItem("my-native"))
+	wantFile(t, a.definition("my-native"), "what b's person wrote later\n", false)
+}
+
+func mustAgents(t *testing.T, m *filesMachine) []byte {
+	t.Helper()
+	body, _, err := m.cfg.Body(config.Agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// fullDisk writes no file.
+type fullDisk struct{ harness.InstallEnv }
+
+func (fullDisk) WriteFile(string, []byte) error { return errors.New("disk full") }
+
+// TestAnArrivedSourceIsRenderedForTheHarnessesHere pins that an agent with a source gets the
+// files this machine makes of it, that one a person edited stays, and that an agent that could
+// not be written is written the next time.
+func TestAnArrivedSourceIsRenderedForTheHarnessesHere(t *testing.T) {
+	a, b := newFilesMachine(t), newFilesMachine(t)
+	bin := t.TempDir()
+	writeFileAt(t, filepath.Join(bin, "claude"), "", 0o755)
+	t.Setenv("PATH", bin)
+	source := func(body string) string {
+		raw, err := json.Marshal(map[string]string{"source": customSource("my-agent", "claude, codex") + body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"my-agent":` + string(raw) + `}`
+	}
+	a.use(t)
+	a.set(t, config.Agents, source("one"))
+
+	value := a.items(t)[agentItem("my-agent")]
+	b.use(t)
+	if err := b.d.Tx(func(tx *db.Tx) error {
+		refusal, err := b.cfg.Doc().ApplyIn(tx, agentItem("my-agent"), value, config.Arrival{Stamp: 1 << 40, Machine: "01PEER", Label: "other"})
+		return errors.Join(refusal, err)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RenderArrivedAgents(b.cfg, fullDisk{harness.OSInstallEnvKV(b.d)}); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("RenderArrivedAgents on a full disk = %v", err)
+	}
+	if kept, err := RenderArrivedAgents(b.cfg, harness.OSInstallEnvKV(b.d)); err != nil || len(kept) != 0 {
+		t.Fatalf("the next try kept %v, %v", kept, err)
+	}
+	got, err := os.ReadFile(b.definition("my-agent"))
+	if err != nil || !strings.Contains(string(got), "one") {
+		t.Errorf("the definition is %q, %v", got, err)
+	}
+
+	writeFileAt(t, b.definition("my-agent"), "mine\n", 0o644)
+	a.use(t)
+	a.set(t, config.Agents, source("two"))
+	if kept := b.apply(t, a, agentItem("my-agent")); len(kept) != 1 {
+		t.Errorf("kept %v, want the definition b's person edited", kept)
+	}
+	wantFile(t, b.definition("my-agent"), "mine\n", false)
 }

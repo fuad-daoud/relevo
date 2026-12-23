@@ -28,8 +28,16 @@ func scanKnownMachine(s rowScanner) (m KnownMachine, err error) {
 	return m, err
 }
 
-func (d *DB) KnownMachines() ([]KnownMachine, error) {
-	rows, err := d.sqlDB.QueryContext(context.Background(), knownMachine+` ORDER BY name, id`)
+func (d *DB) KnownMachines() ([]KnownMachine, error) { return d.machinesWhere(`TRUE`) }
+
+// MachinesCutOff returns the removed machines whose list is here beyond its end. No other machine
+// gets that part, until this one takes the machine out as well.
+func (d *DB) MachinesCutOff() ([]KnownMachine, error) {
+	return d.machinesWhere(`EXISTS (SELECT 1 FROM list l JOIN entry e ON e.list = l.id WHERE l.machine = machine.id AND e.number > l.ends_at)`)
+}
+
+func (d *DB) machinesWhere(is string) ([]KnownMachine, error) {
+	rows, err := d.sqlDB.QueryContext(context.Background(), knownMachine+` WHERE `+is+` ORDER BY name, id`)
 	if err != nil {
 		return nil, fmt.Errorf("db: machines: %w", mapBusy(err))
 	}
@@ -57,7 +65,8 @@ func knownMachineOf(ctx context.Context, q queryer, id string) (KnownMachine, bo
 }
 
 // MachinePair makes another machine one this one trusts, and tells the others. What is so
-// already is not said again, so it can run twice for one pairing.
+// already is not said again, so it can run twice for one pairing. ErrInvalid refuses one that
+// was removed, and an id or a key that is another machine's.
 func (t *Tx) MachinePair(now time.Time, id, name, publicKey string) error {
 	if id == "" || id == t.machine || name == "" || publicKey == "" {
 		return fmt.Errorf("db: pair with machine %q: %w", id, ErrInvalid)
@@ -66,21 +75,45 @@ func (t *Tx) MachinePair(now time.Time, id, name, publicKey string) error {
 	if err != nil {
 		return err
 	}
+	if err := t.MayKnow(id, publicKey); err != nil {
+		return err
+	}
 	if _, err := t.exec(`INSERT INTO machine (id, name, public_key, first_seen) VALUES (?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET name = excluded.name, public_key = excluded.public_key, introduced_by = NULL, removed_at = NULL`,
+		ON CONFLICT (id) DO UPDATE SET name = excluded.name, public_key = excluded.public_key, introduced_by = NULL`,
 		id, name, publicKey, formatTime(now)); err != nil {
 		return fmt.Errorf("db: pair with machine %s: %w", id, mapBusy(err))
-	}
-	// One that comes back goes on with its lists, whose end was its removal.
-	if _, err := t.exec(`UPDATE list SET ends_at = NULL WHERE machine = ?`, id); err != nil {
-		return fmt.Errorf("db: go on with the lists of machine %s: %w", id, mapBusy(err))
 	}
 	return t.tellOfMachine(now, id, was, entry.Machine{Name: name, PublicKey: publicKey, State: entry.MachinePresent, Through: map[string]int64{}})
 }
 
+// MayKnow refuses a machine that is not to be taken in, with ErrInvalid: a machine has one id
+// and one key for life, and one that was removed stays out under either.
+func (t *Tx) MayKnow(id, publicKey string) error {
+	was, _, err := knownMachineOf(t.ctx, t.conn, id)
+	if err != nil {
+		return err
+	}
+	what := "machine " + id
+	switch {
+	case was.Removed:
+		return notStorable(what, errors.New("it was removed; it has to become a new machine: see docs/machines.md"))
+	case was.PublicKey != "" && was.PublicKey != publicKey:
+		return notStorable(what, errors.New("it is known here by another key; it has to become a new machine: see docs/machines.md"))
+	}
+	var other string
+	if err := t.queryRow(`SELECT COALESCE(MAX(id), '') FROM machine WHERE public_key = ? AND id <> ?`, publicKey, id).Scan(&other); err != nil {
+		return fmt.Errorf("db: %s: %w", what, mapBusy(err))
+	}
+	if other != "" {
+		return notStorable(what, fmt.Errorf("its key is that of the machine %s; it has to become a new machine: see docs/machines.md", other))
+	}
+	return nil
+}
+
 // MachineUnpair takes another machine out, and tells the others so with the last number
-// held here of each of its lists: what it wrote until then is kept, and nothing after it is
-// taken. A machine that this list took out, and that is still out, is not told of again.
+// held here of its list: what it wrote until then is kept, and nothing after it is
+// taken. A machine that this list took out, and that is still out, is not told of again. Where
+// another machine took it out at a lower number, the others get the rest from here after this.
 func (t *Tx) MachineUnpair(now time.Time, id string) error {
 	m, ok, err := knownMachineOf(t.ctx, t.conn, id)
 	if err != nil {
@@ -92,27 +125,21 @@ func (t *Tx) MachineUnpair(now time.Time, id string) error {
 	if id == t.machine {
 		return fmt.Errorf("db: machine %s is this one: %w", id, ErrInvalid)
 	}
-	rows, err := t.conn.QueryContext(t.ctx, `SELECT l.id, (SELECT MAX(number) FROM entry WHERE list = l.id)
-		FROM list l WHERE l.machine = ?`, id)
-	if err != nil {
-		return fmt.Errorf("db: lists of machine %s: %w", id, mapBusy(err))
-	}
 	through := map[string]int64{}
-	if _, err := collectRows(rows, func(s rowScanner) (list string, err error) {
-		var last int64
-		err = s.Scan(&list, orZero[int64]{&last})
+	var list string
+	var last int64
+	err = t.queryRow(`SELECT l.id, (SELECT MAX(number) FROM entry WHERE list = l.id) FROM list l WHERE l.machine = ?`, id).Scan(&list, orZero[int64]{&last})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("db: the list of machine %s: %w", id, mapBusy(err))
+	}
+	if err == nil {
 		through[list] = last
-		return list, err
-	}); err != nil {
-		return fmt.Errorf("db: lists of machine %s: %w", id, mapBusy(err))
 	}
 	if _, err := t.exec(`UPDATE machine SET removed_at = COALESCE(removed_at, ?) WHERE id = ?`, formatTime(now), id); err != nil {
 		return fmt.Errorf("db: remove machine %s: %w", id, mapBusy(err))
 	}
-	// A list that ended before keeps that end: another machine may have more of it than this one.
-	if _, err := t.exec(`UPDATE list SET ends_at = (SELECT COALESCE(MAX(e.number), 0) FROM entry e WHERE e.list = list.id)
-		WHERE machine = ? AND ends_at IS NULL`, id); err != nil {
-		return fmt.Errorf("db: end the lists of machine %s: %w", id, mapBusy(err))
+	if err := t.endList(id); err != nil {
+		return err
 	}
 	return t.tellOfMachine(now, id, m, entry.Machine{Name: m.Name, PublicKey: m.PublicKey, State: entry.MachineRemoved, Through: through})
 }
@@ -121,7 +148,9 @@ func (t *Tx) MachineUnpair(now time.Time, id string) error {
 // changed nothing and the last entry this machine wrote about it says the same. Both have to
 // hold: what another machine said since may have made it something else.
 func (t *Tx) tellOfMachine(now time.Time, id string, was KnownMachine, v entry.Machine) error {
-	if _, err := t.openList(now); err != nil {
+	if _, err := t.openList(now); errors.Is(err, ErrKeyLost) && v.State == entry.MachineRemoved {
+		return t.endList(t.machine) // it is not trusted here any more, which nobody else can be told
+	} else if err != nil {
 		return err
 	}
 	last, ok, err := t.lastOfMachine(id)

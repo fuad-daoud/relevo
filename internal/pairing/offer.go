@@ -92,11 +92,14 @@ type Offered struct {
 // Offer makes an invite in the place of the last one. The listener starts with it, in the
 // daemon, so nothing is listening before the first call.
 func (p *Pairing) Offer(o OfferOptions) (Offered, error) {
-	self, err := p.oneKey()
+	self, err := p.Self()
 	if err != nil {
 		return Offered{}, err
 	}
 	if err := self.check(); err != nil {
+		return Offered{}, err
+	}
+	if err := p.ready(); err != nil {
 		return Offered{}, err
 	}
 	dialing, err := p.dialing()
@@ -309,7 +312,7 @@ const reachableEvery = 200 * time.Millisecond
 
 // Join pairs this machine with the one that made the invitation.
 func (p *Pairing) Join(ctx context.Context, to Invitation) (Peer, error) {
-	if _, err := p.oneKey(); err != nil {
+	if err := p.ready(); err != nil {
 		return Peer{}, err
 	}
 	return Join(ctx, p, p.now, to)

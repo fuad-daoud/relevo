@@ -46,6 +46,13 @@ func (t *Tx) PeerPut(p Peer) error {
 	return nil
 }
 
+func (t *Tx) hasPeer() (yes bool, err error) {
+	if err := t.queryRow(`SELECT EXISTS (SELECT 1 FROM peer)`).Scan(&yes); err != nil {
+		return false, fmt.Errorf("db: peers: %w", mapBusy(err))
+	}
+	return yes, nil
+}
+
 func (t *Tx) PeerDelete(machine string) error {
 	if _, err := t.exec(`DELETE FROM peer WHERE machine = ?`, machine); err != nil {
 		return fmt.Errorf("db: delete peer %s: %w", machine, mapBusy(err))

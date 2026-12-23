@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
@@ -102,5 +103,25 @@ func TestABindingAnotherMachineWritesFromTheCommandLine(t *testing.T) {
 		if !strings.HasSuffix(strings.TrimSpace(string(header)), " · written by laptop") {
 			t.Errorf("show %v header = %q, want the writing machine and no archive date", step.args, header)
 		}
+	}
+}
+
+// TestAFileThatDidNotComeYetIsNotDamaged reads a round of another machine of which the rows
+// are here and the files are not.
+func TestAFileThatDidNotComeYetIsNotDamaged(t *testing.T) {
+	root := verbHome(t)
+	seedLaptopsBinding(t, root, "webshop")
+	files := db.FilesDir(filepath.Join(root, ".stores"))
+	if err := os.RemoveAll(files); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--report"}, {"--artifact", "site/index.html"}} {
+		_, _, err := captureOutput(t, func() error { return run(append([]string{"show", "laptop/webshop"}, args...)) })
+		if cerr := requireCLIError(t, err, codeNotAvailable, ""); !strings.Contains(cerr.Error(), "not here yet") {
+			t.Errorf("show %v = %v, want that it is not here yet", args, cerr)
+		}
+	}
+	if out, _, err := captureOutput(t, func() error { return run([]string{"show", "laptop/webshop", "--artifacts"}) }); err != nil || !strings.Contains(string(out), "site/index.html") {
+		t.Errorf("show --artifacts = %q, %v, want the list of them all the same", out, err)
 	}
 }

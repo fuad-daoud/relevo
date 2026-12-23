@@ -57,9 +57,6 @@ type Deps struct {
 	// Abandon records the binding's current builder session as abandoned and
 	// clears the id. The caller saves.
 	Abandon func(b store.Binding) store.Binding
-	// ClearProcess is the endpoint between rounds: no pid, no start time, no
-	// log. Identity is untouched.
-	ClearProcess func(e store.Endpoint) store.Endpoint
 	// Halt settles a binding into needs-you with the message, through the
 	// same path every other halt takes.
 	Halt func(ctx context.Context, tx *store.Tx, b store.Binding, message string) (store.Binding, error)

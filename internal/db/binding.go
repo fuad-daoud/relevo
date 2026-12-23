@@ -183,10 +183,10 @@ func (d *DB) OtherMachinesBinding(label, name string) (Binding, bool, error) {
 			ORDER BY removed_at IS NULL DESC, created_at DESC LIMIT 1`, d.machine, name, label, label)
 }
 
-// BindingCounts returns how many bindings are live and how many are archived.
+// BindingCounts returns how many bindings of this machine are live and how many are archived.
 func (d *DB) BindingCounts() (live, archived int, err error) {
 	if err := d.sqlDB.QueryRowContext(context.Background(),
-		`SELECT COUNT(*) FILTER (WHERE removed_at IS NULL), COUNT(`+archivedAt+`) FROM binding`).Scan(&live, &archived); err != nil {
+		`SELECT COUNT(*) FILTER (WHERE removed_at IS NULL), COUNT(`+archivedAt+`) FROM binding WHERE `+machineScope, d.machine).Scan(&live, &archived); err != nil {
 		return 0, 0, fmt.Errorf("db: binding counts: %w", mapBusy(err))
 	}
 	return live, archived, nil

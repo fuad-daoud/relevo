@@ -6,7 +6,7 @@ BIN     := $(HOME)/.local/bin/relevo
 BUILD_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo devel)
 LDFLAGS := -X main.version=$(if $(VERSION),$(VERSION),$(BUILD_VERSION))
 
-.PHONY: check check-quick check-affected check-static check-scripts check-test lint build install service uninstall release release-bump release-tag mod-test
+.PHONY: check check-quick check-affected check-static check-scripts check-test converge lint build install service uninstall release release-bump release-tag mod-test
 
 # lint runs golangci-lint with .golangci.yml. The binary is not vendored and
 # CI installs it in a setup step, so a machine without it still gets the rest
@@ -113,6 +113,12 @@ check-test:
 # of check.
 e2e:
 	go test ./internal/e2e/ -run 'TestHeadlessE2E|TestChainE2E|TestChainRemoteBuilderE2E|TestChainServerE2E' -count=1
+
+# converge lets two and three machines change things at random and meet at random, and wants
+# the same rows on all of them at the end. go test makes a few of these runs, CI these many. A
+# failure prints the one to repeat.
+converge:
+	go test ./internal/machinesync -run 'Converge' -count=1 -timeout 30m -seeds 200
 
 build: check
 	go build -ldflags "$(LDFLAGS)" -o relevo ./cmd/relevo

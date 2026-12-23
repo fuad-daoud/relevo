@@ -21,6 +21,8 @@ func TestOpenRoundsOnFinishedBindingsCountsDoneAndArchivedOnly(t *testing.T) {
 	add("finished", func(b *Binding) { b.State = "done" }, OutcomeOpen, OutcomeOpen, OutcomeReported)
 	add("shelved", func(b *Binding) { b.RemovedAt = &now; b.Doc = `{"archived":true}` }, OutcomeOpen)
 	add("live", func(*Binding) {}, OutcomeOpen)
+	add("theirs", func(b *Binding) { b.State = "done" }, OutcomeOpen)
+	execRaw(t, d, `UPDATE binding SET machine = '01OTHER' WHERE name = 'theirs'`)
 
 	rounds, bindings, err := d.OpenRoundsOnFinishedBindings()
 	if err != nil {

@@ -70,7 +70,7 @@ Commands:
   config server add|rm|list|key
             this machine's remote-builder identity and server list
   config secret set|rm|list
-            store or forget the client.key secret
+            store or replace the client.key secret, until this machine was paired
   machine   the machines of one owner: list, invite, join, rename or remove one;
               a paired machine can decide what runs here
   mastermind  register this MasterMind (or re-attach an existing one), and list, rename or forget records

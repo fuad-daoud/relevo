@@ -237,3 +237,67 @@ func TestARefusedSecretIsNotInTheError(t *testing.T) {
 		}
 	}
 }
+
+// TestThereIsAlwaysAClientKey removes the key: another one takes its place at once, and the
+// history says that it was removed.
+func TestThereIsAlwaysAClientKey(t *testing.T) {
+	t.Parallel()
+
+	s := openStore(t)
+	own, _, err := s.db.SecretGet(SecretClientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SecretDelete(SecretClientKey); err != nil {
+		t.Fatalf("SecretDelete: %v", err)
+	}
+	got, _, err := s.db.SecretGet(SecretClientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.ParsePrivate(got); err != nil || bytes.Equal(got, own) {
+		t.Errorf("the key is the same one: %t, or none: %v", bytes.Equal(got, own), err)
+	}
+	if lines := historyPaths(t, s); len(lines) != 1 || !strings.Contains(lines[0], `"remove"`) {
+		t.Errorf("history = %v, want the one line", lines)
+	}
+}
+
+// TestAPairedMachineTakesNoOtherKey pins the ways into the store: each is refused once this
+// machine was paired, and the file of a key is left where it is.
+func TestAPairedMachineTakesNoOtherKey(t *testing.T) {
+	t.Parallel()
+
+	s := openBoundStore(t)
+	other, err := keys.ParsePrivate(newClientKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Tx(func(tx *db.Tx) error {
+		return tx.MachinePair(time.Now(), "01OTHER", "tower", keys.MarshalPublic(other.Public, ""))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	own, _, err := s.db.SecretGet(SecretClientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, clientKeyFile)
+	writeFile(t, file, string(newClientKey(t)), 0o600)
+	_, imports := s.ImportFiles(dir, time.Now())
+	for name, err := range map[string]error{"set": s.PutSecret(SecretClientKey, newClientKey(t)), "rm": s.SecretDelete(SecretClientKey), "import": imports} {
+		if !errors.Is(err, db.ErrPairedBefore) || !strings.Contains(err.Error(), "docs/machines.md") {
+			t.Errorf("%s = %v, want ErrPairedBefore and what to do", name, err)
+		}
+	}
+	if got, _, err := s.db.SecretGet(SecretClientKey); err != nil || !bytes.Equal(got, own) {
+		t.Errorf("the key is another one: %v", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the key file is gone: %v", err)
+	}
+	if lines := historyPaths(t, s); len(lines) != 0 {
+		t.Errorf("history = %v, want none", lines)
+	}
+}

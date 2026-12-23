@@ -14,30 +14,45 @@ import (
 // PutSecret stores value under name, with a revision naming the secret and never
 // the value.
 func (s *Store) PutSecret(name string, value []byte) error {
-	value, err := canonicalSecret(name, value)
-	if err != nil {
-		return err
+	if name == SecretClientKey {
+		key, err := keys.ParsePrivate(value)
+		if err != nil {
+			return err
+		}
+		return s.PutClientKey(key, nil)
 	}
-	if err := s.storeSecret(name, value); err != nil {
+	if err := s.db.Private().Tx(func(t *db.Tx) error { return t.SecretPut(name, value, s.now().UTC()) }); err != nil {
 		return err
 	}
 	return s.recordSecret(name, "set")
 }
 
-func (s *Store) storeSecret(name string, value []byte) error {
-	return s.db.Private().Tx(func(t *db.Tx) error { return t.SecretPut(name, value, s.now().UTC()) })
+// PutClientKey stores the key this machine is known by, where it may still have another one:
+// see db.DB.ClientKeyPut. also runs in the transaction that stores it.
+func (s *Store) PutClientKey(key keys.Keypair, also func(*db.Tx) error) error {
+	if err := s.db.ClientKeyPut(s.now().UTC(), key, also); err != nil {
+		return err
+	}
+	return s.recordSecret(SecretClientKey, "set")
 }
 
-// SecretDelete removes name's stored value. An unstored name writes nothing.
+// SecretDelete removes name's stored value. An unstored name writes nothing. This machine is
+// never without a client key, so a new one takes the place of that.
 func (s *Store) SecretDelete(name string) error {
-	held := false
-	if err := s.db.Private().Tx(func(t *db.Tx) error {
-		var err error
-		if _, held, err = t.SecretGet(name); err != nil || !held {
+	_, held, err := s.db.SecretGet(name)
+	if err != nil || !held {
+		return err
+	}
+	if name == SecretClientKey {
+		made, err := keys.Generate()
+		if err != nil {
 			return err
 		}
-		return t.SecretDelete(name)
-	}); err != nil || !held {
+		err = s.db.ClientKeyPut(s.now().UTC(), made, nil)
+		if err != nil {
+			return err
+		}
+	} else if err := s.db.Private().Tx(func(t *db.Tx) error { return t.SecretDelete(name) }); err != nil {
 		return err
 	}
 	return s.recordSecret(name, "remove")
@@ -63,17 +78,3 @@ func (s *Store) recordSecret(name, op string) error {
 // secretChange is a secret's line in the history: its name and never its value,
 // because the history is shared and the secret is not.
 func secretChange(name, op string) Change { return Change{Path: "secret." + name, Op: op} }
-
-// canonicalSecret validates and re-marshals a client key so a malformed PEM never
-// reaches the database and only the current label survives a re-store. Every other
-// name passes through untouched.
-func canonicalSecret(name string, value []byte) ([]byte, error) {
-	if name != SecretClientKey {
-		return value, nil
-	}
-	kp, err := keys.ParsePrivate(value)
-	if err != nil {
-		return nil, err
-	}
-	return keys.MarshalPrivate(kp)
-}

@@ -74,6 +74,7 @@ var reasons = []struct {
 	{"same_name", ErrSameName},
 	{"same_key", ErrSameKey},
 	{"known", ErrKnownThere},
+	{"spent", ErrSpentThere},
 }
 
 func reasonOf(err error) string {

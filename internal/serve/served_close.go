@@ -10,10 +10,9 @@ import (
 )
 
 // CloseServedRound runs once per closed round on an owned binding, inside
-// reconcileHeadless after closeOnMarker reports closed and before
-// clearProcess. It never fails the close: any git error is a slog.Warn and
-// the facts stay at their previous values, so the owner's next GET shows the
-// round still running until the next tick retries.
+// reconcileHeadless after closeOnMarker reports closed. It never fails the close:
+// any git error is a slog.Warn and the facts stay at their previous values, so the
+// owner's next GET shows the round still running until the next tick retries.
 func CloseServedRound(ctx context.Context, rt relevo.Runtime, b store.Binding) store.Binding {
 	if b.Owner == "" || b.Serve == nil {
 		return b

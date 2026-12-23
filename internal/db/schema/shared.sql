@@ -348,14 +348,15 @@ CREATE TABLE machine (
     removed_at TEXT
 );
 
--- The lists of changes: this machine's own, which store_meta names, and the others'. A
--- machine whose key was replaced goes on in another list, because one key signs a list.
+-- The lists of changes: this machine's own and the others'. A machine has one list and one
+-- key for life, so what it says is in one order on every machine.
 CREATE TABLE list (
     id TEXT PRIMARY KEY,
     machine TEXT NOT NULL,
     public_key TEXT NOT NULL,
-    ends_at INTEGER                -- the last number accepted, once it was removed or replaced
+    ends_at INTEGER                -- the last number accepted, once its machine was removed or lost its key
 );
+CREATE UNIQUE INDEX list_machine ON list(machine);
 
 -- An entry is written in the transaction of the change it tells of and never changes.
 CREATE TABLE entry (
@@ -368,7 +369,7 @@ CREATE TABLE entry (
     files TEXT NOT NULL,           -- JSON array of hashes, sorted
     hash BLOB NOT NULL,
     signature BLOB NOT NULL,
-    applied INTEGER NOT NULL,      -- 0: a kind this version does not know
+    applied INTEGER NOT NULL,      -- 0: this version can do nothing with it, so it is tried again at a start
     PRIMARY KEY (list, number)
 ) WITHOUT ROWID;
 CREATE INDEX entry_unapplied ON entry(list, number) WHERE applied = 0;

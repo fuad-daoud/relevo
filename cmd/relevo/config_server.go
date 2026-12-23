@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -175,13 +177,21 @@ func configSecretSetRun(args []string) error {
 		return err
 	}
 	if err := rt.Config.As("cli", "config secret set "+name).PutSecret(name, []byte(value)); err != nil {
-		return err
+		return secretWriteError(err)
 	}
 	if *asJSON {
 		return printDoc(configSecretDocOf(name))
 	}
 	fmt.Printf("stored secret %s\n", name)
 	return nil
+}
+
+// secretWriteError tells a key that this machine must keep from a write that failed.
+func secretWriteError(err error) error {
+	if errors.Is(err, refusal.ErrRefused) {
+		return fail(codeRefused, "%v", err)
+	}
+	return err
 }
 
 type configSecretRmFlagValues struct {
@@ -222,7 +232,7 @@ func configSecretRmRun(args []string) error {
 		return err
 	}
 	if err := rt.Config.As("cli", "config secret rm "+name).SecretDelete(name); err != nil {
-		return err
+		return secretWriteError(err)
 	}
 	if *asJSON {
 		return printDoc(configSecretDocOf(name))

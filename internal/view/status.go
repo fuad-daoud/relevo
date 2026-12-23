@@ -291,6 +291,11 @@ type Report struct {
 	// Uncollected is why a server still keeps finished rounds that this machine should
 	// have by now. Such a round's binding may be done, or off the list.
 	Uncollected []store.CollectProblem `json:"uncollected,omitempty"`
+	// SettingConflicts is what this machine and another one both edited and the owner has not
+	// been shown by `relevo config conflicts`.
+	SettingConflicts []SettingConflict `json:"setting_conflicts,omitempty"`
+	// OldCopy is whether another machine has more of this machine's own changes than it has.
+	OldCopy bool `json:"old_copy,omitempty"`
 }
 
 func ApplyRemoteLive(row *BindingStatus, lf *store.LiveFacts, stalled bool, logPath string, now time.Time) {
@@ -449,9 +454,9 @@ func HideDone(r Report) Report {
 	out := Report{
 		Bindings:   make([]BindingStatus, 0, len(r.Bindings)),
 		DoneHidden: 0,
-		// Gated is machine-wide, not per binding: hiding DONE rows must not
+		// These are machine-wide, not per binding: hiding DONE rows must not
 		// hide a rate limit.
-		Gated: r.Gated, Uncollected: r.Uncollected,
+		Gated: r.Gated, Uncollected: r.Uncollected, SettingConflicts: r.SettingConflicts, OldCopy: r.OldCopy,
 	}
 	for _, b := range r.Bindings {
 		if b.State == string(store.StateDone) {

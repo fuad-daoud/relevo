@@ -101,6 +101,20 @@ func statusRow(ctx context.Context, rt Runtime, b store.Binding) (view.BindingSt
 	return statusRowWith(ctx, rt, b, nil)
 }
 
+// MachineReport is a report without rows: what is so of this machine's data, whoever's builders
+// they are. What of it cannot be read is left out, as it must not take the rows from a status:
+// doctor tells of it.
+func MachineReport(rt Runtime) (rep view.Report) {
+	if d, err := rt.Store.DBIfExists(); err == nil && d != nil {
+		rep.OldCopy, _ = d.OldCopy()
+	}
+	if rt.Config != nil {
+		conflicts, _ := rt.Config.Conflicts()
+		rep.SettingConflicts = view.SettingConflictsOf(conflicts)
+	}
+	return rep
+}
+
 func buildReport(ctx context.Context, rt Runtime, bindings []store.Binding) (view.Report, error) {
 	loads := loadRows(ctx, rt, bindings)
 	rows := make([]view.BindingStatus, 0, len(bindings))
@@ -117,7 +131,8 @@ func buildReport(ctx context.Context, rt Runtime, bindings []store.Binding) (vie
 	// `status --json` and the statusline agree.
 	rows = view.SortRows(rows)
 
-	rep := view.Report{Bindings: rows}
+	rep := MachineReport(rt)
+	rep.Bindings = rows
 	rep.Gated = availability.GatesFrom(AvailabilityDeps(rt), loadLedgerOnce(rt))
 	return rep, nil
 }

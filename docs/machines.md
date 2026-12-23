@@ -72,7 +72,8 @@ paired machine is answered `not found` for now.
 | Both machines have the same name | `relevo machine rename <name>` on one of them. |
 | Both machines have the same id | One state directory is a copy of the other. Start the copy with an empty state directory, then run `relevo machine invite` and the join again. |
 | The two machines speak different sync versions | Update the one it names. |
-| A different machine with this id, name or key is trusted already | `relevo machine remove <name>` on the machine that says so, then join again. |
+| One machine already trusts a different one with this name | `relevo machine rename <name>` on one of the two, or `relevo machine remove <name>` on the machine that trusts the other one. |
+| One machine removed the other, or knows its id with another key or its key with another id | The refused machine has to [become a new one](#becoming-a-new-machine). |
 | The join has to start again | Run the same join command once more. |
 | No invite is valid there | `relevo machine invite` on the other machine. |
 
@@ -83,10 +84,10 @@ other machines refuse it until you run `relevo machine remove <name>` there.
 backup, makes the inviting machine take a new key, sign its list of changes again and ask
 for the join once more. `relevo machine list` on the inviting machine then prints the
 `relevo serve enroll` command to run on each server in its settings, until
-`relevo config server list` has seen that server answer. The old key stays stored as
-the secret `client.key.old`. The inviting machine takes no new key once it was ever paired,
-or while a server works on a round of it: end the round first, or run
-`relevo config secret rm client.key` on the joining machine, which gives that one a new key.
+`relevo config server list` has seen that server answer. The key before stays stored as the
+secret `client.key.old`. The inviting machine takes no new key once it was ever paired, or
+while a server works on a round of it: end the round first, or run
+`relevo config secret rm client.key` on the joining machine, if that one was never paired.
 
 ## Taking a machine out
 
@@ -95,13 +96,54 @@ connection that is open. What it wrote stays. The other machines paired with thi
 told, so they refuse it too. It keeps its access to your servers until you run the
 `relevo serve revoke` command that is printed for each.
 
-Run the command again if it stopped half way. The machine can come back with a new invite.
+Run the command again if it stopped half way. The removal is for good: neither the id nor
+the key of the machine is taken again, by a new invite or otherwise. To pair it once more,
+let it [become a new machine](#becoming-a-new-machine). What it did after the removal
+reaches no other machine.
 
-## A new key after pairing
+Another machine may have more of its changes than the one you removed it on. It keeps them,
+and the others do not get them. `relevo doctor` there says so, with the `relevo machine remove`
+command that passes them on.
 
-The other machines know this one by its key. After `relevo config secret set client.key` or
-`rm client.key` on a paired machine they refuse it: run `relevo machine remove <name>` on
-each of them and pair again.
+## Data that is an old copy
+
+When a backup of the state directory is put back, or two machines run from copies of one
+directory, another machine can have changes of this one that this one has not. Its data is
+then an old copy. The next comparison with a paired machine finds that before anything is
+exchanged, and `relevo status`, the status line and `relevo doctor` say so. They say the
+same where a paired machine's key is gone or is another one than its list of changes was
+signed with, as when an old `private.db` was put back.
+
+The data stays whole and usable: rounds, bindings, chains and settings work as before, and
+nothing is changed or removed on either machine. Only the exchange with other machines
+stops, in both directions, because the two histories cannot be put together. It goes on
+when a comparison finds that this machine has every change of its own again, such as after
+the newer data or the key was put back. A machine that made changes without its key does not
+go on: no other machine can check them. Where nothing can be put back, let the machine
+[become a new one](#becoming-a-new-machine).
+
+When two other machines gave out different versions of one machine's changes, those who have
+them stop exchanging that machine's changes with each other, say so once, and exchange
+everything else. `relevo doctor` names the machine as long as that is so.
+
+## One key for life
+
+The other machines know this one by its id and its key together, and check all it ever wrote
+with that key. Until the first pairing the key can be replaced, with
+`relevo config secret set client.key` or `rm client.key`, and everything this machine wrote
+is signed again with the new one. After a pairing both commands are refused, also once the
+other machine was removed.
+
+## Becoming a new machine
+
+A machine that the others refuse for good comes back as another one, with a new id and key:
+
+1. Let its rounds end, and run `relevo daemon stop`.
+2. Move its state directory, `~/.local/state/relevo` by default, to another place. Keep it:
+   what it had is still in there, and the new machine begins without it.
+3. Run `relevo machine remove <name>` on one of the others, if they still list it.
+4. Pair the machine as in [Pairing two machines](#pairing-two-machines), and enroll it again
+   on each server it uses: its key is another one.
 
 ## What is stored
 
@@ -110,6 +152,7 @@ each of them and pair again.
 | The invite with its code, until it is used or has run out | `private.db` |
 | Each peer's address and fingerprint, and who connects to whom | `private.db` |
 | This machine's key, its certificate and the certificate's key | `private.db`, as secrets |
+| That this data is an old copy, and whose changes are not exchanged with whom | `private.db` |
 | Each machine's id, name and public key, and when it was taken out | `shared.db` |
 
 See [The database](database.md) for both files.

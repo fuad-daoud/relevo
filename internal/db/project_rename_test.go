@@ -69,6 +69,21 @@ func insertChain(t *testing.T, d *DB, name, origin, ticket string) {
 	})
 }
 
+// leftEmpty checks that of two projects the old one, which was told of, has its row and its
+// remote and nothing else.
+func leftEmpty(t *testing.T, d *DB, old string) {
+	t.Helper()
+	if n := countProjects(t, d); n != 2 {
+		t.Errorf("%d projects, want the new one and the row of the old one", n)
+	}
+	if row := readProject(t, d, old); row.url != oldRepoURL || len(row.dirs) != 0 {
+		t.Errorf("the old project = %+v, want it with its remote and no directory", row)
+	}
+	if n := queryStrings(t, d, `SELECT id FROM binding WHERE project = ? UNION ALL SELECT id FROM chain WHERE project = ?`, old, old); len(n) != 0 {
+		t.Errorf("the old project still has %v", n)
+	}
+}
+
 func TestProjectRenameMergesAndRepointsBindings(t *testing.T) {
 	f := seedRenameFixture(t)
 	c, err := f.d.ProjectRename(renameParams())
@@ -78,9 +93,7 @@ func TestProjectRenameMergesAndRepointsBindings(t *testing.T) {
 	if c.ReposMerged != 1 || c.ReposRenamed != 0 || c.BindingsRepointed != 4 {
 		t.Errorf("counts = %+v, want one merge and four bindings repointed", c)
 	}
-	if n := countProjects(t, f.d); n != 1 {
-		t.Errorf("%d projects, want 1", n)
-	}
+	leftEmpty(t, f.d, f.fromID)
 	for _, id := range f.repointed {
 		b, ok, err := f.d.BindingByID(id)
 		if err != nil || !ok {
@@ -98,7 +111,7 @@ func TestProjectRenameMergesAndRepointsBindings(t *testing.T) {
 
 func TestProjectRenameRenamesWhenTargetRowAbsent(t *testing.T) {
 	d := renameDB(t)
-	seeProject(t, d, oldRepoURL, "/main/.git")
+	old := seeProject(t, d, oldRepoURL, "/main/.git")
 	c, err := d.ProjectRename(renameParams())
 	if err != nil {
 		t.Fatalf("ProjectRename: %v", err)
@@ -106,9 +119,7 @@ func TestProjectRenameRenamesWhenTargetRowAbsent(t *testing.T) {
 	if c.ReposRenamed != 1 || c.ReposMerged != 0 {
 		t.Errorf("counts = %+v, want one rename", c)
 	}
-	if n := countProjects(t, d); n != 1 {
-		t.Errorf("%d projects, want 1", n)
-	}
+	leftEmpty(t, d, old)
 	if row := readProject(t, d, seeProject(t, d, newRepoURL, "")); strings.Join(row.dirs, ",") != "/main/.git" || row.label != "o/new_repo" {
 		t.Errorf("project = %+v, want the checkout under the new URL", row)
 	}
@@ -241,12 +252,14 @@ func TestProjectRenameRecordJSONRoundTripKeepsOtherFields(t *testing.T) {
 
 func TestProjectRenameCarriesConsentWhenTargetUnset(t *testing.T) {
 	f := seedRenameFixture(t)
-	execRaw(t, f.d, `UPDATE project SET consent = 'yes', consent_at = '2026-10-02T00:00:00Z' WHERE id = ?`, f.fromID)
+	if _, err := f.d.SetRepoConsent(Repo{OriginURL: ptr(oldRepoURL)}, ConsentYes, time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("SetRepoConsent: %v", err)
+	}
 	if _, err := f.d.ProjectRename(renameParams()); err != nil {
 		t.Fatalf("ProjectRename: %v", err)
 	}
 	got := queryStrings(t, f.d, `SELECT consent || '@' || consent_at FROM project WHERE id = ?`, f.toID)
-	if len(got) != 1 || got[0] != "yes@2026-10-02T00:00:00Z" {
+	if len(got) != 1 || got[0] != "yes@2026-10-02T00:00:00.000Z" {
 		t.Errorf("target consent = %v, want yes carried", got)
 	}
 }

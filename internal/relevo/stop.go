@@ -120,7 +120,7 @@ func Stop(ctx context.Context, rt Runtime, name string, opts StopOptions) (StopR
 			if err != nil {
 				return err
 			}
-			b.Builder = clearProcess(b.Builder)
+			b.Builder = b.Builder.WithoutProcess()
 			b = abandonSession(b)
 			switch {
 			case killed:

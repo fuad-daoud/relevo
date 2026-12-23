@@ -12,11 +12,15 @@ import (
 	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
+	"github.com/fuad-daoud/relevo/internal/changes"
+	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/entry"
+	"github.com/fuad-daoud/relevo/internal/filestore"
 	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/machinesync"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -123,21 +127,7 @@ func TestServerLimitReachesTheOtherMachine(t *testing.T) {
 		t.Fatalf("the machine tells %+v, want the one limit once", told)
 	}
 
-	var l entry.Limit
-	if err := json.Unmarshal(told[0].Value, &l); err != nil {
-		t.Fatal(err)
-	}
-	other, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01DESKTOP"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = other.Close() })
-	if err := other.Tx(func(tx *db.Tx) error {
-		_, err := tx.LimitPut(db.Limit{Subject: l.Provider + "@" + l.Account, Value: json.RawMessage(l.Entries), Stamp: l.Stamp, Machine: "01LAPTOP", UpdatedAt: time.Now()})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	other := machineThatGot(t, laptop.History)
 	got, err := availability.MachineGates(other).Ledger()
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +136,42 @@ func TestServerLimitReachesTheOtherMachine(t *testing.T) {
 	if left := time.Until(until); !gated || left < time.Hour || left > 2*time.Hour {
 		t.Errorf("on the other machine the login is gated = %t until %v, want about two hours", gated, until)
 	}
+}
+
+// machineThatGot is the owner's other machine after an exchange: it knows the first one and took
+// every entry of its list.
+func machineThatGot(t *testing.T, from *db.DB) *db.DB {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "stores")
+	d, err := db.Open(dir, db.Options{Machine: "01DESKTOP", Label: "desktop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	files, err := filestore.Open(db.FilesDir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads, err := changes.Heads(from)
+	if err != nil || len(heads) != 1 {
+		t.Fatalf("the lists of the first machine = %+v, %v, want its own", heads, err)
+	}
+	if err := d.Tx(func(tx *db.Tx) error {
+		return tx.MachinePair(time.Now(), heads[0].Machine, "laptop", heads[0].PublicKey)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := changes.Read(from, heads[0].List, 0, 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range all {
+		out, err := machinesync.Receive(machinesync.Deps{DB: d, Peers: d, Files: files, Config: config.Open(d), Now: time.Now}, e)
+		if err != nil || out.State != machinesync.Applied {
+			t.Fatalf("entry %d (%s %s) = %+v, %v", e.Number, e.Kind, e.Key, out, err)
+		}
+	}
+	return d
 }
 
 // TestServerRefusesToSync pins what keeps a server out of the machines' exchange: it has

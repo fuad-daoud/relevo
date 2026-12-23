@@ -53,6 +53,9 @@ func (c *comparer) readOwn(ctx context.Context) error {
 		if machine == "" {
 			machine = c.old.self
 		}
+		if url, ok := strings.CutPrefix(key, "consent/"); ok {
+			key = "consent/" + db.ProjectRemote(url)
+		}
 		if was, ok := c.edits[key]; !ok || n > was.stamp || n == was.stamp && machine > was.machine {
 			c.edits[key] = edit{n, machine}
 		}
@@ -86,18 +89,18 @@ func (c *comparer) readOwn(ctx context.Context) error {
 		return err
 	}
 	for _, row := range repos {
-		c.repos[cellOf(row, "id")] = repoRow{url: cellOf(row, "origin_url"), dir: cellOf(row, "common_dir"), machine: c.old.machineOf(row),
+		c.repos[cellOf(row, "id")] = repoRow{url: db.ProjectRemote(cellOf(row, "origin_url")), dir: cellOf(row, "common_dir"), machine: c.old.machineOf(row),
 			seen: cellOf(row, "first_seen"), consent: textOrNone(cellOf(row, "mastermind_consent")), consentAt: momentOrNone(row.cell("consent_at"))}
 	}
 	return nil
 }
 
-// repositoryNamed is what a record says of its repository.
+// repositoryNamed is what a record says of its repository, without a login.
 func repositoryNamed(doc map[string]any) (url, dir string) {
 	if ref, ok := doc["repo_ref"].(map[string]any); ok {
 		url, _ = ref["origin_url"].(string)
 		dir, _ = ref["common_dir"].(string)
-		return url, dir
+		return db.ProjectRemote(url), dir
 	}
 	if serve, ok := doc["serve"].(map[string]any); ok {
 		dir, _ = serve["bare_repo"].(string)

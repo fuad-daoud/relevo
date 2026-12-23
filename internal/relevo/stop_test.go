@@ -275,7 +275,7 @@ func deadRunner(t *testing.T, rt Runtime) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.Builder = clearProcess(b.Builder)
+	b.Builder = b.Builder.WithoutProcess()
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatal(err)
 	}

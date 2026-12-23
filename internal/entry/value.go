@@ -15,6 +15,12 @@ type Edit struct {
 	Machine string    `json:"machine"`
 }
 
+// Newer reports whether this edit holds against another one. Of two with one stamp that of the
+// higher machine does, so every machine keeps the same.
+func (a Edit) Newer(b Edit) bool {
+	return a.Stamp > b.Stamp || (a.Stamp == b.Stamp && a.Machine > b.Machine)
+}
+
 // Setting is the value of one item of the settings. Its key is the item's.
 type Setting struct {
 	// Value is null exactly when the item was removed.
@@ -184,6 +190,6 @@ type Machine struct {
 	Name      string `json:"name"`
 	PublicKey string `json:"public_key"`
 	State     string `json:"state"`
-	// Through is, for a removed machine, the last number accepted of each of its lists.
+	// Through is, for a removed machine, the last number accepted of its list, by the id of that.
 	Through map[string]int64 `json:"through"`
 }

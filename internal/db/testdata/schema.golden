@@ -27,6 +27,9 @@ CREATE INDEX event_round ON event(binding_id, round)
 index event_unconfirmed event
 CREATE INDEX event_unconfirmed ON event(binding_id) WHERE confirmed = 0
 
+index list_machine list
+CREATE UNIQUE INDEX list_machine ON list(machine)
+
 index round_file_hash round_file
 CREATE INDEX round_file_hash ON round_file(hash)
 
@@ -235,7 +238,7 @@ CREATE TABLE entry (
     files TEXT NOT NULL,           -- JSON array of hashes, sorted
     hash BLOB NOT NULL,
     signature BLOB NOT NULL,
-    applied INTEGER NOT NULL,      -- 0: a kind this version does not know
+    applied INTEGER NOT NULL,      -- 0: this version can do nothing with it, so it is tried again at a start
     PRIMARY KEY (list, number)
 ) WITHOUT ROWID
 
@@ -263,7 +266,7 @@ CREATE TABLE list (
     id TEXT PRIMARY KEY,
     machine TEXT NOT NULL,
     public_key TEXT NOT NULL,
-    ends_at INTEGER                -- the last number accepted, once it was removed or replaced
+    ends_at INTEGER                -- the last number accepted, once its machine was removed or lost its key
 )
 
 table machine machine

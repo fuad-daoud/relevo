@@ -380,7 +380,7 @@ func TestWorkflowResumeFromStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 		return tx.Save(b)
 	}); err != nil {
 		t.Fatalf("close builder round: %v", err)

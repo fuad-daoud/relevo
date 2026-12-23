@@ -46,9 +46,12 @@ func AgeText(d time.Duration) string {
 // for Claude Code's statusLine setting. The status column is padded to the
 // widest status and the clock is right-aligned last, so neither moves when
 // another row's text changes length.
+//
+// Conflicts of the settings and data that is an old copy get a line below the rows, also without
+// one: they are the machine's, and wait for its owner whatever runs.
 func RenderStatusLine(r Report, now time.Time, columns int) string {
 	if len(r.Bindings) == 0 {
-		return ""
+		return MachineLines(r)
 	}
 	if columns <= 0 {
 		columns = 80
@@ -61,7 +64,13 @@ func RenderStatusLine(r Report, now time.Time, columns int) string {
 	for _, row := range rows {
 		sb.WriteString(renderedStatusLineRow(row, nameW, statusW, clockW, columns))
 	}
+	sb.WriteString(MachineLines(r))
 	return sb.String()
+}
+
+// MachineLines is what a status line says of the machine's data, below its rows.
+func MachineLines(r Report) string {
+	return settingConflictsLine(len(r.SettingConflicts)) + OldCopyLine(r.OldCopy)
 }
 
 // statusLineColumns is the shared name, status and clock column widths of a row
@@ -470,6 +479,10 @@ type StatusLineDoc struct {
 	Rows       []StatusLineRow       `json:"rows"`
 	PushLive   bool                  `json:"push_live"`
 	Gates      []StatusLineGate      `json:"gates,omitempty"`
+	// SettingConflicts is how many the owner has not been shown.
+	SettingConflicts int `json:"setting_conflicts,omitempty"`
+	// OldCopy is as Report's.
+	OldCopy bool `json:"old_copy,omitempty"`
 }
 
 // StatusLineRows produces one StatusLineRow per r.Bindings entry, in order.

@@ -113,7 +113,7 @@ func countFileFailure(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bin
 		if b.RemoteFileFailures == catchUpFailureBudget {
 			// The close answered whatever this round halted for before, and one halt
 			// that was told keeps the next of its round untold.
-			b = ClearHaltFields(b)
+			b = b.WithoutHalt()
 		}
 	}
 	if b.RemoteFileFailures < catchUpFailureBudget {
@@ -126,7 +126,7 @@ func countFileFailure(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bin
 // the halt with it: what else keeps the round away says so itself.
 func clearFileHalt(b store.Binding) store.Binding {
 	if b.RemoteFileFailures >= catchUpFailureBudget {
-		b = ClearHaltFields(b)
+		b = b.WithoutHalt()
 		b.State = store.StateActive
 	}
 	b.RemoteFileFailures = 0
@@ -213,7 +213,7 @@ func clearAbsorbHalt(b store.Binding) store.Binding {
 	b.RemoteAbsorbFailures = 0
 	b.RemoteBundleFailures = 0
 	if halted && b.RemoteFileFailures < catchUpFailureBudget {
-		b = ClearHaltFields(b)
+		b = b.WithoutHalt()
 		b.State = store.StateActive
 	}
 	return b

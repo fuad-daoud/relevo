@@ -169,3 +169,18 @@ func TestAFailedReadIsNotAMissingBinding(t *testing.T) {
 		t.Errorf("sealedLookup of %s = %v, want the failed read", filepath.Base(path), err)
 	}
 }
+
+// TestAnArrivedEventWaitsForNobody pins that the text of another machine's log entry is kept
+// as it came, unknown fields too, and that it is delivered, which it was over there.
+func TestAnArrivedEventWaitsForNobody(t *testing.T) {
+	t.Parallel()
+	const text = `{"seq":203,"ts":"2026-12-01T08:00:00Z","round":2,"direction":"to_planner","kind":"report","weather":"rain"}`
+	ev, err := ArrivedEvent(2, 203, text)
+	if err != nil || ev.Entry != text || !ev.Confirmed || ev.Seq != 203 || ev.Round != 2 || ev.Kind != string(KindReport) || ev.Direction != string(DirToMasterMind) ||
+		!ev.TS.Equal(time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)) {
+		t.Errorf("ArrivedEvent = %+v, %v", ev, err)
+	}
+	if _, err := ArrivedEvent(2, 203, "rain"); err == nil {
+		t.Error("a text that is no log entry is taken")
+	}
+}

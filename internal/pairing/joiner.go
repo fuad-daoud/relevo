@@ -59,7 +59,10 @@ func Join(ctx context.Context, store JoinerStore, now func() time.Time, to Invit
 	if err != nil {
 		return Peer{}, fmt.Errorf("read the known machines: %w", err)
 	}
-	if taken(known, p) {
+	switch spent, named := clash(known, p); {
+	case spent:
+		return Peer{}, ErrSpentHere
+	case named:
 		return Peer{}, ErrKnownHere
 	}
 
@@ -71,9 +74,9 @@ func Join(ctx context.Context, store JoinerStore, now func() time.Time, to Invit
 	err = store.SavePeer(p, self.Key.Public)
 	if errors.Is(err, ErrStartAgain) {
 		// The other machine let in the key the hello carried, and refuses this id with
-		// another key until that one is taken out there.
+		// another key for good.
 		return Peer{}, refusal.New("this machine took a new key while it joined, and %s let in the one before; "+
-			"run `relevo machine remove %s` there, then invite and join again", inviter.Name, self.Name)
+			"run `relevo machine remove %s` there, and this machine has to become a new one: see docs/machines.md", inviter.Name, self.Name)
 	}
 	if err != nil {
 		return Peer{}, fmt.Errorf("%w: %w", ErrUnfinished, err)

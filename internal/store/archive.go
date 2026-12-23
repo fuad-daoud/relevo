@@ -1,10 +1,12 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/filestore"
 )
 
 // ArchivedBinding is one binding that is not live here: what it was, and the id its
@@ -123,6 +125,12 @@ func (s *Store) ArchivedFile(recordID, name string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	body, err := savedContents(d, row)
+	if errors.Is(err, filestore.ErrMissing) {
+		// A row of this machine's own that names no file is a fault, and says so.
+		if b, found, rerr := d.BindingByID(recordID); rerr == nil && found && b.Machine != d.Machine() {
+			err = fmt.Errorf("%s: %w", name, ErrNotHereYet)
+		}
+	}
 	return body, err == nil, err
 }
 

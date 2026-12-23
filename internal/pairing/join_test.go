@@ -129,6 +129,7 @@ func TestARefusalNamesTheCommandToRun(t *testing.T) {
 		"`relevo machine join`":                {ErrSameMachine},
 		"`relevo machine rename <name>`":       {ErrSameName},
 		"`relevo machine remove <name>`":       {ErrKnownThere, ErrKnownHere},
+		"docs/machines.md":                     {ErrSpentThere, ErrSpentHere},
 		"`relevo config secret rm client.key`": {ErrSameKey},
 	} {
 		for _, err := range refusals {
@@ -328,18 +329,26 @@ func TestTheRefusalsAfterARightProofComeInOrder(t *testing.T) {
 	}
 }
 
+// TestAMachineThatLooksLikeAKnownOneIsRefused tells a name, which either of the two can change,
+// from an id and a key, which are used up.
 func TestAMachineThatLooksLikeAKnownOneIsRefused(t *testing.T) {
 	laptop := machine(t, "laptop")
-	for name, known := range map[string]Peer{
-		"the id with another key": {ID: laptop.ID, Name: "attic", Key: fixedKey(6).Public},
-		"the key with another id": {ID: "01JATTIC", Name: "attic", Key: laptop.Key.Public},
-		"the name":                {ID: "01JATTIC", Name: "LAPTOP", Key: fixedKey(6).Public},
+	for name, c := range map[string]struct {
+		known Peer
+		want  error
+	}{
+		"the id with another key":  {Peer{ID: laptop.ID, Name: "attic", Key: fixedKey(6).Public}, ErrSpentThere},
+		"the key with another id":  {Peer{ID: "01JATTIC", Name: "attic", Key: laptop.Key.Public}, ErrSpentThere},
+		"the same, removed":        {Peer{ID: laptop.ID, Key: laptop.Key.Public, Removed: true}, ErrSpentThere},
+		"a removed id without key": {Peer{ID: laptop.ID, Removed: true}, ErrSpentThere},
+		"a removed one's key":      {Peer{ID: "01JATTIC", Key: laptop.Key.Public, Removed: true}, ErrSpentThere},
+		"the name":                 {Peer{ID: "01JATTIC", Name: "LAPTOP", Key: fixedKey(6).Public}, ErrKnownThere},
 	} {
-		w := newWorld(t)
+		w, known := newWorld(t), c.known
 		w.store.peers = []Peer{known}
 		s := joinerStore(laptop)
-		if _, err := w.join(s); !errors.Is(err, ErrKnownThere) {
-			t.Errorf("%s: err = %v, want ErrKnownThere", name, err)
+		if _, err := w.join(s); !errors.Is(err, c.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, c.want)
 		}
 		if len(s.peers) != 0 || len(w.store.peers) != 1 || !samePeer(w.store.peers[0], known) || w.store.tries() != 0 {
 			t.Errorf("%s: the refusal changed something", name)
@@ -358,6 +367,25 @@ func TestTheJoinerKnowsAnotherMachineByThatName(t *testing.T) {
 	}
 	if !slices.Equal(w.path, []string{HelloPath}) || len(w.store.peers) != 0 {
 		t.Errorf("the joiner asked for %v and the inviter saved %v", w.path, w.store.peers)
+	}
+}
+
+// TestTheJoinerRefusesAMachineThatIsUsedUp pins the same for what the joiner knows of the other
+// machine's id and key.
+func TestTheJoinerRefusesAMachineThatIsUsedUp(t *testing.T) {
+	for name, known := range map[string]func(zen Self) Peer{
+		"removed":                 func(zen Self) Peer { return Peer{ID: zen.ID, Key: zen.Key.Public, Removed: true} },
+		"the id with another key": func(zen Self) Peer { return Peer{ID: zen.ID, Name: "zen", Key: fixedKey(6).Public} },
+	} {
+		w := newWorld(t)
+		laptop := joinerStore(machine(t, "laptop"))
+		laptop.peers = []Peer{known(w.store.self)}
+		if _, err := w.join(laptop); !errors.Is(err, ErrSpentHere) {
+			t.Errorf("%s: err = %v, want ErrSpentHere", name, err)
+		}
+		if !slices.Equal(w.path, []string{HelloPath}) || len(w.store.peers) != 0 {
+			t.Errorf("%s: the joiner asked for %v and the inviter saved %v", name, w.path, w.store.peers)
+		}
 	}
 }
 
@@ -428,11 +456,11 @@ func TestAHalfSavedMachineHidesNoOtherOne(t *testing.T) {
 		"its name":            {ID: "01JATTIC", Name: "laptop", Key: fixedKey(6).Public},
 		"its name and no key": {ID: "01JATTIC", Name: "laptop"},
 	} {
-		if !taken([]Peer{{ID: laptop.ID}, other}, p) {
+		if spent, named := clash([]Peer{{ID: laptop.ID}, other}, p); !spent && !named {
 			t.Errorf("another machine with %s is overlooked", name)
 		}
 	}
-	if taken([]Peer{{ID: "01JATTIC"}}, p) {
+	if spent, named := clash([]Peer{{ID: "01JATTIC"}}, p); spent || named {
 		t.Error("a half-saved machine with another id keeps this one out")
 	}
 }

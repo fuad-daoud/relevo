@@ -79,6 +79,7 @@ func (t *Tx) ProjectRename(p ProjectRenameParams) (ProjectRenameCounts, error) {
 }
 
 func (t *Tx) planRename(p ProjectRenameParams) (renamePlan, error) {
+	p.FromURL, p.ToURL = ProjectRemote(p.FromURL), ProjectRemote(p.ToURL)
 	pl := renamePlan{counts: ProjectRenameCounts{DryRun: p.DryRun, From: p.FromURL, To: p.ToURL}}
 	var err error
 	if pl.from, err = t.projectOfURL(p.FromURL); err != nil {
@@ -91,7 +92,9 @@ func (t *Tx) planRename(p ProjectRenameParams) (renamePlan, error) {
 	case pl.from.ID == "" && pl.to.ID == "":
 		return pl, fmt.Errorf("db: rename %s -> %s: %w", p.FromURL, p.ToURL, ErrNothingToRename)
 	case pl.from.ID != "" && pl.to.ID != "":
-		pl.counts.ReposMerged = 1
+		if pl.counts.ReposMerged, err = t.leftToMove(pl.from, pl.to); err != nil {
+			return pl, err
+		}
 	case pl.from.ID != "":
 		pl.counts.ReposRenamed = 1
 	}
@@ -100,6 +103,20 @@ func (t *Tx) planRename(p ProjectRenameParams) (renamePlan, error) {
 		return pl, err
 	}
 	return pl, t.planChains(p, &pl)
+}
+
+// leftToMove returns 1 when a project has anything that would go to another one, and 0 for one
+// that a rename emptied before. Its row stays once it was told of.
+func (t *Tx) leftToMove(from, to Project) (int, error) {
+	used, err := t.projectUsed(from.ID)
+	if err != nil {
+		return 0, err
+	}
+	answer, err := t.answerMoves(from, to)
+	if err != nil || !used && !answer {
+		return 0, err
+	}
+	return 1, nil
 }
 
 type renameCandidate struct{ id, project, ticket, cwd, doc, url string }
@@ -121,7 +138,7 @@ func (t *Tx) planBindings(p ProjectRenameParams, pl *renamePlan) error {
 	for _, c := range all {
 		named := pl.from.ID != "" && c.project == pl.from.ID
 		adopted := c.project == "" && cwdUnderAny(c.cwd, p.AdoptCWD)
-		w := relabelled{id: c.id, moves: named || adopted || c.url == p.FromURL, ticket: renamedTicket(p, c.ticket)}
+		w := relabelled{id: c.id, moves: named || adopted || ProjectRemote(c.url) == p.FromURL, ticket: renamedTicket(p, c.ticket)}
 		if !w.moves && w.ticket == nil {
 			continue
 		}
@@ -201,7 +218,7 @@ func cwdUnderAny(cwd string, prefixes []string) bool {
 
 // applyRename is the only place the repair writes.
 func (t *Tx) applyRename(pl renamePlan) error {
-	if _, err := t.projectMake(pl.to, "", time.Time{}); err != nil {
+	if err := t.projectMake(pl.to, "", time.Time{}); err != nil {
 		return err
 	}
 	for _, w := range pl.bindings {

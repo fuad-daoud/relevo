@@ -2,6 +2,7 @@ package dbtest
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -43,20 +44,29 @@ func entries(d *db.DB) (out []entry.Entry, err error) {
 	}
 }
 
-// ownList is this machine's list, ok false before the first entry opened it.
-func ownList(d *db.DB) (own entry.Head, ok bool, err error) {
-	id, ok, err := d.MetaGet("own_list")
-	if err != nil || !ok {
-		return own, false, err
-	}
+// said is the entries of each machine, in the order it made them.
+func said(d *db.DB) (map[string][]entry.Entry, error) {
 	heads, err := d.ListHeads()
 	if err != nil {
+		return nil, err
+	}
+	out := map[string][]entry.Entry{}
+	for _, h := range heads {
+		list, err := d.ListRead(h.List, 0, 1<<30)
+		if err != nil {
+			return nil, err
+		}
+		out[h.Machine] = list
+	}
+	return out, nil
+}
+
+// ownList is this machine's list, ok false before the first entry opened it.
+func ownList(d *db.DB) (own entry.Head, ok bool, err error) {
+	heads, err := d.ListHeads()
+	i := slices.IndexFunc(heads, func(h entry.Head) bool { return h.Machine == d.Machine() })
+	if err != nil || i < 0 {
 		return own, false, err
 	}
-	for _, h := range heads {
-		if h.List == id {
-			return h, true, nil
-		}
-	}
-	return own, false, fmt.Errorf("the own list %s is in no row", id)
+	return heads[i], true, nil
 }

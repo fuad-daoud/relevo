@@ -16,6 +16,11 @@ import (
 // held here.
 func (s *Store) PutLocal(doc Doc) error {
 	return s.db.Tx(func(t *db.Tx) error {
+		shared, err := readDoc(t)
+		if err != nil {
+			return err
+		}
+		left := passedOver(t, shared)
 		written := Doc{}
 		for _, sec := range Sections {
 			next, ok := doc[sec]
@@ -31,7 +36,7 @@ func (s *Store) PutLocal(doc Doc) error {
 			}
 			written[sec] = body
 		}
-		return validateLocalProspective(t, written)
+		return validateLocalProspective(t, written, left)
 	})
 }
 
@@ -139,7 +144,7 @@ func diffPatch(base, next json.RawMessage) json.RawMessage {
 
 // validateLocalProspective refuses a local write the merged config would
 // refuse on shared terms: an override is still config this machine runs.
-func validateLocalProspective(t *db.Tx, doc Doc) error {
+func validateLocalProspective(t *db.Tx, doc Doc, left []leftOut) error {
 	shared, err := readDoc(t)
 	if err != nil {
 		return err
@@ -151,7 +156,7 @@ func validateLocalProspective(t *db.Tx, doc Doc) error {
 		if err != nil {
 			return invalidValueOf(err)
 		}
-		if err := validateProspective(merged); err != nil {
+		if err := validateProspective(judged(merged, left)); err != nil {
 			return err
 		}
 	}

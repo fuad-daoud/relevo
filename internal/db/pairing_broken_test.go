@@ -25,8 +25,8 @@ func TestAFailedStepOfAPairingIsTold(t *testing.T) {
 		run    func(*db.DB) error
 		breaks string
 	}{
-		"pair": {shared(func(tx *db.Tx) error { return tx.MachinePair(listedAt, "01FAR", "far", thirdKey) }),
-			"read machine, insert machine, update list, read entry, insert entry"},
+		"pair": {shared(func(tx *db.Tx) error { return tx.MachinePair(listedAt, "01FAR", "far away", second) }),
+			"read machine, insert machine, read entry, insert entry"},
 		"unpair": {shared(func(tx *db.Tx) error { return tx.MachineUnpair(listedAt, "01FAR") }),
 			"read machine, read list, update machine, update list, insert entry"},
 		"machines": {func(d *db.DB) error { _, err := d.KnownMachines(); return err }, "read machine"},
@@ -62,21 +62,21 @@ func TestAFailedStepOfAPairingIsTold(t *testing.T) {
 			})
 		}
 	}
-	for _, what := range []string{"read list", "read round", "update entry", "update list", "update machine"} {
-		t.Run("resign/"+what, func(t *testing.T) {
+	for _, what := range []string{"read list", "read entry", "read peer", "insert secret", "update entry", "update list", "update machine"} {
+		t.Run("replace the key/"+what, func(t *testing.T) {
 			d := openMachine(t, filepath.Join(t.TempDir(), "stores"))
 			putSetting(t, d, "a", `1`)
-			resign := shared(func(tx *db.Tx) error { return tx.ListResign(listedAt, third) })
+			replace := func(d *db.DB) error { return d.ClientKeyPut(listedAt, third, nil) }
 			mend := breakTable(t, d, what)
-			if err := resign(d); err == nil {
+			if err := replace(d); err == nil {
 				t.Errorf("it cannot %s and says nothing", what)
 			}
 			mend()
 			dbtest.Entries(t, d)
-			if err := resign(d); err != nil {
+			if err := replace(d); err != nil {
 				t.Errorf("once that works again: %v", err)
 			}
-			dbtest.Entries(t, d)
+			listsUnder(t, d, thirdKey)
 		})
 	}
 }
@@ -87,7 +87,7 @@ func breakTable(t *testing.T, d *db.DB, what string) (mend func()) {
 	t.Helper()
 	how, table, _ := strings.Cut(what, " ")
 	path := db.SharedPath(d.Dir())
-	if table == "peer" || table == "invite" {
+	if table == "peer" || table == "invite" || table == "secret" {
 		path = db.PrivatePath(d.Dir())
 	}
 	raw := dbtest.RawOpen(t, path)

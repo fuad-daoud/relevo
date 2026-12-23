@@ -54,7 +54,7 @@ func TestEachFactIsInOneFile(t *testing.T) {
 				t.Errorf("LiveGet = %q, %v, want the saved document", got, err)
 			}
 			for file, want := range map[string][]string{
-				db.SharedPath(dir):  {"binding", "entry", "list", "store_meta"},
+				db.SharedPath(dir):  {"binding", "entry", "list"},
 				db.PrivatePath(dir): {"kv", "live", "secret", "session_consent"},
 			} {
 				if got := filledTables(t, file); !slices.Equal(got, want) {

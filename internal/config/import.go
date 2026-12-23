@@ -30,7 +30,7 @@ type pendingSection struct {
 
 type pendingImport struct {
 	sections      []pendingSection
-	clientKey     []byte
+	clientKey     keys.Keypair
 	haveClientKey bool
 }
 
@@ -67,7 +67,9 @@ func (s *Store) ImportFiles(configDir string, now time.Time) (ImportResult, erro
 		clientKey:     clientKey,
 		haveClientKey: haveClientKey,
 	}
-	if err := s.commitImport(pending); err != nil {
+	if err := s.commitImport(pending); errors.Is(err, db.ErrPairedBefore) {
+		return ImportResult{}, fmt.Errorf("%s: %w; remove that file", clientKeyPath, err)
+	} else if err != nil {
 		return ImportResult{}, err
 	}
 	return s.afterImport(configDir, pending, clientKeyPath)
@@ -108,7 +110,7 @@ func readConfigSections(configDir string) ([]pendingSection, error) {
 func (s *Store) commitImport(p pendingImport) error {
 	var extra []Change
 	if p.haveClientKey {
-		if err := s.storeSecret(SecretClientKey, p.clientKey); err != nil {
+		if err := s.db.ClientKeyPut(s.now().UTC(), p.clientKey, nil); err != nil {
 			return err
 		}
 		extra = append(extra, secretChange(SecretClientKey, "set"))
@@ -179,18 +181,18 @@ func (s *Store) afterImport(configDir string, p pendingImport, clientKeyPath str
 
 // readClientKey validates the client key file; an absent file is no data, not
 // an error.
-func readClientKey(path string) (data []byte, ok bool, err error) {
-	raw, rerr := os.ReadFile(path)
-	if errors.Is(rerr, os.ErrNotExist) {
-		return nil, false, nil
+func readClientKey(path string) (key keys.Keypair, ok bool, err error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return key, false, nil
 	}
-	if rerr != nil {
-		return nil, false, fmt.Errorf("%s: %w", path, rerr)
+	if err == nil {
+		key, err = keys.ParsePrivate(raw)
 	}
-	if _, perr := keys.ParsePrivate(raw); perr != nil {
-		return nil, false, fmt.Errorf("%s: %w", path, perr)
+	if err != nil {
+		return keys.Keypair{}, false, fmt.Errorf("%s: %w", path, err)
 	}
-	return raw, true, nil
+	return key, true, nil
 }
 
 // LoadFiles is the read-only file load daemon --preflight and --check use:

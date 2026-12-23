@@ -20,6 +20,10 @@ func mastermindNameOrID(b BindingStatus) string {
 
 // RenderStatus formats a Report for a terminal.
 func RenderStatus(r Report) string {
+	return OldCopyLine(r.OldCopy) + renderStatus(r)
+}
+
+func renderStatus(r Report) string {
 	var sb strings.Builder
 
 	switch {
@@ -56,7 +60,13 @@ func RenderStatus(r Report) string {
 // writeMachineBlocks renders what is about the machine and not about one binding.
 func writeMachineBlocks(sb *strings.Builder, r Report, trailingBlank bool) {
 	if len(r.Gated) > 0 {
-		writeGatedBlock(sb, r.Gated, trailingBlank || len(r.Uncollected) > 0)
+		writeGatedBlock(sb, r.Gated, trailingBlank || len(r.Uncollected)+len(r.SettingConflicts) > 0)
+	}
+	if len(r.SettingConflicts) > 0 {
+		sb.WriteString(RenderSettingConflicts(r.SettingConflicts))
+		if trailingBlank || len(r.Uncollected) > 0 {
+			sb.WriteString("\n")
+		}
 	}
 	if len(r.Uncollected) == 0 {
 		return

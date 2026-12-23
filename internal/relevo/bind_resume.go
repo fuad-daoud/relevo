@@ -207,7 +207,7 @@ func resumeApplyCommit(rt Runtime, opts BindOptions, mastermindEP store.Endpoint
 		// A resume is a fresh attempt, so the previous halt goes with it: the
 		// per-round key would dedup the next halt against a reason nobody is
 		// looking at. OwedHalt is left alone.
-		b = ClearHaltFields(b)
+		b = b.WithoutHalt()
 		b.State = store.StateActive
 		// A resume is a fresh attempt, so the previous round's progress,
 		// stall, exploring and stale stamps go with it.
@@ -228,7 +228,7 @@ func resumeApplyCommit(rt Runtime, opts BindOptions, mastermindEP store.Endpoint
 			b.BuilderCandidate = res.Token() // "" when adopting a pane
 			b.BuilderAccount = res.Account
 			b.BuilderPinned = res.How == resolve.HowExplicit
-			b = ClearHaltFields(b)
+			b = b.WithoutHalt()
 			// The owed notification goes with the halt: the replacement is a
 			// fresh attempt, and the old entry would notify a halt of a round
 			// nobody is running.
@@ -317,7 +317,7 @@ func resumeRemote(ctx context.Context, rt Runtime, opts BindOptions, mastermindE
 		if opts.MasterMindID != "" {
 			cur.MasterMindID = opts.MasterMindID
 		}
-		cur = ClearHaltFields(cur)
+		cur = cur.WithoutHalt()
 		cur.State = store.StateActive
 		if err := tx.Save(cur); err != nil {
 			return err

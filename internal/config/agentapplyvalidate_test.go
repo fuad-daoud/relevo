@@ -32,8 +32,6 @@ func TestAgentsApplyValidatesBeforeItWrites(t *testing.T) {
 func assertAgentRefused(t *testing.T, key, item string) {
 	t.Helper()
 	store, applier := agentsStore(t)
-	var renders []string
-	store = store.WithAgentRenders(func(agent string) { renders = append(renders, agent) })
 	before := store.agentSection(t)
 	if err := arrive(store.Doc(), itemKey(Agents, key), json.RawMessage(item)); err == nil {
 		t.Fatal("applyKey accepted the item, want a refusal")
@@ -41,8 +39,8 @@ func assertAgentRefused(t *testing.T, key, item string) {
 	if got := store.agentSection(t); got != before {
 		t.Errorf("agents section = %s, want the unchanged %s", got, before)
 	}
-	if len(renders) != 0 {
-		t.Errorf("a refused item queued renders %v", renders)
+	if names, err := arrivedAgents(store.db); err != nil || len(names) != 0 {
+		t.Errorf("a refused item is to be rendered: %v, %v", names, err)
 	}
 	if path, err := applier.AgentFilePath("claude", "n"); err == nil {
 		if _, ok, _ := applier.ReadAgentFile(path); ok {
@@ -64,13 +62,11 @@ func assertAgentRefused(t *testing.T, key, item string) {
 	t.Error("no superseded revision recorded")
 }
 
-// TestAgentsApplyValidItemLandsWithFilesAndRender pins that validation does
+// TestAgentsApplyValidItemLandsWithFiles pins that validation does
 // not stand in the way of a valid native item.
-func TestAgentsApplyValidItemLandsWithFilesAndRender(t *testing.T) {
+func TestAgentsApplyValidItemLandsWithFiles(t *testing.T) {
 	t.Parallel()
 	store, applier := agentsStore(t)
-	var renders []string
-	store = store.WithAgentRenders(func(agent string) { renders = append(renders, agent) })
 	item := `{"shape":"writer","native":{"claude":{"agent":"n"}},"files":{"claude":"aGk="}}`
 	if err := arrive(store.Doc(), itemKey(Agents, "my-agent"), json.RawMessage(item)); err != nil {
 		t.Fatalf("applyKey: %v", err)
@@ -78,9 +74,6 @@ func TestAgentsApplyValidItemLandsWithFilesAndRender(t *testing.T) {
 	path, _ := applier.AgentFilePath("claude", "n")
 	if got := readAgentFile(t, path); got != "hi" {
 		t.Errorf("file = %q, want hi", got)
-	}
-	if len(renders) != 1 || renders[0] != "my-agent" {
-		t.Errorf("renders = %v, want [my-agent]", renders)
 	}
 }
 

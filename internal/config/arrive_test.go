@@ -18,8 +18,8 @@ const (
 	zenB = `{"zen":{"url":"https://zen:2222","fingerprint":"sha256:abcd"}}`
 )
 
-// arrive hands the document one item from a peer: applied, and recorded as lost in
-// the same transaction when it is refused.
+// arrive hands the document one item from a peer: applied and its files written, or
+// recorded as lost when it is refused.
 func arrive(d *SharedDoc, key string, value json.RawMessage) error {
 	var refusal error
 	if err := d.store.db.Tx(func(t *db.Tx) error {
@@ -27,11 +27,13 @@ func arrive(d *SharedDoc, key string, value json.RawMessage) error {
 		if refusal, err = d.ApplyIn(t, key, value, Arrival{Stamp: 1 << 40, Machine: "01PEER", Label: "peer"}); refusal == nil || err != nil {
 			return err
 		}
-		return d.SupersedeIn(t, key, value, "peer", refusal.Error())
-	}); err != nil {
+		_, err = d.LoseIn(t, key, value, "peer", refusal.Error())
 		return err
+	}); err != nil || refusal != nil {
+		return errors.Join(err, refusal)
 	}
-	return refusal
+	_, err := d.store.RenderArrived(func(string) error { return nil })
+	return err
 }
 
 // stampAfter reports whether got is a later stamp than before, which is empty when
@@ -79,18 +81,8 @@ func itemOf(t *testing.T, s *Store, key string) json.RawMessage {
 
 func stampOf(t *testing.T, s *Store, key string) (hlc.Stamp, bool) {
 	t.Helper()
-	var (
-		stamp hlc.Stamp
-		ok    bool
-	)
-	if err := s.db.Tx(func(tx *db.Tx) error {
-		var err error
-		stamp, ok, err = s.Doc().ItemWriteStampIn(tx, key)
-		return err
-	}); err != nil {
-		t.Fatalf("ItemWriteStampIn(%s): %v", key, err)
-	}
-	return stamp, ok
+	stamp := settingRows(t, s)[key].Stamp
+	return stamp, stamp != 0
 }
 
 // TestAnArrivingItemLandsLikeALocalWrite pins what a peer's item does: the value
@@ -131,7 +123,7 @@ func TestAnArrivingItemLandsLikeALocalWrite(t *testing.T) {
 	}
 }
 
-// TestALosingItemIsRecordedAndChangesNothing pins SupersedeIn: the config, its
+// TestALosingItemIsRecordedAndChangesNothing pins LoseIn: the config, its
 // version and the local edit's stamp stay as they were, and the revision carries
 // the peer, the reason and the value that lost.
 func TestALosingItemIsRecordedAndChangesNothing(t *testing.T) {
@@ -146,9 +138,10 @@ func TestALosingItemIsRecordedAndChangesNothing(t *testing.T) {
 	stamp, _ := stampOf(t, s, key)
 
 	if err := s.db.Tx(func(tx *db.Tx) error {
-		return s.Doc().SupersedeIn(tx, key, json.RawMessage(`{"url":"https://zen:1111"}`), "m9", "older than %s here")
+		_, err := s.Doc().LoseIn(tx, key, json.RawMessage(`{"url":"https://zen:1111"}`), "m9", "older than %s here")
+		return err
 	}); err != nil {
-		t.Fatalf("SupersedeIn: %v", err)
+		t.Fatalf("LoseIn: %v", err)
 	}
 
 	if got := itemOf(t, s, key); string(got) != string(value) {

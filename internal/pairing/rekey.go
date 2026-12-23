@@ -1,7 +1,6 @@
 package pairing
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -21,25 +20,17 @@ const oldClientKey = "client.key.old"
 // enrollKey is the kv row with the servers that do not know this machine's new key yet.
 const enrollKey = "machine.enroll"
 
-// Rekey gives this machine a new key because another one has the key shared as well. Everything it
-// wrote is signed again, so it refuses once any machine was paired with it, and while a server
-// works for the key it has.
-//
-// The new key is stored beside the old one first. The transaction that signs the list with it
-// is the moment it becomes this machine's, and db finds it there from then on. Putting it in
-// its place is left to settle, which any later start does as well. Where an earlier try left
-// that to this one, the machine has its new key and takes no other: the key that is kept as
-// the old one has to stay the one that the servers know.
+// Rekey gives this machine a new key because another one has the key shared as well. It refuses
+// once any machine was paired with it, and while a server works for the key it has. Where an
+// earlier try stored one already, this takes no other: the key that is kept as the old one has to
+// stay the one that the servers know.
 func (p *Pairing) Rekey(shared ed25519.PublicKey) error {
-	if err := p.settle(); err != nil {
-		return err
-	}
 	self, err := p.Self()
 	if err != nil {
 		return err
 	}
 	if self.Key.Public.Equal(shared) {
-		if err := p.newKey(); err != nil {
+		if err := p.newKey(self.Key); err != nil {
 			return err
 		}
 	}
@@ -47,56 +38,10 @@ func (p *Pairing) Rekey(shared ed25519.PublicKey) error {
 	return nil
 }
 
-func (p *Pairing) newKey() error {
-	next, err := p.nextKey()
-	if err != nil {
-		return err
-	}
-	if err := p.db.Tx(func(t *db.Tx) error { return changes.Resign(t, next) }); err != nil {
-		return err
-	}
-	return p.settle()
-}
-
-// nextKey returns the key that waits, or makes one. It is never deleted unused: another
-// process could be signing with it.
-func (p *Pairing) nextKey() (key keys.Keypair, err error) {
-	made, err := keys.Generate()
-	if err != nil {
-		return key, err
-	}
-	fresh, err := keys.MarshalPrivate(made)
-	if err != nil {
-		return key, err
-	}
-	err = p.db.Private().Tx(func(t *db.Tx) error {
-		stored, ok, err := t.SecretGet(db.NextClientKey)
-		if err != nil {
-			return err
-		}
-		if key, err = keys.ParsePrivate(stored); ok && err == nil {
-			return nil
-		}
-		key = made
-		return t.SecretPut(db.NextClientKey, fresh, p.now())
-	})
-	return key, err
-}
-
-// settle puts the new key in its place when the list is signed with it already. The config
-// store writes it, because that is what makes a running daemon sign its requests to servers
-// with the new one. The waiting copy goes last: until then the whole can be done again.
-func (p *Pairing) settle() error {
-	raw, ok, err := p.db.SecretGet(db.NextClientKey)
-	if err != nil || !ok {
-		return err
-	}
-	next, err := keys.ParsePrivate(raw)
-	if err != nil {
-		return nil // nothing was signed with it, and nextKey makes another
-	}
-	self, _, err := p.db.KnownMachine(p.db.Machine())
-	if err != nil || self.PublicKey != keys.MarshalPublic(next.Public, "") {
+// newKey goes through the config store, because that is what makes a running daemon sign its
+// requests to servers with the new one.
+func (p *Pairing) newKey(was keys.Keypair) error {
+	if err := p.db.FreeOfServers(); err != nil {
 		return err
 	}
 	settings, err := p.config.Load()
@@ -104,47 +49,25 @@ func (p *Pairing) settle() error {
 		return err
 	}
 	servers, _ := json.Marshal(serverNames(settings.Servers)) // texts always encode
-	if err := p.db.Private().Tx(func(t *db.Tx) error {
-		old, ok, err := t.SecretGet(db.ClientKey)
-		if err != nil || !ok || bytes.Equal(old, raw) {
-			return err
-		}
-		return t.SecretPut(oldClientKey, old, p.now())
-	}); err != nil {
+	old, err := keys.MarshalPrivate(was)
+	if err != nil {
 		return err
 	}
-	if err := p.config.As("daemon", "another machine has the same key").PutSecret(db.ClientKey, raw); err != nil {
+	made, err := keys.Generate()
+	if err != nil {
 		return err
 	}
-	return p.db.Private().Tx(func(t *db.Tx) error {
-		return errors.Join(t.KVPut(enrollKey, servers), t.SecretDelete(db.NextClientKey))
+	return p.config.As("daemon", "another machine has the same key").PutClientKey(made, func(t *db.Tx) error {
+		return errors.Join(t.SecretPut(oldClientKey, old, p.now()), t.KVPut(enrollKey, servers))
 	})
 }
 
-// oneKey signs everything this machine wrote with the key it has now, where that was replaced
-// before the first pairing: another machine is told one key and checks every entry with it.
-// After a pairing nothing is signed again. It returns this machine with the key it has then.
-func (p *Pairing) oneKey() (Self, error) {
-	if err := p.settle(); err != nil {
-		return Self{}, err
-	}
-	self, err := p.Self()
-	if err != nil {
-		return Self{}, err
-	}
-	now := keys.MarshalPublic(self.Key.Public, "")
-	heads, err := changes.Heads(p.db)
-	if err != nil {
-		return Self{}, err
-	}
-	if !slices.ContainsFunc(heads, func(h changes.Head) bool { return h.Machine == self.ID && h.PublicKey != now }) {
-		return self, nil
-	}
-	err = p.db.Tx(func(t *db.Tx) error { return changes.Resign(t, self.Key) })
-	if err != nil && !errors.Is(err, db.ErrPairedBefore) {
-		return Self{}, fmt.Errorf("sign what this machine wrote with its new key: %w", err)
-	}
-	return self, nil
+// ready makes this machine's list, or signs it with the key it has now where a process stored
+// that and ended before it did: another machine is told one key and checks every entry with it.
+// It fails where the key is lost, as there is nothing then that another machine would take.
+func (p *Pairing) ready() error {
+	_, err := changes.Open(p.db, p.now())
+	return err
 }
 
 // ToEnroll returns the servers that were in the settings when this machine got a new key and

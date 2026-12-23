@@ -2,17 +2,9 @@ package config
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/hlc"
 )
-
-// supersededSourcePrefix labels the revision an arriving item lands under when it
-// would leave the merged config invalid: the entry was newer and still lost
-// because taking it would have broken the config.
-const supersededSourcePrefix = "sync-superseded:"
 
 // SharedDoc is the part of the config another machine may hold. One key is one
 // candidate, agent, actor, account, server or repository, or one whole-section
@@ -72,155 +64,6 @@ func itemsOf(shared Doc) (map[string]json.RawMessage, error) {
 	return out, nil
 }
 
-// ItemWriteStampIn is the stamp recorded when key was last written on this
-// machine, or on the one it arrived from, which is what an arriving item is weighed
-// against.
-func (d *SharedDoc) ItemWriteStampIn(t *db.Tx, key string) (hlc.Stamp, bool, error) {
-	rows, err := t.Settings(true)
-	if err != nil {
-		return 0, false, err
-	}
-	for _, row := range rows {
-		if row.Key == key {
-			return row.Stamp, row.Stamp != 0, nil
-		}
-	}
-	return 0, false, nil
-}
-
-// applyKeyIn writes one key's value, or removes the key when value is nil. It writes
-// only the shared layer and drops the fields naming things on this machine, so an
-// arriving item can neither redirect a directory or serve policy nor carry a peer's
-// into the shared body. The prospective document is merged with the local layer and
-// validated as the reader would see it, so a write the reader would refuse is
-// refused here. The caller decides whether a refused item is lost or retried once its
-// dependencies land. The second result is a failure of the store or the disk, which
-// says nothing about the item.
-func (s *Store) applyKeyIn(t *db.Tx, sec Section, name string, value json.RawMessage, from Arrival) (refusal error, hard error) {
-	arriving := *s
-	arriving.arrival = &from
-	s = &arriving
-	if err := validateArrivingItem(sec, name, value); err != nil {
-		return err, nil
-	}
-	before, err := readSnapshot(t)
-	if err != nil {
-		return nil, err
-	}
-	body, err := setDocKey(before.doc, sec, name, dropMachineFields(sec, value))
-	if err != nil {
-		return invalidValueOf(err), nil
-	}
-
-	prospective := copyDoc(before.doc)
-	if body == nil {
-		delete(prospective, sec)
-	} else {
-		prospective[sec] = body
-	}
-	patches, err := readDocPatches(t, prospective)
-	if err != nil {
-		return nil, err
-	}
-	overrides := patches[sec]
-	stale := staleFields(sec, before.doc[sec], body, overrides)
-	patches[sec] = overlaid(overrides, stale)
-	merged, err := mergeDoc(prospective, patches)
-	if err != nil {
-		return invalidValueOf(err), nil
-	}
-	if err := validateProspective(merged); err != nil {
-		return err, nil
-	}
-	if err := s.writeMachineFields(t, overrides, stale); err != nil {
-		return nil, err
-	}
-	if body == nil {
-		return nil, s.deleteRecord(t, before, sec)
-	}
-	if err := s.writeRecord(t, before, sec, body); err != nil {
-		return nil, err
-	}
-	if sec == Agents && body != nil {
-		// A native agent's harness files land with the entry that names them,
-		// in the caller's transaction, and the agent is queued for a re-render
-		// once that transaction has committed: the render reads the config the
-		// apply wrote, so running it inside would render the agent as it used
-		// to be. A source agent carries no file and is re-rendered from its own
-		// text, which is what re-renders without touching native files means.
-		//
-		// The agents section is a per-item one, so the item is read back out of
-		// the body the write stored rather than taken as the body: the entry is
-		// what carries the files, and it is one agent's.
-		items, err := splits(Agents, body)
-		if err != nil {
-			return invalidValueOf(err), nil
-		}
-		if err := s.applyAgentFiles(t, name, items.get(name)); err != nil {
-			return refusalOrFailure(err)
-		}
-		s.queueAgentRender(name)
-	}
-	return nil, nil
-}
-
-// refusalOrFailure sorts an error of landing an item's files. A path or a size this
-// machine will not take is a refusal, and the item can be recorded as lost. A disk
-// that failed is not: the same item may land on the next try.
-func refusalOrFailure(err error) (refusal error, hard error) {
-	for _, refused := range []error{ErrInvalidValue, ErrAgentPath} {
-		if errors.Is(err, refused) {
-			return invalidValueOf(err), nil
-		}
-	}
-	return nil, err
-}
-
-// queueAgentRender asks for the re-render an arriving agents item needs. A store with
-// no renderer still lands the item and its files; only the render is skipped.
-func (s *Store) queueAgentRender(agent string) {
-	if s.rerender != nil {
-		s.rerender(agent)
-	}
-}
-
-// validateArrivingItem refuses, before anything is stored, what the check of the
-// merged config cannot see: an agents item that capture would reject, which would
-// fail every later Items, and a section with fields of this machine that is not an
-// object, because laying those fields over it replaces it and hides that it is broken.
-// So is an item of a list that does not say the name its key does: its row is found by
-// the name it says, so it would land as another item or fail as the store does.
-// A delete, and every other section, passes.
-func validateArrivingItem(sec Section, name string, value json.RawMessage) error {
-	if value != nil && stripsMachineFields(sec) && !perItemSections[sec] {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(value, &obj); err != nil || obj == nil {
-			return invalidValueOf(fmt.Errorf("%s: section is not an object", sec))
-		}
-	}
-	if value != nil && namedArraySection(sec) {
-		said, err := itemName(decodeObject(value))
-		if err != nil {
-			return invalidValueOf(fmt.Errorf("%s: %w", itemKey(sec, name), err))
-		}
-		if said != name {
-			return invalidValueOf(fmt.Errorf("%s: the item says its name is %q", itemKey(sec, name), said))
-		}
-	}
-	if sec != Agents || len(value) == 0 {
-		return nil
-	}
-	body := dropMachineFields(sec, value)
-	doc, err := ParseAgentEntryDoc(name, body)
-	if err != nil {
-		return invalidValueOf(err)
-	}
-	if err := ValidateAgentEntryDoc(doc); err != nil {
-		return invalidValueOf(err)
-	}
-	return nil
-}
-
 // docKeyOf is the doc key of one item, or of a whole section; per-item sections use
 // the item key.
 func docKeyOf(sec Section, name string) string {
@@ -228,27 +71,6 @@ func docKeyOf(sec Section, name string) string {
 		return itemKey(sec, name)
 	}
 	return string(sec)
-}
-
-// setDocKey returns the shared body of sec with one key set or removed, or nil when
-// the whole section is gone.
-func setDocKey(doc Doc, sec Section, name string, value json.RawMessage) (json.RawMessage, error) {
-	if !perItemSections[sec] {
-		return value, nil
-	}
-	var items itemList
-	if len(doc[sec]) > 0 {
-		var err error
-		if items, err = splits(sec, doc[sec]); err != nil {
-			return nil, err
-		}
-	}
-	if value == nil {
-		items = items.without(name)
-	} else {
-		items = items.with(name, value)
-	}
-	return joins(sec, items), nil
 }
 
 // writeSection stores one shared section body and bumps the config version a
@@ -302,27 +124,4 @@ func (s *Store) mergedDoc() (Doc, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-// recordSuperseded leaves the config as it is and records why an arriving item did
-// not land. The revision points at the unchanged document, so rolling back to it
-// is a no-op.
-func (s *Store) recordSuperseded(t *db.Tx, before snapshot, key string, value json.RawMessage, label string, cause error) error {
-	changes, err := json.Marshal([]Change{{Path: key, Op: "add", After: compactCopy(value)}})
-	if err != nil {
-		return err
-	}
-	snapshot, err := EncodeDoc(before.doc)
-	if err != nil {
-		return err
-	}
-	_, err = t.SettingRevisionAdd(db.RevisionRow{
-		At:       s.now(),
-		Source:   supersededSourcePrefix + label,
-		Message:  cause.Error(),
-		Version:  before.version,
-		Changes:  changes,
-		Snapshot: snapshot,
-	})
-	return err
 }

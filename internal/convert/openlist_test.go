@@ -159,7 +159,7 @@ func TestOpeningTheListChangesNothingThatWasCompared(t *testing.T) {
 			if len(gone) != 1 || !strings.HasPrefix(gone[0], "machine ") || !strings.Contains(gone[0], oldfixture.Self) {
 				t.Errorf("the opening took away %q, want this machine's row alone", gone)
 			}
-			allowed := []string{"machine ", "list ", "entry ", "setting key=order/", "store_meta key=own_list ", "store_meta key=converted_"}
+			allowed := []string{"machine ", "list ", "entry ", "setting key=order/", "store_meta key=converted_"}
 			if name == "without a key" {
 				allowed = append(allowed, "secret name=client.key ")
 			}

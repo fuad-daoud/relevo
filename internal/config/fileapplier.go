@@ -28,22 +28,6 @@ func (s *Store) WithFiles(files FileApplier) *Store {
 	return &c
 }
 
-// AgentRerenderer re-renders one agent's files on every harness kind on PATH. It
-// runs once the applying transaction has committed because the render reads the
-// config the apply wrote; pre-commit state would write stale files.
-//
-// It reports nothing: an unrunnable render is a warning, as refreshRoles treats an
-// unwritable definition.
-type AgentRerenderer func(agent string)
-
-// WithAgentRenders binds the re-render an arriving agents item queues. The receiver
-// is unchanged, so a store with no renderer still lands the item and its files.
-func (s *Store) WithAgentRenders(rerender AgentRerenderer) *Store {
-	c := *s
-	c.rerender = rerender
-	return &c
-}
-
 // captureAfterWrite runs the capture after a write of the agents section has
 // committed, so a write adding a native agent also brings the file it names. A
 // capture that cannot read the disk leaves the document as the write made it.

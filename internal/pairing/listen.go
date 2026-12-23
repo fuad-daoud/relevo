@@ -190,9 +190,6 @@ func refuse(w http.ResponseWriter, status int, code remote.Code, message string)
 // Run keeps the listener as the stores want it until ctx ends: on while an invite is valid or
 // a peer connects to this one, off otherwise, and at the place the last invite named.
 func (p *Pairing) Run(ctx context.Context) {
-	if err := p.settle(); err != nil {
-		slog.Error("this machine's new key is not in its place", "error", err)
-	}
 	tick := time.NewTicker(p.every)
 	defer tick.Stop()
 	var on listening

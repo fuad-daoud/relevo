@@ -33,6 +33,9 @@ const (
 func (b *builder) readStamps(ctx context.Context) (map[string]oldStamp, error) {
 	out := map[string]oldStamp{}
 	newer := func(key string, s oldStamp) {
+		if url, ok := strings.CutPrefix(key, answerKeys); ok {
+			key = answerKeys + db.ProjectRemote(url)
+		}
 		if was, ok := out[key]; !ok || s.stamp > was.stamp || s.stamp == was.stamp && s.machine > was.machine {
 			out[key] = s
 		}
@@ -58,6 +61,13 @@ func (b *builder) readStamps(ctx context.Context) (map[string]oldStamp, error) {
 
 // project is a repository in the new store.
 type project struct{ id, url string }
+
+// projectAt is the project of a repository with this remote, or in this directory of a machine.
+// The old version had a remote with a login for another repository than the one without.
+func projectAt(machine, url, dir string) project {
+	url = db.ProjectRemote(url)
+	return project{db.ProjectID(machine, url, dir), url}
+}
 
 // projectRow is one that is still being merged from its old rows.
 type projectRow struct {
@@ -121,13 +131,13 @@ func (b *builder) buildProjects(ctx context.Context) error {
 	}
 	for key, stamp := range b.stamps {
 		url, ok := strings.CutPrefix(key, answerKeys)
-		p := project{db.ProjectID("", url, ""), url}
+		p := projectAt("", url, "")
 		if _, known := made[p.id]; !ok || known {
 			continue
 		}
 		// An answer was taken back for a repository whose row is gone. The stamp
 		// still has to win over the older answer.
-		made[p.id] = &projectRow{project: p, label: db.ProjectLabel(url, ""), firstSeen: b.now.Format(newTime),
+		made[p.id] = &projectRow{project: p, label: db.ProjectLabel(p.url, ""), firstSeen: b.now.Format(newTime),
 			answer: answer{machine: stamp.machine}}
 	}
 	for _, id := range slices.Sorted(maps.Keys(made)) {
@@ -149,8 +159,8 @@ func (b *builder) rowProjects(ctx context.Context, made map[string]*projectRow) 
 	_, err := b.old.each(ctx, "repo", func(row oldRow) error {
 		c := cellReader{row: row}
 		id, url, dir, machine := c.text("id"), c.optional("origin_url"), c.optional("common_dir"), b.old.machineOf(row)
-		p := project{db.ProjectID(machine, url, dir), url}
-		next := projectRow{project: p, label: db.ProjectLabel(url, dir), firstSeen: b.shared.timed(&c, "first_seen"),
+		p := projectAt(machine, url, dir)
+		next := projectRow{project: p, label: db.ProjectLabel(p.url, dir), firstSeen: b.shared.timed(&c, "first_seen"),
 			answer: answer{textOrNull(c.optional("mastermind_consent")), b.shared.timedOrNull(&c, "consent_at"), machine, machine == b.old.self}}
 		if c.err != nil {
 			return c.err
@@ -193,11 +203,11 @@ func (b *builder) namedProjects() (map[string]*projectRow, error) {
 			}
 		}
 		own := m.Record.Machine == b.old.self
-		p := project{db.ProjectID(m.Record.Machine, url, dir), url}
+		p := projectAt(m.Record.Machine, url, dir)
 		if own && dir != "" {
 			b.claimDir(dir, dirClaim{project: p, seen: seen})
 		}
-		next := &projectRow{project: p, label: db.ProjectLabel(url, dir), firstSeen: seen, answer: answer{machine: m.Record.Machine, own: own}}
+		next := &projectRow{project: p, label: db.ProjectLabel(p.url, dir), firstSeen: seen, answer: answer{machine: m.Record.Machine, own: own}}
 		if own && url == "" {
 			next.dir = dir
 		}
@@ -252,7 +262,7 @@ func (b *builder) projectOf(machine, url, dir string) project {
 	case url == "" && machine == b.old.self:
 		return b.byDir[dir].project
 	}
-	return project{db.ProjectID(machine, url, dir), url}
+	return projectAt(machine, url, dir)
 }
 
 type sessionKey struct{ machine, kind, session string }

@@ -348,7 +348,7 @@ func resetResendRound(cur *store.Binding, view remote.BindingView, heads map[str
 	// The halt that stopped the previous attempt goes with the attempt, all of
 	// it: reason, stamp and the kind naming its episode. A human re-send is a
 	// fresh attempt, so the next halt in this round notifies again.
-	*cur = relevo.ClearHaltFields(*cur)
+	*cur = cur.WithoutHalt()
 	// An owed notification goes with the halt it was about: the re-send is the
 	// human answering that halt, so the entry it still owes would land under a
 	// round the human has already moved past.

@@ -108,9 +108,6 @@ type Store struct {
 	// files is where the agents section's embedded harness files are written. It
 	// is nil on a store that carries the config but writes no disk.
 	files FileApplier
-	// rerender re-renders an agent whose item arrived from a peer. It is nil on
-	// a store that has not been bound to one.
-	rerender AgentRerenderer
 }
 
 // Open binds a config store to d: its sections and their history are in the shared
@@ -124,7 +121,7 @@ func (s *Store) Load() (Loaded, error) {
 	if err != nil {
 		return Loaded{}, err
 	}
-	L, err := decodeDoc(doc)
+	L, err := decodeUsable(doc)
 	if err != nil {
 		return Loaded{}, err
 	}

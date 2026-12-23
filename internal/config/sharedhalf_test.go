@@ -110,12 +110,14 @@ func TestARefusedRollbackWritesNothing(t *testing.T) {
 	s := openStore(t).As("cli", "edit")
 	mustPut(t, s, Accounts, claudeAccount)
 	mustPut(t, s, Servers, docServers)
-	if err := s.db.Tx(func(t *db.Tx) error { return t.SettingLocalDelete("accounts/work") }); err != nil {
+	if err := s.db.Tx(func(t *db.Tx) error {
+		return t.SettingLocalPut("accounts/work", []byte(`{"config_dir":7}`), s.now())
+	}); err != nil {
 		t.Fatal(err)
 	}
 	before, lines := settingRows(t, s), historyLen(t, s)
 	if _, err := s.Rollback(1); err == nil || !strings.Contains(err.Error(), "rollback to #1") {
-		t.Fatalf("Rollback to an account with no directory = %v, want a refusal naming the revision", err)
+		t.Fatalf("Rollback to an account with a broken directory = %v, want a refusal naming the revision", err)
 	}
 	requireChanged(t, before, settingRows(t, s))
 	if got := historyLen(t, s); got != lines {
@@ -579,14 +581,22 @@ func TestARollbackLeavesABrokenSection(t *testing.T) {
 	requireAccounts(t, s, claudeAccount)
 }
 
-// TestAPeerCannotClearTheDirectoryOfALiveAccount pins that only what a removed account
-// left is cleared: the directory of one in use is this machine's to change.
-func TestAPeerCannotClearTheDirectoryOfALiveAccount(t *testing.T) {
+// TestAnAccountOfAnotherHarnessArrivesOverOneInUse pins that the item lands as it came and
+// that this machine's directory of the old harness goes, and is told: refusing the item for
+// something only this machine knows would leave it with other settings than everyone else.
+func TestAnAccountOfAnotherHarnessArrivesOverOneInUse(t *testing.T) {
 	t.Parallel()
 	s := openStore(t).As("cli", "edit")
 	mustPut(t, s, Accounts, claudeAccount)
-	if err := arrive(s.Doc(), "accounts/work", rm(opencodeAccount[1:len(opencodeAccount)-1])); err == nil {
-		t.Error("an account of another harness arrived over one in use")
+	if err := arrive(s.Doc(), "accounts/work", rm(opencodeAccount[1:len(opencodeAccount)-1])); err != nil {
+		t.Fatalf("arrive: %v", err)
 	}
-	requireAccounts(t, s, claudeAccount)
+	requireAccounts(t, s, opencodeAccount)
+	if patch, ok, err := s.db.SettingLocalGet("accounts/work"); err != nil || ok {
+		t.Errorf("this machine's layer still says %s, %v", patch, err)
+	}
+	revs, err := s.Log(1)
+	if err != nil || len(revs) != 1 || !strings.Contains(revs[0].Message, "config_dir of accounts/work") {
+		t.Errorf("last revision = %+v, %v, want it to name the dropped directory", revs, err)
+	}
 }

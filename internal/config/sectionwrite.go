@@ -29,6 +29,7 @@ func (s *Store) Put(sec Section, body []byte) ([]string, error) {
 		if err != nil {
 			return err
 		}
+		left := passedOver(t, before.doc)
 		prospective, err := s.sharedHalf(t, before.doc, Doc{sec: body})
 		if err != nil {
 			return err
@@ -37,6 +38,7 @@ func (s *Store) Put(sec Section, body []byte) ([]string, error) {
 		if err != nil {
 			return invalidValueOf(err)
 		}
+		merged = judged(merged, left)
 		if err := validateProspective(merged); err != nil {
 			return err
 		}
@@ -67,10 +69,12 @@ func (s *Store) Delete(sec Section) error {
 		if err != nil {
 			return err
 		}
+		left := passedOver(t, before.doc)
 		merged, err := mergedDoc(t, docWithout(before.doc, sec))
 		if err != nil {
 			return err
 		}
+		merged = judged(merged, left)
 		if err := validateProspective(merged); err != nil {
 			return err
 		}
@@ -106,6 +110,7 @@ func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
 		if err != nil {
 			return err
 		}
+		left := passedOver(t, before.doc)
 		prospective, err := s.sharedHalf(t, before.doc, doc)
 		if err != nil {
 			return err
@@ -120,6 +125,7 @@ func (s *Store) PutDoc(doc map[Section]json.RawMessage) ([]string, error) {
 		if err != nil {
 			return err
 		}
+		merged = judged(merged, left)
 		if err := validateProspective(merged); err != nil {
 			return err
 		}

@@ -60,6 +60,15 @@ func (t *Tx) SettingPut(s Setting) error {
 	return nil
 }
 
+// Setting returns one item, a removed one too; ok is false for one that was never here.
+func (t *Tx) Setting(key string) (s Setting, ok bool, err error) {
+	row, err := t.setting(key)
+	if err != nil || row == nil {
+		return Setting{}, false, err
+	}
+	return *row, true, nil
+}
+
 // Settings returns the settings in the order of their sections' lists, then of
 // their keys. Removed ones are asked for by the writer that must keep their
 // stamps and by whoever sends them on; nobody else has a use for them.

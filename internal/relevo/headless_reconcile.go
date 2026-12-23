@@ -128,7 +128,7 @@ func reconcileIdleNoRound(ctx context.Context, rt Runtime, tx *store.Tx, b store
 				housekeep.RemoveRoundTmp(HousekeepDeps(rt), b, b.Round)
 			}
 		}
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 		b.StalledSince = time.Time{}
 	}
 	if b.State == store.StateBroken {
@@ -136,7 +136,7 @@ func reconcileIdleNoRound(ctx context.Context, rt Runtime, tx *store.Tx, b store
 		// The fault that broke the binding is over, so the halt that
 		// recorded it goes with it: left in place the next send is
 		// refused with 409 round_halted naming a switch already replaced.
-		b = ClearHaltFields(b)
+		b = b.WithoutHalt()
 	}
 	return deliverAndSettle(ctx, rt, tx, b)
 }

@@ -44,6 +44,9 @@ type Peer struct {
 	// Dials is true on the machine that joined.
 	Dials    bool
 	PairedAt time.Time
+	// Removed is a machine that was taken out. It is never trusted again, under its id or its
+	// key, and has no name here, so that another one can have that.
+	Removed bool
 }
 
 // InviterStore is what the inviting machine keeps. No method takes a context: a
@@ -111,16 +114,20 @@ var (
 		"Start the copy with an empty state directory, then run `relevo machine invite` and `relevo machine join` again")
 	ErrSameName = refusal.Sentinel("both machines have the same name; rename one with `relevo machine rename <name>`")
 	ErrSameKey  = refusal.Sentinel("both machines hold the same key, and the other one could not take a new one; the log of its daemon says why. " +
-		"Put that right there, or run `relevo config secret rm client.key` on this machine, and join again")
-	ErrKnownThere = refusal.Sentinel("the other machine already trusts a different machine with this one's id, name or key; " +
-		"remove that one there first with `relevo machine remove <name>`")
+		"Put that right there, or run `relevo config secret rm client.key` on this machine if it was never paired, and join again")
+	ErrKnownThere = refusal.Sentinel("the other machine already trusts a different machine with this one's name; " +
+		"rename this one with `relevo machine rename <name>`, or remove that one there first with `relevo machine remove <name>`")
+	ErrSpentThere = refusal.Sentinel("the other machine removed this one, or knows its id with another key or its key with another id; " +
+		"this machine has to become a new one: see docs/machines.md")
 )
 
 // The reasons only the joining machine gives.
 var (
 	ErrOtherCertificate = refusal.Sentinel("the certificate at that address is not the one the join command names")
-	ErrKnownHere        = refusal.Sentinel("this machine already trusts a different machine with that id, name or key; " +
-		"remove it here first with `relevo machine remove <name>`")
+	ErrKnownHere        = refusal.Sentinel("this machine already trusts a different machine with that name; " +
+		"rename one of the two with `relevo machine rename <name>`, or remove it here first with `relevo machine remove <name>`")
+	ErrSpentHere = refusal.Sentinel("this machine removed the other one, or knows its id with another key or its key with another id; " +
+		"the other machine has to become a new one: see docs/machines.md")
 	ErrBadAnswer   = refusal.Sentinel("the other machine did not give a valid answer")
 	ErrFailedThere = errors.New("the other machine failed at its own work; the log of its daemon says why")
 	// ErrUnproven is the one to stop at: whoever answered does not hold the code.
@@ -179,22 +186,24 @@ func (s Self) check() error {
 	return nil
 }
 
-// taken reports whether trusting p would leave two machines that share an id, a
-// key or a name. A key is how a machine is recognised and a name is how a command
-// picks one. The same id with the same key is the same machine joining again, and
-// so is the same id with no key: a join that failed half way left that behind, and
-// refusing it would leave a peer nobody can mend, or remove by name.
-func taken(known []Peer, p Peer) bool {
+// clash reports whether trusting p would leave two machines that share a key or an id, or two
+// that share a name. A machine has one id and one key for life, and the entries it wrote are
+// known by both, so what was ever used is spent, while a name only has to be free now. The same
+// id with the same key is the same machine joining again, and so is the same id with no key: a
+// join that failed half way left that behind, and refusing it would leave a peer nobody can
+// mend, or remove by name.
+func clash(known []Peer, p Peer) (spent, named bool) {
 	for _, k := range known {
 		sameID, sameKey := k.ID == p.ID, k.Key.Equal(p.Key)
-		if sameID && (sameKey || len(k.Key) == 0) {
-			continue
-		}
-		if sameID || sameKey || sameName(k.Name, p.Name) {
-			return true
+		switch {
+		case sameID && !k.Removed && (sameKey || len(k.Key) == 0):
+		case sameID || sameKey:
+			return true, false
+		case sameName(k.Name, p.Name):
+			named = true
 		}
 	}
-	return false
+	return false, named
 }
 
 // sameName ignores case: an owner would not tell `Zen` from `zen` in a command.

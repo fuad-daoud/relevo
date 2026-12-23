@@ -123,11 +123,13 @@ func readRoundFiles(ctx context.Context, q queryer, bindingID, query string, arg
 	return files, nil
 }
 
-// FileUsed reports whether any row names the file stored under hash.
+// FileUsed reports whether any row names the file stored under hash, or an entry of another
+// machine that waits for a version which can make rows of it.
 func (d *DB) FileUsed(hash string) (bool, error) {
 	var used bool
 	if err := d.sqlDB.QueryRowContext(context.Background(),
-		`SELECT EXISTS (SELECT 1 FROM round_file WHERE hash = ?)`, hash).Scan(&used); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM round_file WHERE hash = ?1)
+			OR EXISTS (SELECT 1 FROM entry, json_each(entry.files) f WHERE applied = 0 AND f.value = ?1)`, hash).Scan(&used); err != nil {
 		return false, fmt.Errorf("db: file used %s: %w", hash, mapBusy(err))
 	}
 	return used, nil

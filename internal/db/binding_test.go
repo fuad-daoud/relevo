@@ -218,6 +218,14 @@ func TestArchivedIsMoreThanRemoved(t *testing.T) {
 	if has, err := d.HasArchived("someone", "archived"); err != nil || has {
 		t.Errorf("HasArchived for another owner = %v, %v, want false", has, err)
 	}
+	for _, name := range []string{"theirs", "theirs archived"} {
+		b := newTestBinding(name, repoSeenAt)
+		if name != "theirs" {
+			b.Doc, b.RemovedAt = `{"archived":true}`, &repoSeenAt
+		}
+		saveBinding(t, d, b)
+	}
+	execRaw(t, d, `UPDATE binding SET machine = '01OTHER' WHERE name LIKE 'theirs%'`)
 	if live, archived, err := d.BindingCounts(); err != nil || live != 1 || archived != 1 {
 		t.Errorf("BindingCounts = %d, %d, %v, want 1, 1", live, archived, err)
 	}

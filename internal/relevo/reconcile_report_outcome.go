@@ -381,7 +381,7 @@ func advanceToNextRound(rt Runtime, b store.Binding, gate *store.GateRecord, ver
 	// next round that goes wrong gets its own single notification. The clear
 	// takes the kind with the rest: a kind left from an unreachable episode
 	// would answer for a halt the new round never had.
-	b = ClearHaltFields(b)
+	b = b.WithoutHalt()
 	// A switch counted against the old round says nothing about the new one,
 	// and neither does an exclusion recorded against it.
 	b.RoundSwitches = 0
@@ -410,7 +410,7 @@ func advanceToNextRound(rt Runtime, b store.Binding, gate *store.GateRecord, ver
 	// Nothing reads the closed round's process any more: one that wrote its marker ends
 	// on its own. It is forgotten in the save of the close, or a second save would do it.
 	if b.Builder.Headless() {
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 	}
 	b.GateRun = nil
 	// A passing gate clears the repair bookkeeping: the next

@@ -225,7 +225,10 @@ func (i *Inviter) admit(invite Invite, self Self, h pendingHello) error {
 		return fmt.Errorf("read the known machines: %w", err)
 	}
 	p := Peer{ID: h.joiner.ID, Name: h.joiner.Name, Key: h.joiner.Key, PairedAt: i.now()}
-	if taken(known, p) {
+	switch spent, named := clash(known, p); {
+	case spent:
+		return ErrSpentThere
+	case named:
 		return ErrKnownThere
 	}
 	if err := i.store.Admit(invite.ID, p, self.Key.Public); err != nil {

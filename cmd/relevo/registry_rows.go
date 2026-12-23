@@ -261,7 +261,7 @@ var registryTail = []verbEntry{
 		},
 		Output: "json:ShowResult; --log prints NDJSON events",
 		Exit:   []int{0, 1, 2},
-		Errors: []string{"artifact_not_found", "binding_not_found", "internal", "refused", "round_not_found", "usage"},
+		Errors: []string{"artifact_not_found", "binding_not_found", "internal", "not_available", "refused", "round_not_found", "usage"},
 	},
 	{
 		Name:    "status",

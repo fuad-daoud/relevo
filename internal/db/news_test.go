@@ -478,8 +478,19 @@ func TestARemoteIsToldWithoutALoginOrADirectory(t *testing.T) {
 		{firstURL, firstURL, "a/one"},
 	} {
 		d := openedList(t)
-		write(t, d, func(tx *db.Tx) error { _, err := tx.ProjectSeen(c.stored, "/one/.git", listedAt); return err })
-		id := projectID(t, d, c.stored)
+		var id string
+		dir := "/one/.git"
+		write(t, d, func(tx *db.Tx) error {
+			p, err := tx.ProjectSeen(c.stored, dir, listedAt)
+			id = p.ID
+			return err
+		})
+		if _, err := dbtest.RawOpen(t, db.SharedPath(d.Dir())).Exec(`UPDATE project SET origin_url = ?, label = ?`, c.stored, db.ProjectLabel(c.stored, "")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.SetRepoConsent(db.Repo{CommonDir: &dir}, db.ConsentYes, listedAt); err != nil {
+			t.Fatal(err)
+		}
 		doc := `{"name":"b","repo_ref":{"origin_url":"` + c.stored + `","x":1.50},"z":1}`
 		write(t, d, savedBinding("b", func(w *db.BindingWrite) {
 			w.Binding.Project, w.Binding.ProjectURL, w.Binding.Doc = id, c.stored, doc

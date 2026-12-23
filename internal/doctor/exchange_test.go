@@ -1,0 +1,112 @@
+package doctor
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
+	"github.com/fuad-daoud/relevo/internal/entry"
+	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/view"
+)
+
+// TestExchangeChecksAreRowsOnlyWhenThereIsNews pins each row about the exchange with other
+// machines, that there is none without news, and that what cannot be read is a failed probe.
+func TestExchangeChecksAreRowsOnlyWhenThereIsNews(t *testing.T) {
+	t.Parallel()
+	do := func(d *db.DB, fn func(*db.Tx) error) {
+		t.Helper()
+		if err := d.Tx(fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paired := func(d *db.DB) {
+		t.Helper()
+		other, err := keys.Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		do(d, func(tx *db.Tx) error {
+			return tx.MachinePair(time.Now(), "01TOWER", "tower", keys.MarshalPublic(other.Public, ""))
+		})
+	}
+	note := func(change func(*db.SyncNotes)) func(d *db.DB) {
+		return func(d *db.DB) {
+			t.Helper()
+			if err := d.NoteSync(change); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	type want struct {
+		name, detail string
+		failed       bool
+	}
+	for name, c := range map[string]struct {
+		is   func(d *db.DB)
+		want []want
+	}{
+		"nothing":      {func(*db.DB) {}, nil},
+		"a paired one": {paired, nil},
+		"an old copy":  {note(func(n *db.SyncNotes) { n.OldCopy = &entry.Head{Number: 1} }), []want{{"old copy", view.OldCopy, false}}},
+		"a key is gone": {func(d *db.DB) {
+			paired(d)
+			if err := (db.SecretStore{DB: d}).SecretDelete(db.ClientKey); err != nil {
+				t.Fatal(err)
+			}
+		}, []want{{"old copy", view.OldCopy, false}}},
+		"stopped lists": {func(d *db.DB) {
+			paired(d)
+			heads, err := d.ListHeads()
+			if err != nil || len(heads) != 1 {
+				t.Fatalf("heads = %v, %v", heads, err)
+			}
+			note(func(n *db.SyncNotes) { n.Stopped = map[string][]string{"01TOWER": {heads[0].List, "01UNKNOWN"}} })(d)
+		}, []want{{"stopped changes", "tower", false}}},
+		"more of a removed one than the others get": {func(d *db.DB) {
+			paired(d)
+			raw := dbtest.RawOpen(t, db.SharedPath(d.Dir()))
+			for _, stmt := range []string{
+				`INSERT INTO list (id, machine, public_key, ends_at) VALUES ('01LIST', '01TOWER', 'k', 0)`,
+				`INSERT INTO entry (list, number, at, kind, key, value, files, hash, signature, applied)
+					VALUES ('01LIST', 1, '2026-12-01T08:00:00.000Z', 'note', '', x'00', '[]', x'00', x'00', 1)`,
+			} {
+				if _, err := raw.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, []want{{"removed machine", "changes of tower that the other machines do not get; to pass them on, run `relevo machine remove 01TOWER` here", false}}},
+		"notes that cannot be read": {func(d *db.DB) {
+			if err := d.KVPut("sync.notes", []byte("[]")); err != nil {
+				t.Fatal(err)
+			}
+		}, []want{{"old copy", "whether this data is an old copy cannot be read", true}, {"stopped changes", "which changes are not exchanged cannot be read", true}}},
+		"a conflict that cannot be read": {func(d *db.DB) {
+			raw := dbtest.RawOpen(t, db.SharedPath(d.Dir()))
+			if _, err := raw.Exec(`DROP TABLE setting_conflict`); err != nil {
+				t.Fatal(err)
+			}
+		}, []want{{"setting conflicts", "a setting conflict cannot be read", true}}},
+	} {
+		d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01LAPTOP", Label: "laptop"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.is(d)
+		got := exchangeChecks(d)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: rows = %+v, want %+v", name, got, c.want)
+		}
+		for i := range min(len(got), len(c.want)) {
+			if g, w := got[i], c.want[i]; g.Name != w.name || g.Severity != SevWarn || g.ProbeFailed != w.failed || !strings.Contains(g.Detail, w.detail) {
+				t.Errorf("%s: row %d = %+v, want %+v", name, i, g, w)
+			}
+		}
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}

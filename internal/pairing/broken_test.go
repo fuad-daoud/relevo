@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,9 +103,15 @@ func TestAStoreThatFailsIsToldAndMended(t *testing.T) {
 			}
 			return err
 		},
-			[]string{"read secret", "read setting", "insert secret", "update entry", "update list", "update machine", "insert kv", "delete secret"}},
-		"make a key that waits": {nil, func(zen *home) error { _, err := zen.nextKey(); return err },
-			[]string{"read secret", "insert secret"}},
+			[]string{"read secret", "read setting", "insert secret", "insert kv"}},
+		"sign with a new key": {func(t *testing.T, zen *home) {
+			sameKey(t, zen)
+			mend := zen.breakIt("update entry")
+			if err := zen.Rekey(shared.Public); err == nil || zen.self().Key.Public.Equal(shared.Public) {
+				t.Fatalf("Rekey = %v, want it to stop once the key is stored", err)
+			}
+			mend()
+		}, func(zen *home) error { return zen.ready() }, []string{"read list", "read entry", "update entry", "update list", "update machine"}},
 		"count a try": {func(t *testing.T, zen *home) { zen.offer(); zen.halt() }, func(zen *home) error {
 			invite, _, err := zen.db.InviteGet()
 			id := invite.ID
@@ -130,19 +137,6 @@ func TestAStoreThatFailsIsToldAndMended(t *testing.T) {
 			me, _ := zen.Self()
 			return zen.letIn(id, Peer{ID: "x", PairedAt: start}, me.Key.Public)
 		}, []string{"read invite", "read secret", "garble secret", "delete invite", "insert peer"}},
-		"new key after another": {func(_ *testing.T, zen *home) { zen.giveServers("contabo"); zen.giveKey(machine(t, "x").Key) },
-			func(zen *home) error { _, err := zen.oneKey(); return err }, []string{"update entry"}},
-		"finish a new key": {func(t *testing.T, zen *home) {
-			zen.giveServers("contabo")
-			next, err := zen.nextKey()
-			if err == nil {
-				err = zen.db.Tx(func(t *db.Tx) error { return changes.Resign(t, next) })
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-		}, func(zen *home) error { return zen.settle() },
-			[]string{"read machine", "read setting", "insert secret", "insert setting_revision", "insert kv", "delete secret"}},
 		"to enroll": {newKey, func(zen *home) error { _, _, err := zen.ToEnroll(); return err },
 			[]string{"read kv", "read secret"}},
 		"enrolled": {newKey, func(zen *home) error { return zen.Enrolled([]string{"contabo"}) },
@@ -178,8 +172,8 @@ func TestAStoreThatFailsIsToldAndMended(t *testing.T) {
 	}
 }
 
-// TestNobodyIsLetInBeforeTheListHasOneKey breaks what decides whether this machine's lists
-// have the key that the other one is told. The invite stays, for the next try.
+// TestNobodyIsLetInBeforeTheListHasOneKey breaks what decides whether this machine's list
+// has the key that the other one is told. The invite stays, for the next try.
 func TestNobodyIsLetInBeforeTheListHasOneKey(t *testing.T) {
 	zen := newHome(t, "zen")
 	zen.offer()
@@ -205,23 +199,60 @@ func TestNobodyIsLetInBeforeTheListHasOneKey(t *testing.T) {
 	}
 }
 
-// TestAKeyReplacedAfterAPairingSignsNothingAgain pins that what another machine may have stays
-// under the key it knows, and that this machine can still invite.
-func TestAKeyReplacedAfterAPairingSignsNothingAgain(t *testing.T) {
-	zen, laptop := newHome(t, "zen"), newHome(t, "laptop")
-	pair(t, zen, laptop)
-	zen.halt()
-	before, err := changes.Heads(zen.db)
+// TestWithoutItsKeyAPairedMachinePairsWithNoOther takes the key of a machine that was paired, and
+// gives it another one by hand. It neither invites nor joins, says what to do, and signs nothing
+// with the wrong key. It can still take a machine out, as its owner may have to.
+func TestWithoutItsKeyAPairedMachinePairsWithNoOther(t *testing.T) {
+	other, err := keys.MarshalPrivate(machine(t, "x").Key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	zen.giveKey(machine(t, "x").Key)
-	if _, err := zen.Offer(OfferOptions{Address: "127.0.0.1"}); err != nil {
-		t.Errorf("Offer: %v", err)
-	}
-	after, err := changes.Heads(zen.db)
-	if err != nil || len(after) != len(before) || after[0] != before[0] {
-		t.Errorf("heads = %+v, %v, want them as they were: %+v", after, err, before)
+	for name, spoil := range map[string]func(s db.SecretStore) error{
+		"a row that is gone": func(s db.SecretStore) error { return s.SecretDelete(db.ClientKey) },
+		"another key":        func(s db.SecretStore) error { return s.SecretPut(db.ClientKey, other, start) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			zen, laptop, desk := newHome(t, "zen"), newHome(t, "laptop"), newHome(t, "desk")
+			pair(t, zen, laptop)
+			to := desk.offer()
+			zen.offer()
+			zen.halt()
+			invite, _, err := zen.Invite()
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := changes.Heads(zen.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := spoil(db.SecretStore{DB: zen.db}); err != nil {
+				t.Fatal(err)
+			}
+			zen.restart()
+			_, offers := zen.Offer(OfferOptions{Address: "127.0.0.1"})
+			_, joins := zen.join(to)
+			letsIn := zen.Admit(invite.ID, Peer{ID: "x", PairedAt: start}, zen.self().Key.Public)
+			for what, err := range map[string]error{"Offer": offers, "Join": joins, "Admit": letsIn} {
+				if !errors.Is(err, db.ErrKeyLost) || !strings.Contains(err.Error(), "docs/machines.md") {
+					t.Errorf("%s = %v, want ErrKeyLost and what to do", what, err)
+				}
+			}
+			if lost, err := zen.db.KeyLost(); err != nil || !lost {
+				t.Errorf("KeyLost = %t, %v", lost, err)
+			}
+			if after, err := changes.Heads(zen.db); err != nil || !slices.Equal(after, before) {
+				t.Errorf("heads = %+v, %v, want them as they were: %+v", after, err, before)
+			}
+			if _, err := zen.Remove("laptop"); err != nil {
+				t.Errorf("Remove = %v", err)
+			}
+			if _, ok, err := zen.Key(laptop.self().ID); err != nil || ok {
+				t.Errorf("the laptop is trusted still: %t, %v", ok, err)
+			}
+			if after, err := changes.Heads(zen.db); err != nil || !slices.Equal(after, before) {
+				t.Errorf("heads after the removal = %+v, %v, want them as they were: %+v", after, err, before)
+			}
+		})
 	}
 }
 
@@ -277,27 +308,4 @@ func TestDamagedRowsAreTold(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("the key that waits", func(t *testing.T) {
-		zen := newHome(t, "zen")
-		if err := secret(db.NextClientKey, "no key at all")(zen); err != nil {
-			t.Fatal(err)
-		}
-		old := zen.self().Key.Public
-		if err := zen.Rekey(old); err != nil || zen.self().Key.Public.Equal(old) {
-			t.Errorf("Rekey = %v, want a new key in the place of both", err)
-		}
-		zen.verifies()
-	})
-}
-
-// TestANewKeyThatCannotBePutInItsPlaceIsLogged has the daemon's part start while the store
-// cannot be read. It goes on, and the next start tries again.
-func TestANewKeyThatCannotBePutInItsPlaceIsLogged(t *testing.T) {
-	zen := newHome(t, "zen")
-	mend := zen.breakIt("read secret")
-	before := strings.Count(logs.String(), "new key is not in its place")
-	zen.run()
-	eventually(t, "the log says so", func() bool { return strings.Count(logs.String(), "new key is not in its place") > before })
-	zen.halt()
-	mend()
 }

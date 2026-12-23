@@ -1,6 +1,7 @@
 package account
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -256,5 +257,22 @@ func TestSelectRefusesRoundRobinForOpenCode(t *testing.T) {
 func TestSelectRejectsAnUnknownMode(t *testing.T) {
 	if _, _, err := Select(nil, nil, Mode("least-recently-limited")); err == nil {
 		t.Fatal("Select(unknown mode) = nil error, want one")
+	}
+}
+
+// TestAnAccountWithoutItsDirectoryIsToldApart pins that a caller can tell this fault from the
+// others, and that the sentence is the one for a person all the same.
+func TestAnAccountWithoutItsDirectoryIsToldApart(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]string{
+		`[{"name":"work","harness":"claude","groups":["anthropic"]}]`: "work: config_dir is required for a claude account",
+		`[{"name":"work","harness":"codex","groups":["openai"]}]`:     "work: home is required for a codex account",
+	} {
+		if _, _, err := Parse("accounts", []byte(body), nil); !errors.Is(err, ErrNoDirectory) || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s = %v, want %q and ErrNoDirectory", body, err, want)
+		}
+	}
+	if _, _, err := Parse("accounts", []byte(`[{"name":".work","harness":"claude","groups":["anthropic"],"config_dir":"/a"}]`), nil); err == nil || errors.Is(err, ErrNoDirectory) {
+		t.Errorf("another fault = %v, want one that is not ErrNoDirectory", err)
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/changes"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/entry"
@@ -182,16 +181,16 @@ func TestEqualKeysGiveTheInviterANewKey(t *testing.T) {
 	requireEnroll(t, zen)
 }
 
-// TestANewKeyThatStoppedHalfWayIsTheOneItTakes has putting the new key in its place fail, once
-// the list is signed with it. Running the join again, as the refusal says, goes on with that
-// key: a second new one would put it where the key is kept that the servers know.
+// TestANewKeyThatStoppedHalfWayIsTheOneItTakes has a new key fail at each thing it does. Running
+// the join again, as the refusal says, goes on with the key that is stored by then: a second new
+// one would put it where the key is kept that the servers know.
 func TestANewKeyThatStoppedHalfWayIsTheOneItTakes(t *testing.T) {
-	for what, next := range map[string]error{
-		"read setting": ErrStartAgain,
+	for what, stored := range map[string]bool{
+		"insert secret": false,
+		"insert kv":     false,
 		// The key is in its place, and the join does what is left.
-		"insert setting_revision": nil,
-		"insert kv":               nil,
-		"delete secret":           nil,
+		"update entry":            true,
+		"insert setting_revision": true,
 	} {
 		t.Run(what, func(t *testing.T) {
 			zen, laptop := newHome(t, "zen"), newHome(t, "laptop")
@@ -203,22 +202,23 @@ func TestANewKeyThatStoppedHalfWayIsTheOneItTakes(t *testing.T) {
 			if _, err := laptop.join(to); !errors.Is(err, ErrSameKey) {
 				t.Fatalf("the first join = %v, want ErrSameKey", err)
 			}
-			signed, _, err := zen.db.KnownMachine(zen.self().ID)
-			if err != nil || signed.PublicKey == keys.MarshalPublic(shared.Public, "") {
-				t.Fatalf("the list is not signed with a new key yet: %v", err)
+			halfWay := zen.self().Key
+			if halfWay.Public.Equal(shared.Public) == stored {
+				t.Fatalf("another key is stored: %t, want %t", !stored, stored)
 			}
 			mend()
-			if _, err := laptop.join(to); !errors.Is(err, next) {
-				t.Fatalf("the second join = %v, want %v", err, next)
-			}
-			if next != nil {
-				if _, err := laptop.join(to); err != nil {
-					t.Fatalf("the third join = %v", err)
+			if !stored {
+				if _, err := laptop.join(to); !errors.Is(err, ErrStartAgain) {
+					t.Fatalf("the second join = %v, want ErrStartAgain", err)
 				}
+				halfWay = zen.self().Key
+			}
+			if _, err := laptop.join(to); err != nil {
+				t.Fatalf("the last join = %v", err)
 			}
 			zen.trusts(laptop, false)
 			laptop.trusts(zen, true)
-			if keys.MarshalPublic(zen.self().Key.Public, "") != signed.PublicKey {
+			if !zen.self().Key.Public.Equal(halfWay.Public) {
 				t.Error("a second new key was made")
 			}
 			zen.keeps(shared)
@@ -227,86 +227,35 @@ func TestANewKeyThatStoppedHalfWayIsTheOneItTakes(t *testing.T) {
 	}
 }
 
-// TestAKeyPutInItsPlaceByAJoinIsNotTheOneItAnswersWith has the new key of a join that stopped
-// half way put in its place by the next join, which another machine sends with the same code.
-// That join starts again: its answer would be signed with the key zen had, while zen's list is
-// signed with the new one, and the machine that joined could check none of it.
-func TestAKeyPutInItsPlaceByAJoinIsNotTheOneItAnswersWith(t *testing.T) {
-	for name, next := range map[string]func(t *testing.T, laptop *home) *home{
-		// What ErrSameKey says to do on the machine that has the key too.
-		"the laptop takes a new key": func(t *testing.T, laptop *home) *home {
-			if err := laptop.config.SecretDelete(db.ClientKey); err != nil {
-				t.Fatal(err)
-			}
-			laptop.restart()
-			return laptop
-		},
-		"a third machine": func(t *testing.T, _ *home) *home { return newHome(t, "desk") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			zen, laptop := newHome(t, "zen"), newHome(t, "laptop")
-			zen.giveServers("contabo")
-			shared := zen.self().Key
-			laptop.giveKey(shared)
-			to := zen.offer()
-			mend := zen.breakIt("read setting")
-			if _, err := laptop.join(to); !errors.Is(err, ErrSameKey) {
-				t.Fatalf("the first join = %v, want ErrSameKey", err)
-			}
-			mend()
-			joiner := next(t, laptop)
-			if _, err := joiner.join(to); !errors.Is(err, ErrStartAgain) {
-				t.Fatalf("the join that puts the key in its place = %v, want ErrStartAgain", err)
-			}
-			if len(zen.listed()) != 1 || len(joiner.listed()) != 1 {
-				t.Error("a machine is trusted before the join that starts again")
-			}
-			if _, err := joiner.join(to); err != nil {
-				t.Fatalf("the same command again = %v", err)
-			}
-			zen.trusts(joiner, false)
-			joiner.trusts(zen, true)
-			zen.keeps(shared)
-		})
-	}
-}
-
-// settlesFirst is a machine's store with another process at work in it: the first time the
-// known machines are read, which is after the key was read and before the other machine is
-// let in or saved, that process puts the waiting key in its place.
-type settlesFirst struct {
+// replaced is a machine's store with another process at work in it: the first time the known
+// machines are read, which is after the key was read and before the other machine is let in or
+// saved, that process gives the machine another key.
+type replaced struct {
 	*Pairing
 	once sync.Once
 	err  error
 }
 
-func (s *settlesFirst) Peers() ([]Peer, error) {
-	s.once.Do(func() { _, s.err = s.oneKey() })
+func (s *replaced) Peers() ([]Peer, error) {
+	s.once.Do(func() { s.err = s.config.SecretDelete(db.ClientKey) })
 	if s.err != nil {
 		return nil, s.err
 	}
 	return s.Pairing.Peers()
 }
 
-// TestAKeyPutInItsPlaceByAnotherProcessIsNotTheOneItAnswersWith has another process, such as
-// `relevo machine invite` or `relevo machine join` on zen, put zen's waiting key in its place
-// while a join is let in. The proof that join is answered with is signed with the key zen had
-// when it read it, so the join starts again rather than leave the other machine with a key zen
-// no longer has.
-func TestAKeyPutInItsPlaceByAnotherProcessIsNotTheOneItAnswersWith(t *testing.T) {
-	zen, laptop, desk := newHome(t, "zen"), newHome(t, "laptop"), newHome(t, "desk")
+// TestAKeyThatIsReplacedMeanwhileIsNotTheOneItAnswersWith has `relevo config secret rm` run on
+// zen while a join is let in. The proof that join is answered with is signed with the key zen
+// had when it read it, so the join starts again rather than leave the other machine with a key
+// zen no longer has.
+func TestAKeyThatIsReplacedMeanwhileIsNotTheOneItAnswersWith(t *testing.T) {
+	zen, desk := newHome(t, "zen"), newHome(t, "desk")
 	zen.giveServers("contabo")
-	shared := zen.self().Key
-	laptop.giveKey(shared)
+	old := zen.self().Key
 	to := zen.offer()
-	mend := zen.breakIt("read setting")
-	if _, err := laptop.join(to); !errors.Is(err, ErrSameKey) {
-		t.Fatalf("the first join = %v, want ErrSameKey", err)
-	}
-	mend()
 	zen.halt()
 	cert, tlsPair := certificate(t)
-	inviter, err := NewInviter(&settlesFirst{Pairing: zen.Pairing}, keys.Fingerprint(cert.DER), time.Now)
+	inviter, err := NewInviter(&replaced{Pairing: zen.Pairing}, keys.Fingerprint(cert.DER), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,8 +263,8 @@ func TestAKeyPutInItsPlaceByAnotherProcessIsNotTheOneItAnswersWith(t *testing.T)
 	if _, err := desk.join(to); !errors.Is(err, ErrStartAgain) {
 		t.Fatalf("the join let in while the key changed = %v, want ErrStartAgain", err)
 	}
-	if zen.self().Key.Public.Equal(shared.Public) {
-		t.Fatal("the other process put no new key in its place")
+	if zen.self().Key.Public.Equal(old.Public) {
+		t.Fatal("the other process stored no new key")
 	}
 	if len(zen.listed()) != 1 || len(desk.listed()) != 1 {
 		t.Error("a machine is trusted before the join that starts again")
@@ -325,48 +274,136 @@ func TestAKeyPutInItsPlaceByAnotherProcessIsNotTheOneItAnswersWith(t *testing.T)
 	}
 	zen.trusts(desk, false)
 	desk.trusts(zen, true)
-	zen.keeps(shared)
 }
 
-// TestAKeyPutInItsPlaceOnTheJoinerIsNotSaved has another process on the machine that joins put
-// its waiting key in its place after the hello. The other machine lets in the key the hello
-// carried, so this one saves nothing, and says what puts both right: it would trust a machine
-// that holds a key it no longer has.
-func TestAKeyPutInItsPlaceOnTheJoinerIsNotSaved(t *testing.T) {
+// TestAKeyThatIsReplacedOnTheJoinerIsNotSaved has the same on the machine that joins, after the
+// hello. The other machine lets in the key the hello carried, so this one saves nothing, and
+// says what puts both right: it would trust a machine that holds a key it no longer has, and
+// that one will take no other key for it.
+func TestAKeyThatIsReplacedOnTheJoinerIsNotSaved(t *testing.T) {
 	zen, desk := newHome(t, "zen"), newHome(t, "desk")
 	desk.giveServers("contabo")
 	old := desk.self().Key
-	next, err := desk.nextKey()
-	if err == nil {
-		err = desk.db.Tx(func(t *db.Tx) error { return changes.Resign(t, next) })
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
 	to := zen.offer()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	_, err = Join(ctx, &settlesFirst{Pairing: desk.Pairing}, time.Now, to)
-	if !errors.Is(err, refusal.ErrRefused) || !strings.Contains(err.Error(), "run `relevo machine remove desk` there") {
-		t.Fatalf("the join whose key changed = %v, want a refusal that says what to run on zen", err)
+	_, err := Join(ctx, &replaced{Pairing: desk.Pairing}, time.Now, to)
+	if !errors.Is(err, refusal.ErrRefused) || !strings.Contains(err.Error(), "run `relevo machine remove desk` there") ||
+		!strings.Contains(err.Error(), "docs/machines.md") {
+		t.Fatalf("the join whose key changed = %v, want a refusal that says what to do", err)
 	}
 	if desk.self().Key.Public.Equal(old.Public) {
-		t.Fatal("the other process put no new key in its place")
+		t.Fatal("the other process stored no new key")
 	}
 	if len(desk.listed()) != 1 {
 		t.Error("the machine that joined trusts the other one with a key it no longer has")
 	}
-	if _, err := zen.Remove("desk"); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if _, err := desk.join(zen.offer()); !errors.Is(err, ErrSpentThere) {
+			t.Errorf("the id with another key = %v, want ErrSpentThere", err)
+		}
+		if _, err := zen.Remove("desk"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := desk.join(zen.offer()); err != nil {
-		t.Fatalf("a join after what the error says = %v", err)
-	}
-	zen.trusts(desk, false)
-	desk.trusts(zen, true)
 }
 
-// TestAKeyThatWasRemovedIsNotTheOneItAnswersWith removes this machine's key after it answered.
+// halfReplaced is a machine's store with another process that stored a new key before a join read
+// it, and ended before it signed the list again.
+type halfReplaced struct {
+	*Pairing
+	once sync.Once
+	err  error
+}
+
+func (s *halfReplaced) Self() (Self, error) {
+	s.once.Do(func() {
+		var raw []byte
+		if made, err := keys.Generate(); err != nil {
+			s.err = err
+		} else if raw, s.err = keys.MarshalPrivate(made); s.err == nil {
+			s.err = db.SecretStore{DB: s.db}.SecretPut(db.ClientKey, raw, start)
+		}
+	})
+	if s.err != nil {
+		return Self{}, s.err
+	}
+	return s.Pairing.Self()
+}
+
+// TestAJoinWithAKeyThatTheListDoesNotHaveIsNotSaved has a key stored between the look at the list
+// and the hello. The other machine lets that key in, so a machine that was saved here and went on
+// with the key before would never be believed again. Nothing is saved, and joining again works.
+func TestAJoinWithAKeyThatTheListDoesNotHaveIsNotSaved(t *testing.T) {
+	zen, desk := newHome(t, "zen"), newHome(t, "desk")
+	desk.works("before")
+	to := zen.offer()
+	if err := desk.ready(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := Join(ctx, &halfReplaced{Pairing: desk.Pairing}, time.Now, to); !errors.Is(err, ErrUnfinished) {
+		t.Errorf("the join = %v, want ErrUnfinished", err)
+	}
+	if all := desk.listed(); len(all) != 1 {
+		t.Errorf("it knows %+v, want nobody", all)
+	}
+	pair(t, zen, desk)
+	zen.trusts(desk, false)
+	desk.trusts(zen, true)
+	desk.works("after")
+	zen.gets(desk)
+}
+
+// TestARemovalThatArrivedCanBeSaidAgain has a machine get the removal of one that it has more of.
+// It says which, and the same command there, by name or id, gives the others the rest.
+func TestARemovalThatArrivedCanBeSaidAgain(t *testing.T) {
+	for _, byID := range []bool{false, true} {
+		zen, laptop, tower := newHome(t, "zen"), newHome(t, "laptop"), newHome(t, "tower")
+		pair(t, zen, laptop)
+		pair(t, tower, zen)
+		tower.gets(zen)
+		laptop.gets(zen)
+		laptop.gets(tower)
+		tower.gets(laptop)
+		zen.works("late")
+		laptop.gets(zen)
+		if _, err := tower.Remove("zen"); err != nil {
+			t.Fatal(err)
+		}
+		laptop.gets(tower)
+		cut := func(want ...string) {
+			t.Helper()
+			all, err := laptop.db.MachinesCutOff()
+			var got []string
+			for _, m := range all {
+				got = append(got, m.Name)
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("MachinesCutOff = %v, %v, want %v", got, err, want)
+			}
+		}
+		cut("zen")
+		as := "zen"
+		if byID {
+			as = zen.self().ID
+		}
+		if _, err := laptop.Remove(as); err != nil {
+			t.Fatal(err)
+		}
+		cut()
+		tower.gets(laptop)
+		if _, ok, err := tower.db.BindingByID("late"); err != nil || !ok {
+			t.Errorf("tower has the late change: %t, %v", ok, err)
+		}
+		if a, b := dbtest.SharedRows(t, laptop.db), dbtest.SharedRows(t, tower.db); !slices.Equal(a, b) {
+			t.Errorf("the rows differ:\n%q\n%q", a, b)
+		}
+	}
+}
+
+// TestAKeyThatWasRemovedIsNotTheOneItAnswersWith has this machine's key gone after it answered.
 // Neither side keeps the other: the next command makes another key, and the join starts again.
 func TestAKeyThatWasRemovedIsNotTheOneItAnswersWith(t *testing.T) {
 	zen := newHome(t, "zen")
@@ -377,7 +414,7 @@ func TestAKeyThatWasRemovedIsNotTheOneItAnswersWith(t *testing.T) {
 		t.Fatal(err)
 	}
 	me := zen.self().Key.Public
-	if err := zen.config.SecretDelete(db.ClientKey); err != nil {
+	if err := (db.SecretStore{DB: zen.db}).SecretDelete(db.ClientKey); err != nil {
 		t.Fatal(err)
 	}
 	other := machine(t, "laptop")
@@ -393,7 +430,7 @@ func TestAKeyThatWasRemovedIsNotTheOneItAnswersWith(t *testing.T) {
 	}
 }
 
-// keeps holds h to have put that key aside, and to have none that waits.
+// keeps holds h to have put that key aside.
 func (h *home) keeps(old keys.Keypair) {
 	h.t.Helper()
 	raw, ok, err := h.db.SecretGet(oldClientKey)
@@ -402,9 +439,6 @@ func (h *home) keeps(old keys.Keypair) {
 	}
 	if key, err := keys.ParsePrivate(raw); err != nil || !key.Public.Equal(old.Public) {
 		h.t.Errorf("the kept key is another one: %v", err)
-	}
-	if _, waits, err := h.db.SecretGet(db.NextClientKey); err != nil || waits {
-		h.t.Errorf("a key still waits: %t, %v", waits, err)
 	}
 }
 
@@ -446,34 +480,9 @@ func TestNoNewKeyAfterAPairing(t *testing.T) {
 	if err := desk.config.SecretDelete(db.ClientKey); err != nil {
 		t.Fatal(err)
 	}
-	desk.restart()
 	pair(t, zen, desk)
 	zen.trusts(desk, false)
 	desk.trusts(zen, true)
-}
-
-// TestAKeyReplacedBeforeAPairingSignsEverything pins both sides of a pairing whose machines
-// had another key when they began to write.
-func TestAKeyReplacedBeforeAPairingSignsEverything(t *testing.T) {
-	zen, laptop := newHome(t, "zen"), newHome(t, "laptop")
-	for _, h := range []*home{zen, laptop} {
-		name := h.self().Name
-		h.giveServers("contabo")
-		key, err := keys.Generate()
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.giveKey(key)
-		if err := h.Rename(name + "2"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pair(t, zen, laptop)
-	zen.trusts(laptop, false)
-	laptop.trusts(zen, true)
-	for _, h := range []*home{zen, laptop} {
-		dbtest.RawOpen(t, db.SharedPath(h.db.Dir())) // its settings are in the first of two lists
-	}
 }
 
 // TestRekeyRefusesWhileAServerWorks pins the refusal, and that it leaves the key alone.
@@ -512,9 +521,9 @@ func (h *home) saying(id string) (out []string) {
 }
 
 // TestRemoveAndComeBack pins a removal: told with the last number held, the peer gone, its
-// client id and the servers returned, and the same once more when it is asked again. The
-// machine can join again after, and its name is free.
-func TestRemoveAndComeBack(t *testing.T) {
+// client id and the servers returned, and the same once more when it is asked again. Its name is
+// free, and it never comes back, under its id or with its key.
+func TestARemovedMachineStaysOut(t *testing.T) {
 	zen, laptop := newHome(t, "zen"), newHome(t, "laptop")
 	zen.giveServers("contabo")
 	pair(t, zen, laptop)
@@ -539,16 +548,26 @@ func TestRemoveAndComeBack(t *testing.T) {
 	if _, err := wiped.join(zen.offer()); err != nil {
 		t.Fatalf("a wiped machine under the old name = %v", err)
 	}
-	if _, err := laptop.join(zen.offer()); !errors.Is(err, ErrKnownThere) {
-		t.Errorf("the first one under a name that is taken = %v", err)
+	sameKey := newHome(t, "desk")
+	sameKey.giveKey(them.Key)
+	for name, h := range map[string]*home{"the machine": laptop, "its key under another id": sameKey} {
+		for range 2 {
+			if _, err := h.join(zen.offer()); !errors.Is(err, ErrSpentThere) || !strings.Contains(err.Error(), "docs/machines.md") {
+				t.Errorf("%s joins again = %v, want ErrSpentThere and what to do", name, err)
+			}
+			h.restart()
+		}
 	}
 	if got, err := zen.Remove("laptop"); err != nil || got.ID != wiped.self().ID {
 		t.Errorf("Remove took %+v, %v, want the one that is in", got, err)
 	}
-	if _, err := laptop.join(zen.offer()); err != nil {
-		t.Fatalf("a removed machine that joins again = %v", err)
+	// Nor does this machine join one that it removed.
+	if _, err := zen.join(laptop.offer()); !errors.Is(err, ErrSpentHere) {
+		t.Errorf("joining a machine that was removed here = %v, want ErrSpentHere", err)
 	}
-	zen.trusts(laptop, false)
+	if len(zen.listed()) != 1 {
+		t.Errorf("zen lists %+v, want itself", zen.listed())
+	}
 }
 
 // TestRemoveNeedsNoKeyAndNoSettings takes a machine out where this one's own key and settings
@@ -614,8 +633,8 @@ func TestRemoveNamesOneMachine(t *testing.T) {
 // is not there.
 func TestMachinesThatAreNotPeers(t *testing.T) {
 	zen := newHome(t, "zen")
-	key, other := machine(t, "a").Key, machine(t, "b").Key
-	half := Peer{ID: "01HALF", Name: "half", Key: key.Public, PairedAt: start}
+	key, other, fresh := machine(t, "a").Key, machine(t, "b").Key, machine(t, "c").Key.Public
+	half := Peer{ID: "01HALF", Name: "half", Key: machine(t, "d").Key.Public, PairedAt: start}
 	if err := errors.Join(
 		zen.db.Private().Tx(func(t *db.Tx) error { return t.PeerPut(half.row()) }),
 		zen.SavePeer(Peer{ID: "01OUT", Name: "out", Key: key.Public, PairedAt: start}, zen.self().Key.Public),
@@ -647,9 +666,20 @@ func TestMachinesThatAreNotPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !taken(known, Peer{ID: "01NEW", Name: "VIA", Key: key.Public}) || taken(known, Peer{ID: "01NEW", Name: "out", Key: key.Public}) ||
-		taken(known, half) {
-		t.Errorf("only the name that is in use is taken, by %+v", known)
+	for name, c := range map[string]struct {
+		p            Peer
+		spent, named bool
+	}{
+		"a name that is in use":        {Peer{ID: "01NEW", Name: "VIA", Key: fresh}, false, true},
+		"the name of a removed one":    {Peer{ID: "01NEW", Name: "out", Key: fresh}, false, false},
+		"the key of a removed one":     {Peer{ID: "01NEW", Name: "new", Key: key.Public}, true, false},
+		"the id of a removed one":      {Peer{ID: "01OUT", Name: "out", Key: key.Public}, true, false},
+		"one that did not finish":      {half, false, false},
+		"one that came through others": {Peer{ID: "01VIA", Name: "via", Key: other.Public}, false, false},
+	} {
+		if spent, named := clash(known, c.p); spent != c.spent || named != c.named {
+			t.Errorf("%s: clash = %t, %t, want %t, %t", name, spent, named, c.spent, c.named)
+		}
 	}
 	if got, err := zen.Remove("01HALF"); err != nil || got.Client != "" || got.Servers != nil {
 		t.Errorf("Remove(01HALF) = %+v, %v", got, err)

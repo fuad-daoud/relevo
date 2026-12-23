@@ -260,6 +260,10 @@ type agentFileValue struct {
 	Hash string `json:"h"`
 	Size int64  `json:"s"`
 	Mod  int64  `json:"m"`
+	// Kept marks a file a person wrote here that an arriving agent did not replace. It is
+	// no edit of the agent until the person changes it again, and no arriving copy may
+	// replace it.
+	Kept bool `json:"k,omitempty"`
 }
 
 func (v agentFileValue) matches(info os.FileInfo) bool {

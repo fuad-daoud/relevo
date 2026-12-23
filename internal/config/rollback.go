@@ -79,10 +79,11 @@ func (s *Store) Rollback(rev int64) (db.RevisionRow, error) {
 		if len(DiffDocs(before.doc, target)) == 0 {
 			return ErrNoChange
 		}
+		left := passedOver(t, before.doc)
 		if err := s.keepMachineFields(t, before.doc, target, taken); err != nil {
 			return err
 		}
-		if err := validateTarget(t, target); err != nil {
+		if err := validateTarget(t, target, left); err != nil {
 			return fmt.Errorf("rollback to #%d: %w", rev, err)
 		}
 		return s.applySnapshot(t, before, target)
@@ -129,12 +130,14 @@ func (s *Store) keepMachineFields(t *db.Tx, before, target Doc, taken docPatches
 
 // validateTarget checks every section of target under this machine's overrides,
 // because that is the document a reader gets: an account is not complete without
-// the directory only this machine knows.
-func validateTarget(t *db.Tx, target Doc) error {
+// the directory only this machine knows. One that never had a directory here is in the
+// snapshot all the same, and comes back as unused as it was.
+func validateTarget(t *db.Tx, target Doc, left []leftOut) error {
 	merged, err := mergedDoc(t, target)
 	if err != nil {
 		return err
 	}
+	merged, _ = withoutLoginless(judged(merged, left))
 	for _, sec := range Sections {
 		body, ok := merged[sec]
 		if !ok {

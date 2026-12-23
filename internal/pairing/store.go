@@ -120,8 +120,7 @@ func (p *Pairing) withInvite(id string, fn func(*db.Tx, Invite) error) error {
 
 // Peers returns the machines that were paired with this one, and those it knows of from a
 // machine it is paired with: no new one may share an id, a key or a name with any of them.
-// One that was taken out, by this machine or another, has no name and no key here, so
-// that it can come back and its name is free.
+// One that was taken out, by this machine or another, has no name here, so that is free.
 func (p *Pairing) Peers() ([]Peer, error) {
 	known, err := p.known()
 	if err != nil {
@@ -129,24 +128,21 @@ func (p *Pairing) Peers() ([]Peer, error) {
 	}
 	out := make([]Peer, 0, len(known))
 	for _, k := range known {
-		if k.State != Removed || k.paired {
-			out = append(out, k.Peer)
-		}
+		out = append(out, k.Peer)
 	}
 	return out, nil
 }
 
 // Admit leaves the peer without its name and key until Announce has run. Everything this
-// machine wrote has one key before it lets another one in, for after that it keeps
-// whichever it has.
+// machine wrote has the key it has now before it lets another one in, for after that it keeps
+// that one.
 //
 // signer is the key the other machine's answer is signed with, and the one it would hold.
-// A new key that stopped half way waits, and putting it in its place, which oneKey does here
-// and another process can do at any time, leaves this machine with another key: the join
-// then starts again, with the invite as it was. The key is read in the transaction that
-// takes the invite, so no such change comes between the check and the invite's use.
+// Another process can store a new key at any time until then, and the join then starts again,
+// with the invite as it was. The key is read in the transaction that takes the invite, so no
+// such change comes between the check and the invite's use, and none comes after it.
 func (p *Pairing) Admit(inviteID string, peer Peer, signer ed25519.PublicKey) error {
-	if _, err := p.oneKey(); err != nil {
+	if err := p.ready(); err != nil {
 		return err
 	}
 	return p.letIn(inviteID, peer, signer)
@@ -189,10 +185,19 @@ func (p *Pairing) Announce(peer Peer) error {
 }
 
 // SavePeer reads the key in the transaction that saves the peer, so a key another process put
-// in its place after the hello is not missed.
+// in its place after the hello is not missed. No list may have another one either: a process that
+// stored it and ended before it signed the list leaves one that the other machine never believes,
+// and after the peer is saved it is too late to sign it again. The next join does that first.
 func (p *Pairing) SavePeer(peer Peer, mine ed25519.PublicKey) error {
 	if err := p.db.Private().Tx(func(t *db.Tx) error {
 		if err := holds(t, mine); err != nil {
+			return err
+		}
+		me, _, err := p.db.KnownMachine(p.db.Machine())
+		if err == nil && me.PublicKey != "" && me.PublicKey != keys.MarshalPublic(mine, "") {
+			err = errors.New("this machine's list of changes is not signed with its new key yet")
+		}
+		if err != nil {
 			return err
 		}
 		return t.PeerPut(peer.row())

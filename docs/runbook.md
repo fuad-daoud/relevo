@@ -54,6 +54,9 @@ This is an ops step, not code.
 - The full local run is optional -- the static checks, then `make check-test`
   and `make e2e`. `internal/relevo` under `-race` peaks at about 4.3 GB on its
   own.
+- `make converge` makes 200 random runs of machines that exchange their changes.
+  CI makes them for every PR; `go test` makes three. A failure prints the
+  `-run` and `-seed` that repeat it.
 - Mutation-test one of your own per PR: break the condition the change turns
   on and confirm a named test fails.
 - `TestHelpJSONDocumentsTheSurface` is not selected by `-run Contract`.

@@ -90,21 +90,6 @@ func stampHalt(b store.Binding, text, kind string, now time.Time) store.Binding 
 	return b
 }
 
-// ClearHaltFields drops the halt a binding carries, every field of it: the
-// reason a human reads, the time it began, the per-round notification key and
-// the kind naming the episode. Clearing a halt means clearing all four, because
-// each answers a question the binding no longer has. A kind left behind names
-// an episode for a halt that is gone: the next answering view then clears a
-// halt nothing wrote. A key left behind silences the next halt of the round it
-// still names.
-func ClearHaltFields(b store.Binding) store.Binding {
-	b.Halt = ""
-	b.HaltAt = time.Time{}
-	b.HaltNotifiedRound = 0
-	b.RemoteHaltKind = ""
-	return b
-}
-
 // oweCloseHalt halts the binding for the round that a close is closing, b being on
 // the next one already. The close saves what this returns together with the round's
 // report, so the halt is never in question; its entry is owed, and queueOwedHalt

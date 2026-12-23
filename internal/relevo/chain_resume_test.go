@@ -966,7 +966,7 @@ func TestChainResumeClosesADeadMemberRound(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		rev.Builder = clearProcess(rev.Builder)
+		rev.Builder = rev.Builder.WithoutProcess()
 		return tx.Save(rev)
 	}); err != nil {
 		t.Fatalf("halt the reviewer: %v", err)

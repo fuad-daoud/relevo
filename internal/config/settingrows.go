@@ -100,9 +100,6 @@ func (s *Store) storeItems(t *db.Tx, sec Section, items itemList, present bool) 
 		if order, err = orderOf(sec, rows); err != nil {
 			return invalidValueOf(fmt.Errorf("the order of %s: %w", sec, err))
 		}
-		if s.arrival != nil {
-			items = items.arranged(order)
-		}
 	}
 	if err := s.putItems(t, sec, items, held); err != nil {
 		return err
@@ -110,8 +107,7 @@ func (s *Store) storeItems(t *db.Tx, sec Section, items itemList, present bool) 
 	if err := s.removeRows(t, held); err != nil {
 		return err
 	}
-	if s.arrival == nil && namedArraySection(sec) {
-		// An item that arrives says nothing about the order, which arrives by itself.
+	if namedArraySection(sec) {
 		if err := s.keepOrder(t, sec, order); err != nil {
 			return err
 		}

@@ -75,7 +75,7 @@ func forgetList(t *testing.T, dir string) {
 	t.Helper()
 	raw := dbtest.RawOpen(t, db.SharedPath(dir))
 	for _, stmt := range []string{
-		`DELETE FROM entry`, `DELETE FROM list`, `DELETE FROM store_meta WHERE key = 'own_list'`,
+		`DELETE FROM entry`, `DELETE FROM list`,
 		`UPDATE machine SET public_key = ''`,
 	} {
 		if _, err := raw.Exec(stmt); err != nil {
@@ -415,10 +415,9 @@ func storedKey(t *testing.T, d *db.DB) string {
 	return keys.MarshalPublic(pair.Public, "")
 }
 
-// TestAReplacedKeyEndsTheList replaces the key while another handle still has the old one.
-// The list ends where it is, both handles go on in one new list, and the old one can still
-// be checked with its own key.
-func TestAReplacedKeyEndsTheList(t *testing.T) {
+// TestAKeyThatIsReplacedMeanwhile replaces the key while another handle still has the old one, as
+// a command does to the daemon. All of them go on in the one list, which the new key signs.
+func TestAKeyThatIsReplacedMeanwhile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "stores")
 	d := openMachine(t, dir)
 	first := storedKey(t, d)
@@ -435,23 +434,8 @@ func TestAReplacedKeyEndsTheList(t *testing.T) {
 	putSetting(t, second, "c", `1`)
 	putSetting(t, d, "e", `1`)
 	putSetting(t, second, "f", `1`)
-	requireTold(t, d, "machine "+thisMachine, "setting c", "setting e", "setting f")
-
-	heads, err := d.ListHeads()
-	if err != nil || len(heads) != 2 {
-		t.Fatalf("heads = %+v, %v, want two lists", heads, err)
-	}
-	numbers := map[string]int64{}
-	for _, h := range heads {
-		numbers[h.PublicKey] = h.Number
-	}
-	if numbers[first] != 3 || numbers[key] != 4 {
-		t.Errorf("the lists end at %d and %d, want 3 and 4", numbers[first], numbers[key])
-	}
-	var ends int64
-	if err := dbtest.RawOpen(t, db.SharedPath(dir)).QueryRow(`SELECT ends_at FROM list WHERE public_key = ?`, first).Scan(&ends); err != nil || ends != 3 {
-		t.Errorf("the old list ends at %d, %v, want 3", ends, err)
-	}
+	requireTold(t, d, "machine "+thisMachine, "setting a", "setting b", "setting c", "setting e", "setting f")
+	listsUnder(t, d, key)
 }
 
 // TestAKeyThatCannotBeRead pins that the stores still open, so that the command which

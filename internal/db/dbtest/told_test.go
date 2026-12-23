@@ -106,7 +106,7 @@ func TestALoginOrADirectoryInARemoteIsNotMissed(t *testing.T) {
 
 func missing(t *testing.T, raw *sql.DB, d *db.DB) []string {
 	t.Helper()
-	found, err := compare(raw, d.Machine(), Entries(t, d))
+	found, err := compare(raw, d.Machine(), Entries(t, d), false)
 	if err != nil {
 		t.Fatalf("compare: %v", err)
 	}
@@ -238,7 +238,7 @@ func TestWhatIsStillOpenIsComparedByWhatItTells(t *testing.T) {
 	untold("and one that nobody owes", `UPDATE round SET owes_entry = 0`, "2 rows of event")
 
 	_ = raw.Close()
-	if _, err := compare(raw, "01THIS", nil); err == nil {
+	if _, err := compare(raw, "01THIS", nil, false); err == nil {
 		t.Error("a database that cannot be read has nothing untold")
 	}
 }

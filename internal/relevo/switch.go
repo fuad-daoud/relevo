@@ -389,7 +389,7 @@ func installSwitchReplacement(ctx context.Context, rt Runtime, tx *store.Tx, b s
 	// notification for an already closed round, still owed -- as the other
 	// human revive paths leave it. A startRound failure below halts fresh on
 	// the way out: this halt really is the round's current reason.
-	b = ClearHaltFields(b)
+	b = b.WithoutHalt()
 
 	if err := tx.AppendLog(b.Name, switchEntry(now, b.Round, reason, old, res, prior)); err != nil {
 		return b, "", true, err

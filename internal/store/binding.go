@@ -469,6 +469,21 @@ func (b Binding) WriterRole() string {
 	return b.Role
 }
 
+// WithoutHalt drops the halt a binding carries, every field of it: the
+// reason a human reads, the time it began, the per-round notification key and
+// the kind naming the episode. Clearing a halt means clearing all four, because
+// each answers a question the binding no longer has. A kind left behind names
+// an episode for a halt that is gone: the next answering view then clears a
+// halt nothing wrote. A key left behind silences the next halt of the round it
+// still names.
+func (b Binding) WithoutHalt() Binding {
+	b.Halt = ""
+	b.HaltAt = time.Time{}
+	b.HaltNotifiedRound = 0
+	b.RemoteHaltKind = ""
+	return b
+}
+
 // bindingAlias is Binding without its methods, so UnmarshalJSON decodes the
 // new keys with the ordinary field rules.
 type bindingAlias Binding

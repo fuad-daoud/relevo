@@ -63,7 +63,7 @@ type repoKey struct{ where, val string }
 func repoKeys(ref Repo) []repoKey {
 	var keys []repoKey
 	if ref.OriginURL != nil && *ref.OriginURL != "" {
-		keys = append(keys, repoKey{"origin_url = ?", *ref.OriginURL})
+		keys = append(keys, repoKey{"origin_url = ?", ProjectRemote(*ref.OriginURL)})
 	}
 	if ref.CommonDir != nil && *ref.CommonDir != "" {
 		keys = append(keys, repoKey{"id = (SELECT project_id FROM project_dir WHERE common_dir = ?)", *ref.CommonDir})
@@ -104,7 +104,7 @@ func (t *Tx) answerProject(p Project, c Consent, now time.Time) error {
 	var stamp hlc.Stamp
 	if p.OriginURL != "" {
 		var err error
-		if stamp, err = hlc.Next(t.Clock(), time.Now()); err != nil {
+		if stamp, err = hlc.Next(t.Clock(), now); err != nil {
 			return fmt.Errorf("db: stamp the answer of %s: %w", p.ID, err)
 		}
 	}
