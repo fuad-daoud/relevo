@@ -101,8 +101,10 @@ check-quick:
 # SQLite is Go code here, so the race detector would track every step inside the
 # engine: several times the run, for code that is not ours. The flag turns it off
 # for the engine's modules only; a race in relevo's own code is still reported.
+# internal/relevo alone takes some eight minutes on eight slow cores, too near go test's
+# limit of ten for a package that is not stuck.
 check-test:
-	@go test -race -count=1 '-gcflags=modernc.org/...=-race=false' -cover ./... > .coverage.txt 2>&1; st=$$?; cat .coverage.txt; exit $$st
+	@go test -race -count=1 -timeout 20m '-gcflags=modernc.org/...=-race=false' -cover ./... > .coverage.txt 2>&1; st=$$?; cat .coverage.txt; exit $$st
 	sh scripts/check-coverage.sh
 
 # e2e runs relevo's headless end-to-end scenarios (internal/e2e): one round on

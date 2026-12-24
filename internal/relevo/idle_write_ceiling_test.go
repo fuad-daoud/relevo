@@ -204,11 +204,7 @@ func newIdleWorld(t *testing.T) *idleWorld {
 	}}
 	// Every handle is the runtime's own, so no write goes past the counter.
 	rt.DB, rt.History, rt.Gates, rt.Remote = mdb, mdb, availability.MachineGates(mdb), w.fr
-	minds := &mastermind.DBRegistry{KV: db.TxKV{DB: mdb}, Now: func() time.Time { return w.now }}
-	if _, err := minds.Create(mastermind.Record{ID: testMasterMindID, Name: testMasterMindName, HarnessKind: "claude", SessionID: "sess", CWD: "/repo"}); err != nil {
-		t.Fatalf("create the mastermind: %v", err)
-	}
-	rt.MasterMinds = minds
+	rt.MasterMinds = &mastermind.DBRegistry{KV: db.TxKV{DB: mdb}, Now: func() time.Time { return w.now }}
 	rt.Now = func() time.Time { return w.now }
 	// As in production, where every lock looks for starts that are not settled.
 	launch.SettleWith(st, rt.Runner, rt.Now)

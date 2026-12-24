@@ -40,8 +40,8 @@ func newToldWorld(t *testing.T) *toldWorld {
 func toldWorldOf(t *testing.T, rt Runtime) *toldWorld {
 	t.Helper()
 	w := reopenedWorld(t, rt)
-	if _, err := w.minds.Create(mastermind.Record{ID: testMasterMindID, Name: testMasterMindName, HarnessKind: "claude", SessionID: "sess", CWD: "/repo"}); err != nil {
-		t.Fatalf("create the mastermind: %v", err)
+	if _, err := w.minds.Get(testMasterMindID); err != nil {
+		seedMasterMind(t, w.minds)
 	}
 	// The machine is told of before any work is, and with a round behind it so is the
 	// project.

@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
@@ -35,26 +37,26 @@ const (
 // set, a fake runner and a fixed clock. No harness is faked: a local builder
 // is a process relevo runs, and the tests drive it through fakeRunner.
 //
-// MasterMinds is a registry on a t.TempDir() holding exactly one record
+// Limits, history and the masterminds are in the store's own database, as they are when
+// relevo runs. MasterMinds is a registry holding exactly one record
 // (testMasterMindID/testMasterMindName), so every verb that resolves a mastermind
 // finds it by --mastermind name. ProcStart fails, so mastermind.Resolve's host step
 // can never match and resolution stays on the flag step, which is the one
 // these tests drive.
 func newRuntime(t *testing.T) Runtime {
 	t.Helper()
-	reg, _ := testMasterMindRegistry(t, mastermind.Record{
-		ID:          testMasterMindID,
-		Name:        testMasterMindName,
-		HarnessKind: "claude",
-		SessionID:   "sess-architect",
-		CWD:         "/repo",
-	})
-	gates := testGates(t)
+	st := storetest.New(t)
+	d, err := st.DB()
+	if err != nil {
+		t.Fatalf("store db: %v", err)
+	}
+	reg := &mastermind.DBRegistry{KV: db.TxKV{DB: d}, Now: func() time.Time { return baseTime }}
+	seedMasterMind(t, reg)
 	return Runtime{
-		Store:      storetest.New(t),
+		Store:      st,
 		Candidates: candidateSet(t, testCandidatesJSON),
-		Gates:      gates,
-		History:    gates.d,
+		Gates:      testGateStore{GateStore: availability.MachineGates(d), d: d},
+		History:    d,
 		Now:        func() time.Time { return baseTime },
 		// Every local builder is headless, so every Send needs a
 		// Runner. A test that wants "no runner" sets rt.Runner = nil.
@@ -64,6 +66,15 @@ func newRuntime(t *testing.T) Runtime {
 		MasterMinds: reg,
 		ProcStart:   func(int) (int64, error) { return 0, errors.New("no proc start in tests") },
 		DiskFree:    plentyDisk,
+	}
+}
+
+// seedMasterMind makes the one mastermind that the tests' bindings are of.
+func seedMasterMind(t *testing.T, reg *mastermind.DBRegistry) {
+	t.Helper()
+	rec := mastermind.Record{ID: testMasterMindID, Name: testMasterMindName, HarnessKind: "claude", SessionID: "sess-architect", CWD: "/repo"}
+	if _, err := reg.Create(rec); err != nil {
+		t.Fatalf("create mastermind record: %v", err)
 	}
 }
 

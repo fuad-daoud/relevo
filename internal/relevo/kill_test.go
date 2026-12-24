@@ -118,8 +118,16 @@ func killAtEveryStep(t *testing.T, actor string) {
 // killRuntime is the runtime of every process that works on dir.
 func killRuntime(t *testing.T, dir, actor string) Runtime {
 	t.Helper()
-	rt := newTestRuntime(t, &fakeGit{headCommitID: "head1"})
-	rt.Store = storetest.At(t, filepath.Join(dir, "state"))
+	// Without newTestRuntime's own databases, which each of the many steps would make in vain:
+	// reopenedWorld takes dir's for all that is saved.
+	rt := Runtime{
+		Store:      storetest.At(t, filepath.Join(dir, "state")),
+		Candidates: candidateSet(t, testCandidatesJSON),
+		Runner:     newFakeRunner(),
+		ProcStart:  func(int) (int64, error) { return 0, errors.New("no proc start in tests") },
+		DiskFree:   plentyDisk,
+		Git:        &fakeGit{headCommitID: "head1"},
+	}
 	switch actor {
 	case killServed:
 		mb := 1
