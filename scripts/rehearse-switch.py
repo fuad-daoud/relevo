@@ -513,7 +513,9 @@ def paired(*files):
             if kind == 'item':
                 known = before.get(key, set()) | other.get(key, set())
                 newest = max(int(value.split()[0]) for value in known)
-                fine = held and held <= {value for value in known if int(value.split()[0]) == newest}
+                # One edit can have two stamps, as UNTOLD says, so it is what it says that counts.
+                last = {value.split()[1] for value in known if int(value.split()[0]) == newest}
+                fine = held and held <= {value for value in known if value.split()[1] in last}
             elif kind == 'is':
                 theirs, whose = other.get(key, set()), makers(key, before)
                 known = held or whose & others and not theirs and row_of(key) in other

@@ -219,6 +219,7 @@ is round m api 1 cost_usd = 9
 is round m api 2 candidate = "alone"
 is round o api 1 candidate = "far"
 item candidates/api = 5 old
+item candidates/two = 4 same
 item candidates/zed = 0 zed
 round m api 1
 round m api 2
@@ -238,6 +239,7 @@ is round m api 1 tier = "edit"
 item candidates/api = 7 new
 item candidates/lap = 6 lap
 item candidates/out = 8 removed
+item candidates/two = 3 same
 round m api 1
 round o api 1
 EOT
@@ -256,6 +258,7 @@ is round o api 1 candidate = "far"
 item candidates/api = 7 new
 item candidates/lap = 6 lap
 item candidates/out = 8 removed
+item candidates/two = 4 same
 item candidates/zed = 0 zed
 round m api 1
 round m api 2
@@ -278,6 +281,8 @@ pairs 'item candidates/lap is gone' '/candidates.lap/d' ''
 pairs 'item candidates/api is 5 old' '' 's/7 new/5 old/'
 pairs 'item candidates/api is 7 other' '' 's/7 new/7 other/'
 pairs 'item candidates/zed is 0 removed' '' 's/0 zed/0 removed/'
+pairs '' 's/two = 4/two = 3/' ''
+pairs 'item candidates/two is 9 same' '' 's/two = 4/two = 9/'
 pairs 'here policy/max_tier is gone' '/^here/d' ''
 pairs 'here policy/max_tier is "full"' 's/"edit"/"full"/' ''
 pairs 'round m api 1 candidate is gone' '' '/m api 1 candidate/d'
