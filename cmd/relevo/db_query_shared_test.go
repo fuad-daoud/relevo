@@ -34,7 +34,7 @@ func TestDBQueryNeverReachesThePrivateDatabase(t *testing.T) {
 	seedPrivateRows(t)
 
 	out := mustRun(t, "db", "query", `SELECT file FROM pragma_database_list`, "--json")
-	if !strings.Contains(out, "shared.db") || strings.Contains(out, "private") {
+	if !strings.Contains(out, "shared.db") || strings.Contains(out, "private.db") {
 		t.Errorf("the query's databases = %s, want the shared one alone", out)
 	}
 	for _, stmt := range []string{

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -51,7 +52,10 @@ func TestEveryNameARunnerCanGiveAFileIsTaken(t *testing.T) {
 	save(t, s, Binding{Name: "webshop", CWD: t.TempDir(), Round: 2, State: StateActive})
 	names := []string{
 		"001-builder/shot 12:30.png", `001-builder/a\b.txt`, `001-builder/b\..\c.txt`, "001-builder/C:/x", "001-builder/a\nb",
-		"001-builder/\xff.txt", "001-builder/b...", "001-notes: 2.md", "01-short.md",
+		"001-builder/b...", "001-notes: 2.md", "01-short.md",
+	}
+	if runtime.GOOS != "darwin" { // its file system takes only names in UTF-8
+		names = append(names, "001-builder/\xff.txt")
 	}
 	for _, name := range names {
 		write(t, filepath.Join(s.OutDir("webshop"), name), name)
