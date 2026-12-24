@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -546,7 +547,12 @@ func TestAStrangersRoundIsKeptWhereSomebodyWorksInTheClone(t *testing.T) {
 	if err != nil || res.Waiting != 1 {
 		t.Fatalf("CollectHistory = %+v, %v, want the round here", res, err)
 	}
-	if own, err := rt.Store.Copy(keptHere(t, rt, keptID)); err != nil || own.Binding.Repo != b.Repo || own.Binding.RepoRef == nil {
+	// Canonical, as the machine knows its clones: macOS resolves /var to /private/var.
+	clone, err := filepath.EvalSymlinks(b.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, err := rt.Store.Copy(keptHere(t, rt, keptID)); err != nil || own.Binding.Repo != clone || own.Binding.RepoRef == nil {
 		t.Errorf("the binding is %+v, %v, want it to name the clone", own.Binding, err)
 	}
 }

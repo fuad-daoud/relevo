@@ -267,4 +267,13 @@ func TestArrivedSaysWhereToGoOn(t *testing.T) {
 	if _, err := s.Arrived("../" + hash); err == nil {
 		t.Error("a name that is no hash is looked for")
 	}
+
+	// Where it cannot be told, nothing may say that none of it arrived.
+	if err := os.RemoveAll(s.temp()); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, s.temp(), nil)
+	if _, err := s.Arrived(hash); err == nil {
+		t.Error("an arrival that cannot be looked for has nothing")
+	}
 }

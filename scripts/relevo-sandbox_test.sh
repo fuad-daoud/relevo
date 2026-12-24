@@ -848,7 +848,13 @@ STUB
 	chmod +x "$root/tarbin/tar"
 	refuses 'old data that a relevo opens during the copy is refused' 'is in use' \
 		env PATH="$root/tarbin:$PATH" sh "$script" create old2 "$nb" --old-data "$old"
-	kill "$(cat "$root/reader/pid")" || fail=1
+	reader=$(cat "$root/reader/pid")
+	kill "$reader" || fail=1
+	# It has the database open until it is gone, and what follows would find it in use.
+	for _ in $(seq 100); do
+		kill -0 "$reader" 2>/dev/null || break
+		sleep 0.1
+	done
 	refuses 'a folder without old data is refused' 'holds no relevo.db' \
 		sh "$script" create old2 "$nb" --old-data "$home"
 	refuses 'a missing folder is refused' 'is not a folder' \

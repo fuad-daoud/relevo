@@ -81,6 +81,10 @@ func requireNothingPrivateOnTheWire(t *testing.T, w *toldWorld, joins bool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
+	// The name of the computer that runs the test may be none for a machine.
+	if err := installation.Rename(w.rt.Store.Root(), "desk"); err != nil {
+		t.Fatal(err)
+	}
 	laptop, here := open(root, d), open(w.rt.Store.Root(), w.db)
 	inviter, joiner := here, laptop
 	if joins {
