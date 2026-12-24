@@ -11,6 +11,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/pairing"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
@@ -24,6 +25,10 @@ func TestADaemonStaysForAnInvitedMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
+	// The name of the computer that runs the test may be none for a machine.
+	if err := installation.Rename(root, "desk"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pairing.New(d, root, config.Open(d)).Offer(pairing.OfferOptions{Address: "127.0.0.1"}); err != nil {
 		t.Fatal(err)
 	}
