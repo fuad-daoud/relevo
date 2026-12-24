@@ -107,7 +107,7 @@ each() {
 # until_so asks again until a command says yes, for as long as copies of real data can take.
 until_so() {
 	_what=$1
-	_end=$(($(date +%s) + 900))
+	_end=$(($(date +%s) + 3600))
 	shift
 	until "$@"; do
 		[ "$(date +%s)" -lt "$_end" ] || die "$_what does not come: $(tail -n 5 "$work"/*.said)"
