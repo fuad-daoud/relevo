@@ -446,36 +446,6 @@ func countLogEntries(entries []store.LogEntry, round int, dir store.Direction, k
 	return n
 }
 
-// TestChainPullAcksAfterInstall pins the ack's order: the server is acked only
-// once the round it names is stored on this machine.
-func TestChainPullAcksAfterInstall(t *testing.T) {
-	t.Parallel()
-
-	fr := chainPullFake(chainPullView("shop", string(chain.StatusRunning), 1, 0, 0))
-	rt := chainPullRuntime(t, fr)
-	seedServerChain(t, rt, "shop")
-
-	var sawInstall bool
-	fr.beforeCall = func(call string) {
-		if !strings.HasPrefix(call, "Ack:") {
-			return
-		}
-		entries, err := rt.Store.ReadLog("shop")
-		if err == nil && HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
-			sawInstall = true
-		}
-	}
-
-	pullRounds(t, rt, "shop")
-
-	if n := countCalls(fr, "Ack:zen:shop:1"); n != 1 {
-		t.Fatalf("ack calls = %d, want 1: %v", n, fr.calls)
-	}
-	if !sawInstall {
-		t.Error("the ack left before round 1 was stored")
-	}
-}
-
 // TestChainPullQueuesTheEndDeliveryOnlyOnceCaughtUp pins the delivery's edge in
 // arms: a server-stopped chain settles even while a member is behind, a caught
 // up one queues exactly one, a second pass adds none, a resume that ends again
@@ -694,6 +664,58 @@ func TestChainPullCreatesAMemberTheServerAdded(t *testing.T) {
 	}
 }
 
+// TestAnAddedMemberIsTheOneTheServerKeepsRoundsFor pins that a member a resume added on
+// the server gets the id its rounds are kept for, so they are collected also after a
+// person took it off the list. An id that something here has already, or that is none, is
+// not taken from the server.
+func TestAnAddedMemberIsTheOneTheServerKeepsRoundsFor(t *testing.T) {
+	t.Parallel()
+	const kept = "01SENTWITHTHERESUME"
+	for name, c := range map[string]struct {
+		id    func(rt Runtime) string
+		taken bool
+	}{
+		"the sent one":    {func(Runtime) string { return kept }, true},
+		"none":            {func(Runtime) string { return "" }, false},
+		"no id":           {func(Runtime) string { return "../shop" }, false},
+		"another binding": {func(rt Runtime) string { return mustID(t, rt, "shop") }, false},
+	} {
+		fr := chainPullFake(chainPullView("shop", string(chain.StatusRunning), 1, 0, 0))
+		rt := chainPullRuntime(t, fr)
+		seedServerChain(t, rt, "shop")
+		sent := c.id(rt)
+		sec := chainPullMemberView(chain.MemberSecurity, "shop-sec", 1, store.ShapeReader)
+		sec.ClientBindingID, sec.View.ID = sent, "01ONTHESERVER"
+		fr.getChainResp.Members = append(fr.getChainResp.Members, sec)
+		pullRounds(t, rt, "shop")
+		id := mustID(t, rt, "shop-sec")
+		if (id == sent) != c.taken || id == mustID(t, rt, "shop") {
+			t.Errorf("%s: the member is %q, the server keeps its rounds for %q", name, id, sent)
+		}
+		if !c.taken {
+			continue
+		}
+		if _, err := rt.Store.Archive("shop-sec"); err != nil {
+			t.Fatal(err)
+		}
+		own, err := roundCollector{rt: rt, server: "zen"}.ownCopy(remote.UnconfirmedRound{
+			Binding: "01ONTHESERVER", Name: "shop-sec", Round: 1, ClientBindingID: sent,
+		})
+		if err != nil || own.RecordID != sent {
+			t.Errorf("the collector finds %+v, %v for the removed member", own, err)
+		}
+	}
+}
+
+func mustID(t *testing.T, rt Runtime, name string) string {
+	t.Helper()
+	id, err := rt.Store.RecordID(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // TestChainPullAddedMemberGetsAMemberRow pins the chain_member write for a late
 // member: a server member the mirror creates gets its chain_member row beside
 // its binding, so view.ReadMembers and view.EndMembers include it.
@@ -879,7 +901,7 @@ func TestChainPullSkipsADoneMirror(t *testing.T) {
 // TestServerChainMemberIsNotCollectedByThePerBindingPath pins the collect half
 // of the split: a member's closed view is observed (its status word written)
 // but nothing is installed -- no round advance, no prompt or report entry, no
-// report file, no ack and no delivery. Only the chain pull collects it.
+// report file and no delivery. Only the chain pull collects it.
 func TestServerChainMemberIsNotCollectedByThePerBindingPath(t *testing.T) {
 	t.Parallel()
 
@@ -921,8 +943,8 @@ func TestServerChainMemberIsNotCollectedByThePerBindingPath(t *testing.T) {
 		t.Errorf("report file written for a member's closed round")
 	}
 	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			t.Errorf("calls = %v, want no Ack for a member", fr.calls)
+		if strings.HasPrefix(c, "RoundFile:") {
+			t.Errorf("calls = %v, want no round file fetched for a member", fr.calls)
 		}
 	}
 	if pending := chainPendingChain(t, rt, "shop"); len(pending) != 0 {
@@ -1029,16 +1051,16 @@ func TestChainPullFailsWhenConfiguredServersCannotLoad(t *testing.T) {
 	rt := chainPullRuntime(t, fr)
 	seedServerChain(t, rt, "shop")
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01MACHINE"})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	rt.Config = config.Open(d)
 	t.Cleanup(func() { _ = d.Close() })
 	if err := d.Tx(func(tx *db.Tx) error {
-		return tx.ConfigPut(string(config.Servers), []byte("{not json"), baseTime)
+		return tx.SettingPut(db.Setting{Key: "servers/zen", Value: []byte("{not json")})
 	}); err != nil {
-		t.Fatalf("ConfigPut: %v", err)
+		t.Fatalf("SettingPut: %v", err)
 	}
 
 	err = chainPullServers(ctx, rt)

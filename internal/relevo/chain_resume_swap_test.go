@@ -251,7 +251,7 @@ func TestServedChainResumeSwapKeepsPlacement(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	req := servedChainRequest("shop")
+	req := servedChainRequest(t, rt, "shop", nil)
 	_ = servedChainStart(t, rt, req)
 
 	builder := chainBinding(t, rt, "shop")
@@ -291,10 +291,7 @@ func TestServedChainResumeSwapKeepsPlacement(t *testing.T) {
 		t.Fatalf("save revBefore with session: %v", err)
 	}
 
-	res, err := ChainResume(context.Background(), rt, ResumeOptions{
-		Name:          "shop",
-		ReviewerActor: "assistant",
-	})
+	res, err := servedResume(t, rt, "shop", map[string]string{"reviewer": "assistant"}, nil)
 	if err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}

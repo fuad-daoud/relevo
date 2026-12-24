@@ -13,6 +13,12 @@ import (
 // harness home through the install table, so an item cannot steer the write.
 // A definition is never written through a symlink, and never executable.
 
+// AgentFileApplier writes the config's native agent definitions into this
+// machine's harness homes.
+func AgentFileApplier() config.FileApplier { return agentFileApplier{} }
+
+type agentFileApplier struct{}
+
 // agentHome is the directory a kind's definitions live under, resolved as
 // harness.InstallEnv resolves it, so these paths are the ones the installer
 // reads.
@@ -27,7 +33,7 @@ func agentHome() (string, error) {
 // AgentFilePath returns where one native agent's definition belongs. An
 // unknown kind is refused rather than guessed at: the table says which home
 // a kind uses.
-func (a diskFileApplier) AgentFilePath(kind, agent string) (string, error) {
+func (agentFileApplier) AgentFilePath(kind, agent string) (string, error) {
 	if _, ok := harness.Lookup(kind); !ok {
 		return "", fmt.Errorf("agents: %q is not a harness kind: %w", kind, config.ErrAgentPath)
 	}
@@ -47,7 +53,7 @@ func (a diskFileApplier) AgentFilePath(kind, agent string) (string, error) {
 
 // ReadAgentFile reports what is at path when it is a regular file. A symlink
 // is not a definition: following one would read or replace whatever it names.
-func (a diskFileApplier) ReadAgentFile(path string) ([]byte, bool, error) {
+func (agentFileApplier) ReadAgentFile(path string) ([]byte, bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -68,7 +74,7 @@ func (a diskFileApplier) ReadAgentFile(path string) ([]byte, bool, error) {
 // WriteAgentFile writes data at path through a temp file in path's own
 // directory and a rename, so a reader never sees a half-written file. The
 // file lands mode 0644: a definition is read by a harness, not run.
-func (a diskFileApplier) WriteAgentFile(path string, data []byte) (bool, error) {
+func (agentFileApplier) WriteAgentFile(path string, data []byte) (bool, error) {
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return false, fmt.Errorf("agents: %s is not a regular file: %w", path, config.ErrAgentPath)
 	}

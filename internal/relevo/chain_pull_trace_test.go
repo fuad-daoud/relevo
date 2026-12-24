@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/workflow"
@@ -33,7 +34,7 @@ func chainPullTraceView(trace ...remote.ChainEventView) remote.ChainView {
 // member, round, plan, event, action and reason -- so `show --trace` shows the
 // server's run rather than a bare final row.
 //
-// Mutation: drop the ChainEventPut loop from chainPullTrace, and the mirror
+// Mutation: drop the ChainEventsPut call from chainPullTrace, and the mirror
 // holds no trace row at all.
 func TestChainPullCopiesTheServerTraceInSeqOrder(t *testing.T) {
 	t.Parallel()
@@ -182,13 +183,13 @@ func TestChainPullTraceFabricatesNothingForAnOldChain(t *testing.T) {
 	}
 }
 
-// TestChainEventPutKeepsTheNamedSeq pins the store half a mirror copy needs: the
+// TestChainEventsPutKeepsTheNamedSeq pins the store half a mirror copy needs: the
 // row is stored under the seq it names, and storing the same seq twice is a
 // no-op that reports nothing new.
 //
 // Mutation: allocate the seq in the store (or overwrite), and a second put
 // renumbers or replaces the row.
-func TestChainEventPutKeepsTheNamedSeq(t *testing.T) {
+func TestChainEventsPutKeepsTheNamedSeq(t *testing.T) {
 	t.Parallel()
 
 	rt := chainPullRuntime(t, chainPullFake(chainPullView("shop", string(chain.StatusRunning), 0, 0, 0)))
@@ -199,24 +200,24 @@ func TestChainEventPutKeepsTheNamedSeq(t *testing.T) {
 		if !ok {
 			t.Fatal("a well-formed wire row was refused")
 		}
-		added, aerr := tx.ChainEventPut("shop", row)
+		added, aerr := tx.ChainEventsPut("shop", []db.ChainEventRow{row})
 		if aerr != nil {
 			return aerr
 		}
-		if !added {
+		if added != 1 {
 			t.Error("first put reported nothing new")
 		}
-		again, aerr := tx.ChainEventPut("shop", row)
+		again, aerr := tx.ChainEventsPut("shop", []db.ChainEventRow{row})
 		if aerr != nil {
 			return aerr
 		}
-		if again {
+		if again != 0 {
 			t.Error("a second put of the same seq reported a new row")
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("ChainEventPut: %v", err)
+		t.Fatalf("ChainEventsPut: %v", err)
 	}
 
 	got := chainTrace(t, rt, "shop")

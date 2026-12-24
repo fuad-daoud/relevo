@@ -2,6 +2,7 @@ package relevo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -64,17 +65,20 @@ func resumeSameSession(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	if sess == "" || sameSessionResumes(entries, b.Round, sess) >= 1 {
 		return b, false, nil
 	}
-	keep := b.RoundStartedAt
 	src := roundSource(rt, b, b.RoundStartedAt, now)
 	prior := recordUsage(ctx, rt, src)
 	recordAllowance(rt, src)
-	next, err := resumeRound(ctx, rt, tx, b, sess, prompt, false)
+	note := fmt.Sprintf("%s %s of %s after %s: same candidate, not counted",
+		sameSessionNotePrefix, sess, b.BuilderCandidate, cause)
+	open, entry := resumedRound(b, prior, note, now)
+	next, err := resumeRound(ctx, rt, tx, open, sess, prompt, false, entry)
+	if errors.Is(err, errLoginMoved) {
+		return startOverOnLogin(ctx, rt, tx, b, cause, prior, now)
+	}
 	if err != nil {
 		slog.Warn("same-session resume failed; falling through to the exit path",
 			"binding", b.Name, "round", b.Round, "session", sess, "err", err)
 		return b, false, nil
 	}
-	note := fmt.Sprintf("%s %s of %s after %s: same candidate, not counted",
-		sameSessionNotePrefix, sess, b.BuilderCandidate, cause)
-	return settleResumed(tx, b, next, keep, prior, note, now)
+	return next, true, tx.SaveWithLog(next, entry)
 }

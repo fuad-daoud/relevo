@@ -8,9 +8,7 @@
     "planners_cap": 4,
     "scopes": true,
     "slice": "relevo.slice",
-    "quota": "150%",
-    "isolation": "container",
-    "image": "registry.example/relevo-builder:latest"
+    "quota": "150%"
   },
   "last_contact": "2026-01-02T05:04:05Z",
   "owners": [

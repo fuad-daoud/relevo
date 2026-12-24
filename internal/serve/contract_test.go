@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
@@ -29,14 +30,14 @@ var update = flag.Bool("update", false, "update golden files")
 
 var fixedTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-func fixedKeypair() remote.Keypair {
+func fixedKeypair() keys.Keypair {
 	var seed [32]byte
 	for i := range seed {
 		seed[i] = byte(i + 1)
 	}
 	priv := ed25519.NewKeyFromSeed(seed[:])
 	pub := priv.Public().(ed25519.PublicKey)
-	return remote.Keypair{Private: priv, Public: pub}
+	return keys.Keypair{Private: priv, Public: pub}
 }
 
 func assertGolden(t *testing.T, name string, got []byte) {
@@ -72,8 +73,6 @@ type routeEntry struct {
 
 var registeredRoutes = []routeEntry{
 	{"GET /v1/whoami", "GET", "/v1/whoami"},
-	{"GET /v1/candidates", "GET", "/v1/candidates"},
-	{"GET /v1/actors/{actor}", "GET", "/v1/actors/test-actor"},
 	{"POST /v1/bindings", "POST", "/v1/bindings"},
 	{"GET /v1/bindings", "GET", "/v1/bindings"},
 	{"GET /v1/bindings/{name}", "GET", "/v1/bindings/test-binding"},
@@ -89,6 +88,9 @@ var registeredRoutes = []routeEntry{
 	{"GET /v1/bindings/{name}/rounds/{n}/artifacts", "GET", "/v1/bindings/test-binding/rounds/1/artifacts"},
 	{"GET /v1/bindings/{name}/rounds/{n}/artifacts/{rel...}", "GET", "/v1/bindings/test-binding/rounds/1/artifacts/findings.md"},
 	{"GET /v1/bindings/{name}/rounds/{n}/bundle", "GET", "/v1/bindings/test-binding/rounds/1/bundle"},
+	{"GET /v1/bindings/{name}/rounds/{n}/manifest", "GET", "/v1/bindings/test-binding/rounds/1/manifest"},
+	{"GET /v1/bindings/{name}/rounds/{n}/content/{hash}", "GET", "/v1/bindings/test-binding/rounds/1/content/abc?from=0"},
+	{"GET /v1/unconfirmed", "GET", "/v1/unconfirmed"},
 	{"POST /v1/bindings/{name}/rounds/{n}/ack", "POST", "/v1/bindings/test-binding/rounds/1/ack"},
 	{"POST /v1/bindings/{name}/unavailable", "POST", "/v1/bindings/test-binding/unavailable"},
 	{"POST /v1/chains", "POST", "/v1/chains"},
@@ -98,9 +100,11 @@ var registeredRoutes = []routeEntry{
 	{"POST /v1/chains/{name}/done", "POST", "/v1/chains/test-chain/done"},
 	{"POST /v1/unavailable", "POST", "/v1/unavailable"},
 	{"POST /v1/available", "POST", "/v1/available"},
+	{"GET /v1/candidates", "GET", "/v1/candidates"},
+	{"GET /v1/actors/{actor}", "GET", "/v1/actors/builder"},
 }
 
-func testSignedRequest(t *testing.T, kp remote.Keypair, method, target string, body []byte) *http.Request {
+func testSignedRequest(t *testing.T, kp keys.Keypair, method, target string, body []byte) *http.Request {
 	t.Helper()
 	var bodyReader io.Reader
 	var sum []byte
@@ -142,8 +146,8 @@ func TestContractRoutes(t *testing.T) {
 	handler := srv.Handler()
 
 	kp := fixedKeypair()
-	pubLine := remote.MarshalPublic(kp.Public, "client1")
-	if _, err := srv.clients.Add("client1", pubLine, "", fixedTime); err != nil {
+	pubLine := keys.MarshalPublic(kp.Public, "client1")
+	if _, err := srv.clients.Add("client1", pubLine, fixedTime); err != nil {
 		t.Fatalf("clients.Add: %v", err)
 	}
 
@@ -257,8 +261,6 @@ func TestContractStatusDocument(t *testing.T) {
 		Scopes:          true,
 		Slice:           "relevo.slice",
 		Quota:           "150%",
-		Isolation:       "container",
-		Image:           "registry.example/relevo-builder:latest",
 	}
 
 	owner1 := OwnerStatus{

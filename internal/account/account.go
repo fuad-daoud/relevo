@@ -5,6 +5,7 @@ package account
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -35,6 +36,10 @@ type Account struct {
 	Integration string   `json:"integration,omitempty"`
 	Label       string   `json:"label,omitempty"`
 }
+
+// ErrNoDirectory is an account without the directory of its login. Which one that is only
+// the machine knows that has the login, so an account of another machine comes without it.
+var ErrNoDirectory = errors.New("it has no directory on this machine")
 
 // Set is a parsed accounts section, in config order.
 type Set []Account
@@ -81,12 +86,12 @@ func validate(name string, i int, a Account) error {
 	switch a.Harness {
 	case Claude:
 		if a.ConfigDir == "" {
-			return fmt.Errorf("%s: account %d: %s: config_dir is required for a claude account", name, i, a.Name)
+			return fmt.Errorf("%s: account %d: %s: config_dir is required for a claude account%w", name, i, a.Name, silently{ErrNoDirectory})
 		}
 		return foreignSelector(name, i, a, a.Home != "" || a.Integration != "" || a.Label != "", "home", "integration", "label")
 	case Codex:
 		if a.Home == "" {
-			return fmt.Errorf("%s: account %d: %s: home is required for a codex account", name, i, a.Name)
+			return fmt.Errorf("%s: account %d: %s: home is required for a codex account%w", name, i, a.Name, silently{ErrNoDirectory})
 		}
 		return foreignSelector(name, i, a, a.ConfigDir != "" || a.Integration != "" || a.Label != "", "config_dir", "integration", "label")
 	case OpenCode:
@@ -100,6 +105,13 @@ func validate(name string, i int, a Account) error {
 		return fmt.Errorf("%s: account %d: %s: unknown harness %q (known: claude, codex, opencode)", name, i, a.Name, a.Harness)
 	}
 }
+
+// silently is an error that callers can look for and that adds nothing to the text.
+type silently struct{ error }
+
+func (silently) Error() string { return "" }
+
+func (s silently) Unwrap() error { return s.error }
 
 // foreignSelector refuses a selector field that belongs to another kind, which
 // is how an account that cannot be honoured is caught at load rather than at

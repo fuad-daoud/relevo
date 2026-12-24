@@ -319,7 +319,7 @@ func TestChainSendPendingResolvesAwaitedFromState(t *testing.T) {
 
 	row := chainStoredRow(t, rt, "shop")
 	if row.AwaitingMember != "" {
-		t.Fatalf("awaiting column = %q, want empty for a custom workflow", row.AwaitingMember)
+		t.Fatalf("awaiting column = %q, want empty for an actor with no legacy part", row.AwaitingMember)
 	}
 	st, err := chain.WorkflowState(row)
 	if err != nil {

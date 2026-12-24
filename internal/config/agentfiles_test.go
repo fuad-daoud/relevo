@@ -68,7 +68,7 @@ func agentItemBody(items map[string]string) []byte {
 	return body
 }
 
-// agentsStore is one store with the applier bound the way sharedDocs binds the
+// agentsStore is one store with the applier bound the way internal/relevo binds the
 // real one, over a temporary root. The applier is the disk one rather than the
 // memory one because the capture reads the disk directly -- that is how it
 // costs one stat per unchanged file -- so a memory applier would let a capture
@@ -76,7 +76,7 @@ func agentItemBody(items map[string]string) []byte {
 func agentsStore(t *testing.T) (*Store, diskApplier) {
 	t.Helper()
 	root := t.TempDir()
-	return openStore(t).WithFiles(diskApplier{root: root}, root), diskApplier{root: root}
+	return openStore(t).WithFiles(diskApplier{root: root}), diskApplier{root: root}
 }
 
 // writeAgentFile puts a definition on disk at where the applier says it goes.
@@ -296,63 +296,47 @@ func quoteBase64(s string) string {
 	return `"` + base64.StdEncoding.EncodeToString([]byte(s)) + `"`
 }
 
-// TestNativeFileChangeStampsAndSignals pins that a definition a person edited
-// on disk is a config edit: the capture stamps the agents item and signals the
-// document, exactly as `relevo config set` would, and a file nobody edited
-// costs neither.
-func TestNativeFileChangeStampsAndSignals(t *testing.T) {
+// TestNativeFileChangeStamps pins the other half of the capture: a hand edit on
+// disk is a config edit, so the capture stamps the agents item exactly as `relevo
+// config set` would, and a file nobody edited costs no stamp.
+func TestNativeFileChangeStamps(t *testing.T) {
 	t.Parallel()
 	store, applier := agentsStore(t)
+	key := itemKey(Agents, "my-agent")
 	item := nativeItem("my-agent", "writer",
 		map[string]roles.DefRow{"claude": {Agent: "my-native"}}, map[string]string{"claude": "original"})
 	store.setAgent(t, item)
-	if err := clearDocSignals(store); err != nil {
-		t.Fatalf("clear signals: %v", err)
+	stampNow := func() string {
+		t.Helper()
+		stamp, _ := writeStamp(t, store, key)
+		return stamp
 	}
+	seeded := stampNow()
 
-	// Nothing on disk: the capture reads nothing and signals nothing.
+	// Nothing on disk: the capture reads nothing and stamps nothing.
 	if changed, err := store.CaptureAgentFiles(); err != nil || changed {
 		t.Fatalf("CaptureAgentFiles with no file = %v, %v; want nothing", changed, err)
 	}
-	signals, err := store.db.DocSignals()
-	if err != nil {
-		t.Fatalf("DocSignals: %v", err)
-	}
-	if hasConfigSignal(signals) {
-		t.Errorf("signals = %v, want the config document unsignalled", signals)
+	if got := stampNow(); got != seeded {
+		t.Errorf("stamp = %q after a capture of nothing, want the unchanged %q", got, seeded)
 	}
 
-	// A person writes the file: the capture stores it, stamps the item and
-	// signals the document, exactly as `relevo config set` would.
 	writeAgentFile(t, applier, "claude", "my-native", "a person's definition\n")
 	if changed, err := store.CaptureAgentFiles(); err != nil || !changed {
 		t.Fatalf("CaptureAgentFiles after an edit = %v, %v; want the edit stored", changed, err)
 	}
-	stamp, ok, err := store.Doc().ItemWriteStamp(itemKey(Agents, "my-agent"))
-	if err != nil || !ok || stamp == 0 {
-		t.Errorf("the agents item stamp = %v, %v, %v; want one", stamp, ok, err)
-	}
-	signals, err = store.db.DocSignals()
-	if err != nil {
-		t.Fatalf("DocSignals: %v", err)
-	}
-	if !hasConfigSignal(signals) {
-		t.Errorf("signals = %v, want the config document signalled", signals)
+	edited := stampNow()
+	if !stampAfter(t, edited, seeded) {
+		t.Errorf("stamp = %q after an edit, want one later than %q", edited, seeded)
 	}
 
-	// A second capture of an unchanged file signals nothing new: a capture on
-	// every steady attempt that stamped every time would make the config
-	// re-export itself forever.
-	if err := clearDocSignals(store); err != nil {
-		t.Fatalf("clear signals: %v", err)
-	}
+	// A capture that stamped an unchanged file would make a machine nobody touched
+	// win over every peer's edit.
 	if changed, err := store.CaptureAgentFiles(); err != nil || changed {
 		t.Fatalf("CaptureAgentFiles with nothing edited = %v, %v; want nothing", changed, err)
 	}
-	if signals, err = store.db.DocSignals(); err != nil {
-		t.Fatalf("DocSignals: %v", err)
-	} else if hasConfigSignal(signals) {
-		t.Errorf("an unchanged capture signalled the document: %v", signals)
+	if got := stampNow(); got != edited {
+		t.Errorf("stamp = %q after a capture with nothing edited, want the unchanged %q", got, edited)
 	}
 }
 
@@ -383,7 +367,7 @@ func TestAgentFileIsNeverExecutable(t *testing.T) {
 func TestAgentFilePathRefusesBadNames(t *testing.T) {
 	t.Parallel()
 	applier := memApplier{root: t.TempDir()}
-	for _, name := range []string{"", ".", "..", "a/b", "a\\b", strings.Repeat("a", maxHookComponent+1), "a\x00b"} {
+	for _, name := range []string{"", ".", "..", "a/b", "a\\b", strings.Repeat("a", maxAgentComponent+1), "a\x00b"} {
 		if _, err := applier.AgentFilePath("claude", name); err == nil {
 			t.Errorf("AgentFilePath(claude, %q) = no error, want a refusal", name)
 		}
@@ -414,11 +398,11 @@ func TestAgentFilesMemberSurvivesASectionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("splits: %v", err)
 	}
-	if !strings.Contains(string(items["my-agent"]), AgentsFilesMember) {
-		t.Errorf("the stored item = %s, want the files member", items["my-agent"])
+	if !strings.Contains(string(items.get("my-agent")), AgentsFilesMember) {
+		t.Errorf("the stored item = %s, want the files member", items.get("my-agent"))
 	}
-	if _, err := joins(Agents, items); err != nil {
-		t.Fatalf("joins: %v", err)
+	if again := joins(Agents, items); !sameValue(again, body) {
+		t.Errorf("joined again = %s, want %s", again, body)
 	}
 }
 
@@ -433,8 +417,8 @@ func (s *Store) setAgent(t *testing.T, item string) {
 		if err != nil {
 			t.Fatalf("splits: %v", err)
 		}
-		for name, raw := range items {
-			names[name] = string(raw)
+		for _, it := range items {
+			names[it.name] = string(it.value)
 		}
 	}
 	names["my-agent"] = item
@@ -443,13 +427,13 @@ func (s *Store) setAgent(t *testing.T, item string) {
 	}
 }
 
-// applyAgent applies one arriving agents item through the importer's path and
+// applyAgent applies one arriving agents item as ApplyIn does and
 // reports whether it landed.
 func (s *Store) applyAgent(t *testing.T, name, item string) (bool, error) {
 	t.Helper()
 	var landed bool
 	err := s.db.Tx(func(tx *db.Tx) error {
-		refusal, err := s.applyKeyIn(tx, Agents, name, json.RawMessage(item))
+		refusal, err := s.Doc().ApplyIn(tx, itemKey(Agents, name), json.RawMessage(item), Arrival{Stamp: 1 << 40, Machine: "01PEER"})
 		landed = refusal == nil && err == nil
 		if refusal != nil {
 			return nil
@@ -459,7 +443,8 @@ func (s *Store) applyAgent(t *testing.T, name, item string) (bool, error) {
 	if err != nil {
 		return landed, err
 	}
-	return landed, nil
+	_, err = s.RenderArrived(func(string) error { return nil })
+	return landed, err
 }
 
 // agentDoc reads one stored agents item as the document carries it.
@@ -467,7 +452,7 @@ func (s *Store) agentDoc(t *testing.T, name string) (AgentEntryDoc, error) {
 	t.Helper()
 	var body []byte
 	if err := s.db.Tx(func(tx *db.Tx) error {
-		raw, _, err := tx.ConfigGet(string(Agents))
+		raw, _, err := storedBody(tx, Agents)
 		body = raw
 		return err
 	}); err != nil {
@@ -477,7 +462,7 @@ func (s *Store) agentDoc(t *testing.T, name string) (AgentEntryDoc, error) {
 	if err != nil {
 		return AgentEntryDoc{}, err
 	}
-	return ParseAgentEntryDoc(name, items[name])
+	return ParseAgentEntryDoc(name, items.get(name))
 }
 
 // agentSection is the stored agents body as text.
@@ -498,8 +483,8 @@ func (s *Store) putAgentHash(t *testing.T, cache map[string]agentFileValue) {
 	if err != nil {
 		t.Fatalf("marshal cache: %v", err)
 	}
-	if err := s.db.KVPut(agentHashMarker, encoded); err != nil {
-		t.Fatalf("KVPut %s: %v", agentHashMarker, err)
+	if err := s.db.Tx(func(tx *db.Tx) error { return tx.MetaPut(agentHashKey, string(encoded)) }); err != nil {
+		t.Fatalf("MetaPut %s: %v", agentHashKey, err)
 	}
 }
 
@@ -575,10 +560,8 @@ func TestAgentCaptureSkipsWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// TestSafeAgentComponentAndRenderBinding pins the two seams the document
-// exposes to the applier: the component rule, and the binding that lets an
-// arriving agents item queue its re-render.
-func TestSafeAgentComponentAndRenderBinding(t *testing.T) {
+// TestSafeAgentComponent pins which names can be a part of the path of an agent's file.
+func TestSafeAgentComponent(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"fine", "my-native", "a.b_c"} {
 		if err := SafeAgentComponent(name); err != nil {
@@ -590,15 +573,58 @@ func TestSafeAgentComponentAndRenderBinding(t *testing.T) {
 			t.Errorf("SafeAgentComponent(%q) = nil, want a refusal", name)
 		}
 	}
+}
 
-	base := openStore(t)
-	var queued []string
-	bound := base.WithAgentRenders(func(agent string) { queued = append(queued, agent) })
-	bound.queueAgentRender("my-agent")
-	if len(queued) != 1 || queued[0] != "my-agent" {
-		t.Errorf("the renderer saw %v, want [my-agent]", queued)
+// TestAnAgentNameIsOnePathComponent pins the refusal on the agent's own name, which
+// names the file an applier writes.
+func TestAnAgentNameIsOnePathComponent(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"", "..", "a/b", `a\b`} {
+		doc := AgentEntryDoc{Name: name, Entry: roles.AgentEntry{Shape: "writer"}}
+		if err := ValidateAgentEntryDoc(doc); !errors.Is(err, ErrAgentPath) {
+			t.Errorf("ValidateAgentEntryDoc of %q = %v, want the path refusal", name, err)
+		}
 	}
-	// A store with no renderer still lands its items; only the render is
-	// skipped, so this must not panic.
-	base.queueAgentRender("my-agent")
+}
+
+// TestACaptureNeverUndoesAnEditMadeWhileItReadTheDisk changes the document between
+// the two halves of a capture. What the disk said is then of an older agent.
+func TestACaptureNeverUndoesAnEditMadeWhileItReadTheDisk(t *testing.T) {
+	t.Parallel()
+	for name, meanwhile := range map[string]string{
+		"edited":  nativeItem("my-agent", "reader", map[string]roles.DefRow{"claude": {Agent: "my-native"}}, nil),
+		"removed": "{}",
+	} {
+		store, applier := agentsStore(t)
+		path := writeAgentFile(t, applier, "claude", "my-native", "# first\n")
+		store.setAgent(t, nativeItem("my-agent", "writer", map[string]roles.DefRow{"claude": {Agent: "my-native"}}, nil))
+		writeFile(t, path, "# edited by hand\n", 0o644)
+		captured, err := store.captureAgents()
+		if err != nil || captured == nil {
+			t.Fatalf("%s: captureAgents = %v, %v, want the edit", name, captured, err)
+		}
+
+		// Without a file applier the write makes no capture of its own.
+		plain := *store
+		plain.files = nil
+		if meanwhile == "{}" {
+			mustPut(t, &plain, Agents, meanwhile)
+		} else {
+			plain.setAgent(t, meanwhile)
+		}
+		before := settingRows(t, store)
+		if changed, err := store.storeCaptured(captured); err != nil || changed {
+			t.Errorf("%s: storeCaptured = %v, %v, want nothing stored", name, changed, err)
+		}
+		requireChanged(t, before, settingRows(t, store))
+		if meanwhile == "{}" {
+			continue
+		}
+		if changed, err := store.CaptureAgentFiles(); err != nil || !changed {
+			t.Errorf("%s: the next capture = %v, %v, want the file read again", name, changed, err)
+		}
+		if doc, err := store.agentDoc(t, "my-agent"); err != nil || string(doc.Files["claude"].Contents) != "# edited by hand\n" {
+			t.Errorf("%s: the stored file = %q, %v, want the edit", name, doc.Files["claude"].Contents, err)
+		}
+	}
 }

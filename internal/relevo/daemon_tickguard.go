@@ -11,13 +11,13 @@ import (
 // The binding's revision covers every fact the done path reads -- the record
 // JSON with its consults and owed-halt marker, the log's extent, the sealed
 // files, the binding directory -- so a binding whose revision has not moved
-// since its last full pass is left alone. The revision cannot see three
+// since its last full pass is left alone. The revision cannot see four
 // things the done path can still owe, and each is a live check: a payload a
 // push route admitted and never confirmed, whose read-back and horizon expiry
 // patch the entry in place and no other route can take it; a round whose
 // files still wait in the binding directory for a seal that can hinge on the
-// stream going quiet or the artifact cap rising, neither a store write; and
-// an open consult or owed halt, which the tick's own binding already names.
+// stream going quiet, which is no store write; a round whose news waits to be told
+// until its last file is saved; and an open consult or owed halt, which the tick's own binding already names.
 //
 // Active and paused bindings never take the guard: their reconcile reads the
 // builder process's liveness, clocks, the server's state and delivery
@@ -39,7 +39,7 @@ func (d *Daemon) doneTickSkip(b store.Binding) (string, bool) {
 		// let the next tick read again.
 		return "", false
 	}
-	if st.AdmitsOpen > 0 || st.RoundsOnDisk > 0 {
+	if st.AdmitsOpen > 0 || st.RoundsOnDisk > 0 || st.RoundsOwing > 0 {
 		return st.Rev, false
 	}
 	return st.Rev, d.tickPassed[b.Name] == st.Rev

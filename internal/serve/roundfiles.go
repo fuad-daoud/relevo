@@ -3,9 +3,8 @@ package serve
 import (
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"net/http"
-	"os"
 	"strconv"
 
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -105,27 +104,23 @@ func parseLogFrom(r *http.Request, kind string, w http.ResponseWriter) (fromOffs
 
 // readRoundBytes reads a round file: the log is its NNN-builder.log when one
 // exists, otherwise its rendered stream; every other kind comes from disk or the
-// sealed row.
-func readRoundBytes(rt relevo.Runtime, name string, n int, kind, path string, b store.Binding) ([]byte, bool) {
-	if kind != "log" {
-		data, err := rt.Store.ReadFile(path)
-		return data, err == nil
-	}
+// sealed row. found is false where the round has no such file, or where its runner left
+// something in its place that will never read: the client then halts on the missing
+// report. Any other failure is an error, which the client tries again, because it
+// delivers a round without the file that it was told is missing.
+func readRoundBytes(rt relevo.Runtime, name string, n int, kind, path string, b store.Binding) (data []byte, found bool, err error) {
 	read := func(p string) ([]byte, bool, error) {
 		d, err := rt.Store.ReadFile(p)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, false, nil
-			}
-			return nil, false, err
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, store.ErrUnreadableOutput) {
+			return nil, false, nil
 		}
-		return d, true, nil
+		return d, err == nil, err
 	}
-	text, _, found, err := relevo.RoundTranscript(rt.Store, name, n, b.Builder, read)
-	if err != nil || !found {
-		return nil, false
+	if kind != "log" {
+		return read(path)
 	}
-	return text, true
+	data, _, found, err = relevo.RoundTranscript(rt.Store, name, n, b.Builder, read)
+	return data, found, err
 }
 
 func writeLogHeaders(w http.ResponseWriter, data []byte, fromOffset int64, hasFrom bool) {
@@ -185,7 +180,11 @@ func (s *Server) handleRoundFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	data, found := readRoundBytes(rt, name, n, kind, path, b)
+	data, found, err := readRoundBytes(rt, name, n, kind, path, b)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "", err.Error())
+		return
+	}
 	if !found {
 		writeErr(w, http.StatusNotFound, remote.CodeNotFound, "file not found")
 		return
@@ -198,110 +197,4 @@ func (s *Server) handleRoundFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
-}
-
-func (s *Server) handleRoundBundle(w http.ResponseWriter, r *http.Request) {
-	caller := callerOf(r)
-	name := r.PathValue("name")
-	b, rt, err := s.loadBinding(caller, name)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, remote.CodeNotFound, "not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, remote.CodeInvalid, "malformed client id")
-		return
-	}
-	if !Allowed(caller, "bundle", b) {
-		writeErr(w, http.StatusNotFound, remote.CodeNotFound, "not found")
-		return
-	}
-
-	n, err := strconv.Atoi(r.PathValue("n"))
-	if err != nil || b.Serve == nil || n != b.Serve.ClosedRound {
-		writeErr(w, http.StatusNotFound, remote.CodeNotFound, "round not closed")
-		return
-	}
-	if b.Branch == "" {
-		// A branchless member -- a chain reader sharing the builder's tree --
-		// has no branch to bundle.
-		writeErr(w, http.StatusNotFound, remote.CodeNotFound, "no branch")
-		return
-	}
-
-	bare := b.Serve.BareRepo
-	refs := []string{"refs/heads/" + b.Branch}
-	if b.Serve.DirtyCommit != "" {
-		refs = append(refs, fmt.Sprintf("refs/relevo/%s/round-%d", name, n))
-	}
-	since := r.URL.Query().Get("since")
-
-	snap, err := rt.Transport.Snapshot(r.Context(), bare, refs, since)
-	if err != nil {
-		if errors.Is(err, remote.ErrSinceUnknown) {
-			writeErr(w, http.StatusUnprocessableEntity, remote.CodeNotFastForward, "since is not an ancestor of the result")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "", err.Error())
-		return
-	}
-
-	if snap.Empty {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	defer func() { _ = snap.Body.Close() }()
-
-	w.Header().Set("Content-Type", snap.ContentType)
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, snap.Body)
-}
-
-func (s *Server) handleAckRound(w http.ResponseWriter, r *http.Request) {
-	caller := callerOf(r)
-	name := r.PathValue("name")
-	b, rt, err := s.loadBinding(caller, name)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, remote.CodeNotFound, "not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, remote.CodeInvalid, "malformed client id")
-		return
-	}
-	if !Allowed(caller, "ack", b) {
-		writeErr(w, http.StatusNotFound, remote.CodeNotFound, "not found")
-		return
-	}
-
-	n, err := strconv.Atoi(r.PathValue("n"))
-	if err != nil || b.Serve == nil || n > b.Serve.ClosedRound {
-		writeErr(w, http.StatusConflict, remote.CodeRoundOpen, fmt.Sprintf("round %d is not closed", n))
-		return
-	}
-
-	err = rt.Store.WithLock(func(tx *store.Tx) error {
-		b2, err := tx.Load(name)
-		if err != nil {
-			return err
-		}
-		if b2.Serve != nil && n > b2.Serve.AckedRound {
-			b2.Serve.AckedRound = n
-		}
-		if err := tx.Save(b2); err != nil {
-			return err
-		}
-		_, err = settleServed(tx, name, n)
-		return err
-	})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "", err.Error())
-		return
-	}
-
-	if reloaded, err := rt.Store.Load(name); err == nil {
-		b = reloaded
-	}
-	entries, _ := rt.Store.ReadLog(name)
-	writeJSON(w, http.StatusOK, s.servedView(rt, b, entries))
 }

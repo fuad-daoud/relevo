@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,5 +153,44 @@ func TestExportImportCarriesActorOutputs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(act.Outputs, wantOutputs) {
 		t.Errorf("imported actor outputs = %+v, want %+v", act.Outputs, wantOutputs)
+	}
+}
+
+// TestLoadNamesTheLegacyKeysThatActorsHide pins that a key which no longer decides
+// anything is named, and that nothing is said of it while it still decides.
+func TestLoadNamesTheLegacyKeysThatActorsHide(t *testing.T) {
+	t.Parallel()
+	s := openStore(t)
+	seedSharedDoc(t, s, map[Section]string{
+		Candidates: `[{"name":"a","harness":"claude","provider":"anthropic","model":"m"},` +
+			`{"name":"b","harness":"claude","provider":"anthropic","model":"n","roles":["builder"],"tier":"edit"}]`,
+		Policy: `{"order":{"builder":["b"]},"tier":{"builder":"edit"}}`,
+	})
+	hidden := []string{
+		"config: policy.order is ignored; actors decide",
+		"config: policy.tier is ignored; actors decide",
+		"config: candidates[1].roles is ignored; actors decide",
+		"config: candidates[1].tier is ignored; actors decide",
+	}
+	legacy := func() []string {
+		t.Helper()
+		L, err := s.Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		var out []string
+		for _, w := range L.Warnings {
+			if strings.Contains(w, "actors decide") {
+				out = append(out, w)
+			}
+		}
+		return out
+	}
+	if got := legacy(); got != nil {
+		t.Errorf("warnings without actors = %q, want none", got)
+	}
+	seedSharedDoc(t, s, map[Section]string{Agents: docAgents, Actors: `{"b1":{"shape":"writer","agent":"my-exec","candidates":["a"]}}`})
+	if got := legacy(); !slices.Equal(got, hidden) {
+		t.Errorf("warnings = %q, want %q", got, hidden)
 	}
 }

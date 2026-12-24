@@ -14,24 +14,30 @@ import (
 
 // flowShippedReviewWorkflow is a one-plan workflow whose review step names the
 // shipped review seed, so a send exercises the shipped template rendering.
-const flowShippedReviewWorkflow = `name: shippedseed
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: review } }
-  review: { run: assistant, seed: shipped:review, on: { verdict=pass: done, verdict=changes: done } }
+const flowShippedReviewWorkflow = `{
+  "name": "shippedseed",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "review"}},
+    "review": {"run": "assistant", "seed": "shipped:review", "on": {"verdict=pass": "done", "verdict=changes": "done"}}
+  }
+}
 `
 
 // flowPlanDiffWorkflow is a one-plan workflow whose review step names the
 // shipped review seed, so the plan's cumulative diff renders into the seed.
-const flowPlanDiffWorkflow = `name: plandiff
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: review } }
-  review: { run: assistant, seed: shipped:review, on: { verdict=pass: done, verdict=changes: done } }
+const flowPlanDiffWorkflow = `{
+  "name": "plandiff",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "review"}},
+    "review": {"run": "assistant", "seed": "shipped:review", "on": {"verdict=pass": "done", "verdict=changes": "done"}}
+  }
+}
 `
 
 // TestWorkflowSendRendersShippedSeed pins the engine's shipped seed: a review
@@ -205,18 +211,21 @@ func writeGapReaderOutput(t *testing.T, body []byte) string {
 
 // flowDiffSeedWorkflow is a workflow whose second step's seed names the closed
 // build round's diff, so a wrong artifact key would render the next round's.
-const flowDiffSeedWorkflow = `name: diffseed
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: use } }
-  use: { run: assistant, seed: "the diff: {{build.diff}}", on: { verdict=pass: done, verdict=changes: done } }
+const flowDiffSeedWorkflow = `{
+  "name": "diffseed",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "use"}},
+    "use": {"run": "assistant", "seed": "the diff: {{build.diff}}", "on": {"verdict=pass": "done", "verdict=changes": "done"}}
+  }
+}
 `
 
 // TestWorkflowCloseKeysTheClosedRoundsDiff pins the artifact's round: a build
 // close has already advanced the binding to the next round, so the diff artifact
-// it keys must be the round that closed. A custom workflow whose next seed names
+// it keys must be the round that closed. A step whose seed names
 // {{build.diff}} then resolves to that closed round's diff, not a path for a
 // round that never captured one.
 func TestWorkflowCloseKeysTheClosedRoundsDiff(t *testing.T) {

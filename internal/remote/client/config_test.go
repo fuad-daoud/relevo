@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -42,7 +43,7 @@ func TestServersRoundTrip(t *testing.T) {
 }
 
 func TestEnrollLine(t *testing.T) {
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -57,7 +58,7 @@ func TestEnrollLine(t *testing.T) {
 		}
 	}
 
-	pub, err := remote.ParsePublic(line)
+	pub, err := keys.ParsePublic(line)
 	if err != nil {
 		t.Fatalf("ParsePublic(EnrollLine): %v", err)
 	}

@@ -18,10 +18,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/hooks"
-	"github.com/fuad-daoud/relevo/internal/installation"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
-	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/release"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -32,31 +30,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 	"github.com/fuad-daoud/relevo/internal/uplink"
 )
-
-// hooksRunLog is the hook run log over d's machine-local file. A nil log
-// records nothing, so a caller with no database open wires the nil it already
-// gets from a nil handle.
-func hooksRunLog(d *db.DB) hooks.RunLog {
-	if d == nil {
-		return nil
-	}
-	return hooks.NewKVLog(db.TxKV{DB: d.LocalOrSelf()})
-}
-
-// newHooksDispatcher fans every event out to the local hooks.d dispatcher and,
-// when notify.webhooks is non-empty, a WebhookSink beside it.
-func newHooksDispatcher(hooksCfg hooks.Config, pol policy.Policy) hooks.Dispatcher {
-	sinks := []hooks.Dispatcher{hooks.NewLocalDispatcher(hooksCfg, hooks.NewOSExecutor(hooksCfg.Log))}
-
-	if pol.Notify != nil && len(pol.Notify.Webhooks) > 0 {
-		sinks = append(sinks, &hooks.WebhookSink{
-			Hooks: pol.Notify.Webhooks,
-			Runs:  hooksCfg.Log,
-		})
-	}
-
-	return hooks.MultiDispatcher(sinks)
-}
 
 // opencodeServiceFiles returns candidate service.json paths in preference order:
 // the state dir first, then the config dir.
@@ -96,6 +69,7 @@ func captureAgyEnv() {
 		return
 	}
 	st := store.New(root)
+	defer func() { _ = st.Close() }()
 	d, err := st.DB()
 	if err != nil {
 		return
@@ -116,7 +90,7 @@ func captureAgyEnv() {
 // would.
 func newDeliverers(st *store.Store) map[string]delivery.MasterMindDeliverer {
 	deliverers := map[string]delivery.MasterMindDeliverer{}
-	// DBIfExists, not DB: a root with no relevo.db yet -- `daemon
+	// DBIfExists, not DB: a root with no stores yet -- `daemon
 	// --preflight` and `--check` run against one -- must not get a database
 	// conjured into it just because a deliverer was wired.
 	if d, derr := st.DBIfExists(); derr == nil && d != nil {
@@ -141,27 +115,24 @@ func newDeliverers(st *store.Store) map[string]delivery.MasterMindDeliverer {
 // <userConfigRoot>/relevo is imported into it first and removed.
 // aliases.json is never read.
 //
-// The handle is opened through openDB, so a client reaches the machine database
-// through the owner once the route is installed, while the store the runtime
-// carries opens its own dialled handle on first use. The daemon instead hands
-// its one shared handle to newRuntimeOn.
+// The handle serves the store too, so a verb opens each file once.
 func newRuntime() (relevo.Runtime, error) {
 	root, err := tmpdir.DefaultRoot()
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
 
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
-	return newRuntimeWith(root, d, store.New(root))
+	return newRuntimeWith(root, d)
 }
 
-// newRuntimeOn constructs the daemon's runtime over the one handle it opened
-// and serves: the runtime's store borrows d, so the file is opened exactly once.
+// newRuntimeOn constructs the daemon's runtime over the one handle it
+// opened: the runtime's store borrows d, so the file is opened exactly once.
 func newRuntimeOn(root string, d *db.DB) (relevo.Runtime, error) {
-	rt, err := newRuntimeWith(root, d, store.NewShared(root, "", d))
+	rt, err := newRuntimeWith(root, d)
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
@@ -171,41 +142,28 @@ func newRuntimeOn(root string, d *db.DB) (relevo.Runtime, error) {
 	if err := relevo.ConvertLegacyChains(rt); err != nil {
 		slog.Warn("chains not converted to workflows", "err", err)
 	}
+	// The daemon's own reads of the history go through the same handle.
+	rt.DB = d
 	return rt, nil
 }
 
-// newRuntimeWith is the one body both constructors share: the config store reads,
-// imports and migrates through d, and buildRuntime wires the runtime over st.
-func newRuntimeWith(root string, d *db.DB, st *store.Store) (relevo.Runtime, error) {
+// newRuntimeWith is the one body both constructors share: the config store reads
+// and imports through d, and the runtime's store borrows it.
+func newRuntimeWith(root string, d *db.DB) (relevo.Runtime, error) {
 	cs := config.Open(d)
 
 	configDir, err := userConfigRoot()
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
-	if !d.Newer() {
-		dir := filepath.Join(configDir, "relevo")
-		if _, err := cs.As("import", "imported "+dir).ImportFiles(dir, time.Now().UTC()); err != nil {
-			return relevo.Runtime{}, err
-		}
-	} else {
-		// A schema a newer relevo wrote is never written by this binary.
-		slog.Warn("relevo.db schema is newer; config import skipped")
+	dir := filepath.Join(configDir, "relevo")
+	if _, err := cs.As("import", "imported "+dir).ImportFiles(dir, time.Now().UTC()); err != nil {
+		return relevo.Runtime{}, err
 	}
-
-	if !d.Newer() {
-		// Names are derived in memory by candidate.Parse either way, so a
-		// failure here is a warning, never a refusal to start.
-		if _, err := cs.EnsureCandidateNames(); err != nil {
-			slog.Warn("candidate names not written to config", "err", err)
-		}
-		// One-time migration of a pre-actors config to actors plus agents; an
-		// error is a warning too, and the old config keeps working.
-		if migrated, err := cs.MigrateToActors(); err != nil {
-			slog.Warn("config: roles not migrated to actors", "err", err)
-		} else if migrated {
-			slog.Info("config: roles migrated to actors (relevo config log)")
-		}
+	// Names are derived in memory by candidate.Parse either way, so a
+	// failure here is a warning, never a refusal to start.
+	if _, err := cs.EnsureCandidateNames(); err != nil {
+		slog.Warn("candidate names not written to config", "err", err)
 	}
 
 	L, err := cs.Load()
@@ -213,7 +171,7 @@ func newRuntimeWith(root string, d *db.DB, st *store.Store) (relevo.Runtime, err
 		return relevo.Runtime{}, err
 	}
 
-	rt, err := buildRuntime(root, L, st, true)
+	rt, err := buildRuntime(root, L, store.NewShared(root, "", d), true)
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
@@ -222,36 +180,20 @@ func newRuntimeWith(root string, d *db.DB, st *store.Store) (relevo.Runtime, err
 	return rt, nil
 }
 
-// openDB opens path: the machine database dials the owner when one is installed
-// and is opened directly otherwise, as is every other path.
-func openDB(path string) (*db.DB, error) {
-	if d, ok, err := openDBRoute(path); ok {
-		return d, err
-	}
-	return openDBDirect(path)
-}
-
-// openDBDirect opens path itself, ensuring its directory exists and minting the
-// installation file beside it. The machine-local file beside the shared
-// database is opened with it and runs the same migrations, so the split is a
-// placement decision rather than a schema fork.
-func openDBDirect(path string) (*db.DB, error) {
-	return openDBDirectWith(path, db.Options{})
-}
-
-// openDBDirectWith opens path like openDBDirect, with the busy waits tunable so
-// a caller that must fail fast does not wait out the defaults. The origin is
-// always the installation beside the path, never the caller's.
-func openDBDirectWith(path string, o db.Options) (*db.DB, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create %s: %w", filepath.Dir(path), err)
-	}
-	inst, err := installation.Load(filepath.Dir(path))
+// openDB opens the stores under root for a verb, and starts the daemon when root
+// is the machine's own and nothing serves it.
+func openDB(root string) (*db.DB, error) {
+	d, err := openDBDirect(root)
 	if err != nil {
 		return nil, err
 	}
-	o.Origin = inst.ID
-	return db.OpenSplit(path, o)
+	ensureDaemonFor(root)
+	return d, nil
+}
+
+// openDBDirect opens the stores under root and starts no daemon.
+func openDBDirect(root string) (*db.DB, error) {
+	return store.OpenStores(root, 0)
 }
 
 // newRuntimePeek constructs the runtime `relevo daemon --preflight` and
@@ -266,7 +208,7 @@ func newRuntimePeek() (relevo.Runtime, error) {
 		return relevo.Runtime{}, err
 	}
 
-	L, err := loadConfigReadOnly(root, filepath.Join(configDir, "relevo"), lockedDial)
+	L, err := loadConfigReadOnly(root, filepath.Join(configDir, "relevo"))
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
@@ -279,18 +221,15 @@ func newRuntimePeek() (relevo.Runtime, error) {
 // runtimeStores carries the database-backed seams buildRuntime wires: the
 // gates and latency records with the history handle beside them.
 type runtimeStores struct {
-	gates   db.KV
-	gatesDB *db.DB
+	gates   availability.GateStore
 	history *db.DB
 	claims  delivery.ClaimStore
 	waits   delivery.WaitClaimStore
-	runLog  hooks.RunLog
 }
 
 // openRuntimeStores opens the store's database for the gate, availability and
-// latency records. The history tables stay on the shared handle while the
-// machine's own records bind the machine-local file. When openGates is false
-// it returns zero stores: preflight and check open no database at all.
+// latency records. When openGates is false it returns zero stores: preflight and
+// check open no database at all.
 func openRuntimeStores(st *store.Store, openGates bool) (runtimeStores, error) {
 	var s runtimeStores
 	if !openGates {
@@ -300,48 +239,11 @@ func openRuntimeStores(st *store.Store, openGates bool) (runtimeStores, error) {
 	if err != nil {
 		return s, err
 	}
-	// These are this machine's own records, so they bind the machine-local
-	// file: the binding happens once here, so a later surface cannot reach
-	// the shared file by accident.
-	local := d.LocalOrSelf()
-	s.gates = local
-	// The gates document needs the handle that can open a transaction,
-	// rather than the bare kv surface the ledger reads and writes through.
-	s.gatesDB = local
-	s.claims = &delivery.KVClaims{KV: db.TxKV{DB: local}}
-	s.waits = &delivery.KVWaitClaims{KV: db.TxKV{DB: local}}
-	s.runLog = hooksRunLog(d)
-	// The one-time move of the two history documents into their tables runs
-	// here, before anything reads either history, so one pass covers every
-	// reader. A failure warns and leaves the documents in place for the next
-	// start to retry.
-	if moved, merr := availability.MigrateHistoryDocuments(local, d, d.Origin()); merr != nil {
-		slog.Warn("availability history documents not migrated", "err", merr)
-	} else if moved.Events+moved.Samples > 0 {
-		slog.Info("availability history documents moved into their tables",
-			"events", moved.Events, "samples", moved.Samples)
-	}
-	// The two history tables live in the shared file, so this is the handle
-	// every gate and latency display reads them through.
+	s.gates = availability.MachineGates(d)
+	s.claims = &delivery.KVClaims{KV: db.TxKV{DB: d}}
+	s.waits = &delivery.KVWaitClaims{KV: db.TxKV{DB: d}}
 	s.history = d
 	return s, nil
-}
-
-// wireRuntimeServices builds the hook dispatcher and the remote client over
-// the loaded config. A missing client key is not fatal: the doctor names it
-// once, and every remote path reports it when one is next run.
-func wireRuntimeServices(L config.Loaded, runLog hooks.RunLog, pol policy.Policy) (hooks.Dispatcher, relevo.RemoteClient, error) {
-	hooksCfg, err := resolveHooksConfig(L.Hooks, runLog)
-	if err != nil {
-		return nil, nil, err
-	}
-	dispatcher := newHooksDispatcher(hooksCfg, pol)
-
-	remoteClient, err := newRemoteClient(L.Servers, L.ClientKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	return dispatcher, remoteClient, nil
 }
 
 // opencodeSessionSeams wires the opencode session lookup when sqlite3 is on
@@ -381,7 +283,9 @@ func buildRuntime(root string, L config.Loaded, st *store.Store, openGates bool)
 		return relevo.Runtime{}, err
 	}
 
-	dispatcher, remoteClient, err := wireRuntimeServices(L, stores.runLog, pol)
+	// A missing client key is not fatal: the doctor names it once, and every
+	// remote path reports it when one is next run.
+	remoteClient, err := newRemoteClient(L.Servers, L.ClientKey)
 	if err != nil {
 		return relevo.Runtime{}, err
 	}
@@ -391,6 +295,9 @@ func buildRuntime(root string, L config.Loaded, st *store.Store, openGates bool)
 	tmpDir, runner, err := newRuntimeRunner(root)
 	if err != nil {
 		return relevo.Runtime{}, err
+	}
+	if openGates {
+		launch.SettleWith(st, runner, time.Now)
 	}
 
 	rt := relevo.Runtime{
@@ -402,7 +309,6 @@ func buildRuntime(root string, L config.Loaded, st *store.Store, openGates bool)
 		Accounts:       L.Accounts,
 		OpencodeAuth:   relevo.OSOpencodeAuth(opencodeDBPath()),
 		Gates:          stores.gates,
-		GatesDB:        stores.gatesDB,
 		History:        stores.history,
 		Policy:         pol,
 		Registry:       L.Registry,
@@ -412,7 +318,6 @@ func buildRuntime(root string, L config.Loaded, st *store.Store, openGates bool)
 		Prices:         prices,
 		Fetcher:        release.NewHTTPFetcher(release.Source(), 5*time.Second),
 		Now:            time.Now,
-		Hooks:          dispatcher,
 		Remote:         remoteClient,
 		// The transport depends only on the git client, not the servers
 		// section, so a server added while the daemon runs needs no rebuild.

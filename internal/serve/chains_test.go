@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -15,12 +16,15 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -32,21 +36,72 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
+// testChainSettings is what a machine sends for every actor the posted workflows
+// can reach without a security step, by the shared env's own candidate, changed
+// by edits.
+func testChainSettings(edits ...func(remote.ChainRoundSettings)) remote.ChainRoundSettings {
+	out := remote.ChainRoundSettings{}
+	for actor, agent := range map[string]string{"builder": "plan-executor", "reviewer": "reviewer", "lite-planner": "architect"} {
+		out[actor] = testSettings(func(s *remote.RoundSettings) { s.Actor, s.ActorDef = actor, roles.Actor{Agent: agent} })
+	}
+	for _, edit := range edits {
+		edit(out)
+	}
+	return out
+}
+
 // chainWireRequest is the create body every chain test starts from: one plan,
-// the default actor settings and a git identity.
-func chainWireRequest(name, repoID, base string) remote.CreateChainRequest {
+// the default workflow with two corrections, its actors' settings and a git
+// identity.
+func chainWireRequest(t *testing.T, name, repoID, base string) remote.CreateChainRequest {
+	t.Helper()
 	return remote.CreateChainRequest{
 		Name:       name,
 		RepoID:     repoID,
 		BaseCommit: base,
 		Plans:      []string{"# Plan 1\nDo the thing"},
-		Settings: remote.ChainSettings{
-			MaxCorrections: 2,
-			ReviewerActor:  "reviewer",
-			PlannerActor:   "researcher",
-		},
-		Author: &remote.GitIdentity{Name: "Test User", Email: "test@example.com"},
+		Workflow:   postedWorkflow(t, "default", nil),
+		Settings:   testChainSettings(),
+		Author:     &remote.GitIdentity{Name: "Test User", Email: "test@example.com"},
 	}
+}
+
+// postChain posts req with the base bundle it names.
+func postChain(t *testing.T, env *testEnv, req remote.CreateChainRequest) (*http.Response, []byte) {
+	t.Helper()
+	form, ct := makeChainForm(t, req, chainBundle(t, env, env.clientDir, env.headSHA, req.Name))
+	return doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
+}
+
+// postResume posts req to the resume route of name.
+func postResume(t *testing.T, env *testEnv, name string, req remote.ChainResumeRequest) (*http.Response, []byte) {
+	t.Helper()
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doSigned(t, env.ts, env.kp, "POST", "/v1/chains/"+name+"/resume", body, "application/json")
+}
+
+// postedWorkflow is the workflow a client posts for name: the shipped
+// definition with the test actors on its params, and params over them.
+func postedWorkflow(t *testing.T, name string, params map[string]string) json.RawMessage {
+	t.Helper()
+	def, ok := workflow.Shipped(name)
+	if !ok {
+		t.Fatalf("no shipped workflow %q", name)
+	}
+	values := map[string]string{"reviewer": "reviewer", "planner": "lite-planner", "scan": "false", "max_corrections": "2"}
+	maps.Copy(values, params)
+	def, err := workflow.WithParams(def, values)
+	if err != nil {
+		t.Fatalf("WithParams: %v", err)
+	}
+	raw, err := json.Marshal(workflow.PruneEmptyCleanup(def))
+	if err != nil {
+		t.Fatalf("marshal %s: %v", name, err)
+	}
+	return raw
 }
 
 // makeChainForm writes the multipart create: the "chain" JSON field and, when
@@ -80,9 +135,9 @@ func chainBundle(t *testing.T, env *testEnv, clientDir, headSHA, name string) []
 	return snapshotRef(t, env, clientDir, outRef)
 }
 
-func createChainAs(t *testing.T, env *testEnv, kp remote.Keypair, clientDir, repoID, headSHA, name string) (*http.Response, []byte) {
+func createChainAs(t *testing.T, env *testEnv, kp keys.Keypair, clientDir, repoID, headSHA, name string) (*http.Response, []byte) {
 	t.Helper()
-	req := chainWireRequest(name, repoID, headSHA)
+	req := chainWireRequest(t, name, repoID, headSHA)
 	bundle := chainBundle(t, env, clientDir, headSHA, name)
 	form, ct := makeChainForm(t, req, bundle)
 	return doSigned(t, env.ts, kp, "POST", "/v1/chains", form, ct)
@@ -160,7 +215,7 @@ type postResult struct {
 // signedPost builds a ready-to-fire signed POST. It runs on the test goroutine
 // because signedRequest may t.Fatalf, which is only legal there; the request is
 // then handed to fireConcurrently.
-func signedPost(t *testing.T, ts *httptest.Server, kp remote.Keypair, path string, body []byte, contentType string) *http.Request {
+func signedPost(t *testing.T, ts *httptest.Server, kp keys.Keypair, path string, body []byte, contentType string) *http.Request {
 	t.Helper()
 	req := signedRequest(t, kp, "POST", path, body)
 	if contentType != "" {
@@ -287,7 +342,7 @@ func TestCreateChainRunsPlanOneOnTheServer(t *testing.T) {
 }
 
 func TestCreateChainRefusesUntrustedFields(t *testing.T) {
-	tooLongName := strings.Repeat("x", chainMaxNameLen+1)
+	tooLongName := strings.Repeat("x", store.MaxAgentNameLen-len("-plan")+1)
 	bigPlan := strings.Repeat("z", maxChainPlanBytes+1)
 	manyPlans := make([]string, maxChainPlans+1)
 	for i := range manyPlans {
@@ -312,24 +367,20 @@ func TestCreateChainRefusesUntrustedFields(t *testing.T) {
 		{"empty plan", func(r *remote.CreateChainRequest) { r.Plans = []string{"   "} }, http.StatusBadRequest},
 		{"plan too big", func(r *remote.CreateChainRequest) { r.Plans = []string{bigPlan} }, http.StatusBadRequest},
 		{"too many plans", func(r *remote.CreateChainRequest) { r.Plans = manyPlans }, http.StatusBadRequest},
-		{"max_corrections too high", func(r *remote.CreateChainRequest) { r.Settings.MaxCorrections = maxChainCorrections + 1 }, http.StatusBadRequest},
-		{"regate too high", func(r *remote.CreateChainRequest) { r.Settings.Regate = maxChainRegate + 1 }, http.StatusBadRequest},
-		{"empty reviewer actor", func(r *remote.CreateChainRequest) { r.Settings.ReviewerActor = "" }, http.StatusBadRequest},
-		{"empty planner actor", func(r *remote.CreateChainRequest) { r.Settings.PlannerActor = "" }, http.StatusBadRequest},
-		{"security on without a security actor", func(r *remote.CreateChainRequest) {
-			r.Settings.Security = true
-			r.Settings.SecurityActor = ""
+		{"no workflow", func(r *remote.CreateChainRequest) { r.Workflow = nil }, http.StatusBadRequest},
+		{"workflow too big", func(r *remote.CreateChainRequest) {
+			r.Workflow = json.RawMessage(`"` + strings.Repeat("z", maxChainWorkflowBytes) + `"`)
 		}, http.StatusBadRequest},
-		{"unknown client binding part", func(r *remote.CreateChainRequest) {
-			r.ClientBindingIDs = map[string]string{"nope": "x"}
+		{"unknown actor", func(r *remote.CreateChainRequest) {
+			r.Workflow = postedWorkflow(t, "default", map[string]string{"reviewer": "ghost"})
 		}, http.StatusBadRequest},
-		{"unknown actor", func(r *remote.CreateChainRequest) { r.Settings.ReviewerActor = "ghost" }, http.StatusBadRequest},
+		{"no workflow in it", func(r *remote.CreateChainRequest) { r.Workflow = json.RawMessage(`[]`) }, http.StatusBadRequest},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			env := setupTestEnv(t)
-			req := chainWireRequest("shop", env.repoID, env.headSHA)
+			req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 			tc.mut(&req)
 			form, ct := makeChainForm(t, req, nil)
 			resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -342,13 +393,69 @@ func TestCreateChainRefusesUntrustedFields(t *testing.T) {
 	}
 }
 
+// A create is held to the bounds a resume is held to, the bounds themselves
+// included, before anything is stored.
+func TestCreateChainHoldsTheBudgetsToTheBounds(t *testing.T) {
+	for _, tc := range []struct {
+		param string
+		value int
+		bad   string
+	}{
+		{"max_corrections", -1, "max_corrections must be 0 to 20"},
+		{"max_corrections", 0, ""},
+		{"max_corrections", remote.MaxChainCorrections, ""},
+		{"max_corrections", remote.MaxChainCorrections + 1, "max_corrections must be 0 to 20"},
+		{"regate", -1, "regate must be 0 to 10"},
+		{"regate", 0, ""},
+		{"regate", remote.MaxChainRegate, ""},
+		{"regate", remote.MaxChainRegate + 1, "regate must be 0 to 10"},
+	} {
+		t.Run(fmt.Sprintf("%s %d", tc.param, tc.value), func(t *testing.T) {
+			env := setupTestEnv(t)
+			req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+			req.Workflow = postedWorkflow(t, "default", map[string]string{tc.param: strconv.Itoa(tc.value)})
+			resp, body := postChain(t, env, req)
+			if tc.bad == "" {
+				requireStatus(t, resp, body, http.StatusCreated)
+				return
+			}
+			requireStatus(t, resp, body, http.StatusBadRequest)
+			if got := decodeErrorBody(t, body); got.Code != remote.CodeInvalid || got.Message != tc.bad {
+				t.Errorf("answer = %+v, want %q", got, tc.bad)
+			}
+			requireChainAbsent(t, env, "shop")
+			requireChainRepoAbsent(t, env)
+		})
+	}
+}
+
+// A budget written into a step is bounded by no param, so a shipped name alone does
+// not let it through: the steps have to be the server's own too.
+func TestCreateChainRefusesAShippedNameWithOtherSteps(t *testing.T) {
+	env := setupTestEnv(t)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+	posted := bytes.ReplaceAll(req.Workflow, []byte(`"max":"{{params.max_corrections}}"`), []byte(`"max":1000000`))
+	if bytes.Equal(posted, req.Workflow) {
+		t.Fatal("the posted workflow has no such budget")
+	}
+	req.Workflow = posted
+	resp, body := postChain(t, env, req)
+	requireStatus(t, resp, body, http.StatusBadRequest)
+	const want = `workflow "default" is not the one this server has; upgrade the older relevo, the server's or the one that sends the chain`
+	if got := decodeErrorBody(t, body); got.Code != remote.CodeInvalid || got.Message != want {
+		t.Errorf("answer = %+v, want %q", got, want)
+	}
+	requireChainAbsent(t, env, "shop")
+	requireChainRepoAbsent(t, env)
+}
+
 // TestCreateChainUnknownActorIsTyped pins the refusal's wire code: an actor no
 // role defines is 400 unknown_actor, the twin of resolve.ErrUnknownRole the
 // client re-types, not a bare invalid.
 func TestCreateChainUnknownActorIsTyped(t *testing.T) {
 	env := setupTestEnv(t)
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	req.Settings.ReviewerActor = "ghost"
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+	req.Workflow = postedWorkflow(t, "default", map[string]string{"reviewer": "ghost"})
 	form, ct := makeChainForm(t, req, nil)
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
 	if resp.StatusCode != http.StatusBadRequest {
@@ -393,15 +500,15 @@ func TestCreateChainRefusesAnArchivedName(t *testing.T) {
 	}
 }
 
-// TestCreateChainRefusesATierAboveMax pins the preflight's tier mapping: a
-// server whose policy tier for the builder is above its max_tier refuses the
-// create 422 tier_above_max with nothing created.
+// TestCreateChainRefusesATierAboveMax pins the one tier a server cannot lower: a
+// reader needs edit to write its answer, so a server whose highest is below it
+// refuses the create 422 tier_above_max with nothing created.
 func TestCreateChainRefusesATierAboveMax(t *testing.T) {
 	env := setupTestEnv(t, func(c *Config) {
-		c.Policy = policy.Policy{Tier: map[string]string{"builder": "edit"}, MaxTier: "read"}
+		c.Policy = policy.Policy{MaxTier: "read"}
 	})
 
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	form, ct := makeChainForm(t, req, nil)
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
 	requireStatus(t, resp, body, http.StatusUnprocessableEntity)
@@ -431,7 +538,7 @@ func TestCreateChainRefusesABundleWithoutTheBase(t *testing.T) {
 		t.Fatal("second commit sha equals the base")
 	}
 
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	bundle := chainBundle(t, env, env.clientDir, secondSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -515,6 +622,7 @@ type deadlineUpdateRefGit struct {
 }
 
 func (f *deadlineUpdateRefGit) UpdateRef(ctx context.Context, dir, ref, newSHA, oldSHA string) error {
+	dbtest.TxLint()
 	return fmt.Errorf("git update-ref %s %s: %w", ref, newSHA, context.DeadlineExceeded)
 }
 
@@ -542,7 +650,7 @@ func TestCreateChainCheckoutTimeoutUnwindsWorktreeAndBranch(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	shim := &deadlineCheckoutGit{Git: env.gitClient, t: t}
-	if env.srv.cutChainWorktree(ctx, rec, shim, bare, "shop", "refs/relevo/shop/out", "relevo/shop", worktree, env.headSHA) {
+	if env.srv.cutChainWorktree(ctx, rec, relevo.Runtime{Git: shim}, bare, "shop", "refs/relevo/shop/out", "relevo/shop", worktree, env.headSHA) {
 		t.Fatal("cutChainWorktree with a checkout deadline = true, want false")
 	}
 	if rec.Code != http.StatusRequestTimeout {
@@ -579,7 +687,7 @@ func TestCreateChainBranchCutTimeoutIsCoded(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	shim := &deadlineUpdateRefGit{Git: env.gitClient}
-	if env.srv.cutChainWorktree(ctx, rec, shim, bare, "shop", "refs/relevo/shop/out", "relevo/shop", worktree, env.headSHA) {
+	if env.srv.cutChainWorktree(ctx, rec, relevo.Runtime{Git: shim}, bare, "shop", "refs/relevo/shop/out", "relevo/shop", worktree, env.headSHA) {
 		t.Fatal("cutChainWorktree with a branch-cut deadline = true, want false")
 	}
 	if rec.Code != http.StatusRequestTimeout {
@@ -614,7 +722,7 @@ func TestCreateChainRetryIsIdempotentOnlyWhenIdentical(t *testing.T) {
 	}
 
 	// An identical retry, bundle and all, returns 200 with the same view.
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -632,7 +740,7 @@ func TestCreateChainRetryIsIdempotentOnlyWhenIdentical(t *testing.T) {
 	}
 
 	// A different plan under the same name is a conflict.
-	changed := chainWireRequest("shop", env.repoID, env.headSHA)
+	changed := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	changed.Plans = []string{"# A different plan"}
 	form, ct = makeChainForm(t, changed, nil)
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -658,21 +766,24 @@ func TestCreateChainRetryIsIdempotentOnlyWhenIdentical(t *testing.T) {
 // chain's worktree never had.
 func TestChainRequestMatchesComparesTheSubdirectory(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("user", remote.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rt := testRuntime(t, s, id)
 
 	req := remote.CreateChainRequest{
-		Name:   "shop",
-		RepoID: strings.Repeat("a", 64),
+		Name:     "shop",
+		RepoID:   strings.Repeat("a", 64),
+		Workflow: postedWorkflow(t, "default", nil),
+		Settings: testChainSettings(),
 	}
-	view := remote.ChainView{Name: "shop", Members: []remote.ChainMemberView{
+	putChainRow(t, rt, "shop", req.Settings)
+	view := remote.ChainView{Name: "shop", Workflow: req.Workflow, Members: []remote.ChainMemberView{
 		{Part: "builder", Name: "shop"},
 	}}
 	b := store.Binding{Name: "shop", CWD: "/bare", Subdir: "src/api", Round: 1}
@@ -692,69 +803,70 @@ func TestChainRequestMatchesComparesTheSubdirectory(t *testing.T) {
 	}
 }
 
-// TestChainRequestMatchesComparesCandidatePins pins the retry rule on pins:
-// identical pins answer the chain, while a differing token or an unknown key
-// is a conflict. Each pin is read from its member's view, the candidate the
-// create stored, keyed by part or by actor as the wire keys it. A differing
-// pin names a different chain, so answering the stored chain would silently
-// drop the retry's pins.
-func TestChainRequestMatchesComparesCandidatePins(t *testing.T) {
-	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+// putChainRow stores a chain row that holds what its actors were sent with, and
+// nothing of its engine.
+func putChainRow(t *testing.T, rt relevo.Runtime, name string, rounds remote.ChainRoundSettings) {
+	t.Helper()
+	body, err := json.Marshal(rounds)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("user", remote.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if err := rt.Store.WithLock(func(tx *store.Tx) error {
+		now := time.Now().UTC()
+		return tx.ChainPut(db.ChainRow{
+			ID: db.NewID(), Owner: rt.Store.Owner(), Name: name, Status: string(chain.StatusRunning), Phase: "build", Step: "building",
+			Plan: 1, Plans: 1, PlanPathsJSON: []byte("[]"), Builder: name, RoundSettingsJSON: body, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
 		t.Fatal(err)
 	}
-	rt := testRuntime(t, s, id)
+}
 
-	base := remote.CreateChainRequest{
-		Name:   "shop",
-		RepoID: strings.Repeat("a", 64),
+// TestChainRequestMatchesComparesSettingsAndNames pins the retry rule on what the
+// chain runs with: the same settings and the same named candidates answer the
+// chain, and a differing candidate, or a named actor without a member, is a
+// conflict. Answering the stored chain would silently drop what the retry sent.
+func TestChainRequestMatchesComparesSettingsAndNames(t *testing.T) {
+	env := setupTestEnv(t)
+	rt := env.runtime(t)
+	req := remote.CreateChainRequest{
+		Name: "shop", Subdir: "src/api", Workflow: postedWorkflow(t, "default", nil), Settings: testChainSettings(),
 	}
-	view := remote.ChainView{Name: "shop", Members: []remote.ChainMemberView{
-		{Part: "builder", Name: "shop", Actor: "builder", View: remote.BindingView{Candidate: "agy/test/m"}},
-		{Part: "reviewer", Name: "shop-rev", Actor: "reviewer", View: remote.BindingView{Candidate: "claude/test/m"}},
+	putChainRow(t, rt, "shop", req.Settings)
+	view := remote.ChainView{Name: "shop", Workflow: req.Workflow, Members: []remote.ChainMemberView{
+		{Part: "builder", Name: "shop", Actor: "builder", View: remote.BindingView{Candidate: testBuilderToken}},
+		{Part: "reviewer", Name: "shop-rev", Actor: "reviewer", View: remote.BindingView{Candidate: "claude/anthropic/other"}},
 	}}
-	b := store.Binding{Name: "shop", CWD: "/bare", Subdir: "src/api", Round: 1}
-	if err := rt.Store.Save(b); err != nil {
+	if err := rt.Store.Save(store.Binding{Name: "shop", CWD: "/bare", Subdir: "src/api", Round: 1}); err != nil {
 		t.Fatal(err)
 	}
-
-	unpinned := base
-	unpinned.Subdir = "src/api"
-	if !chainRequestMatches(rt, view, unpinned) {
-		t.Fatal("a retry without pins did not match")
+	for _, tc := range []struct {
+		name string
+		edit func(*remote.CreateChainRequest)
+		want bool
+	}{
+		{"the same", func(*remote.CreateChainRequest) {}, true},
+		{"named, and the member is on it", func(r *remote.CreateChainRequest) { r.Named = []string{"builder"} }, true},
+		{"named, and the member is on another", func(r *remote.CreateChainRequest) { r.Named = []string{"reviewer"} }, false},
+		{"named without a member", func(r *remote.CreateChainRequest) { r.Named = []string{"security"} }, false},
+		{"another list", func(r *remote.CreateChainRequest) {
+			r.Settings = testChainSettings(func(c remote.ChainRoundSettings) {
+				s := c["reviewer"]
+				bothCandidates(&s)
+				c["reviewer"] = s
+			})
+		}, false},
+	} {
+		retry := req
+		tc.edit(&retry)
+		if got := chainRequestMatches(rt, view, retry); got != tc.want {
+			t.Errorf("%s: matches = %t, want %t", tc.name, got, tc.want)
+		}
 	}
-
-	partKeyed := base
-	partKeyed.Subdir = "src/api"
-	partKeyed.Candidates = map[string]string{"builder": "agy/test/m"}
-	if !chainRequestMatches(rt, view, partKeyed) {
-		t.Fatal("identical part-keyed pins did not match")
-	}
-
-	actorKeyed := base
-	actorKeyed.Subdir = "src/api"
-	actorKeyed.Candidates = map[string]string{"reviewer": "claude/test/m"}
-	if !chainRequestMatches(rt, view, actorKeyed) {
-		t.Fatal("identical actor-keyed pins did not match")
-	}
-
-	retokened := base
-	retokened.Subdir = "src/api"
-	retokened.Candidates = map[string]string{"builder": "agy/test/other"}
-	if chainRequestMatches(rt, view, retokened) {
-		t.Fatal("a differing pin matched, want a conflict")
-	}
-
-	unknown := base
-	unknown.Subdir = "src/api"
-	unknown.Candidates = map[string]string{"ghost": "agy/test/m"}
-	if chainRequestMatches(rt, view, unknown) {
-		t.Fatal("an unknown pin key matched, want a conflict")
+	missing := req
+	missing.Name = "gone"
+	if chainRequestMatches(rt, view, missing) {
+		t.Error("a chain without a row matched")
 	}
 }
 
@@ -770,7 +882,7 @@ func TestDuplicateChainCreateIsAtomicPerOwner(t *testing.T) {
 	env := setupTestEnv(t)
 	ctx := context.Background()
 
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
 
@@ -828,9 +940,9 @@ func TestDuplicateChainCreateDoesNotBlockAnotherOwner(t *testing.T) {
 	env := setupTestEnv(t)
 	ownerB := addOwner(t, env, "bob")
 
-	reqA := chainWireRequest("shop", env.repoID, env.headSHA)
+	reqA := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	formA, ctA := makeChainForm(t, reqA, chainBundle(t, env, env.clientDir, env.headSHA, "shop"))
-	reqB := chainWireRequest("shop", ownerB.repoID, ownerB.headSHA)
+	reqB := chainWireRequest(t, "shop", ownerB.repoID, ownerB.headSHA)
 	formB, ctB := makeChainForm(t, reqB, chainBundle(t, env, ownerB.clientDir, ownerB.headSHA, "shop"))
 
 	results := fireConcurrently(
@@ -927,8 +1039,7 @@ func TestChainStopResumeDoneOverTheWire(t *testing.T) {
 	}
 
 	// Resume re-queues the member (the slot is still held).
-	resumeBody, _ := json.Marshal(remote.ChainResumeRequest{})
-	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/chains/shop/resume", resumeBody, "application/json")
+	resp, body = postResume(t, env, "shop", remote.ChainResumeRequest{Settings: testChainSettings()})
 	requireStatus(t, resp, body, http.StatusOK)
 	if view := decodeChainView(t, body); view.Status != string(chain.StatusRunning) {
 		t.Fatalf("chain status after resume = %q, want running", view.Status)
@@ -1000,8 +1111,9 @@ func TestStopChainOnAHaltedChainAnswersChainHalted(t *testing.T) {
 }
 
 // TestResumeChainRefusesOutOfBoundSettings pins the resume route's bounds: a
-// max_corrections or regate outside the create's range answers 400 and leaves
-// the chain row byte-identical.
+// max_corrections or regate outside the range answers 400, a param the stored
+// workflow refuses answers the chain's refusal, and both leave the chain row
+// byte-identical.
 func TestResumeChainRefusesOutOfBoundSettings(t *testing.T) {
 	env := setupTestEnv(t, func(c *Config) { c.MaxBuilders = 1 })
 
@@ -1021,22 +1133,22 @@ func TestResumeChainRefusesOutOfBoundSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ip := func(v int) *int { return &v }
-
 	for _, tc := range []struct {
-		name string
-		req  remote.ChainResumeRequest
+		name   string
+		params map[string]string
+		want   int
 	}{
-		{"max_corrections below zero", remote.ChainResumeRequest{MaxCorrections: ip(-1)}},
-		{"max_corrections above the cap", remote.ChainResumeRequest{MaxCorrections: ip(maxChainCorrections + 1)}},
-		{"regate below zero", remote.ChainResumeRequest{Regate: ip(-1)}},
-		{"regate above the cap", remote.ChainResumeRequest{Regate: ip(maxChainRegate + 1)}},
+		{"max_corrections below zero", map[string]string{"max_corrections": "-1"}, http.StatusBadRequest},
+		{"max_corrections above the cap", map[string]string{"max_corrections": strconv.Itoa(remote.MaxChainCorrections + 1)}, http.StatusBadRequest},
+		{"regate below zero", map[string]string{"regate": "-1"}, http.StatusBadRequest},
+		{"regate above the cap", map[string]string{"regate": strconv.Itoa(remote.MaxChainRegate + 1)}, http.StatusBadRequest},
+		{"a word for a number", map[string]string{"regate": "many"}, http.StatusConflict},
+		{"a param the workflow has not", map[string]string{"nope": "1"}, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reqBody, _ := json.Marshal(tc.req)
-			resp, out := doSigned(t, env.ts, env.kp, "POST", "/v1/chains/shop/resume", reqBody, "application/json")
-			if resp.StatusCode != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400; body: %s", resp.StatusCode, string(out))
+			resp, out := postResume(t, env, "shop", remote.ChainResumeRequest{Settings: testChainSettings(), Params: tc.params})
+			if resp.StatusCode != tc.want {
+				t.Fatalf("status = %d, want %d; body: %s", resp.StatusCode, tc.want, string(out))
 			}
 			after, err := rt.Store.Chain("shop")
 			if err != nil {
@@ -1049,146 +1161,21 @@ func TestResumeChainRefusesOutOfBoundSettings(t *testing.T) {
 	}
 }
 
-// TestServedResumeMapsWireToParams pins the served resume's mapping: every wire
-// field that was given becomes the workflow param it fills, so the engine a
-// served chain runs reads the value through its own params.
-func TestServedResumeMapsWireToParams(t *testing.T) {
-	t.Parallel()
-
-	maxCorrections, regate := 5, 2
-	security := true
-	gate := "make test"
-	opts, bad := resumeOptionsFromWire("shop", remote.ChainResumeRequest{
-		MaxCorrections: &maxCorrections, Regate: &regate, Security: &security, Gate: &gate,
-		ReviewerActor: "reviewer", PlannerActor: "planner", SecurityActor: "security",
-	})
-	if bad != "" {
-		t.Fatalf("resumeOptionsFromWire = %q, want no refusal", bad)
-	}
-	want := map[string]string{
-		"max_corrections": "5", "regate": "2", "scan": "true", "gate": "make test",
-		"reviewer": "reviewer", "planner": "planner", "security": "security",
-	}
-	if !reflect.DeepEqual(opts.Params, want) {
-		t.Errorf("params = %v, want %v", opts.Params, want)
-	}
-
-	// A body that names nothing maps onto no params, so a resume that changes
-	// nothing leaves the stored definition alone.
-	empty, bad := resumeOptionsFromWire("shop", remote.ChainResumeRequest{})
-	if bad != "" {
-		t.Fatalf("resumeOptionsFromWire(empty) = %q, want no refusal", bad)
-	}
-	if len(empty.Params) != 0 {
-		t.Errorf("params for an empty body = %v, want none", empty.Params)
-	}
-
-	// A present empty gate clears the check, and the param reads empty too.
-	clear := ""
-	noGate, bad := resumeOptionsFromWire("shop", remote.ChainResumeRequest{Gate: &clear})
-	if bad != "" {
-		t.Fatalf("resumeOptionsFromWire(--no-gate) = %q, want no refusal", bad)
-	}
-	if got, ok := noGate.Params["gate"]; !ok || got != "" {
-		t.Errorf("gate param = %q (present %v), want present and empty", got, ok)
-	}
-}
-
-// TestServedResumeCarriesTheFromTarget pins that the wire's resume target
-// reaches the engine that enters the step. The server drives a server chain, so
-// a target that stopped at the client left the server resuming the step it
-// halted on and --from review re-entered the check.
-func TestServedResumeCarriesTheFromTarget(t *testing.T) {
-	t.Parallel()
-
-	opts, bad := resumeOptionsFromWire("shop", remote.ChainResumeRequest{
-		From:   "review",
-		Params: map[string]string{"gate": "make test"},
-	})
-	if bad != "" {
-		t.Fatalf("resumeOptionsFromWire = %q, want no refusal", bad)
-	}
-	if opts.From != "review" {
-		t.Errorf("from = %q, want %q", opts.From, "review")
-	}
-	if got := opts.Params["gate"]; got != "make test" {
-		t.Errorf("gate param = %q, want %q", got, "make test")
-	}
-
-	// A body that names no target resumes the step the chain halted on, so the
-	// field stays empty rather than naming one.
-	empty, bad := resumeOptionsFromWire("shop", remote.ChainResumeRequest{})
-	if bad != "" {
-		t.Fatalf("resumeOptionsFromWire(empty) = %q, want no refusal", bad)
-	}
-	if empty.From != "" {
-		t.Errorf("from for an empty body = %q, want empty", empty.From)
-	}
-}
-
-// shippedWorkflowRegistry is a roles.json where every actor the shipped
-// default workflow names is defined with its full contract: the built-in
-// builder and reviewer, plus the file-mode planner and security actors whose
-// shipped agents expose the outputs the workflow's steps match on (a plan
-// artifact, a findings count). A resume that merges params validates the
-// definition against the server's registry, so nothing but the refusal under
-// test can refuse the resume.
-func shippedWorkflowRegistry(t *testing.T, set *candidate.Set) *roles.Registry {
-	t.Helper()
-	reader := "reader"
-	reg, err := roles.Build(&roles.File{Rows: map[string]roles.Row{
-		"builder":  {Candidates: []string{"claude/anthropic/haiku"}},
-		"reviewer": {Candidates: []string{"claude/anthropic/haiku"}},
-		"lite-planner": {
-			Shape:       &reader,
-			Candidates:  []string{"claude/anthropic/haiku"},
-			Definitions: map[string]roles.DefRow{"claude": {Agent: "architect"}},
-		},
-		"security": {
-			Shape:       &reader,
-			Candidates:  []string{"claude/anthropic/haiku"},
-			Definitions: map[string]roles.DefRow{"claude": {Agent: "security-reviewer"}},
-		},
-	}}, set, policy.Policy{})
-	if err != nil {
-		t.Fatalf("roles.Build: %v", err)
-	}
-	return reg
-}
-
-// TestServedResumeRefusesAGateChangeOnAPlacedWriter pins the wire half of the
-// placed-writer gate refusal: a gate built by resumeOptionsFromWire is refused
-// as a usage error when the chain's writer runs on a server whose whoami lacks
-// the check feature -- the gate route that would take the change lives on that
-// server, so a client-written gate would be silently ignored there. The env
-// defines every actor the shipped workflow names, so the resume can only be
-// refused by this refusal, which fires when the resume's gate check first asks
-// the writer's server what it can do. The placement is written to the store
-// because a create already refuses a checkless server up front: only the
-// resume's probe stands between such a server and a gate it never heard.
+// TestServedResumeRefusesAGateChangeOnAPlacedWriter pins the placed-writer gate
+// refusal: a gate sent with a resume is refused as a usage error when the chain's
+// writer runs on a server whose whoami lacks the check feature -- the gate route
+// that would take the change lives on that server, so a gate would be silently
+// ignored there. The placement is written to the store because a create already
+// refuses a checkless server up front: only the resume's probe stands between
+// such a server and a gate it never heard.
 func TestServedResumeRefusesAGateChangeOnAPlacedWriter(t *testing.T) {
-	set, err := builderCandidateSet(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := setupTestEnv(t, func(c *Config) {
-		c.MaxBuilders = 1
-		c.Candidates = set
-		c.Registry = shippedWorkflowRegistry(t, set)
-	})
+	env := setupTestEnv(t, func(c *Config) { c.MaxBuilders = 1 })
 
 	// Occupy the single builder slot so the chain's plan 1 stays queued, and
-	// stop the chain so the resume route is reachable. The create pins the
-	// shipped default's own planner actor: the definition the resume validates
-	// must resolve every actor against the registry's full contracts, not
-	// leave a second refusal for a member the env never defined.
+	// stop the chain so the resume route is reachable.
 	resp, body := sendRound(t, env, env.kp, env.clientDir, env.repoID, env.headSHA, "decoy", "# Decoy")
 	requireCreated(t, resp, body, "decoy")
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	req.Settings.PlannerActor = "lite-planner"
-	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
-	form, ct := makeChainForm(t, req, bundle)
-	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
+	resp, body = createChain(t, env, "shop")
 	requireStatus(t, resp, body, http.StatusCreated)
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/chains/shop/stop", nil, "")
 	requireStatus(t, resp, body, http.StatusOK)
@@ -1223,14 +1210,11 @@ func TestServedResumeRefusesAGateChangeOnAPlacedWriter(t *testing.T) {
 	t.Cleanup(zen.Close)
 	rt.Remote = client.New(remote.Servers{"zen": {URL: zen.URL, Insecure: true}}, env.kp, time.Now)
 
-	gate := "make test"
-	opts, bad := resumeOptionsFromWire("shop", remote.ChainResumeRequest{Gate: &gate})
-	if bad != "" {
-		t.Fatalf("resumeOptionsFromWire = %q, want no refusal", bad)
-	}
-	_, err = relevo.ChainResume(context.Background(), rt, opts)
+	_, err = relevo.ChainResume(context.Background(), rt, relevo.ResumeOptions{
+		Name: "shop", Rounds: testChainSettings(), Params: map[string]string{"gate": "make test"},
+	})
 	if err == nil {
-		t.Fatal("ChainResume with a wire gate on a placed writer = nil, want the gate refusal")
+		t.Fatal("ChainResume with a sent gate on a placed writer = nil, want the gate refusal")
 	}
 	if !errors.Is(err, refusal.ErrRefused) {
 		t.Errorf("ChainResume = %v, want refusal.ErrRefused", err)
@@ -1340,11 +1324,11 @@ func TestWriteChainResumeErrorMapsAnUnknownActor(t *testing.T) {
 
 func TestWhoAmIAdvertisesChain(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -1383,54 +1367,13 @@ func TestRoundBundleRefusesABranchlessMember(t *testing.T) {
 	}
 }
 
-// TestServedCreateSettingsOnlyMapsToDefault pins the old-client/new-server
-// compatibility: a settings-only create requires no workflow in the request
-// and stores the default definition with settings mapped onto its params.
-func TestServedCreateSettingsOnlyMapsToDefault(t *testing.T) {
-	env := setupTestEnv(t)
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	req.Settings.ReviewerActor = "reviewer"
-	req.Settings.PlannerActor = "researcher"
-	req.Settings.MaxCorrections = 3
-	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
-	form, ct := makeChainForm(t, req, bundle)
-	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
-	requireStatus(t, resp, body, http.StatusCreated)
-
-	rt := env.runtime(t)
-	row, err := rt.Store.Chain("shop")
-	if err != nil {
-		t.Fatalf("Chain(shop): %v", err)
-	}
-	if len(row.WorkflowJSON) == 0 {
-		t.Fatal("expected WorkflowJSON to be stored")
-	}
-	def, err := workflow.Parse(row.WorkflowJSON)
-	if err != nil {
-		t.Fatalf("parse stored workflow: %v", err)
-	}
-	if def.Name != workflow.Default().Name {
-		t.Errorf("stored def name = %q, want default %q", def.Name, workflow.Default().Name)
-	}
-	if got := def.Params["reviewer"].Str; got != "reviewer" {
-		t.Errorf("param reviewer = %q, want reviewer", got)
-	}
-	if got := def.Params["planner"].Str; got != "researcher" {
-		t.Errorf("param planner = %q, want researcher", got)
-	}
-	if got := def.Params["max_corrections"].Int; got != 3 {
-		t.Errorf("param max_corrections = %d, want 3", got)
-	}
-}
-
-// TestServedCreateWorkflowValidatesAgainstServerActors pins that a custom
-// workflow is validated against the server's own actors: an unknown actor
+// TestServedCreateWorkflowValidatesAgainstTheSentActors pins that a posted
+// workflow is validated against the actors sent beside it: one that was not sent
 // returns 400 unknown_actor.
-func TestServedCreateWorkflowValidatesAgainstServerActors(t *testing.T) {
+func TestServedCreateWorkflowValidatesAgainstTheSentActors(t *testing.T) {
 	env := setupTestEnv(t)
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	const customJSON = `{"name":"bad-actor","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"ghost","on":{"done":"done"}}}}`
-	req.Workflow = json.RawMessage(customJSON)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+	req.Workflow = postedWorkflow(t, "default", map[string]string{"reviewer": "ghost"})
 	req.ClientActorIDs = map[string]string{"ghost": "ghost-link"}
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
@@ -1445,13 +1388,13 @@ func TestServedCreateWorkflowValidatesAgainstServerActors(t *testing.T) {
 	requireChainAbsent(t, env, "shop")
 }
 
-// TestServedCreateRefusesBadEdgeAndReaderAsWriter pins that structural workflow
-// defects and shape mismatches return 400 invalid with the first problem text.
-func TestServedCreateRefusesBadEdgeAndReaderAsWriter(t *testing.T) {
-	t.Run("bad edge", func(t *testing.T) {
+// TestServedCreateRefusesCustomWorkflowAndReaderAsWriter pins that a workflow
+// that is not shipped and a shape mismatch return 400 invalid with the reason.
+func TestServedCreateRefusesCustomWorkflowAndReaderAsWriter(t *testing.T) {
+	t.Run("custom workflow", func(t *testing.T) {
 		env := setupTestEnv(t)
-		req := chainWireRequest("shop", env.repoID, env.headSHA)
-		const customJSON = `{"name":"bad-edge","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","on":{"nope":"done"}}}}`
+		req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+		const customJSON = `{"name":"custom","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","on":{"done":"done"}}}}`
 		req.Workflow = json.RawMessage(customJSON)
 		bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 		form, ct := makeChainForm(t, req, bundle)
@@ -1463,16 +1406,32 @@ func TestServedCreateRefusesBadEdgeAndReaderAsWriter(t *testing.T) {
 		if errBody.Code != remote.CodeInvalid {
 			t.Errorf("error code = %q, want %q", errBody.Code, remote.CodeInvalid)
 		}
-		if !strings.Contains(errBody.Message, "undeclared") && !strings.Contains(errBody.Message, "rule 3") {
-			t.Errorf("message = %q, want first problem text mentioning undeclared outcome", errBody.Message)
+		if !strings.Contains(errBody.Message, "the workflows are default and direct-fix") {
+			t.Errorf("message = %q, want it to name the two workflows", errBody.Message)
+		}
+		requireChainAbsent(t, env, "shop")
+	})
+
+	t.Run("writer as reader", func(t *testing.T) {
+		env := setupTestEnv(t)
+		req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+		req.Workflow = postedWorkflow(t, "default", map[string]string{"reviewer": "builder"})
+		delete(req.Settings, "reviewer")
+		form, ct := makeChainForm(t, req, chainBundle(t, env, env.clientDir, env.headSHA, "shop"))
+		resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
+		requireStatus(t, resp, body, http.StatusBadRequest)
+		errBody := decodeErrorBody(t, body)
+		if errBody.Code != remote.CodeInvalid || !strings.Contains(errBody.Message, `actor "builder" declares no outcome "verdict"`) {
+			t.Errorf("answer = %+v, want the review's outcome the builder has not", errBody)
 		}
 		requireChainAbsent(t, env, "shop")
 	})
 
 	t.Run("reader as writer", func(t *testing.T) {
 		env := setupTestEnv(t)
-		req := chainWireRequest("shop", env.repoID, env.headSHA)
-		req.Settings.ReviewerActor = "builder"
+		req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+		req.Workflow = postedWorkflow(t, "default", map[string]string{"builder": "reviewer"})
+		delete(req.Settings, "builder")
 		bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 		form, ct := makeChainForm(t, req, bundle)
 		resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -1484,7 +1443,7 @@ func TestServedCreateRefusesBadEdgeAndReaderAsWriter(t *testing.T) {
 			t.Errorf("error code = %q, want %q", errBody.Code, remote.CodeInvalid)
 		}
 		if !strings.Contains(errBody.Message, "must be a") {
-			t.Errorf("message = %q, want problem text mentioning must be a reader", errBody.Message)
+			t.Errorf("message = %q, want problem text mentioning must be a writer", errBody.Message)
 		}
 		requireChainAbsent(t, env, "shop")
 	})
@@ -1495,9 +1454,10 @@ func TestServedCreateRefusesBadEdgeAndReaderAsWriter(t *testing.T) {
 func TestServedCreateResolvesShippedSeedFromServerBinary(t *testing.T) {
 	t.Run("bad shipped seed", func(t *testing.T) {
 		env := setupTestEnv(t)
-		req := chainWireRequest("shop", env.repoID, env.headSHA)
-		const customJSON = `{"name":"bad-seed","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","seed":"shipped:nonexistent","on":{"done":"done"}}}}`
+		req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+		const customJSON = `{"name":"default","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","seed":"shipped:nonexistent","on":{"done":"done"}}}}`
 		req.Workflow = json.RawMessage(customJSON)
+		req.Settings = remote.ChainRoundSettings{"builder": req.Settings["builder"]}
 		bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 		form, ct := makeChainForm(t, req, bundle)
 		resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -1516,9 +1476,8 @@ func TestServedCreateResolvesShippedSeedFromServerBinary(t *testing.T) {
 
 	t.Run("good shipped seed", func(t *testing.T) {
 		env := setupTestEnv(t)
-		req := chainWireRequest("shop", env.repoID, env.headSHA)
-		const customJSON = `{"name":"good-seed","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","seed":"shipped:review","on":{"done":"done"}}}}`
-		req.Workflow = json.RawMessage(customJSON)
+		req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+		req.Workflow = postedWorkflow(t, "direct-fix", nil)
 		bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 		form, ct := makeChainForm(t, req, bundle)
 		resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -1526,37 +1485,13 @@ func TestServedCreateResolvesShippedSeedFromServerBinary(t *testing.T) {
 	})
 }
 
-// TestServedCreateRefusesFileSeed pins that file: seeds are refused on served
-// creates, requiring the client to inline them instead.
-func TestServedCreateRefusesFileSeed(t *testing.T) {
-	env := setupTestEnv(t)
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	const customJSON = `{"name":"file-seed","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","seed":"file:seeds/review.md","on":{"done":"done"}}}}`
-	req.Workflow = json.RawMessage(customJSON)
-	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
-	form, ct := makeChainForm(t, req, bundle)
-	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body: %s", resp.StatusCode, string(body))
-	}
-	errBody := decodeErrorBody(t, body)
-	if errBody.Code != remote.CodeInvalid {
-		t.Errorf("error code = %q, want %q", errBody.Code, remote.CodeInvalid)
-	}
-	if !strings.Contains(errBody.Message, "file seeds must be inlined by the client") {
-		t.Errorf("message = %q, want file seeds must be inlined by the client", errBody.Message)
-	}
-	requireChainAbsent(t, env, "shop")
-}
-
 // TestServedCreateRetryComparesDefinition pins the retry behavior for workflow
 // creates: identical requests with different JSON key order succeed with 200,
 // while changed definitions return 409 conflict.
 func TestServedCreateRetryComparesDefinition(t *testing.T) {
 	env := setupTestEnv(t)
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	const wf1 = `{"name":"custom","inputs":{"plans":"required","task":"none"},"start":"a","steps":{"a":{"run":"builder","on":{"done":"done"}}}}`
-	req.Workflow = json.RawMessage(wf1)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+	req.Workflow = postedWorkflow(t, "direct-fix", nil)
 	req.ClientActorIDs = map[string]string{"builder": "b-id"}
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
@@ -1564,19 +1499,24 @@ func TestServedCreateRetryComparesDefinition(t *testing.T) {
 	requireStatus(t, resp, body, http.StatusCreated)
 
 	// Same definition with different key order returns 200.
-	const wfKeyOrder = `{"inputs":{"task":"none","plans":"required"},"steps":{"a":{"on":{"done":"done"},"run":"builder"}},"start":"a","name":"custom"}`
-	reqRetry := chainWireRequest("shop", env.repoID, env.headSHA)
-	reqRetry.Settings = remote.ChainSettings{}
-	reqRetry.Workflow = json.RawMessage(wfKeyOrder)
+	var keys map[string]any
+	if err := json.Unmarshal(req.Workflow, &keys); err != nil {
+		t.Fatalf("decode the posted workflow: %v", err)
+	}
+	wfKeyOrder, err := json.Marshal(keys)
+	if err != nil || bytes.Equal(wfKeyOrder, req.Workflow) {
+		t.Fatalf("the retry's body must hold the same keys in another order (err %v)", err)
+	}
+	reqRetry := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+	reqRetry.Workflow = wfKeyOrder
 	reqRetry.ClientActorIDs = map[string]string{"builder": "b-id"}
 	formRetry, ctRetry := makeChainForm(t, reqRetry, nil)
 	respRetry, bodyRetry := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", formRetry, ctRetry)
 	requireStatus(t, respRetry, bodyRetry, http.StatusOK)
 
 	// Changed definition returns 409 conflict.
-	const wfChanged = `{"name":"custom","inputs":{"plans":"required","task":"none"},"start":"a","params":{"timeout":{"kind":"int","int":30}},"steps":{"a":{"run":"builder","on":{"done":"done"}}}}`
-	reqDiff := chainWireRequest("shop", env.repoID, env.headSHA)
-	reqDiff.Workflow = json.RawMessage(wfChanged)
+	reqDiff := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+	reqDiff.Workflow = postedWorkflow(t, "direct-fix", map[string]string{"max_corrections": "5"})
 	reqDiff.ClientActorIDs = map[string]string{"builder": "b-id"}
 	formDiff, ctDiff := makeChainForm(t, reqDiff, nil)
 	respDiff, bodyDiff := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", formDiff, ctDiff)
@@ -1589,9 +1529,8 @@ func TestServedCreateRetryComparesDefinition(t *testing.T) {
 // workflow chain returns the stored workflow definition and engine state.
 func TestServedChainViewCarriesWorkflowAndState(t *testing.T) {
 	env := setupTestEnv(t)
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
-	const customJSON = `{"name":"custom-view","inputs":{"plans":"required"},"start":"a","steps":{"a":{"run":"builder","on":{"done":"done"}}}}`
-	req.Workflow = json.RawMessage(customJSON)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
+	req.Workflow = postedWorkflow(t, "direct-fix", nil)
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/chains", form, ct)
@@ -1610,20 +1549,20 @@ func TestServedChainViewCarriesWorkflowAndState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse view.Workflow: %v", err)
 	}
-	if def.Name != "custom-view" {
-		t.Errorf("workflow name = %q, want custom-view", def.Name)
+	if def.Name != "direct-fix" {
+		t.Errorf("workflow name = %q, want direct-fix", def.Name)
 	}
 }
 
 // TestWhoAmIAdvertisesWorkflow pins that the server advertises the workflow
-// feature token so clients know custom workflow creates are supported.
+// feature token so clients know a create may carry its workflow.
 func TestWhoAmIAdvertisesWorkflow(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -1639,52 +1578,6 @@ func TestWhoAmIAdvertisesWorkflow(t *testing.T) {
 	}
 	if !slices.Contains(who.Features, remote.FeatureWorkflow) {
 		t.Errorf("Features = %v, want %q", who.Features, remote.FeatureWorkflow)
-	}
-}
-
-// TestServedChainRequestOfCarriesCandidates pins the create mapping: the
-// wire's pins reach the served request verbatim, keyed as the client sent
-// them, and a create without pins leaves the field nil.
-func TestServedChainRequestOfCarriesCandidates(t *testing.T) {
-	t.Parallel()
-
-	pins := map[string]string{"builder": "opencode/test/m", "lite-planner": "claude/test/m"}
-	req := remote.CreateChainRequest{
-		Name: "shop", RepoID: strings.Repeat("a", 64), BaseCommit: "abc",
-		Plans: []string{"build it"}, Candidates: pins,
-	}
-	got := servedChainRequestOf(remote.ClientID("alice"), "/bare/shop.git", req)
-	if !reflect.DeepEqual(got.Candidates, pins) {
-		t.Errorf("candidates = %v, want %v", got.Candidates, pins)
-	}
-
-	bare := servedChainRequestOf(remote.ClientID("alice"), "/bare/shop.git", remote.CreateChainRequest{Name: "shop"})
-	if bare.Candidates != nil {
-		t.Errorf("candidates = %v, want nil for a create without pins", bare.Candidates)
-	}
-}
-
-// TestServedResumeMapsCandidatesToOptions pins the resume mapping: the wire's
-// pins reach the resume options verbatim under the CLI's part keys, and a
-// resume without pins leaves the field nil so stored candidates stand.
-func TestServedResumeMapsCandidatesToOptions(t *testing.T) {
-	t.Parallel()
-
-	pins := map[string]string{"reviewer": "claude/test/alt"}
-	opts, bad := resumeOptionsFromWire("shop", remote.ChainResumeRequest{Candidates: pins})
-	if bad != "" {
-		t.Fatalf("resumeOptionsFromWire = %q, want no refusal", bad)
-	}
-	if !reflect.DeepEqual(opts.Candidates, pins) {
-		t.Errorf("candidates = %v, want %v", opts.Candidates, pins)
-	}
-
-	empty, bad := resumeOptionsFromWire("shop", remote.ChainResumeRequest{})
-	if bad != "" {
-		t.Fatalf("resumeOptionsFromWire(empty) = %q, want no refusal", bad)
-	}
-	if empty.Candidates != nil {
-		t.Errorf("candidates = %v, want nil for a resume without pins", empty.Candidates)
 	}
 }
 

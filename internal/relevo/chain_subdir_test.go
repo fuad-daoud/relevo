@@ -70,7 +70,7 @@ func TestAServedChainMemberCarriesTheSubdirectory(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	req := servedChainRequest("shop")
+	req := servedChainRequest(t, rt, "shop", nil)
 	req.Subdir = "src/api"
 	res := servedChainStart(t, rt, req)
 
@@ -114,37 +114,5 @@ func TestResumedChainMembersInheritTheBuildersSubdirectory(t *testing.T) {
 	}
 	if added.Subdir != "src/api" {
 		t.Errorf("added member Subdir = %q, want the builder's src/api", added.Subdir)
-	}
-}
-
-// TestAForkChildInheritsItsParentsSubdirectory pins the fork: a child cut
-// from the parent's root checkout carries the parent builder member's own
-// subdirectory, so its members' rounds land beside the parent's.
-func TestAForkChildInheritsItsParentsSubdirectory(t *testing.T) {
-	t.Parallel()
-
-	rt, fg := chainRuntime(t)
-	childFile := writeWorkflowFile(t, childWorkflowBody)
-	parentFile := writeWorkflowFile(t, forkFixedWorkflow(childFile))
-	fg.refSHA = map[string]string{"relevo/shop": "parent-tip-commit-789"}
-	// The parent itself was started below the root, so its builder member
-	// carries the prefix the fork has to hand on.
-	fg.showPrefixResult = "src/api/"
-
-	startedChain(t, rt, ChainOptions{Name: "shop", Workflow: parentFile})
-
-	builder, err := rt.Store.Load("shop")
-	if err != nil {
-		t.Fatalf("Load parent builder: %v", err)
-	}
-	if builder.Subdir != "src/api" {
-		t.Errorf("parent builder Subdir = %q, want src/api", builder.Subdir)
-	}
-	child, err := rt.Store.Load("shop.1")
-	if err != nil {
-		t.Fatalf("Load child member: %v", err)
-	}
-	if child.Subdir != "src/api" {
-		t.Errorf("child member Subdir = %q, want the parent builder's src/api", child.Subdir)
 	}
 }

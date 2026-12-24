@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/sync"
 )
 
 func TestImportAllFiles(t *testing.T) {
@@ -26,8 +25,11 @@ func TestImportAllFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportFiles: %v", err)
 	}
-	if !contains(res.Imported, "hooks") {
-		t.Errorf("Imported = %v, want it to name hooks", res.Imported)
+	if contains(res.Imported, "hooks") {
+		t.Errorf("Imported = %v, want the hooks directory left alone", res.Imported)
+	}
+	if body, ok, err := s.Body("hooks"); err != nil || ok {
+		t.Errorf("hooks row = %s, %v, %v; want none stored", body, ok, err)
 	}
 
 	L, err := s.Load()
@@ -53,19 +55,6 @@ func TestImportAllFiles(t *testing.T) {
 		t.Error("ClientKey = nil, want the stored key")
 	}
 
-	wantHooks := HooksMap{
-		"state_changed": {
-			{filepath.Join(dir, "hooks", "state_changed.d", "05-zero")},
-			{filepath.Join(dir, "hooks", "state_changed.d", "10-first")},
-		},
-		"round_started": {
-			{filepath.Join(dir, "hooks", "round_started.d", "only")},
-		},
-	}
-	if !reflect.DeepEqual(L.Hooks, wantHooks) {
-		t.Errorf("Hooks = %#v, want %#v", L.Hooks, wantHooks)
-	}
-
 	for _, name := range []string{
 		"candidates.json", "policy.json", "roles.json", "prices.json",
 		"servers.json", "client.key", "client.pub",
@@ -75,12 +64,49 @@ func TestImportAllFiles(t *testing.T) {
 		}
 	}
 
-	// The hooks scripts are never removed, so the config dir stays.
-	if _, err := os.Stat(filepath.Join(dir, "hooks", "state_changed.d", "10-first")); err != nil {
-		t.Errorf("hook script removed: %v", err)
+	// The owner's scripts stay as they were, so the config dir stays with them.
+	for name, mode := range map[string]os.FileMode{
+		"state_changed.d/10-first": 0o755, "state_changed.d/05-zero": 0o755,
+		"state_changed.d/20-data": 0o644, "round_started.d/only": 0o755,
+	} {
+		info, err := os.Stat(filepath.Join(dir, "hooks", filepath.FromSlash(name)))
+		if err != nil || info.Mode().Perm() != mode {
+			t.Errorf("hook script %s = %v, %v; want it kept with mode %v", name, info, err, mode)
+		}
 	}
-	if _, err := os.Stat(dir); err != nil {
-		t.Errorf("config dir removed while hooks/ is inside it: %v", err)
+}
+
+// TestTheOwnersHookScriptsAreNeverOpened pins that the hooks directory of a config
+// dir is the owner's alone: one that cannot even be listed stops neither the import
+// nor the file load, and a config dir holding nothing else imports nothing.
+func TestTheOwnersHookScriptsAreNeverOpened(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory whatever its mode says")
+	}
+
+	dir := filepath.Join(t.TempDir(), "relevo")
+	seedConfigDir(t, dir)
+	hooks := filepath.Join(dir, "hooks")
+	if err := os.Chmod(hooks, 0); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hooks, 0o755) })
+
+	if _, err := LoadFiles(dir); err != nil {
+		t.Errorf("LoadFiles: %v", err)
+	}
+	s := openStore(t)
+	if _, err := s.ImportFiles(dir, time.Now().UTC()); err != nil {
+		t.Fatalf("ImportFiles: %v", err)
+	}
+	version := mustVersion(t, s)
+	res, err := s.ImportFiles(dir, time.Now().UTC())
+	if err != nil || len(res.Imported) != 0 || len(res.Removed) != 0 {
+		t.Errorf("ImportFiles over the directory alone = %+v, %v; want nothing done", res, err)
+	}
+	if got := mustVersion(t, s); got != version {
+		t.Errorf("version = %d, want the unchanged %d", got, version)
 	}
 }
 
@@ -192,13 +218,13 @@ func TestATypesafeKeyFileIsNeverRead(t *testing.T) {
 	}
 
 	// The dir holds no client key either, so an import that stored a secret from
-	// a file it does not read would show up here as a name with nothing behind it.
+	// a file it does not read would show up here beside the store's own key.
 	names, err := s.SecretNames()
 	if err != nil {
 		t.Fatalf("SecretNames: %v", err)
 	}
-	if len(names) != 0 {
-		t.Errorf("stored secrets = %v, want none", names)
+	if !reflect.DeepEqual(names, []string{SecretClientKey}) {
+		t.Errorf("stored secrets = %v, want only the key every store has", names)
 	}
 }
 
@@ -236,9 +262,6 @@ func TestLoadFilesEqualsLoadAfterImport(t *testing.T) {
 	if !reflect.DeepEqual(fromFiles.Servers, fromDB.Servers) {
 		t.Errorf("Servers differ: %+v vs %+v", fromFiles.Servers, fromDB.Servers)
 	}
-	if !reflect.DeepEqual(fromFiles.Hooks, fromDB.Hooks) {
-		t.Errorf("Hooks differ: %#v vs %#v", fromFiles.Hooks, fromDB.Hooks)
-	}
 	if !reflect.DeepEqual(fromFiles.ClientKey, fromDB.ClientKey) {
 		t.Error("ClientKey differs")
 	}
@@ -253,7 +276,7 @@ func TestLoadFilesEqualsLoadAfterImport(t *testing.T) {
 func TestImportTxFailureKeepsFiles(t *testing.T) {
 	t.Parallel()
 
-	s := openStoreWith(t, db.Options{BusyTimeout: 20 * time.Millisecond, BeginRetry: time.Millisecond})
+	s := openStoreWith(t, db.Options{Busy: 20 * time.Millisecond})
 	dir := filepath.Join(t.TempDir(), "relevo")
 	writeFile(t, filepath.Join(dir, "candidates.json"),
 		`[{"harness":"claude","provider":"anthropic","model":"sonnet","roles":["builder"]}]`, 0o644)
@@ -342,9 +365,9 @@ func TestPutDoc(t *testing.T) {
 			doc: Doc{
 				Candidates: json.RawMessage(`[{"harness":"claude","provider":"p","model":"m","roles":["builder"]}]`),
 				Policy:     json.RawMessage(`{"order":{"builder":["claude/p/m"]}}`),
-				Hooks:      json.RawMessage(`{"state_changed":[["/bin/true"]]}`),
+				Servers:    json.RawMessage(docServers),
 			},
-			present:     []Section{Candidates, Policy, Hooks},
+			present:     []Section{Candidates, Policy, Servers},
 			absent:      []Section{Roles},
 			wantVersion: 3,
 		},
@@ -446,21 +469,21 @@ func TestSecretDeleteAndNames(t *testing.T) {
 	t.Parallel()
 
 	s := openStore(t)
-	if err := s.PutSecret(sync.SecretR2Bucket, []byte("ts-key")); err != nil {
+	if err := s.PutSecret(otherSecret, []byte("ts-key")); err != nil {
 		t.Fatalf("PutSecret: %v", err)
 	}
 	names, err := s.SecretNames()
 	if err != nil {
 		t.Fatalf("SecretNames: %v", err)
 	}
-	if !reflect.DeepEqual(names, []string{sync.SecretR2Bucket}) {
-		t.Errorf("SecretNames = %v, want [%s]", names, sync.SecretR2Bucket)
+	if want := []string{SecretClientKey, otherSecret}; !reflect.DeepEqual(names, want) {
+		t.Errorf("SecretNames = %v, want %v", names, want)
 	}
 
-	if err := s.SecretDelete(sync.SecretR2Bucket); err != nil {
+	if err := s.SecretDelete(otherSecret); err != nil {
 		t.Fatalf("SecretDelete: %v", err)
 	}
-	if _, ok, err := s.Secret(sync.SecretR2Bucket); err != nil || ok {
+	if _, ok, err := s.Secret(otherSecret); err != nil || ok {
 		t.Errorf("secret after delete = ok %v, err %v, want absent", ok, err)
 	}
 }

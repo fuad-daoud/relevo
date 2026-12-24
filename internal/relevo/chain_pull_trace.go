@@ -28,6 +28,7 @@ func chainPullTrace(tx *store.Tx, name string, trace []remote.ChainEventView) er
 	for _, e := range have {
 		seen[e.Seq] = true
 	}
+	var rows []db.ChainEventRow
 	for _, v := range trace {
 		if v.Seq <= 0 || seen[v.Seq] {
 			continue
@@ -36,12 +37,11 @@ func chainPullTrace(tx *store.Tx, name string, trace []remote.ChainEventView) er
 		if !ok {
 			continue
 		}
-		if _, err := tx.ChainEventPut(name, row); err != nil {
-			return err
-		}
+		rows = append(rows, row)
 		seen[v.Seq] = true
 	}
-	return nil
+	_, err = tx.ChainEventsPut(name, rows)
+	return err
 }
 
 // chainTraceRow is one wire trace row as a stored one, false for a refused

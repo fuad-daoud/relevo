@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/jsonshape"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
@@ -211,20 +212,20 @@ func TestRegistryWriteRefusesANewerFormat(t *testing.T) {
 func TestOldTranscriptLocatorKeyLoadsAndIsDroppedOnSave(t *testing.T) {
 	s := storetest.New(t)
 	const name = "webshop"
-	if err := s.Save(store.Binding{Name: name, CWD: "/repo", State: store.StateActive}); err != nil {
+	if err := s.Save(store.Binding{Name: name, CWD: "/repo", State: store.StateActive, MasterMind: store.Endpoint{Kind: "claude"}}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	d, err := s.DB()
 	if err != nil {
 		t.Fatalf("DB: %v", err)
 	}
-	rec, ok, err := d.RecordGet(s.Owner(), name)
+	rec, ok, err := d.LiveBinding(s.Owner(), name)
 	if err != nil || !ok {
-		t.Fatalf("RecordGet = (ok %v, err %v), want the row", ok, err)
+		t.Fatalf("LiveBinding = (ok %v, err %v), want the row", ok, err)
 	}
-	rec.JSON = string(seedJSONKey(t, rec.JSON, "planner", "transcript_locator", "/tmp/old-planner.jsonl"))
-	if _, err := d.RecordPut(rec); err != nil {
-		t.Fatalf("RecordPut: %v", err)
+	rec.LocalDoc = string(seedJSONKey(t, rec.LocalDoc, "planner", "transcript_locator", "/tmp/old-planner.jsonl"))
+	if err := d.Tx(func(tx *db.Tx) error { return tx.BindingSave(db.BindingWrite{Binding: rec}) }); err != nil {
+		t.Fatalf("BindingSave: %v", err)
 	}
 
 	b, err := s.Load(name)
@@ -234,12 +235,12 @@ func TestOldTranscriptLocatorKeyLoadsAndIsDroppedOnSave(t *testing.T) {
 	if err := s.Save(b); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	after, ok, err := d.RecordGet(s.Owner(), name)
+	after, ok, err := d.LiveBinding(s.Owner(), name)
 	if err != nil || !ok {
-		t.Fatalf("RecordGet after Save = (ok %v, err %v), want the row", ok, err)
+		t.Fatalf("LiveBinding after Save = (ok %v, err %v), want the row", ok, err)
 	}
-	if strings.Contains(after.JSON, "transcript_locator") {
-		t.Errorf("a saved binding still carries transcript_locator:\n%s", after.JSON)
+	if strings.Contains(after.Doc+after.LocalDoc, "transcript_locator") {
+		t.Errorf("a saved binding still carries transcript_locator:\n%s\n%s", after.Doc, after.LocalDoc)
 	}
 
 	reg := testRegistry(t)

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -37,15 +36,11 @@ func TestArchiveSealsAndFreesTheName(t *testing.T) {
 		t.Errorf("the binding directory must be gone after an archive, got %v", err)
 	}
 
-	archived, err := s.ListArchived()
-	if err != nil {
-		t.Fatalf("ListArchived: %v", err)
+	a, ok, err := s.Removed("webshop")
+	if err != nil || !ok {
+		t.Fatalf("Removed = %v, %v, want the archived binding", ok, err)
 	}
-	if len(archived) != 1 {
-		t.Fatalf("ListArchived = %+v, want exactly one", archived)
-	}
-	a := archived[0]
-	if a.Binding.Name != "webshop" || a.RecordID == "" {
+	if a.Binding.Name != "webshop" || !a.Binding.Archived || a.RecordID == "" {
 		t.Errorf("ArchivedBinding = %+v, want webshop with a record id", a)
 	}
 	if a.ArchivedAt.IsZero() {
@@ -72,7 +67,7 @@ func TestArchiveSealsAndFreesTheName(t *testing.T) {
 }
 
 // TestReadFileResolvesTheMostRecentlyArchivedRecord pins the archived half of
-// sealedLookup, and ListArchived's oldest-first order.
+// sealedLookup: the binding that left the live list last answers for the name.
 func TestReadFileResolvesTheMostRecentlyArchivedRecord(t *testing.T) {
 	s := newStore(t)
 	for _, round := range []string{"first", "second"} {
@@ -92,56 +87,12 @@ func TestReadFileResolvesTheMostRecentlyArchivedRecord(t *testing.T) {
 		t.Errorf("ReadFile = %q, %v; want the newest archived record's plan", body, err)
 	}
 
-	archived, err := s.ListArchived()
-	if err != nil || len(archived) != 2 {
-		t.Fatalf("ListArchived = %+v, %v; want both records", archived, err)
+	a, ok, err := s.Removed("webshop")
+	if err != nil || !ok {
+		t.Fatalf("Removed = %v, %v", ok, err)
 	}
-	if !archived[0].ArchivedAt.Before(archived[1].ArchivedAt) && !archived[0].ArchivedAt.Equal(archived[1].ArchivedAt) {
-		t.Errorf("ListArchived is not oldest-first: %v then %v", archived[0].ArchivedAt, archived[1].ArchivedAt)
-	}
-}
-
-// TestListArchivedSinceListsIdentities pins the mirror cursor's store read:
-// the identity of every record archived at or after since, oldest first,
-// carrying no binding. Rows sharing a stamp are all listed, so a same-
-// millisecond archive is never hidden from the caller.
-func TestListArchivedSinceListsIdentities(t *testing.T) {
-	s := newStore(t)
-	for _, name := range []string{"first", "second"} {
-		if err := s.Save(newBinding(name, "/repo")); err != nil {
-			t.Fatalf("Save %s: %v", name, err)
-		}
-		if _, err := s.Archive(name); err != nil {
-			t.Fatalf("Archive %s: %v", name, err)
-		}
-	}
-	archived, err := s.ListArchived()
-	if err != nil || len(archived) != 2 {
-		t.Fatalf("ListArchived = %+v, %v; want both records", archived, err)
-	}
-
-	got, err := s.ListArchivedSince(archived[0].ArchivedAt)
-	if err != nil {
-		t.Fatalf("ListArchivedSince: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("ListArchivedSince(first stamp) = %+v, want both records", got)
-	}
-	for i := range got {
-		if got[i].RecordID != archived[i].RecordID || got[i].Name != archived[i].Binding.Name {
-			t.Errorf("ref %d = %+v, want %s/%s", i, got[i], archived[i].RecordID, archived[i].Binding.Name)
-		}
-		if !got[i].ArchivedAt.Equal(archived[i].ArchivedAt) {
-			t.Errorf("ref %d stamp = %v, want %v", i, got[i].ArchivedAt, archived[i].ArchivedAt)
-		}
-	}
-
-	got, err = s.ListArchivedSince(time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatalf("ListArchivedSince in the future: %v", err)
-	}
-	if len(got) != 0 {
-		t.Fatalf("ListArchivedSince in the future = %+v, want none", got)
+	if plan, ok, err := s.ArchivedFile(a.RecordID, "001-prompt.md"); err != nil || !ok || string(plan) != "second\n" {
+		t.Errorf("the newest removed binding's plan = %q, %v, %v, want the second's", plan, ok, err)
 	}
 }
 
@@ -178,8 +129,8 @@ func TestHasArchivedNamesAnArchivedBinding(t *testing.T) {
 }
 
 // TestArchivedLogDecodesEntries pins ArchivedLog against a stored record:
-// entry_json is authoritative and Seq, Confirmed, DeliveredAt and Route come
-// from the promoted columns.
+// the entry says what it is, and Seq, Confirmed, DeliveredAt and Route come
+// from its columns.
 func TestArchivedLogDecodesEntries(t *testing.T) {
 	s := newStore(t)
 	b := newBinding("webshop", "/repo")
@@ -196,11 +147,11 @@ func TestArchivedLogDecodesEntries(t *testing.T) {
 		t.Fatalf("Archive: %v", err)
 	}
 
-	archived, err := s.ListArchived()
-	if err != nil || len(archived) != 1 {
-		t.Fatalf("ListArchived = %+v, %v", archived, err)
+	archived, ok, err := s.Removed("webshop")
+	if err != nil || !ok {
+		t.Fatalf("Removed = %v, %v", ok, err)
 	}
-	entries, err := s.ArchivedLog(archived[0].RecordID)
+	entries, err := s.ArchivedLog(archived.RecordID)
 	if err != nil {
 		t.Fatalf("ArchivedLog: %v", err)
 	}
@@ -214,20 +165,8 @@ func TestArchivedLogDecodesEntries(t *testing.T) {
 		t.Errorf("entries[1] = %+v, want the promoted confirm columns", entries[1])
 	}
 
-	// The raw JSON survives verbatim.
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	events, err := d.EventsOf(archived[0].RecordID, 0)
-	if err != nil || len(events) != 2 {
-		t.Fatalf("EventsOf = %+v, %v", events, err)
-	}
-	var decoded LogEntry
-	if err := json.Unmarshal([]byte(events[1].JSON), &decoded); err != nil {
-		t.Fatalf("entry_json is not the stored entry: %v", err)
-	}
-	if decoded.Kind != KindReport {
-		t.Errorf("entry_json kind = %q, want report", decoded.Kind)
+	// An entry of a binding that is gone reads as one of a live one does.
+	if _, err := s.ArchivedLog("missing"); err != nil {
+		t.Errorf("ArchivedLog of no binding: %v, want an empty log", err)
 	}
 }

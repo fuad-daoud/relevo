@@ -162,25 +162,22 @@ func forwardAccountNames(rt relevo.Runtime, token string) []string {
 }
 
 // clientCandidateToken resolves subject -- a candidate name or a canonical token
-// -- to this machine's token and the candidate's short name. A subject this
-// machine does not configure comes back unchanged, name "", ok false: a bare
-// provider must still travel as itself.
-func clientCandidateToken(rt relevo.Runtime, subject string) (token, name string, ok bool) {
+// -- to this machine's token. A subject this machine does not configure comes
+// back unchanged: a bare provider must still travel as itself.
+func clientCandidateToken(rt relevo.Runtime, subject string) string {
 	if rt.Candidates != nil {
 		if c, err := rt.Candidates.Resolve(subject); err == nil {
-			return c.Ref().String(), c.Name, true
+			return c.Ref().String()
 		}
 	}
-	return subject, "", false
+	return subject
 }
 
 // unavailableForward is one gate being forwarded: the subject as this machine
 // knows it and what decides how each server receives it.
 type unavailableForward struct {
 	token     string
-	name      string
 	direct    bool
-	provider  bool
 	acctNames []string
 	open      []store.Binding
 	g         gateSpec
@@ -241,9 +238,8 @@ func ForwardUnavailable(ctx context.Context, rt relevo.Runtime, token, reason st
 	}
 
 	// The argument may be a name; the forwarded token is this machine's
-	// canonical token, and its name is what a server that names its candidates
-	// can match it by.
-	token, name, isCandidate := clientCandidateToken(rt, token)
+	// canonical token, whose provider is what the server gates.
+	token = clientCandidateToken(rt, token)
 
 	var lines []string
 	open := openRemoteBindings(rt, bindings, &lines)
@@ -256,18 +252,15 @@ func ForwardUnavailable(ctx context.Context, rt relevo.Runtime, token, reason st
 	// An account gate key the caller already resolved travels as itself; a
 	// candidate token's or provider's logins are read from the live ledger, so
 	// a `gate <token>` forwards the same group@account keys it gated locally.
-	// Both are empty on a host with no accounts, where the bare server token
-	// below stands unchanged. A bare provider this machine configures travels
-	// as itself: the server gates it provider-wide.
-	_, known := subjectProvider(rt, token)
+	// Both are empty on a host with no accounts, where the token travels
+	// unchanged. The reason is cleaned here, because the server does not know
+	// where this machine's accounts are.
 	f := unavailableForward{
 		token:     token,
-		name:      name,
 		direct:    accountGateKey(token),
-		provider:  !isCandidate && !accountGateKey(token) && known,
 		acctNames: forwardAccountNames(rt, token),
 		open:      open,
-		g:         gateSpec{reason: reason, until: until, now: now},
+		g:         gateSpec{reason: availability.LimitNote(relevo.AvailabilityDeps(rt), reason), until: until, now: now},
 	}
 
 	var stale int
@@ -292,24 +285,8 @@ func forwardUnavailableTo(ctx context.Context, rt relevo.Runtime, server string,
 		return n
 	}
 
-	srv := f.token
-	if !f.provider {
-		mapped, miss, err := relevo.ServerTokenFor(ctx, rt, server, f.token, f.name)
-		if err != nil {
-			if !unknownServer(err) {
-				*lines = append(*lines, fmt.Sprintf("%s: list candidates: %v", server, err), f.g.next(server, f.token))
-			}
-			return 0
-		}
-		if mapped == "" {
-			*lines = append(*lines, miss, f.g.next(server, f.token))
-			return 0
-		}
-		srv = mapped
-	}
-
 	if len(f.acctNames) > 0 {
-		if provider, ok := subjectProvider(rt, srv); ok {
+		if provider, ok := subjectProvider(rt, f.token); ok {
 			keys := make([]string, len(f.acctNames))
 			for i, n := range f.acctNames {
 				keys[i] = account.GateKey(provider, n)
@@ -318,10 +295,7 @@ func forwardUnavailableTo(ctx context.Context, rt relevo.Runtime, server string,
 			return n
 		}
 	}
-	if srv != f.token {
-		*lines = append(*lines, fmt.Sprintf("%s: gated %s for %s", server, srv, f.token))
-	}
-	return postUnavailable(ctx, rt, server, srv, f, lines)
+	return postUnavailable(ctx, rt, server, f.token, f, lines)
 }
 
 // postUnavailable posts subject to every open binding on server. One failure

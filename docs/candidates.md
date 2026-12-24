@@ -2,7 +2,7 @@
 
 A candidate is one way to run an actor, named by the token `harness/provider/model`. `harness` and `provider` are single segments; `model` is the rest, so `opencode/openrouter/z-ai/glm-5.3-flash` is one token. **relevo ships no candidates**: which model you are entitled to run is a fact about your accounts, not about relevo.
 
-Candidates are the `candidates` section of relevo.db, a JSON array you read
+Candidates are the `candidates` section of the configuration, a JSON array you read
 and write with `relevo config`: show it with `relevo config get candidates`, set
 the whole array with `relevo config set candidates '[…]'`, or edit the document
 with `relevo config edit`. The array is:
@@ -114,7 +114,7 @@ covers, or spreads fresh rounds across the pool. Read it with
 
 ### Policy
 
-The `policy` section of relevo.db holds the tuning knobs shared by every
+The `policy` section of the configuration holds the tuning knobs shared by every
 binding and the permission ceiling. Read it with `relevo config get policy`
 and change it with `relevo config set policy.<key> <json>` or `relevo config
 edit`:
@@ -268,11 +268,10 @@ closes exactly as before.
 
 `relevo config init` seeds `librarian` with
 `{"paths": ["@docs"], "comments": true}`. There is no migration: an existing DB
-adds the scope with `relevo config edit`. The scope is actor config, so a served
-binding is judged by the server's own `actors` section, the same rule that
-applies to its shape and definitions.
+adds the scope with `relevo config edit`. The scope is actor config, so it travels with a round
+[sent to a server](remote.md#remote-builders-the-client) and is judged there.
 
-Agents and actors are the `agents` and `actors` sections of relevo.db; read
+Agents and actors are the `agents` and `actors` sections of the configuration; read
 them with `relevo config get agents` and `relevo config get actors`, and change
 them with `relevo config edit`. Both blocks below are copied from a real
 `relevo config export`:
@@ -370,9 +369,10 @@ skipped the pick fails with that reason, and a candidate named with
 `--candidate` is refused. A bind that cuts a worktree runs in a fresh tree, so
 a project-local skill there must be committed at the base: an untracked one is
 reported as such (`commit it or install it per user`). A bind on a server is
-not judged here; the server's own pick judges its own disk. A chain start does not skip, because its members' picks are
-made before the chain's tree exists; a designer member whose picked candidate
-cannot see the skill is refused when the members are built.
+not judged here; the server judges its own disk. A chain start does not skip,
+because its members' picks are made before the chain's tree exists; a designer
+member whose picked candidate cannot see the skill is refused when the members
+are built.
 
 An actor named `builder`, `librarian`, `reviewer` or `researcher` keeps that builtin's
 shape: `builder` and `librarian` must run a writer agent, `reviewer` and `researcher` a reader.
@@ -390,9 +390,10 @@ the pin rules live with the [Chains](rounds.md#chains) section.
 
 - A new **reader** actor runs as a binding's actor too, as [Reader actors](readers.md#reader-actors) describes; a planner actor as [Planner actors](readers.md#planner-actors) describes. A new **writer** actor runs a round the same way. Every round of that binding runs it.
 
-With `relevo bind --worktree --no-feature --server S --actor <r>`, the server resolves `<r>`
-against **its own** actors section, and your local sections do not travel. A
-server too old to run custom actors refuses the add.
+With `relevo bind --worktree --no-feature --server S --actor <r>`, `<r>` is this
+machine's actor: it travels with its agent files and its candidates on every
+round, as [Remote builders: the client](remote.md#remote-builders-the-client)
+describes.
 
 **Custom definitions.** A definition is *custom* when its name -- or a name it
 requires -- is not one relevo ships. relevo never installs or refreshes a custom
@@ -412,14 +413,10 @@ path, the report path, the done marker and the closing `relevo` block. A custom
 definition only shapes behaviour; `requires` names the definitions your agent
 dispatches to (the shipped builder requires `researcher`).
 
-**Migrating.** A config with no actors section still reads its legacy `roles`
-section, or the candidates' `roles`/`tier` and the policy's `order`/`tier`, and
-keeps working. The first load after the update migrates it in one pass: it
-writes `agents` (when an actor needs a custom or native definition) and `actors`,
-drops the legacy fields, and records one revision whose source is `migration`.
-`relevo config log` lists that revision and `relevo config rollback <rev>`
-restores the pre-migration document. Once actors exist the legacy keys are
-ignored, and relevo warns about any that remain.
+**A config without actors.** A config with no actors section is read through its
+legacy keys: the `roles` section, or the candidates' `roles`/`tier` and the
+policy's `order`/`tier`. relevo does not rewrite it. Once the actors section is
+there, the legacy keys are ignored, and relevo warns about each one that remains.
 
 **Seeing it.** `relevo config` shows the actors block, then the pick per actor
 labelled `(config actors)`, then the candidates; `relevo status --json` has
@@ -431,7 +428,12 @@ the runner line, and `status --json` has `actor`.
 relevo keeps a ledger of when a candidate could not be used: spawn failures it
 observed itself, rate limits you report. It shows the ledger, and an omitted
 `--candidate` skips what the ledger gates (see [Choosing a
-candidate](#choosing-a-candidate)). It is a table in the database, not a file.
+candidate](#choosing-a-candidate)). It is in the database, not a file. A rate
+limit is in the shared half: in the reason it keeps, an account's directory
+becomes the account's name and anything that looks like a key or a token is
+removed. A limit that your round hit on a server is recorded here as well (see
+[remote.md](remote.md)). A spawn failure says something of one machine alone and stays in the
+private half.
 
 Report a limit with:
 
@@ -509,8 +511,8 @@ starts a fresh one. relevo selects an agent for every builder it starts, with
 #### History
 
 Every gate relevo records -- a limit you report, a spawn failure it hit
--- is also kept for 30 days in the database's gate history, by
-provider and local hour. `relevo config` shows it twice: a `limited 3x
+-- is also kept in the database's gate history, which nothing shortens.
+`relevo config` shows its last 30 days, by provider and local hour, twice: a `limited 3x
 around 21:00 (30d)` note on a candidate whose provider was limited
 within an hour of now, and a `history` block with a 24-hour row per
 provider. It changes nothing about which candidate is picked; it is the

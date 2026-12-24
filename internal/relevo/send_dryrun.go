@@ -104,7 +104,7 @@ func dryRunGateNote(g *availability.Gate) string {
 	if windowBlock(*g) {
 		return g.Note + "; this round runs here, the next round re-picks"
 	}
-	if g.Kind == availability.RolesMissing || g.Kind == availability.SkillMissing {
+	if g.Kind == availability.RolesMissing || g.Kind == availability.SkillMissing || g.Kind == availability.CannotRun {
 		return g.Note + "; the daemon would switch after start"
 	}
 	return availability.GateKindText(g.Kind) + " " + availability.GateUntilText(g.Until) + "; the daemon would switch after start"

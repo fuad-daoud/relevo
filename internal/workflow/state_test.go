@@ -11,7 +11,7 @@ func TestStateEventActionRoundTripThroughJSON(t *testing.T) {
 		Status:   StatusRunning,
 		Reason:   "because",
 		At:       "build",
-		Awaiting: Awaiting{Step: "build", Member: "builder", Round: 2, Run: 7, Children: []string{"c1"}},
+		Awaiting: Awaiting{Step: "build", Member: "builder", Round: 2, Run: 7},
 		Visits:   map[string]int{"build": 3},
 		Iter:     map[string]Iter{"plans": {Index: 1, Items: []string{"a", "b"}}},
 		Results: map[string]Result{
@@ -28,7 +28,7 @@ func TestStateEventActionRoundTripThroughJSON(t *testing.T) {
 		Kind: EventStepClosed, Step: "build", Member: "builder", Round: 2, Run: 7, Status: "done",
 		Outcomes:  map[string]string{"verdict": "pass"},
 		Artifacts: map[string][]string{"report": {"r.md"}},
-		Result:    "green", Log: "l-1", Child: "c1", Reason: "why",
+		Result:    "green", Log: "l-1", Reason: "why",
 	}
 	gotEvent, err := DecodeEvent(EncodeEvent(e))
 	if err != nil {

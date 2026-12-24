@@ -80,6 +80,11 @@ type WhoAmI struct {
 	// launches at when the client sends none
 	MaxTier string `json:"max_tier,omitempty"` // policy.MaxTierOrDefault()
 
+	// Harnesses are the kinds installed on the server and Logins the accounts it
+	// has, by name: what a candidate needs there to run at all.
+	Harnesses []string      `json:"harnesses,omitempty"`
+	Logins    []ServerLogin `json:"logins,omitempty"`
+
 	// Builders is the server's builder census; nil from a server without
 	// queuing.
 	Builders *BuildersView `json:"runners,omitempty"`
@@ -100,14 +105,11 @@ type GitIdentity struct {
 }
 
 type CreateBindingRequest struct {
-	Name           string `json:"name"`        // required; store name rules apply on the server
-	RepoID         string `json:"repo_id"`     // required; RepoID()
-	BaseCommit     string `json:"base_commit"` // required; 40 hex
-	Candidate      string `json:"candidate,omitempty"`
-	RoundCap       int    `json:"round_cap,omitempty"`
-	RoundTimeoutMS int    `json:"round_timeout_ms,omitempty"`
-	Tier           string `json:"tier,omitempty"`  // "" = server's choice; else harness|read|edit|yolo
-	Role           string `json:"actor,omitempty"` // the actor the runner plays; resolved against the server's own actors
+	Name       string `json:"name"`        // required; store name rules apply on the server
+	RepoID     string `json:"repo_id"`     // required; RepoID()
+	BaseCommit string `json:"base_commit"` // required; 40 hex
+	RoundCap   int    `json:"round_cap,omitempty"`
+	Tier       string `json:"tier,omitempty"` // the tier shown until the first round brings its own
 	// Feature and Ticket are the client binding's labels. New fields are
 	// additive: an old server ignores what it does not know, so each field
 	// below names only its own refusal or default. A client setting either
@@ -125,15 +127,6 @@ type CreateBindingRequest struct {
 	// trimmed, and only "off" opts the served rounds out. A dropped value
 	// degrades to trimmed, the intended default, so no side refuses on it.
 	Trimpath string `json:"trimpath,omitempty"`
-
-	// Gate is the acceptance command this binding's rounds are checked with;
-	// "" means no check.
-	Gate string `json:"gate,omitempty"`
-
-	// Regate is the binding's automatic repair-round budget, resolved by the
-	// client exactly as the local add resolves it. Nil means an old client
-	// that sent none: the server then applies its own policy default.
-	Regate *int `json:"regate,omitempty"`
 
 	// Author is the client's git identity; the server runs this binding's
 	// builders as it. Nil means an old client that sent none.
@@ -186,7 +179,9 @@ type BindingView struct {
 	GateResult string `json:"gate_result,omitempty"`
 	// Stopped is how the closed round (ClosedRound) was stopped: "killed",
 	// "reaped", "gone" or "dequeued". It is "" when that round closed any
-	// other way, on a pre-stop server, or when ClosedRound is 0.
+	// other way, on a pre-stop server, or when ClosedRound is 0. The answer to a stop
+	// that came before the repair round of a failed check is "cancelled": it closed no
+	// round, and Round is the one that is not sent.
 	Stopped string `json:"stopped,omitempty"`
 	// ReportNote is the closed round's report entry note verbatim, the one
 	// the server's own log holds. A client keys a round's completion marker
@@ -194,6 +189,9 @@ type BindingView struct {
 	// close as a marked one. Empty on a server whose close wrote no note, and
 	// from a client older than the field.
 	ReportNote string `json:"report_note,omitempty"`
+	// Notice is what the server changed in the round it just accepted, such as a
+	// tier above its highest; "" when it changed nothing.
+	Notice string `json:"notice,omitempty"`
 	// Switches are the closed round's switch reasons in log order: every
 	// switch entry for ClosedRound, each one the note the server wrote. They
 	// are the round's whole switch history, so a rotation and an A-B-A leave
@@ -210,8 +208,11 @@ type BindingView struct {
 	DiffNote    string `json:"diff_note,omitempty"`
 	DiffCommits int    `json:"diff_commits,omitempty"`
 	DiffTree    string `json:"diff_tree,omitempty"`
-	AckedRound  int    `json:"acked_round"`
-	Candidate   string `json:"candidate,omitempty"`
+	// Rounds are the facts of the closed rounds before ClosedRound that no machine has
+	// confirmed, ascending. A client that was away collects them first, each as if it
+	// had been there when it closed.
+	Rounds    []ClosedRoundView `json:"rounds,omitempty"`
+	Candidate string            `json:"candidate,omitempty"`
 	// Account names the login of the candidate's pool the round drew from.
 	// It is the owner's own secret (accounts are not shared with tenants), so
 	// it is sent only on the owner's own view; a pre-accounts server omits it.
@@ -253,7 +254,7 @@ type BindingView struct {
 	// sends it; nil from an older server.
 	Live *LiveView `json:"live,omitempty"`
 
-	// ID is the server's binding_record id and Installation the server's own
+	// ID is the server's binding id and Installation the server's own
 	// installation id, so a client can record which server copy its row is
 	// linked to. Both are empty from a pre-origin server.
 	ID           string `json:"id,omitempty"`
@@ -261,6 +262,12 @@ type BindingView struct {
 
 	WorktreeKept string `json:"worktree_kept,omitempty"`
 	KeptReason   string `json:"kept_reason,omitempty"`
+
+	// Limits are those the caller's rounds hit on this server, whichever binding this
+	// view is of: the one that hit it may be gone before anybody asks. None says nothing
+	// about a limit the client holds. LimitsAt is the server's clock when it answered.
+	Limits   []Limit   `json:"limits,omitempty"`
+	LimitsAt time.Time `json:"limits_at,omitzero"`
 }
 
 type QueueView struct {
@@ -307,21 +314,15 @@ type BuildersView struct {
 	PlannersRunning int `json:"planners_running"`
 	PlannersQueued  int `json:"planners_queued"`
 	PlannersCap     int `json:"planners_cap"`
-	// ReservedBytes is the running rounds' committed seats plus K times the
-	// largest burst, so a client can weigh a queued round's shortfall.
+	// ReservedBytes is the running rounds' committed seats plus the room kept
+	// for their peaks, a multiple of the largest burst, so a client can weigh
+	// a queued round's shortfall.
 	ReservedBytes int64 `json:"reserved_bytes,omitempty"`
 	// BudgetBytes is the seat budget the reservation is drawn against.
-	BudgetBytes int64 `json:"budget_bytes,omitempty"`
-	// K is the burst parallelism the reservation assumes.
-	K      int    `json:"k,omitempty"`
-	Scopes bool   `json:"scopes"`          // the server sets it; false here
-	Slice  string `json:"slice,omitempty"` // the server sets it; "" here
-	Quota  string `json:"quota,omitempty"` // "" = no CPU quota; else e.g. "200%"
-	// Isolation is the tenant-isolation mode in force: "none", "user" or
-	// "container". "" from a server that predates isolation.
-	Isolation string `json:"isolation,omitempty"`
-	// Image is the container image, set only in container mode; "" otherwise.
-	Image string `json:"image,omitempty"`
+	BudgetBytes int64  `json:"budget_bytes,omitempty"`
+	Scopes      bool   `json:"scopes"`          // the server sets it; false here
+	Slice       string `json:"slice,omitempty"` // the server sets it; "" here
+	Quota       string `json:"quota,omitempty"` // "" = no CPU quota; else e.g. "200%"
 }
 
 type UnavailableRequest struct {
@@ -339,30 +340,6 @@ type AvailableRequest struct {
 type AvailableResponse struct {
 	Provider string `json:"provider"`
 	Removed  int    `json:"removed"`
-}
-
-type CandidateView struct {
-	Token string `json:"token"`          // canonical harness/provider/model token
-	Name  string `json:"name,omitempty"` // the candidate's short name, when the server knows one
-	Kind  string `json:"kind"`           // harness kind: agy | claude | opencode
-	Gated bool   `json:"gated"`          // a live limit gate on the ledger
-	Pick  bool   `json:"pick"`           // what the policy order would pick right now for the view's actor
-}
-
-type CandidatesResponse struct {
-	Candidates []CandidateView `json:"candidates"`
-}
-
-// Accepted, Pick and Reason come from the same call a create makes, so the
-// probe cannot disagree with the create it precedes. Candidates is never
-// null. Field names are the wire contract.
-type ActorView struct {
-	Actor      string          `json:"actor"`
-	Shape      string          `json:"shape"` // writer | reader
-	Accepted   bool            `json:"accepted"`
-	Pick       string          `json:"pick,omitempty"`
-	Reason     string          `json:"reason,omitempty"`
-	Candidates []CandidateView `json:"candidates"`
 }
 
 type Code string
@@ -400,6 +377,11 @@ const (
 	// CodeNothingToStop is a 409: the binding has no running or queued
 	// round to stop.
 	CodeNothingToStop Code = "nothing_to_stop"
+	// CodeStartUnsettled is a 409: the server cannot tell whether a process of the
+	// binding or the chain still runs, and Message is what a human does about it. It
+	// is the wire twin of relevo.ErrStartUnsettled and relevo.ErrChainUnsettled, and
+	// the client knows which from the chain it has the binding in.
+	CodeStartUnsettled Code = "start_unsettled"
 	// CodeWorktreeKept is a 409: unbind kept the binding because its
 	// worktree was kept; ?force=1 archives it anyway.
 	CodeWorktreeKept Code = "worktree_kept"
@@ -414,6 +396,9 @@ type UnbindResponse struct {
 	WorktreeKept    string `json:"worktree_kept,omitempty"`
 	KeptReason      string `json:"kept_reason,omitempty"`
 	WorktreeGone    string `json:"worktree_gone,omitempty"`
+	// ProcessErr names every process of the binding that the server could not stop,
+	// with why: it may still run there.
+	ProcessErr string `json:"process_err,omitempty"`
 }
 
 // FeatureTier is the WhoAmI.Features token a server with the permission-tier
@@ -430,14 +415,14 @@ const FeatureStop = "stop"
 
 // FeatureBuilder is the WhoAmI.Features token a server that accepts the
 // "candidate" multipart form value on POST /v1/bindings/{name}/rounds
-// advertises. The field is a canonical candidate token that persists as the
-// binding's candidate from that round on; absent or "" keeps the binding's
-// candidate.
+// advertises. The field is the canonical token of the one candidate that round
+// runs, and holds for that round alone; absent or "" runs the first of the sent
+// candidates that can run.
 const FeatureBuilder = "candidate"
 
-// FeatureRoles is the WhoAmI.Features token a server that honours
-// CreateBindingRequest.Role advertises; a server without it ignores the field
-// and runs the default actor.
+// FeatureRoles is the WhoAmI.Features token a server that runs other actors
+// than the builder advertises. A binding's actor comes with its first round, in
+// RoundSettings.Actor; a chain's actors are named in its create.
 const FeatureRoles = "actors"
 
 // FeatureIdempotentSend is the WhoAmI.Features token a server that answers a
@@ -483,16 +468,10 @@ const FeatureOrigin = "origin"
 // the "pass --force" sentence for a flag that was already passed.
 const FeatureForce = "force"
 
-// FeaturePlacement is the WhoAmI.Features token a server that serves
-// GET /v1/actors/{actor} advertises. A client probes that route to learn
-// whether a placement would be accepted before it creates anything, so a
-// server without the token is missing the only way to ask.
-const FeaturePlacement = "placement"
-
 // FeatureChainMember is the WhoAmI.Features token a server that can carry one
-// chain member's round advertises: a server that accepts a gate on a create,
-// reports the closed round's gate result, serves its log, and honours the
-// round form's verify.
+// chain member's round advertises: a server that runs the check in the round's
+// settings, reports the closed round's gate result, serves its log, and honours
+// the round form's verify.
 const FeatureChainMember = "chain_member"
 
 // FeatureAccounts is the WhoAmI.Features token a server that understands
@@ -501,11 +480,6 @@ const FeatureChainMember = "chain_member"
 // cannot resolve, so a client holding one refuses that server instead of
 // sending it.
 const FeatureAccounts = "accounts"
-
-// FeatureIsolation is the WhoAmI.Features token a server that reports its
-// tenant-isolation mode in BuildersView advertises. A client that reads the
-// field can tell a server that predates isolation, whose view lacks it.
-const FeatureIsolation = "isolation"
 
 // FeatureCheck is the WhoAmI.Features token a server that accepts check runs
 // and gate updates on served bindings advertises.

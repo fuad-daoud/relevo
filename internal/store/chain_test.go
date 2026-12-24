@@ -57,9 +57,9 @@ func seededChainStore(t *testing.T) (*Store, db.ChainRow) {
 
 func memberNames(t *testing.T, d *db.DB) []string {
 	t.Helper()
-	recs, err := d.RecordList("")
+	recs, err := d.LiveBindings("")
 	if err != nil {
-		t.Fatalf("RecordList: %v", err)
+		t.Fatalf("LiveBindings: %v", err)
 	}
 	out := make([]string, len(recs))
 	for i, r := range recs {
@@ -130,6 +130,41 @@ func TestCreateChainWritesEveryMemberAndTheChainAtomically(t *testing.T) {
 	}
 	if names := memberNames(t, d); len(names) != 0 {
 		t.Errorf("member records = %v, want none", names)
+	}
+}
+
+// TestACopyOfAChainIsMadeAgain pins a second create under a live chain's name, which a
+// client does when its command failed after the copy was stored: the chain keeps its id
+// and its trace, takes the new row, and its members are found by it.
+func TestACopyOfAChainIsMadeAgain(t *testing.T) {
+	s := newStore(t)
+	members := []Binding{newBinding("x", "/repo"), newBinding("x-rev", "/repo")}
+	create := func(reason string) db.ChainRow {
+		t.Helper()
+		c := testStoreChain("x")
+		c.Reason = reason
+		if err := s.WithLock(func(tx *Tx) error { return tx.CreateChain(c, members) }); err != nil {
+			t.Fatalf("CreateChain: %v", err)
+		}
+		stored, err := s.Chain("x")
+		if err != nil {
+			t.Fatalf("Chain: %v", err)
+		}
+		return stored
+	}
+	first := create("first")
+	if err := s.WithLock(func(tx *Tx) error { return tx.ChainEventAppend("x", chainEventFor(first)) }); err != nil {
+		t.Fatalf("ChainEventAppend: %v", err)
+	}
+	second := create("second")
+	if second.ID != first.ID || second.Reason != "second" {
+		t.Errorf("chain = %s %q, want %s with the second row", second.ID, second.Reason, first.ID)
+	}
+	if rows, err := s.ChainMembers("x"); err != nil || len(rows) != 2 || rows[1].Binding != "x-rev" {
+		t.Errorf("ChainMembers = %+v, %v, want both", rows, err)
+	}
+	if events, err := s.ChainEvents("x"); err != nil || len(events) != 1 {
+		t.Errorf("ChainEvents = %+v, %v, want the first one's", events, err)
 	}
 }
 
@@ -259,7 +294,7 @@ func TestStoreChainRoundTrip(t *testing.T) {
 // can be checked for the rows it must not have written.
 func chainMemberCount(t *testing.T, s *Store) int {
 	t.Helper()
-	sqlDB, err := db.OpenRaw(s.DBPath())
+	sqlDB, err := db.OpenRaw(db.SharedPath(s.StoresDir()))
 	if err != nil {
 		t.Fatalf("OpenRaw: %v", err)
 	}

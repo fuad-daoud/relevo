@@ -1,13 +1,16 @@
 package availability
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/hlc"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
@@ -20,10 +23,6 @@ const (
 	testOpencodeRef = "opencode/test/m"
 	testClaudeRef   = "claude/test/m"
 	testAgyRef      = "agy/test/m"
-	// testOtherProviderRef is the token testTwoProviderJSON gives the agy
-	// harness, whose provider is not test: a rate limit on that provider gates
-	// it and leaves both test-provider candidates alone.
-	testOtherProviderRef = "agy/other/m"
 )
 
 // testCandidatesJSON mirrors the shape of the three aliases DefaultTable used
@@ -58,10 +57,10 @@ func candidateSet(t *testing.T, body string) *candidate.Set {
 	return set
 }
 
-// testGates returns a Gates handle over a real temp database.
-func testGates(t *testing.T) db.KV {
+// testStores is the machine database a Deps keeps its gates and histories in.
+func testStores(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "m1"})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -69,22 +68,54 @@ func testGates(t *testing.T) db.KV {
 	return d
 }
 
-// testShared is the shared file a Deps writes its history rows into and reads
-// them back from. It is a second file beside the gates one on purpose, because
-// it is a second file in production: the rows travel through the shared file's
-// outbox while the ledger lives in the machine-local one.
-func testShared(t *testing.T) *db.DB {
+// seedLimits stores entries as their own writes left them, with no line in the history.
+// The value of each subject is written whole, so it can hold what Record refuses.
+func seedLimits(t *testing.T, d Deps, entries ...Entry) {
 	t.Helper()
-	d, err := db.OpenWith(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: "m1"})
-	if err != nil {
-		t.Fatalf("db.OpenWith: %v", err)
+	bySubject := map[string]Ledger{}
+	var subjects []string
+	for _, e := range entries {
+		if _, ok := bySubject[e.Subject]; !ok {
+			subjects = append(subjects, e.Subject)
+		}
+		bySubject[e.Subject] = bySubject[e.Subject].Append(e)
 	}
-	t.Cleanup(func() { _ = d.Close() })
-	return d
+	for _, s := range subjects {
+		value, err := encode(bySubject[s])
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if bySubject[s].Entries[0].Kind == RateLimited {
+			seedShared(t, d.History, s, string(value))
+		} else {
+			seedLocal(t, d.History, s, string(value))
+		}
+	}
+}
+
+func seedShared(t *testing.T, d *db.DB, subject, value string) {
+	t.Helper()
+	if err := d.Tx(func(tx *db.Tx) error {
+		stamp, err := hlc.Next(tx.Clock(), baseTime)
+		if err != nil {
+			return err
+		}
+		_, err = tx.LimitPut(db.Limit{Subject: subject, Value: json.RawMessage(value), Stamp: stamp, UpdatedAt: baseTime})
+		return err
+	}); err != nil {
+		t.Fatalf("seed the limits of %s: %v", subject, err)
+	}
+}
+
+func seedLocal(t *testing.T, d *db.DB, subject, value string) {
+	t.Helper()
+	if err := d.Private().Tx(func(tx *db.Tx) error { return tx.LocalLimitPut("", subject, json.RawMessage(value)) }); err != nil {
+		t.Fatalf("seed the local limits of %s: %v", subject, err)
+	}
 }
 
 // testDeps builds the Deps the moved tests run against: a temp store, the test
-// candidate set, a real gates database, a real shared file and a fixed clock.
+// candidate set, a real database and a fixed clock.
 func testDeps(t *testing.T) Deps {
 	t.Helper()
 	set := candidateSet(t, testCandidatesJSON)
@@ -92,14 +123,23 @@ func testDeps(t *testing.T) Deps {
 	if err != nil {
 		t.Fatalf("roles.Build: %v", err)
 	}
+	stores := testStores(t)
 	return Deps{
 		Store:        storetest.New(t),
 		Candidates:   set,
-		Gates:        testGates(t),
-		History:      testShared(t),
+		Gates:        MachineGates(stores),
+		History:      stores,
 		Now:          func() time.Time { return baseTime },
 		RoleRegistry: func() *roles.Registry { return reg },
 	}
+}
+
+// stepNow is d with a clock that moves one millisecond at each reading: rows of one time
+// are read in any order, so a test that names a row by its place gives each its own.
+func stepNow(d Deps) Deps {
+	var steps atomic.Int64
+	d.Now = func() time.Time { return baseTime.Add(time.Duration(steps.Add(1)) * time.Millisecond) }
+	return d
 }
 
 // testDepsWith is testDeps against a caller's own candidate set, for the tests
@@ -110,20 +150,13 @@ func testDepsWith(t *testing.T, set *candidate.Set) Deps {
 	if err != nil {
 		t.Fatalf("roles.Build: %v", err)
 	}
+	stores := testStores(t)
 	return Deps{
 		Store:        storetest.New(t),
 		Candidates:   set,
-		Gates:        testGates(t),
-		History:      testShared(t),
+		Gates:        MachineGates(stores),
+		History:      stores,
 		Now:          func() time.Time { return baseTime },
 		RoleRegistry: func() *roles.Registry { return reg },
 	}
 }
-
-// badJSONKV returns invalid bytes for every key, so a reader hits the decode
-// failure a hand-edited file causes.
-type badJSONKV struct{}
-
-func (badJSONKV) KVGet(string) ([]byte, bool, error) { return []byte("not json"), true, nil }
-func (badJSONKV) KVPut(string, []byte) error         { return nil }
-func (badJSONKV) KVDelete(string) error              { return nil }

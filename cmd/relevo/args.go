@@ -22,6 +22,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
 // explicitBinding takes the binding from --name or a single positional, and
@@ -227,6 +228,10 @@ func writeErrorBusy(err error) (error, bool) {
 		return failNext(codeRefused, "relevo wait", "%v", err), true
 	case errors.Is(err, relevo.ErrScopeActive):
 		return failNext(codeRefused, "relevo stop", "%v", err), true
+	case errors.Is(err, relevo.ErrStartUnsettled):
+		return failNext(codeRefused, "relevo unbind", "%v", err), true
+	case errors.Is(err, relevo.ErrChainUnsettled):
+		return failNext(codeRefused, "relevo chain --resume", "%v", err), true
 	case errors.Is(err, refusal.ErrRefused):
 		return fail(codeRefused, "%v", err), true
 	default:
@@ -320,7 +325,7 @@ func writeError(err error) error {
 	var envErr *relevo.EnvironmentError
 	var remoteOpen *relevo.RemoteRoundOpenError
 	switch {
-	case errors.Is(err, store.ErrHandedOver), errors.Is(err, db.ErrWriterMoved):
+	case errors.Is(err, store.ErrOtherMachine):
 		return fail(codeRefused, "%v", err)
 	case errors.Is(err, delivery.ErrAckForeignBinding):
 		return fail(codeMastermindMismatch, "%v", err)
@@ -366,9 +371,8 @@ func writeError(err error) error {
 		return failNext(codePolicyRefused, "relevo config", "%v", err)
 	case errors.Is(err, client.ErrUnreachable):
 		return fail(codeRemoteUnreachable, "%v", err)
-	case errors.Is(err, errOwnerSandboxDenied):
-		// The host's sandbox refused the owner socket: the verb, the daemon
-		// and the socket are all fine and only the shell is not, so the
+	case errors.Is(err, db.ErrNotWritable):
+		// The verb and the database are fine and only this shell is not, so the
 		// catalog names the unsandboxed shell rather than `relevo bugreport`.
 		return fail(codeOwnerSandboxDenied, "%v", err)
 	case errors.Is(err, relevo.ErrRemoteUnavailable):
@@ -386,4 +390,77 @@ func writeError(err error) error {
 func isTerminal(f *os.File) bool {
 	info, err := f.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// isPeekArgs reports the read-only verbs, which never start the daemon: the
+// daemon's --check/--preflight probes, bugreport and db query, which open the
+// files read-only themselves, and convert, which runs before there are stores. A peek verb also skips captureAgyEnv, which would
+// write to the very database the verb promises not to touch.
+func isPeekArgs(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	// db rename-repo and db relabel write.
+	if args[0] == "db" && len(args) > 1 && (args[1] == "rename-repo" || args[1] == "relabel") {
+		return false
+	}
+	if args[0] == "bugreport" || args[0] == "db" || args[0] == "convert" {
+		return true
+	}
+	return args[0] == "daemon" && hasArg(args[1:], "--check", "--preflight")
+}
+
+func isStatuslineArgs(args []string) bool {
+	return len(args) > 0 && args[0] == "status" && hasArg(args[1:], "--line")
+}
+
+// isHookArgs reports a hook invocation, which an editor is blocked on.
+func isHookArgs(args []string) bool {
+	return hasArg(args, "--hook")
+}
+
+func hasArg(args []string, names ...string) bool {
+	for _, a := range args {
+		for _, name := range names {
+			if a == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// machineRoot is the state root whose stores every verb and the daemon open, or
+// "" when there is none.
+func machineRoot() string {
+	root, err := tmpdir.DefaultRoot()
+	if err != nil {
+		return ""
+	}
+	return root
+}
+
+// sandboxBannerVerb returns the sandbox name to print above a command's
+// output, or "" for a command that gets no banner. It is empty outside a
+// sandbox (RELEVO_SANDBOX unset), for the peek verbs, for the read-only verbs
+// a caller runs constantly -- status --line runs on every prompt keystroke and
+// would otherwise fill the screen -- and for the read-only config subcommands,
+// so a `config get` in a pipeline stays pipelineable.
+func sandboxBannerVerb(args []string) string {
+	name := os.Getenv("RELEVO_SANDBOX")
+	if name == "" || len(args) == 0 || isPeekArgs(args) {
+		return ""
+	}
+	switch args[0] {
+	case "status", "show", "history", "doctor", "version", "help":
+		return ""
+	case "config":
+		switch {
+		case len(args) == 1:
+			return ""
+		case args[1] == "get", args[1] == "export", args[1] == "help":
+			return ""
+		}
+	}
+	return name
 }

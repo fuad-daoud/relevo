@@ -17,7 +17,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
@@ -153,6 +152,9 @@ func TestStartProcessMarksTheRunner(t *testing.T) {
 		},
 	}
 	err := rt.Store.WithLock(func(tx *store.Tx) error {
+		if err := tx.Save(b); err != nil {
+			return err
+		}
 		_, err := startProcess(context.Background(), rt, tx, b, []string{"echo", "hi"}, candidate.Candidate{Harness: "agy"})
 		return err
 	})
@@ -230,7 +232,7 @@ func TestStartRoundPassesStateDir(t *testing.T) {
 		t.Fatalf("Bind --headless: %v", err)
 	}
 
-	_, err = startRound(context.Background(), rt, nil, b, "the prompt", false)
+	_, err = startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -263,7 +265,7 @@ func TestStartRoundRecordsTheHandleAndTheLogPath(t *testing.T) {
 	// previous round's id must not survive the start.
 	b.Builder.StreamSessionID = "sess-from-the-previous-process"
 
-	got, err := startRound(context.Background(), rt, nil, b, "the prompt", false)
+	got, err := startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -318,7 +320,7 @@ func TestStartRoundStampsTheRoundsBurstOnTheScope(t *testing.T) {
 		seen = got
 		return 5 << 30, true
 	}
-	if _, err := startRound(context.Background(), rt, nil, b, "the prompt", false); err != nil {
+	if _, err := startSaved(rt, b, "the prompt", false); err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
 	if len(fr.specs) != 1 {
@@ -367,7 +369,7 @@ func TestStartRoundOnTheSameRoundKeepsTheCursor(t *testing.T) {
 	fr := newFakeRunner()
 	rt, b := seedHeadless(t, fr)
 	b.Builder.StreamRound, b.Builder.StreamOffset = b.Round, 512 // a switch mid-round: the file already has 512 bytes rendered
-	got, err := startRound(context.Background(), rt, nil, b, "again", false)
+	got, err := startSaved(rt, b, "again", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -383,7 +385,7 @@ func TestStartRoundOnALaterRoundMovesTheCursor(t *testing.T) {
 	rt, b := seedHeadless(t, fr)
 	b.Round = 2
 	b.Builder.StreamRound, b.Builder.StreamOffset = 1, 512
-	got, err := startRound(context.Background(), rt, nil, b, "round two", false)
+	got, err := startSaved(rt, b, "round two", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -464,14 +466,14 @@ func TestStartRoundRefusesStoredTierAboveMaxWithoutAllowYolo(t *testing.T) {
 	rt.Runner = fr
 	b := seedOverCapClaude(t, rt)
 
-	if _, err := startRound(context.Background(), rt, nil, b, "p", false); !errors.Is(err, resolve.ErrTierAboveMax) {
+	if _, err := startSaved(rt, b, "p", false); !errors.Is(err, resolve.ErrTierAboveMax) {
 		t.Fatalf("startRound(allowYolo=false) = %v, want errors.Is(..., resolve.ErrTierAboveMax)", err)
 	}
 	if len(fr.specs) != 0 {
 		t.Errorf("the refused start launched %d processes, want none", len(fr.specs))
 	}
 
-	if _, err := startRound(context.Background(), rt, nil, b, "p", true); err != nil {
+	if _, err := startSaved(rt, b, "p", true); err != nil {
 		t.Fatalf("startRound(allowYolo=true): %v", err)
 	}
 	if len(fr.specs) != 1 {
@@ -493,14 +495,14 @@ func TestResumeRoundRefusesStoredTierAboveMaxWithoutAllowYolo(t *testing.T) {
 	rt.Runner = fr
 	b := seedOverCapClaude(t, rt)
 
-	if _, err := resumeRound(context.Background(), rt, nil, b, "sess-1", "p", false); !errors.Is(err, resolve.ErrTierAboveMax) {
+	if _, err := resumeSaved(rt, b, "sess-1", "p", false); !errors.Is(err, resolve.ErrTierAboveMax) {
 		t.Fatalf("resumeRound(allowYolo=false) = %v, want errors.Is(..., resolve.ErrTierAboveMax)", err)
 	}
 	if len(fr.specs) != 0 {
 		t.Errorf("the refused resume launched %d processes, want none", len(fr.specs))
 	}
 
-	if _, err := resumeRound(context.Background(), rt, nil, b, "sess-1", "p", true); err != nil {
+	if _, err := resumeSaved(rt, b, "sess-1", "p", true); err != nil {
 		t.Fatalf("resumeRound(allowYolo=true): %v", err)
 	}
 	if len(fr.specs) != 1 {
@@ -541,7 +543,7 @@ func TestStartRoundFailureRecordsSpawnFailedAndLeavesPIDZero(t *testing.T) {
 	}
 }
 
-// TestBoundarySetupErrorIsNotASpawnFailure pins that a tenant-boundary refusal
+// TestBoundarySetupErrorIsNotASpawnFailure pins that a boundary-setup refusal
 // is the operator's to fix, not the candidate's: it is neither recorded against
 // the candidate's availability nor wrapped as a spawnFailure (which the
 // lost-builder path would answer with a fresh relaunch).
@@ -549,7 +551,7 @@ func TestBoundarySetupErrorIsNotASpawnFailure(t *testing.T) {
 	t.Parallel()
 
 	fr := newFakeRunner()
-	fr.startErr = fmt.Errorf("start headless builder: %w: no tenant declared for this owner", spawn.ErrBoundarySetup)
+	fr.startErr = fmt.Errorf("start headless builder: %w: tmp link /tmp/rv-x is not a symlink", spawn.ErrBoundarySetup)
 	rt, b := seedHeadless(t, fr)
 
 	var got store.Binding
@@ -580,7 +582,7 @@ func TestStartRoundWithoutARunnerIsErrRunnerUnavailable(t *testing.T) {
 
 	rt, b := seedHeadless(t, newFakeRunner())
 	rt.Runner = nil
-	if _, err := startRound(context.Background(), rt, nil, b, "p", false); !errors.Is(err, spawn.ErrRunnerUnavailable) {
+	if _, err := startSaved(rt, b, "p", false); !errors.Is(err, spawn.ErrRunnerUnavailable) {
 		t.Errorf("err = %v, want ErrRunnerUnavailable", err)
 	}
 }
@@ -595,7 +597,7 @@ func TestStartRoundSetsScope(t *testing.T) {
 	rt, b := seedHeadless(t, fr)
 	rt.Scope = &spawn.ScopeSpec{Slice: "relevo.slice", CPUWeight: 150, CPUQuota: "150%", MemoryMax: "2G", TasksMax: 64}
 
-	if _, err := startRound(context.Background(), rt, nil, b, "the prompt", false); err != nil {
+	if _, err := startSaved(rt, b, "the prompt", false); err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
 	if len(fr.specs) != 1 {
@@ -1077,17 +1079,6 @@ func TestLogTailReturnsTheLastLines(t *testing.T) {
 	}
 }
 
-func TestClearProcessKeepsIdentity(t *testing.T) {
-	t.Parallel()
-
-	e := store.Endpoint{AgentName: "x-builder", Kind: "agy", Mode: store.ModeHeadless, PID: 7, StartedAt: 9, LogPath: "/l", StreamRound: 3, StreamOffset: 99}
-	got := clearProcess(e)
-	want := store.Endpoint{AgentName: "x-builder", Kind: "agy", Mode: store.ModeHeadless, StreamRound: 3, StreamOffset: 99}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("clearProcess = %+v, want %+v", got, want)
-	}
-}
-
 // streamWrite appends raw to webshop's round-1 stream file, creating it.
 
 func streamWrite(t *testing.T, rt Runtime, raw string) {
@@ -1383,7 +1374,7 @@ func TestReconcileHeadlessSkipsQueued(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if !store.SameBinding(b, got) {
+	if !sameBinding(t, b, got) {
 		t.Errorf("queued binding changed: before=%+v after=%+v", b, got)
 	}
 	if len(fr.specs) != 0 {
@@ -1659,11 +1650,7 @@ func TestReconcileBrokenToActiveClearsHalt(t *testing.T) {
 	fr := newFakeRunner()
 	rt := newRuntime(t)
 	rt.Runner = fr
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
+	d := openStoreDB(t, rt.Store)
 	rt.DB = d
 
 	if _, err := Bind(context.Background(), rt, BindOptions{
@@ -1720,9 +1707,6 @@ func TestReconcileBrokenToActiveClearsHalt(t *testing.T) {
 		t.Errorf("HaltAt = %v, want zero", got.HaltAt)
 	}
 
-	if _, err := ingest.Ingest(context.Background(), ingest.StoreSource(rt.Store, "webshop"), d, IngestDeps(rt)); err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
 	row, found, err := d.Binding("webshop")
 	if err != nil || !found {
 		t.Fatalf("mirror Binding: found=%v err=%v", found, err)
@@ -2952,7 +2936,7 @@ func TestUnbindHeadlessKillFailureIsReportedNotFatal(t *testing.T) {
 		t.Errorf("result = %+v, want ProcessErr set and ProcessStopped 0", res)
 	}
 	text := UnbindText("webshop", res)
-	if !strings.Contains(text, fmt.Sprintf("could not stop builder process (pid %d", b.Builder.PID)) {
+	if !strings.Contains(text, fmt.Sprintf("could not stop a process (pid %d", b.Builder.PID)) {
 		t.Errorf("UnbindText = %q, want the failure line", text)
 	}
 	if !res.Archived {
@@ -3831,7 +3815,7 @@ func TestReconcileHeadlessAliveWaits(t *testing.T) {
 // nothing else happens. The second case is the mutation target: with the
 // stream only 5m quiet the comparison must not fire, so inverting it (or
 // comparing `<` for `>=`) makes both cases fail. No notice goes with the
-// stamp; the stamp itself and the builder_stalled hook event are what survive.
+// stamp.
 func TestReconcileHeadlessStampsStallWhenStreamQuiet(t *testing.T) {
 	t.Parallel()
 
@@ -4162,6 +4146,54 @@ func TestReconcileHeadlessStalledLimitReportOnDiskGatesOnce(t *testing.T) {
 	}
 	if len(fr.kills) != 0 || len(fr.specs) != 1 {
 		t.Errorf("a repeat tick acts on nothing: kills=%d specs=%d", len(fr.kills), len(fr.specs))
+	}
+}
+
+// TestReconcileHeadlessAClearedLimitStaysCleared pins that a gate a person lifted is
+// not brought back by the tail it was read from, which a stalled round still shows at
+// every tick. A round that starts after the clear gates afresh.
+func TestReconcileHeadlessAClearedLimitStaysCleared(t *testing.T) {
+	t.Parallel()
+
+	fr := newFakeRunner()
+	rt, b := accountRotateSetup(t, fr)
+	rt = at(rt, 10*time.Minute)
+	b = stallAlive(t, rt, b, jsonlLine(t, "opencode-errors/results.jsonl", 0), true)
+	if err := os.WriteFile(rt.Store.ReportPath("webshop", 1), []byte("done"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reconcile(t, rt, b)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if rl := rateLimitedEntries(loadLedger(t, rt)); len(rl) != 1 {
+		t.Fatalf("rate_limited entries = %+v, want the one to clear", rl)
+	}
+	if _, removed, err := availability.Available(AvailabilityDeps(rt), b.BuilderCandidate, availability.ClearedByMasterMind); err != nil || removed != 1 {
+		t.Fatalf("Available = %d, %v, want the gate lifted", removed, err)
+	}
+
+	later := at(rt, 12*time.Minute)
+	if got, err = reconcile(t, later, got); err != nil {
+		t.Fatalf("Reconcile after the clear: %v", err)
+	}
+	if rl := rateLimitedEntries(loadLedger(t, rt)); len(rl) != 0 {
+		t.Errorf("rate_limited entries = %+v, want none: the tail is older than the clear", rl)
+	}
+	if err := availability.AppendEntryLocked(AvailabilityDeps(later), availability.Entry{
+		Kind: availability.RateLimited, Subject: "test", At: later.Now(), Source: "relevo", Binding: "webshop",
+	}); err != nil {
+		t.Fatalf("AppendEntryLocked: %v", err)
+	}
+	noHistory := later
+	noHistory.History, noHistory.DB = nil, nil
+	if !stallLimitGateRecorded(noHistory, got) {
+		t.Error("with no history to ask, the gate in the ledger is not seen")
+	}
+	later = at(rt, 13*time.Minute)
+	got.RoundStartedAt = later.Now()
+	if stallLimitGateRecorded(later, got) {
+		t.Error("a round that started after the record takes it for its own")
 	}
 }
 
@@ -4662,6 +4694,9 @@ func TestStartProcessSetsStreamStart(t *testing.T) {
 
 	// 1. With no file -> StreamStart == 0
 	err := rt.Store.WithLock(func(tx *store.Tx) error {
+		if err := tx.Save(b); err != nil {
+			return err
+		}
 		got, err := startProcess(context.Background(), rt, tx, b, argv, c)
 		if err != nil {
 			return err
@@ -4669,7 +4704,7 @@ func TestStartProcessSetsStreamStart(t *testing.T) {
 		if got.Builder.StreamStart != 0 {
 			t.Errorf("StreamStart with no file = %d, want 0", got.Builder.StreamStart)
 		}
-		return nil
+		return tx.Save(got)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -4787,8 +4822,13 @@ func TestStartProcessAppendsSegments(t *testing.T) {
 		var got store.Binding
 		err := rt.Store.WithLock(func(tx *store.Tx) error {
 			var err error
-			got, err = startProcess(context.Background(), rt, tx, b, argv, candidate.Candidate{Harness: kind})
-			return err
+			if err = tx.Save(b); err != nil {
+				return err
+			}
+			if got, err = startProcess(context.Background(), rt, tx, b, argv, candidate.Candidate{Harness: kind}); err != nil {
+				return err
+			}
+			return tx.Save(got)
 		})
 		if err != nil {
 			t.Fatalf("startProcess(%s): %v", kind, err)
@@ -4949,7 +4989,7 @@ func TestStartProcessSendsStderrToTheStream(t *testing.T) {
 	fr := newFakeRunner()
 	rt, b := seedHeadless(t, fr)
 
-	got, err := startRound(context.Background(), rt, nil, b, "the prompt", false)
+	got, err := startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -4980,7 +5020,7 @@ func TestStartProcessKeepsALegacyRoundsLog(t *testing.T) {
 	legacy := rt.Store.BuilderLogPath("webshop", 1)
 	seedLegacyLog(t, rt, "webshop", 1)
 
-	got, err := startRound(context.Background(), rt, nil, b, "the prompt", false)
+	got, err := startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -5009,7 +5049,7 @@ func TestStartRoundKeepsWritingAPreRenameRoundStream(t *testing.T) {
 		t.Fatalf("write stream: %v", err)
 	}
 
-	got, err := startRound(context.Background(), rt, nil, b, "the prompt", false)
+	got, err := startSaved(rt, b, "the prompt", false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}

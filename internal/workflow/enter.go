@@ -23,9 +23,6 @@ func seedPlans(def Definition, s State, in StartInputs) State {
 		if step.ForEach == "plans" {
 			s.Iter[id] = Iter{Index: -1, Items: append([]string(nil), in.Plans...)}
 		}
-		if step.Fork != nil && step.Fork.Each == "plans" {
-			s.Iter[id] = Iter{Index: -1, Items: append([]string(nil), in.Plans...)}
-		}
 	}
 	return s
 }
@@ -66,8 +63,6 @@ func enter(def Definition, s State, id string, walked int) (State, []Action) {
 		return walkForEach(def, s, id, step, walked+1)
 	case "when":
 		return walkWhen(def, s, id, step, walked+1)
-	case "fork":
-		return enterFork(def, s, id, step, walked)
 	default:
 		return halt(s, id, id+": not a step kind")
 	}
@@ -155,7 +150,29 @@ func renderLimit(def Definition, l Limit) int {
 func sendRun(def Definition, s State, id string, step Step) (State, []Action) {
 	actor := RenderParams(def, step.Run)
 	s.Awaiting = Awaiting{Step: id, Member: actor}
-	return s, []Action{{Kind: ActionSend, Step: id, Actor: actor, Seed: step.Seed}}
+	return s, []Action{sendAction(id, actor, step)}
+}
+
+func sendAction(id, actor string, step Step) Action {
+	return Action{Kind: ActionSend, Step: id, Actor: actor, Seed: step.Seed}
+}
+
+// AwaitedAction returns the action of the step that s awaits, for a caller that was
+// broken off before it had done it. The step has been entered, so no visit is counted.
+// ok is false for a step that asks for none.
+func AwaitedAction(def Definition, s State) (act Action, ok bool) {
+	id := s.Awaiting.Step
+	step := def.Steps[id]
+	var command string
+	switch kindOf(step) {
+	case "run":
+		return sendAction(id, s.Awaiting.Member, step), true
+	case "check":
+		command = RenderParams(def, step.Check)
+	case "cleanup":
+		command = RenderParams(def, step.Cleanup)
+	}
+	return Action{Kind: ActionRunCheck, Step: id, Command: command}, command != ""
 }
 
 // runCheck renders the check's command. An empty command is green with no
@@ -191,13 +208,12 @@ func runCleanup(def Definition, s State, id string, step Step, walked int) (Stat
 }
 
 // walkForEach advances a for-each and routes next or empty. Past the end the
-// index returns to -1, so an input source replays and an artifact source is
-// re-read from Results on its next entry.
+// index returns to -1, so its next entry walks the plans again.
 func walkForEach(def Definition, s State, id string, step Step, walked int) (State, []Action) {
 	if walked > len(def.Steps)+1 {
 		return halt(s, id, capReason(def, id))
 	}
-	it := forEachIter(def, s, id, step)
+	it := s.Iter[id]
 	it.Index++
 	if it.Index < len(it.Items) {
 		it.Done = false
@@ -209,34 +225,6 @@ func walkForEach(def Definition, s State, id string, step Step, walked int) (Sta
 	it.Done = true
 	s.Iter[id] = it
 	return controlRoute(def, s, id, step.On, "empty", walked)
-}
-
-// forEachIter returns the walk a for-each step is on. An artifact source is
-// re-read from Results on every entry, so it sees what the earlier step wrote.
-func forEachIter(def Definition, s State, id string, step Step) Iter {
-	it := s.Iter[id]
-	if step.ForEach == "plans" {
-		return it
-	}
-	root, attr, ok := artifactSource(step.ForEach)
-	if !ok {
-		return it
-	}
-	if r, ok := s.Results[root]; ok {
-		it.Items = r.Artifacts[attr]
-	}
-	return it
-}
-
-func artifactSource(source string) (string, string, bool) {
-	if !IsSingleRef(source) {
-		return "", "", false
-	}
-	refs, err := Refs(source)
-	if err != nil || len(refs) != 1 {
-		return "", "", false
-	}
-	return refs[0].Root, refs[0].Attr, true
 }
 
 func walkWhen(def Definition, s State, id string, step Step, walked int) (State, []Action) {

@@ -16,11 +16,13 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/trail"
 )
 
 // runGit runs git with a test identity and no global config, and turns
@@ -105,13 +107,21 @@ func (r *scriptRunner) setAlive(a bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.alive = a
+	if n := len(r.specs); !a && n > 0 && r.specs[n-1].LogPath != "" {
+		// The supervisor's last line: the round's output is whole.
+		f, err := os.OpenFile(r.specs[n-1].LogPath, os.O_APPEND|os.O_WRONLY, 0)
+		if err == nil {
+			_, _ = f.WriteString("\n" + trail.ExitTrailer + "0\n")
+			_ = f.Close()
+		}
+	}
 }
 
 type testServerFixture struct {
 	cl          *client.Client
 	srv         *serve.Server
 	ts          *httptest.Server
-	kp          remote.Keypair
+	kp          keys.Keypair
 	fingerprint string
 	runner      *scriptRunner
 	gitClient   *git.Client
@@ -175,7 +185,7 @@ func removeOwnerTmpLink(t *testing.T, srv *serve.Server, serverRoot string, id r
 
 func openTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	machineDB, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	machineDB, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("open machine db: %v", err)
 	}
@@ -213,13 +223,13 @@ func loadTestCandidates(t *testing.T) *candidate.Set {
 	return cSet
 }
 
-func enrollTestClient(t *testing.T, machineDB *db.DB, serverRoot string, kp remote.Keypair) {
+func enrollTestClient(t *testing.T, machineDB *db.DB, serverRoot string, kp keys.Keypair) {
 	t.Helper()
 	cls, err := serve.LoadClients(machineDB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cls.Add("alice", remote.MarshalPublic(kp.Public, "alice@test"), "", time.Now()); err != nil {
+	if _, err := cls.Add("alice", keys.MarshalPublic(kp.Public, "alice@test"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -250,9 +260,9 @@ func newTestTLSServer(t *testing.T, srv *serve.Server, cert tls.Certificate) *ht
 	return ts
 }
 
-func generateKey(t *testing.T) remote.Keypair {
+func generateKey(t *testing.T) keys.Keypair {
 	t.Helper()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +316,7 @@ func serverBinding(t *testing.T, fix *testServerFixture, name string) (*store.St
 	return st, b
 }
 
-func closedPortClient(t *testing.T, kp remote.Keypair) *client.Client {
+func closedPortClient(t *testing.T, kp keys.Keypair) *client.Client {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

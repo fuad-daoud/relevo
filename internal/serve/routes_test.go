@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
 // serveSigned routes one signed GET through srv and returns the response code
 // with everything the server logged while serving it. The log capture starts
 // after the server exists so setup noise never lands in the buffer.
-func serveSigned(t *testing.T, srv *Server, kp remote.Keypair, target string) (int, string) {
+func serveSigned(t *testing.T, srv *Server, kp keys.Keypair, target string) (int, string) {
 	t.Helper()
 	var logged bytes.Buffer
 	prev := slog.Default()
@@ -40,14 +41,14 @@ func requestLines(logged string) []string {
 	return lines
 }
 
-func enrolledServer(t *testing.T) (*Server, remote.Keypair) {
+func enrolledServer(t *testing.T) (*Server, keys.Keypair) {
 	t.Helper()
 	srv, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatalf("clients.Add: %v", err)
 	}
 	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))

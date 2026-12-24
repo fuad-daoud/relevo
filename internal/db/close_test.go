@@ -41,14 +41,13 @@ type parkConnector struct {
 func (c parkConnector) Connect(context.Context) (driver.Conn, error) { return c.conn, nil }
 func (c parkConnector) Driver() driver.Driver                        { return c.drv }
 
-// TestCloseReleasesThePathAfterThePoolCloses pins the close order: the path's
-// handle and flock are released only after the pool closes, so a concurrent
-// opener cannot win the flock while this handle's connections still hold the
-// engine's file lock. The stubbed pool parks its close, and the handle count is
-// read while it is parked.
-func TestCloseReleasesThePathAfterThePoolCloses(t *testing.T) {
+// TestCloseCountsTheHandleUntilThePoolCloses pins the close order: a handle is
+// counted as open until its pool is closed, so the leak check never misses one
+// whose close hangs. The stubbed pool parks its close, and the count is read
+// while it is parked.
+func TestCloseCountsTheHandleUntilThePoolCloses(t *testing.T) {
 	d := directOpenTestDB(t)
-	path := d.path
+	path := d.Dir()
 	if err := d.sqlDB.Close(); err != nil {
 		t.Fatalf("close the real pool: %v", err)
 	}
@@ -70,15 +69,15 @@ func TestCloseReleasesThePathAfterThePoolCloses(t *testing.T) {
 	go func() { closed <- d.Close() }()
 
 	<-pc.started
-	if got := handleCount(path); got != 1 {
-		t.Errorf("handleCount while the pool is closing = %d, want 1", got)
+	if got := handlesOn(path); got != 1 {
+		t.Errorf("handlesOn while the pool is closing = %d, want 1", got)
 	}
 
 	close(pc.release)
 	if err := <-closed; err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if got := handleCount(path); got != 0 {
-		t.Errorf("handleCount after Close = %d, want 0", got)
+	if got := handlesOn(path); got != 0 {
+		t.Errorf("handlesOn after Close = %d, want 0", got)
 	}
 }

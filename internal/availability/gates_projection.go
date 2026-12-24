@@ -24,8 +24,8 @@ func LedgerGates(d Deps, tokens []string, accounts ...account.Set) []Gate {
 	return LedgerGatesFrom(d, l, tokens, accounts...)
 }
 
-// LedgerGatesFrom is LedgerGates with the ledger already loaded: it decodes no
-// kv row, so a report that needs the ledger for both the candidate gates and
+// LedgerGatesFrom is LedgerGates with the ledger already loaded: it reads
+// nothing, so a report that needs the ledger for both the candidate gates and
 // the unused-provider gates reads it once.
 func LedgerGatesFrom(d Deps, l Ledger, tokens []string, accounts ...account.Set) []Gate {
 	return Gated(l, tokens, ProviderOf, d.Now(), gateAccounts(d, accounts)...)
@@ -70,7 +70,7 @@ func Gates(d Deps, accounts ...account.Set) []Gate {
 
 // GatesFrom is Gates with the ledger already loaded and decoded: it projects
 // the candidate gates, appends the roles-missing gates and names every gate
-// from the configured set, but reads no kv row.
+// from the configured set, but does not read the ledger.
 func GatesFrom(d Deps, l Ledger, accounts ...account.Set) []Gate {
 	if d.Candidates == nil {
 		return nil
@@ -81,6 +81,7 @@ func GatesFrom(d Deps, l Ledger, accounts ...account.Set) []Gate {
 	gates = append(gates, windowGates(d)...)
 	gates = append(gates, concurrencyGates(d)...)
 	gates = append(gates, allowanceGates(d)...)
+	gates = append(gates, cannotRunGates(d)...)
 
 	// Every gate carries the candidate's short name when the set holds its
 	// token, so the gates block and `relevo serve gates` can print it. A token

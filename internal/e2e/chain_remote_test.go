@@ -28,12 +28,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
@@ -75,12 +77,6 @@ func TestChainRemoteBuilderE2E(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("CLAUDECODE", "1")
 
-	ownerCleanup, err := dbtest.InstallOwner()
-	if err != nil {
-		t.Fatalf("install the in-process owner: %v", err)
-	}
-	t.Cleanup(ownerCleanup)
-
 	// The fake `claude` first on PATH serves the chain's local readers; the
 	// server's own runner is the script runner newServer builds.
 	t.Setenv("PATH", writeFakeHarness(t)+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -91,7 +87,7 @@ func TestChainRemoteBuilderE2E(t *testing.T) {
 	// -- The in-process server and the client --------------------------------
 	srv, url, fp, enroll, srvStore, runner := newServer(t)
 	rt, reg, kp := newChainRemoteClient(t, url, fp, home)
-	owner := enroll(remote.MarshalPublic(kp.Public, "test client"))
+	owner := enroll(keys.MarshalPublic(kp.Public, "test client"))
 
 	repo := newRepo(t)
 	// relevo.ChainStart cuts the builder's branch and reads the working
@@ -392,9 +388,9 @@ func TestChainRemoteBuilderE2E(t *testing.T) {
 		t.Errorf("the server view = closed round %d gate %q, want round 3 passing", sv.ClosedRound, sv.GateResult)
 	}
 	// The last pulled result commit: the server's own record of the last closed
-	// round's head, which the client's branch was absorbed to. The live view
-	// omits ResultCommit once the round is acked (RoundState is no longer
-	// closed), so the server's stored binding is the durable record.
+	// round's head, which the client's branch was absorbed to. It is read from the
+	// stored binding and not from the view the client pulled, so that a view which
+	// names the wrong commit does not agree with itself.
 	serverBinding, err := serverStore.Load(builderName)
 	if err != nil {
 		t.Fatalf("load the server binding: %v", err)
@@ -472,12 +468,12 @@ func writeChainRemoteCandidatesAndPolicy(t *testing.T, configDir string) {
 // transport, mastermind registry) plus the local runner and roles registry
 // newHeadlessRuntime wires, with an explicit roles file whose builder row is
 // placed on zen and whose reader rows are local.
-func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.Runtime, *mastermind.DBRegistry, remote.Keypair) {
+func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.Runtime, *mastermind.DBRegistry, keys.Keypair) {
 	t.Helper()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
-		t.Fatalf("remote.Generate: %v", err)
+		t.Fatalf("keys.Generate: %v", err)
 	}
 	servers := remote.Servers{"zen": remote.ServerEntry{URL: url, Fingerprint: fingerprint}}
 
@@ -492,7 +488,8 @@ func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.R
 	}
 
 	root := filepath.Join(home, ".local", "state", "relevo")
-	st := store.New(root)
+	st, runner := store.New(root), proc.New()
+	launch.SettleWith(st, runner, time.Now)
 	gitClient := git.NewClient("git", 10*time.Second, 0)
 	mdb, err := st.DB()
 	if err != nil {
@@ -530,12 +527,12 @@ func newChainRemoteClient(t *testing.T, url, fingerprint, home string) (relevo.R
 	rt := relevo.Runtime{
 		DiskFree:    plentyDisk,
 		Git:         gitClient,
-		Runner:      proc.New(),
+		Runner:      runner,
 		Store:       st,
 		Candidates:  candidates,
 		Policy:      pol,
 		Registry:    registry,
-		Gates:       mdb,
+		Gates:       availability.MachineGates(mdb),
 		History:     mdb,
 		Now:         time.Now,
 		Channels:    &delivery.KVClaims{KV: db.TxKV{DB: mdb}},

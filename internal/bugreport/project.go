@@ -1,14 +1,12 @@
 package bugreport
 
 import (
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/usage"
 	"github.com/fuad-daoud/relevo/internal/view"
@@ -17,7 +15,6 @@ import (
 // The caps every projection applies: a bundle carries tails, never records.
 const (
 	roundEntries = 5
-	hookRuns     = 20
 	ledgerRows   = 20
 	noteRunes    = 200
 )
@@ -212,35 +209,6 @@ func roundRow(name string, e store.LogEntry) []string {
 		strconv.FormatInt(tokens.In, 10), strconv.FormatInt(tokens.CacheRead, 10),
 		strconv.FormatInt(tokens.CacheWrite, 10), strconv.FormatInt(tokens.Out, 10),
 	}
-}
-
-func HooksSection(runs []hooks.HookRun) Section {
-	sec := Section{
-		Name:    SectionHooks,
-		Columns: []string{"at", "event", "hook", "exit_code", "error"},
-	}
-	for _, r := range tailRuns(runs, hookRuns) {
-		sec.Rows = append(sec.Rows, []string{
-			stamp(r.At), r.Event, hookName(r.Argv), strconv.Itoa(r.ExitCode),
-			truncateRunes(r.Error, noteRunes),
-		})
-	}
-	return sec
-}
-
-func tailRuns(runs []hooks.HookRun, n int) []hooks.HookRun {
-	if len(runs) > n {
-		return runs[len(runs)-n:]
-	}
-	return runs
-}
-
-// hookName is the basename of the command a hook ran, never its arguments.
-func hookName(argv []string) string {
-	if len(argv) == 0 {
-		return ""
-	}
-	return filepath.Base(argv[0])
 }
 
 func GatesSection(gates []availability.Gate, ledger availability.Ledger) Section {

@@ -14,14 +14,14 @@ import (
 	"github.com/fuad-daoud/relevo/internal/relevo"
 )
 
-// mastermindOpenTimed opens relevo.db on a goroutine and gives up after
+// mastermindOpenTimed opens the stores under root on a goroutine and gives up after
 // mastermindPriorIDTimeout, so a hook never waits on sqlite. The caller must
 // call the returned close function; a nil *db.DB means the open did not finish
 // in time, and the safe answers (no prior id, unset consent) follow from it.
-func mastermindOpenTimed(path string) (*db.DB, func()) {
+func mastermindOpenTimed(root string) (*db.DB, func()) {
 	opened := make(chan *db.DB, 1)
 	go func() {
-		d, err := openDB(path)
+		d, err := openDB(root)
 		if err != nil {
 			opened <- nil
 			return
@@ -54,7 +54,7 @@ func mastermindPriorIDFunc(d *db.DB) func(kind, session string) (string, bool) {
 		return nil
 	}
 	return func(kind, session string) (string, bool) {
-		p, ok, err := d.MasterMindBySession(kind, session)
+		p, ok, err := d.SessionBySession(kind, session)
 		if err != nil || !ok {
 			return "", false
 		}
@@ -154,7 +154,7 @@ func cmdMasterMindEnableRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	d, closeDB := mastermindOpenTimed(rt.Store.DBPath())
+	d, closeDB := mastermindOpenTimed(rt.Store.Root())
 	defer closeDB()
 	caller.PriorID = mastermindPriorIDFunc(d)
 

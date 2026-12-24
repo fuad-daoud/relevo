@@ -44,14 +44,11 @@ func lockOwnerSection(owner remote.ClientID) func() {
 const (
 	maxChainPlans         = 64
 	maxChainPlanBytes     = 1 << 20
-	maxChainCorrections   = 20
-	maxChainRegate        = 10
 	maxChainWorkflowBytes = 1 << 20
 	maxChainActorIDs      = 64
 	maxChainActorNameLen  = store.MaxAgentNameLen
-	// chainMaxNameLen mirrors internal/relevo's unexported cap: a chain name
-	// must leave room for its longest member suffix, "-plan".
-	chainMaxNameLen = store.MaxAgentNameLen - len("-plan")
+	// A resume is its settings and a few params.
+	maxChainResumeBytes = remote.MaxChainSettingsBytes + 1<<20
 )
 
 // parseCreateChainRequest validates every untrusted field of a chain create,
@@ -64,16 +61,16 @@ func parseCreateChainRequest(req remote.CreateChainRequest) string {
 	if bad := validateChainPlans(req.Plans); bad != "" {
 		return bad
 	}
-	if len(req.Workflow) > 0 {
-		if len(req.Workflow) > maxChainWorkflowBytes {
-			return fmt.Sprintf("workflow exceeds %d bytes", maxChainWorkflowBytes)
-		}
-		return validateChainActorIDs(req.ClientActorIDs)
+	if len(req.Workflow) == 0 {
+		return "workflow is required"
 	}
-	if bad := validateChainSettings(req.Settings); bad != "" {
+	if len(req.Workflow) > maxChainWorkflowBytes {
+		return fmt.Sprintf("workflow exceeds %d bytes", maxChainWorkflowBytes)
+	}
+	if bad := badChainWorkflow(req.Workflow); bad != "" {
 		return bad
 	}
-	return validateChainBindingIDs(req.ClientBindingIDs)
+	return validateChainActorIDs(req.ClientActorIDs)
 }
 
 // parseChainCreateShared checks the fields a chain create and a binding
@@ -81,9 +78,6 @@ func parseCreateChainRequest(req remote.CreateChainRequest) string {
 func parseChainCreateShared(req remote.CreateChainRequest) string {
 	if err := store.ValidName(req.Name); err != nil {
 		return err.Error()
-	}
-	if len(req.Workflow) == 0 && len(req.Name) > chainMaxNameLen {
-		return fmt.Sprintf("chain name %q exceeds %d characters (the longest member suffix is -plan)", req.Name, chainMaxNameLen)
 	}
 	if len(req.RepoID) != 64 || !isHex(req.RepoID) || strings.ToLower(req.RepoID) != req.RepoID {
 		return "repo_id must be 64 lowercase hex characters"
@@ -121,39 +115,6 @@ func validateChainPlans(plans []string) string {
 		}
 		if len(plan) > maxChainPlanBytes {
 			return fmt.Sprintf("plan %d exceeds %d bytes", i+1, maxChainPlanBytes)
-		}
-	}
-	return ""
-}
-
-// validateChainSettings checks the chain's settings.
-func validateChainSettings(s remote.ChainSettings) string {
-	if s.MaxCorrections < 0 || s.MaxCorrections > maxChainCorrections {
-		return fmt.Sprintf("max_corrections must be 0 to %d", maxChainCorrections)
-	}
-	if s.Regate < 0 || s.Regate > maxChainRegate {
-		return fmt.Sprintf("regate must be 0 to %d", maxChainRegate)
-	}
-	if s.ReviewerActor == "" {
-		return "settings.reviewer_actor is required"
-	}
-	if s.PlannerActor == "" {
-		return "settings.planner_actor is required"
-	}
-	if s.Security && s.SecurityActor == "" {
-		return "settings.security_actor is required when security is on"
-	}
-	return ""
-}
-
-// validateChainBindingIDs checks that every client link id names one of the
-// four chain parts.
-func validateChainBindingIDs(ids map[string]string) string {
-	for part := range ids {
-		switch part {
-		case chain.MemberBuilder, chain.MemberReviewer, chain.MemberPlanner, chain.MemberSecurity:
-		default:
-			return fmt.Sprintf("client_binding_ids: unknown part %q", part)
 		}
 	}
 	return ""
@@ -200,7 +161,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	}
 	var req remote.CreateChainRequest
 	if err := json.Unmarshal([]byte(raw), &req); err != nil {
-		writeErr(w, http.StatusBadRequest, remote.CodeInvalid, "chain: "+err.Error())
+		writeChainBodyError(w, err)
+		return
+	}
+	if req.Settings == nil {
+		writeErr(w, http.StatusUpgradeRequired, remote.CodeVersion, upgradeChainSender)
 		return
 	}
 	if bad := parseCreateChainRequest(req); bad != "" {
@@ -228,6 +193,13 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, remote.CodeInvalid, "malformed client id")
 		return
 	}
+	// Before the bundle and the rows: nothing of a chain whose settings this
+	// server refuses is stored.
+	notice, err := checkChainSettings(req.Settings, ServerLimits{MaxTier: rt.Policy.MaxTierOrDefault()})
+	if err != nil {
+		writeChainPreflightError(w, err)
+		return
+	}
 	if s.chainPrepareCreate(w, rt, caller, bare, req) {
 		return
 	}
@@ -243,7 +215,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.chainFinishCreate(w, r, rt, caller, bare, outRef, req)
+	s.chainFinishCreate(w, r, rt, caller, bare, outRef, notice, req)
 }
 
 // archivedChainName reports whether name was used by an archived chain with
@@ -307,7 +279,7 @@ var chainCreateSeam func()
 //
 // Any failure past the absorb unwinds the out ref; a failure past the checkout
 // also unwinds the worktree and the branch.
-func (s *Server) chainFinishCreate(w http.ResponseWriter, r *http.Request, rt relevo.Runtime, caller remote.ClientID, bare, outRef string, req remote.CreateChainRequest) {
+func (s *Server) chainFinishCreate(w http.ResponseWriter, r *http.Request, rt relevo.Runtime, caller remote.ClientID, bare, outRef, notice string, req remote.CreateChainRequest) {
 	unlock := lockOwnerSection(caller)
 	defer unlock()
 
@@ -347,7 +319,7 @@ func (s *Server) chainFinishCreate(w http.ResponseWriter, r *http.Request, rt re
 		return
 	}
 
-	if !s.cutChainWorktree(ctx, w, rt.Git, bare, name, outRef, branch, worktree, req.BaseCommit) {
+	if !s.cutChainWorktree(ctx, w, rt, bare, name, outRef, branch, worktree, req.BaseCommit) {
 		return
 	}
 	if chainCreateSeam != nil {
@@ -368,13 +340,16 @@ func (s *Server) chainFinishCreate(w http.ResponseWriter, r *http.Request, rt re
 		writeErr(w, http.StatusInternalServerError, "", err.Error())
 		return
 	}
+	view.Notice = notice
 	writeJSON(w, http.StatusCreated, view)
 }
 
 // cutChainWorktree is the create's git half: it cuts the branch at base and
 // checks out the builder's worktree. It writes its own failure and returns
-// false, unwinding what it made.
-func (s *Server) cutChainWorktree(ctx context.Context, w http.ResponseWriter, g relevo.Git, bare, name, outRef, branch, worktree, base string) bool {
+// false, unwinding what it made. The caller's section is what keeps a branch that
+// another create cuts from being taken for one that a dead create left.
+func (s *Server) cutChainWorktree(ctx context.Context, w http.ResponseWriter, rt relevo.Runtime, bare, name, outRef, branch, worktree, base string) bool {
+	g := rt.Git
 	unwind := func(hasWorktree, hasBranch bool) {
 		s.unwindChainCreate(ctx, g, bare, name, worktree, hasWorktree, hasBranch)
 	}
@@ -393,7 +368,7 @@ func (s *Server) cutChainWorktree(ctx context.Context, w http.ResponseWriter, g 
 		unwind(false, false)
 		writeErr(w, http.StatusInternalServerError, "", err.Error())
 		return false
-	} else if exists {
+	} else if exists && !relevo.DropDeadCut(ctx, rt, bare, name, base) {
 		unwind(false, false)
 		writeErr(w, http.StatusConflict, remote.CodeInvalid, "branch "+branch+" already exists")
 		return false
@@ -436,8 +411,7 @@ func (s *Server) initOwnerBare(ctx context.Context, rt relevo.Runtime, caller re
 
 // chainInitAndAbsorb creates the owner's bare repo, then absorbs the shipped
 // base bundle into refs/relevo/<name>/out. It reports the response itself and
-// returns false when it wrote a failure. Both steps run through the owner's
-// runtime: a user-mode owner's git and bundle transport run as the tenant.
+// returns false when it wrote a failure.
 func (s *Server) chainInitAndAbsorb(w http.ResponseWriter, r *http.Request, rt relevo.Runtime, caller remote.ClientID, bare, outRef string, bundle io.Reader) bool {
 	ctx := r.Context()
 	// The init is one mkdir-and-git-init step whose own existence check is not
@@ -511,6 +485,8 @@ func (s *Server) handleStopChain(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, remote.CodeNothingToStop, err.Error())
 		case errors.Is(err, chain.ErrChainHalted):
 			writeErr(w, http.StatusConflict, remote.CodeChainHalted, err.Error())
+		case relevo.IsUnsettled(err):
+			writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, err.Error())
 		default:
 			writeErr(w, http.StatusInternalServerError, "", err.Error())
 		}
@@ -546,14 +522,8 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req remote.ChainResumeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, remote.CodeInvalid, err.Error())
-		return
-	}
-	opts, bad := resumeOptionsFromWire(name, req)
-	if bad != "" {
-		writeErr(w, http.StatusBadRequest, remote.CodeInvalid, bad)
+	opts, notice, ok := readChainResume(w, r, name, ServerLimits{MaxTier: rt.Policy.MaxTierOrDefault()})
+	if !ok {
 		return
 	}
 	if _, err := relevo.ChainResume(r.Context(), rt, opts); err != nil {
@@ -568,5 +538,6 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		s.writeChainReadError(w, err)
 		return
 	}
+	view.Notice = notice
 	writeJSON(w, http.StatusOK, view)
 }

@@ -62,8 +62,8 @@ a comment never carries:
 "No longer" is fine when it describes the present state, not a change:
 
 ```go
-// A subject with no live rate-limit entry is absent, which the exporter reads
-// as a key the document no longer holds and sends as a delete.
+// A member whose owning chain is finished is no longer the chain's to hold:
+// `relevo done <member>` is allowed on such a member.
 ```
 
 When a history comment carries a real reason, keep the reason and drop the

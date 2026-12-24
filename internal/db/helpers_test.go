@@ -2,12 +2,12 @@ package db
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
 	"testing"
-	"testing/fstest"
 	"time"
 )
 
@@ -16,7 +16,7 @@ var errFake = errors.New("fake failure")
 
 func openTestDB(t *testing.T) *DB {
 	t.Helper()
-	d, err := Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := Open(filepath.Join(t.TempDir(), "stores"), Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -24,17 +24,12 @@ func openTestDB(t *testing.T) *DB {
 	return d
 }
 
-// directOpen opens path with the direct opener and never through the owner hop:
-// a test of a direct-only operation -- a vacuum, the per-path handle count, a
-// raw driver error -- must hold a direct handle even when the owner-mode switch
-// is installed. The hop wraps openDirect, so calling it bypasses the hop. A
-// dbtest helper cannot serve here, because dbtest imports this package and the
-// internal tests would then form an import cycle.
+// directOpen opens path with o and closes it when the test ends.
 func directOpen(t *testing.T, path string, o Options) *DB {
 	t.Helper()
-	d, err := openDirect(path, o)
+	d, err := Open(path, o)
 	if err != nil {
-		t.Fatalf("openDirect: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d
@@ -43,86 +38,34 @@ func directOpen(t *testing.T, path string, o Options) *DB {
 // directOpenTestDB is directOpen on a fresh temp path with the default options.
 func directOpenTestDB(t *testing.T) *DB {
 	t.Helper()
-	return directOpen(t, filepath.Join(t.TempDir(), "relevo.db"), Options{})
+	return directOpen(t, filepath.Join(t.TempDir(), "stores"), Options{})
 }
 
 func ptr[T any](v T) *T { return &v }
 
-// embeddedVersion is the highest migration this binary embeds.
-func embeddedVersion(t *testing.T) int {
+// setFormat writes n into the format of the file at path, as another relevo's
+// Open would have.
+func setFormat(t *testing.T, path string, n int) {
 	t.Helper()
-	v, err := maxEmbedded(migrationFiles)
-	if err != nil {
-		t.Fatalf("maxEmbedded: %v", err)
-	}
-	return v
-}
-
-// seedNewerSchema writes a schema_version row above every embedded migration.
-func seedNewerSchema(t *testing.T, path string) int {
-	t.Helper()
-	sqlDB, err := OpenRaw(path)
+	raw, err := OpenRaw(path)
 	if err != nil {
 		t.Fatalf("OpenRaw: %v", err)
 	}
-	defer func() { _ = sqlDB.Close() }()
-
-	if _, err := sqlDB.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)`); err != nil {
-		t.Fatalf("create schema_version: %v", err)
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, n)); err != nil {
+		t.Fatalf("set format %d: %v", n, err)
 	}
-	if _, err := sqlDB.Exec(`INSERT INTO schema_version (version, applied_at) VALUES (99, '2026-01-01T00:00:00.000Z')`); err != nil {
-		t.Fatalf("insert version 99: %v", err)
-	}
-
-	var tables int
-	if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table'`).Scan(&tables); err != nil {
-		t.Fatalf("count tables: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	return tables
-}
-
-// openSchema opens a read-only database migrated only through the named migrations.
-func openSchema(t *testing.T, names ...string) *DB {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	fsys := fstest.MapFS{}
-	for _, name := range names {
-		data, err := migrationFiles.ReadFile("migrations/" + name)
-		if err != nil {
-			t.Fatalf("read migration %s: %v", name, err)
-		}
-		fsys["migrations/"+name] = &fstest.MapFile{Data: data}
-	}
-
-	sqlDB, err := OpenRaw(path)
-	if err != nil {
-		t.Fatalf("OpenRaw: %v", err)
-	}
-	if err := applyMigrations(sqlDB, fsys); err != nil {
-		t.Fatalf("applyMigrations: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-
-	d, err := OpenReadOnly(path)
-	if err != nil {
-		t.Fatalf("OpenReadOnly: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	return d
 }
 
 func newTestBinding(name string, createdAt time.Time) Binding {
 	return Binding{
-		Name:         name,
-		CWD:          "/home/x/" + name,
-		BuilderMode:  "headless",
-		CreatedAt:    createdAt,
-		IngestSource: IngestLive,
+		ID:        NewID(),
+		Name:      name,
+		State:     "active",
+		Round:     1,
+		CWD:       "/home/x/" + name,
+		Doc:       `{"name":"` + name + `"}`,
+		CreatedAt: createdAt,
 	}
 }
 
@@ -135,59 +78,87 @@ func newTestRound(bindingID string, number int, outcome string) Round {
 	}
 }
 
-func testRecord(name string) Record {
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	return Record{
-		Owner:     "",
-		Name:      name,
-		State:     "active",
-		Round:     1,
-		CWD:       "/tmp/" + name,
-		JSON:      `{"name":"` + name + `"}`,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-}
-
-func testEvent(seq int) RecordEvent {
-	return RecordEvent{
+func testEvent(seq int) Event {
+	return Event{
 		Seq:       seq,
 		TS:        time.Now().UTC().Truncate(time.Millisecond),
 		Round:     1,
 		Direction: "to_planner",
 		Kind:      "report",
-		JSON:      `{"seq":` + strconv.Itoa(seq) + `,"kind":"report","unknown_key":"kept"}`,
+		Entry:     `{"seq":` + strconv.Itoa(seq) + `,"kind":"report","unknown_key":"kept"}`,
 	}
 }
 
-func recordNames(rs []Record) []string {
-	out := make([]string, len(rs))
-	for i, r := range rs {
-		out[i] = r.Name
+// inTx runs fn in one write transaction and fails the test on its error.
+func inTx(t *testing.T, d *DB, fn func(*Tx) error) {
+	t.Helper()
+	if err := d.Tx(fn); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+// saveBinding writes b, off the live list when it has a RemovedAt, and returns its id.
+func saveBinding(t *testing.T, d *DB, b Binding) string {
+	t.Helper()
+	return saveBindingOf(t, d, b, nil)
+}
+
+// saveBindingOf is saveBinding for a binding that answers to a harness session.
+func saveBindingOf(t *testing.T, d *DB, b Binding, s *Session) string {
+	t.Helper()
+	inTx(t, d, func(tx *Tx) error {
+		if err := tx.BindingSave(BindingWrite{Binding: b, Session: s}); err != nil || b.RemovedAt == nil {
+			return err
+		}
+		return tx.BindingRemove(b.ID, *b.RemovedAt)
+	})
+	return b.ID
+}
+
+func saveRounds(t *testing.T, d *DB, rounds ...Round) {
+	t.Helper()
+	inTx(t, d, func(tx *Tx) error {
+		for _, r := range rounds {
+			if err := tx.BindingSave(BindingWrite{Binding: Binding{ID: r.BindingID}, Rounds: []Round{r}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func saveEvents(t *testing.T, d *DB, bindingID string, events ...Event) {
+	t.Helper()
+	inTx(t, d, func(tx *Tx) error {
+		return tx.BindingSave(BindingWrite{Binding: Binding{ID: bindingID}, Events: events})
+	})
+}
+
+// seeProject makes a repository's project and returns its id.
+func seeProject(t *testing.T, d *DB, url, dir string) string {
+	t.Helper()
+	var p Project
+	inTx(t, d, func(tx *Tx) (err error) {
+		p, err = tx.ProjectSeen(url, dir, repoSeenAt)
+		return err
+	})
+	return p.ID
+}
+
+func bindingNames(bs []Binding) []string {
+	out := make([]string, len(bs))
+	for i, b := range bs {
+		out[i] = b.Name
 	}
 	return out
 }
 
-func eventSeqs(evs []RecordEvent) []int {
+func eventSeqs(evs []Event) []int {
 	out := make([]int, len(evs))
 	for i, e := range evs {
 		out[i] = e.Seq
 	}
 	return out
-}
-
-// seedMirrorRow inserts one mirror binding and one round of it.
-func seedMirrorRow(t *testing.T, d *DB, name string, at time.Time, number int) string {
-	t.Helper()
-	bindingID, err := d.UpsertBinding(newTestBinding(name, at))
-	if err != nil {
-		t.Fatalf("UpsertBinding: %v", err)
-	}
-	roundID, err := d.UpsertRound(Round{BindingID: bindingID, Number: number, StartedAt: at, Outcome: OutcomeOpen})
-	if err != nil {
-		t.Fatalf("UpsertRound: %v", err)
-	}
-	return roundID
 }
 
 type pair struct {
@@ -242,39 +213,26 @@ func seedDB(t *testing.T) seeded {
 	day1 := time.Date(2026, 9, 10, 9, 0, 0, 0, time.UTC)
 	day2 := time.Date(2026, 9, 11, 9, 0, 0, 0, time.UTC)
 
-	repoAID := upsertRepo(t, d, Repo{
-		OriginURL: ptr("https://example.test/a.git"),
-		CommonDir: ptr("/home/x/a/.git"),
-		FirstSeen: day1,
-	})
-	repoBID := upsertRepo(t, d, Repo{OriginURL: ptr("https://example.test/b.git"), FirstSeen: day1})
+	const urlA, urlB = "https://example.test/a.git", "https://example.test/b.git"
+	repoAID := seeProject(t, d, urlA, "/home/x/a/.git")
+	repoBID := seeProject(t, d, urlB, "")
+	session := &Session{ID: "mm_seed", HarnessKind: "claude", SessionID: "sess-1", FirstSeen: day1, LastSeen: day2}
 
-	mastermindID, err := d.UpsertMasterMind(MasterMind{HarnessKind: "claude", SessionID: "sess-1", FirstSeen: day1, LastSeen: day2})
-	if err != nil {
-		t.Fatalf("UpsertMasterMind: %v", err)
-	}
+	webshop := newTestBinding("webshop", day1)
+	webshop.Project, webshop.ProjectURL = repoAID, urlA
+	webshop.Feature, webshop.Ticket = "checkout", "o/r#607"
+	webshopID := saveBindingOf(t, d, webshop, session)
 
-	webshopID := upsertBinding(t, d, Binding{
-		Name: "webshop", RepoID: &repoAID, MasterMindID: &mastermindID, Feature: ptr("checkout"),
-		Ticket: ptr("o/r#607"),
-		CWD:    "/home/x/webshop", BuilderMode: "headless", CreatedAt: day1, IngestSource: IngestLive,
-	})
-	apiID := upsertBinding(t, d, Binding{
-		Name: "api", RepoID: &repoAID, MasterMindID: &mastermindID, Ticket: ptr("#607"),
-		CWD: "/home/x/api", BuilderMode: "headless", CreatedAt: day1,
-		ArchivedAt: ptr(day2), ArchivePath: ptr("/archive/api.tar.gz"), IngestSource: IngestArchive,
-	})
-	docsID := upsertBinding(t, d, Binding{
-		Name: "docs", RepoID: &repoBID, MasterMindID: &mastermindID, FinalState: ptr("needs_you"),
-		Ticket: ptr("#42"),
-		CWD:    "/home/x/docs", BuilderMode: "pane", CreatedAt: day1, IngestSource: IngestLive,
-	})
+	api := newTestBinding("api", day1)
+	api.Project, api.ProjectURL, api.Ticket = repoAID, urlA, "#607"
+	api.Doc, api.RemovedAt = `{"name":"api","archived":true}`, ptr(day2)
+	apiID := saveBindingOf(t, d, api, session)
 
-	for _, r := range seedRounds(webshopID, apiID, docsID, day1, day2) {
-		if _, err := d.UpsertRound(r); err != nil {
-			t.Fatalf("UpsertRound %+v: %v", r, err)
-		}
-	}
+	docs := newTestBinding("docs", day1)
+	docs.Project, docs.ProjectURL, docs.Ticket, docs.State = repoBID, urlB, "#42", "needs_you"
+	docsID := saveBindingOf(t, d, docs, session)
+
+	saveRounds(t, d, seedRounds(webshopID, apiID, docsID, day1, day2)...)
 
 	return seeded{d: d, repoAID: repoAID, repoBID: repoBID, webshopID: webshopID, apiID: apiID, docsID: docsID, day1: day1, day2: day2}
 }
@@ -318,24 +276,6 @@ func seedRounds(webshopID, apiID, docsID string, day1, day2 time.Time) []Round {
 	}
 }
 
-func upsertRepo(t *testing.T, d *DB, r Repo) string {
-	t.Helper()
-	id, err := d.UpsertRepo(r)
-	if err != nil {
-		t.Fatalf("UpsertRepo %+v: %v", r, err)
-	}
-	return id
-}
-
-func upsertBinding(t *testing.T, d *DB, b Binding) string {
-	t.Helper()
-	id, err := d.UpsertBinding(b)
-	if err != nil {
-		t.Fatalf("UpsertBinding %+v: %v", b, err)
-	}
-	return id
-}
-
 func isCrockford(c byte) bool {
 	for i := 0; i < len(crockford); i++ {
 		if crockford[i] == c {
@@ -343,21 +283,6 @@ func isCrockford(c byte) bool {
 		}
 	}
 	return false
-}
-
-// envWithout copies env with every entry named key removed, so a value this
-// process sets cannot be shadowed by an inherited duplicate the child reads
-// first.
-func envWithout(env []string, key string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env))
-	for _, e := range env {
-		if len(e) >= len(prefix) && e[:len(prefix)] == prefix {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
 }
 
 // pollUntil polls cond in short steps until it returns true or the test's

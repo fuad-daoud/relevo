@@ -7,11 +7,9 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// LatencyRetainWindow is how long a sample is kept before Prune drops it,
-// matching HistoryRetainWindow so both records age out together. It is
-// db.HistoryWindow rather than a number written here, for the reason the
-// availability window names.
-const LatencyRetainWindow = db.HistoryWindow
+// LatencyShownWindow is how far back what shows the latency looks. The samples
+// before it are kept.
+const LatencyShownWindow = db.HistoryWindow
 
 // Sample records one probe: how long a candidate took to produce its first
 // model output, and how long the whole run took. Err is "" on success; a
@@ -38,17 +36,10 @@ type Summary struct {
 	TTFTP50MS int64
 }
 
-// latencyKey is the retired kv row the latency document lived in. Nothing
-// writes or reads it; MigrateHistoryDocuments deletes it once the samples it
-// holds have moved into latency_sample, and names it here so the migration and
-// the deletion cannot spell it differently. The json tags above are its shape,
-// kept for that decode alone.
-const latencyKey = "latency"
-
-// Prune keeps every sample no older than LatencyRetainWindow, in order, without
+// Prune keeps every sample no older than LatencyShownWindow, in order, without
 // mutating the receiver.
 func (h LatencyHistory) Prune(now time.Time) LatencyHistory {
-	cutoff := now.Add(-LatencyRetainWindow)
+	cutoff := now.Add(-LatencyShownWindow)
 	var kept []Sample
 	for _, s := range h.Samples {
 		if !s.At.Before(cutoff) {

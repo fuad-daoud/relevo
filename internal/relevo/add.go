@@ -148,6 +148,11 @@ func Add(ctx context.Context, rt Runtime, opts AddOptions) (AddResult, error) {
 	if rerr != nil {
 		return AddResult{}, rerr
 	}
+	release, rerr := holdCut(ctx, rt)
+	if rerr != nil {
+		return AddResult{}, rerr
+	}
+	defer release()
 	cut, rerr := addCutTree(ctx, rt, opts)
 	if rerr != nil {
 		return AddResult{}, rerr
@@ -207,8 +212,8 @@ type addCut struct {
 }
 
 func addResolvePlacementRoute(ctx context.Context, rt Runtime, opts *AddOptions, rec mastermind.Record, haveRec bool) (bool, AddResult, error) {
-	// A reader is refused the writer-only knobs on every remote path below;
-	// an unknown actor resolves against the server's own roles.
+	// A reader is refused the writer-only knobs on every remote path below. An
+	// unknown actor passes here: addRemote refuses it.
 	shape, sherr := resolve.ActorShape(rt.RoleRegistry(), opts.Role)
 	readerOnly := sherr == nil && shape == store.ShapeReader
 	if opts.Server != "" {
@@ -267,8 +272,8 @@ func addResolvePlacementRoute(ctx context.Context, rt Runtime, opts *AddOptions,
 }
 
 func addResolveRoleTier(ctx context.Context, rt Runtime, opts *AddOptions, rec mastermind.Record, haveRec bool) (resolve.Resolution, harness.Tier, string, error) {
-	// An unknown actor is refused here, on the local path only: a remote
-	// binding's actor resolves against the server's own roles.json.
+	// An unknown actor is refused here for a local binding; addRemote refuses it
+	// for a remote one.
 	shape, err := resolve.ActorShape(rt.RoleRegistry(), opts.Role)
 	if err != nil {
 		return resolve.Resolution{}, "", "", err
@@ -283,7 +288,7 @@ func addResolveRoleTier(ctx context.Context, rt Runtime, opts *AddOptions, rec m
 			return resolve.Resolution{}, "", "", refusal.BadInputf("--regate: a reader round has no check")
 		}
 	}
-	if err := store.ValidName(opts.Name); err != nil {
+	if err := store.NewName(opts.Name); err != nil {
 		return resolve.Resolution{}, "", "", err
 	}
 	if opts.Feature != "" {
@@ -481,8 +486,9 @@ func addPersistBinding(ctx context.Context, rt Runtime, opts AddOptions, rec mas
 // chain's start run, so the two can never drift.
 //
 // A named base that does not resolve and a branch that already exists are
-// refused before anything is created. baseRef is "" when CurrentBranch
-// could not answer.
+// refused before anything is created, except for one that a dead start left.
+// baseRef is "" when CurrentBranch could not answer. The caller holds holdCut
+// until what the worktree is for is saved.
 func cutWorktree(ctx context.Context, rt Runtime, name, repo, base string) (worktree, branch, commit, baseRef string, err error) {
 	if rt.Git == nil {
 		return "", "", "", "", ErrGitRequired
@@ -506,7 +512,7 @@ func cutWorktree(ctx context.Context, rt Runtime, name, repo, base string) (work
 	if err != nil {
 		return "", "", "", "", err
 	}
-	if exists {
+	if exists && !DropDeadCut(ctx, rt, repo, name, commit) {
 		return "", "", "", "", git.ErrBranchExists
 	}
 	worktree = rt.Store.WorktreePath(name)
@@ -546,7 +552,7 @@ func DefaultBindingName(branch string) (string, error) {
 	}
 
 	name := strings.Trim(sb.String(), "-")
-	if err := store.ValidName(name); err != nil {
+	if err := store.NewName(name); err != nil {
 		return "", err
 	}
 	return name, nil

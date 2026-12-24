@@ -1,15 +1,19 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/filestore"
+	"github.com/fuad-daoud/relevo/internal/flock"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
@@ -30,8 +34,7 @@ const (
 	bindingFileMode = 0o644
 	bindingDirMode  = 0o755
 	// scratchDirMode is the mode of a binding's .worktrees/.scratch directory,
-	// the parent of a reader's throwaway worktree. It is tenant-owned in user
-	// mode, so it is owner-only.
+	// the parent of a reader's throwaway worktree. It is owner-only.
 	scratchDirMode = 0o700
 	// DefaultRoundCap is the cap a binding gets when it names none. An
 	// ordinary binding runs this many rounds; a chain's writer member is
@@ -47,14 +50,20 @@ const (
 	// holds it for its entire lifetime: sharing one would block every other
 	// command forever.
 	daemonLockFileName = ".daemon.lock"
-	lockRetryDelay     = 50 * time.Millisecond
 
 	// lockAcquireLimit must exceed the longest possible hold, or a slow
-	// external call turns every other caller's wait into a failure. The longest
-	// hold is Reconcile's critical section on the report-close path: two git
-	// calls for round diff capture (10s + 10s) and one deliverer call (30s).
-	// 90s is that worst case plus headroom; if client timeouts change, this
-	// must change with them.
+	// external call turns every other caller's wait into a failure. Of the holds
+	// with a bound, the longest is Reconcile's critical section on the
+	// report-close path: two git calls for round diff capture (10s + 10s) and
+	// one deliverer call (30s). 90s is that worst case plus headroom; if client
+	// timeouts change, this must change with them.
+	//
+	// TakeRound has no bound. It hashes, compresses and flushes every file of a
+	// collected round under the lock, as the files folder is held from a file's
+	// first byte to the commit that names it, and that hold is only ever taken
+	// after this lock. At some 250 MB a second, measured in memory, 90s allow a
+	// round of about 20 GB, and less on a slow disk. Past that the round is
+	// saved all the same, and the commands that waited fail and can be run again.
 	lockAcquireLimit = 90 * time.Second
 )
 
@@ -83,18 +92,17 @@ type Store struct {
 
 	// shared is the machine-database handle a NewShared store borrows: the
 	// caller owns its lifetime, and the store never closes it. Nil for a New
-	// store, which opens <root>/relevo.db lazily.
+	// store, which opens <root>/.stores lazily.
 	shared *db.DB
-
-	// tenantChown, when set, is called with each directory the store creates
-	// that lives under a tenant-owned root (out/ and .worktrees/.scratch), so a
-	// user-mode server hands ownership to the tenant. Nil in none mode leaves
-	// the created directory owned by the serve uid, exactly as today.
-	tenantChown func(string) error
 
 	mu sync.Mutex
 
-	// The database at <root>/relevo.db holds the bindings, their logs and the
+	// settleRunners is SetRunnerSettler's, under mu.
+	settleRunners func(tx *Tx, open []Runner) []Runner
+	// badRunner is the runner row last warned about, as every lock reads it again.
+	badRunner db.RunnerKey
+
+	// The stores at <root>/.stores hold the bindings, their logs and the
 	// small kv records. It opens lazily on the first data-method call: path
 	// helpers and WithLock alone never open it, and a shared store borrows
 	// shared above.
@@ -110,6 +118,14 @@ type Store struct {
 // already held, and Tx never re-locks.
 type Tx struct {
 	s *Store
+
+	// saving is the files folder and release ends the hold on it; both are nil until
+	// the first file is saved. See files.
+	saving  *filestore.Store
+	release func()
+
+	// unsettled are the starts that the settler gave back. See Unsettled.
+	unsettled []Runner
 }
 
 // New returns a Store rooted at root, scoped to the local owner "".
@@ -136,22 +152,6 @@ func (s *Store) SetReadLogHook(fn func(name string)) { s.onReadLog = fn }
 // SetLoadHook installs fn to observe each binding load on the read path,
 // with the binding name. It is a test seam: production never sets it.
 func (s *Store) SetLoadHook(fn func(name string)) { s.onLoad = fn }
-
-// SetTenantChown installs the chown callback the store calls with each
-// directory it creates under a tenant-owned root. The server sets it per
-// resolution in user mode; a nil callback (the default, and every none-mode
-// store) leaves ownership alone. The callback is the seam that keeps internal/
-// serve's tenant layout out of this package.
-func (s *Store) SetTenantChown(fn func(string) error) { s.tenantChown = fn }
-
-// chownCreated hands a just-created directory to the tenant, or leaves it alone
-// when no callback is installed.
-func (s *Store) chownCreated(path string) error {
-	if s.tenantChown == nil {
-		return nil
-	}
-	return s.tenantChown(path)
-}
 
 // maxLog is the binding log's entry cap: logCap when a test set one, else the
 // package default.
@@ -190,9 +190,9 @@ func invalidOf(class error, format string, args ...any) error {
 func (s *Store) Root() string { return s.root }
 
 // ValidName enforces relevo's binding-name rule: a lowercase letter first,
-// then up to 31 more of [a-z0-9_-.]. A dot is accepted mid-name, because the
-// fork-child names ("shop.1") are built from it, but never where it would mint
-// a name git refuses as a ref: a trailing dot, "..", or a ".lock" suffix.
+// then up to 31 more of [a-z0-9_-.]. A dot is accepted mid-name, because
+// bindings on record carry one ("shop.1"), but never where it would mint a name
+// git refuses as a ref: a trailing dot, "..", or a ".lock" suffix.
 func ValidName(name string) error {
 	if name == "" {
 		return invalidOf(ErrInvalidName, "binding name is empty")
@@ -213,10 +213,10 @@ func ValidName(name string) error {
 		}
 	}
 
-	// The dot is in the character class above because a fork child's name is
-	// "<parent>.<key>", but these three shapes are exactly the ones git's
-	// check-ref-format rejects. Every caller mints a branch from the name, so
-	// refusing them here is the one choke point that keeps a binding bindable.
+	// The dot is in the character class above, but these three shapes are exactly
+	// the ones git's check-ref-format rejects. Every caller mints a branch from
+	// the name, so refusing them here is the one choke point that keeps a binding
+	// bindable.
 	if strings.HasSuffix(name, ".") {
 		return invalidOf(ErrInvalidName, "binding name %q must not end with a dot", name)
 	}
@@ -230,15 +230,40 @@ func ValidName(name string) error {
 	return nil
 }
 
+// ownNames are the files and folders relevo itself keeps directly under a state
+// root. A binding's directory lies beside them and is removed with the binding,
+// so a binding of the same name would take relevo's own data with it.
+var ownNames = []string{
+	"bugreports", "costs", "daemon.log", "installation.json", "last-error.json", "planners", "serve", "tmp",
+}
+
+// NewName is ValidName for a binding that is about to be made, which must also
+// not take a name relevo uses. ValidName alone keeps accepting those, so a
+// binding that already has one can still be read and ended.
+func NewName(name string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	if slices.Contains(ownNames, name) {
+		return invalidOf(ErrInvalidName, "binding name %q is the name of a place relevo keeps its own data in; choose another with --name", name)
+	}
+	return nil
+}
+
 // WithLock runs fn while holding an exclusive advisory lock on the state root.
 // Every load-modify-save sequence must run inside it.
 //
-// The lock is an flock, so the kernel drops it if a holder is killed and there
-// is no stale lock file to reap. Acquisition is bounded, so a wedged holder
-// surfaces as an error instead of hanging the caller forever. The in-process
-// mutex serialises callers so they block on a cheap mutex rather than
-// busy-polling the flock.
-func (s *Store) WithLock(fn func(tx *Tx) error) (err error) {
+// Acquisition is bounded, so a wedged holder surfaces as an error instead of
+// hanging the caller forever. The in-process mutex serialises callers so they
+// block on a cheap mutex rather than each queueing for the file.
+//
+// What a relevo that died in the lock left of a start is settled before fn runs, where
+// SetRunnerSettler was called. That is all that opens the stores here.
+//
+// It is never called inside a database transaction: a writer takes this lock
+// first and the database's own write lock second, and the other order lets two
+// processes wait for each other.
+func (s *Store) WithLock(fn func(tx *Tx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -246,43 +271,19 @@ func (s *Store) WithLock(fn func(tx *Tx) error) (err error) {
 		return fmt.Errorf("create state root: %w", err)
 	}
 
-	f, err := os.OpenFile(filepath.Join(s.root, lockFileName), os.O_CREATE|os.O_RDWR, bindingFileMode)
-	if err != nil {
-		return fmt.Errorf("open state lock: %w", err)
+	release, err := flock.Acquire(context.Background(), filepath.Join(s.root, lockFileName), lockAcquireLimit)
+	if errors.Is(err, flock.ErrTimeout) {
+		return fmt.Errorf("state lock still held after %s: %w", lockAcquireLimit, err)
 	}
+	if err != nil {
+		return fmt.Errorf("lock state root: %w", err)
+	}
+	defer release()
 
-	// Closing the descriptor releases the flock, so this defer is both the
-	// unlock and the cleanup.
-	defer func() {
-		if cerr := f.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("close state lock: %w", cerr)
-		}
-	}()
-
-	if err := acquireFlock(f, lockAcquireLimit); err != nil {
+	tx := &Tx{s: s}
+	defer tx.letGo()
+	if err := tx.settleOpen(); err != nil {
 		return err
 	}
-
-	return fn(&Tx{s: s})
-}
-
-// acquireFlock polls for the exclusive lock until limit elapses; the
-// platform-specific half is tryLockExclusive, in lock_unix.go.
-func acquireFlock(f *os.File, limit time.Duration) error {
-	deadline := time.Now().Add(limit)
-
-	for {
-		locked, err := tryLockExclusive(f)
-		if err != nil {
-			return fmt.Errorf("lock state root: %w", err)
-		}
-		if locked {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("state lock still held after %s", limit)
-		}
-
-		time.Sleep(lockRetryDelay)
-	}
+	return fn(tx)
 }

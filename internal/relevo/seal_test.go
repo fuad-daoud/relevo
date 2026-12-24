@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,10 +12,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/capture"
-	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/delivery"
-	"github.com/fuad-daoud/relevo/internal/ingest"
-	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
@@ -25,9 +21,9 @@ import (
 // tick that closes round 1 leaves its files alone, and they stay on disk
 // while round 1 is the binding's latest closed round -- the mastermind and
 // a repair round still read them (D2/A1). Once the round after it closes,
-// the following tick moves them into the store's database and deletes them
-// -- and every reader still returns the same content: Show, ReadDiff,
-// Pull's PushText, ingest's StoreSource, and a fork cut through the round.
+// the following tick saves them and deletes the working copies
+// -- and every reader still returns the same content: Show, ReadDiff and
+// Pull's PushText.
 func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 	t.Parallel()
 
@@ -53,18 +49,12 @@ func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 	}
 	touch(t, rt.Store.DonePath("webshop", 1))
 
-	// The ingest mirror is what turns the sealed file back into a round
-	// artifact, so the test runs the daemon's ingest hook too.
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	rt.DB = d
+	rt.DB = openStoreDB(t, rt.Store)
 
 	// Tick 1 closes round 1. Its files must survive: the round it closes is
 	// still the binding's round, so nothing is sealable yet.
-	if err := NewDaemon(rt, time.Second).Tick(context.Background()); err != nil {
+	err := NewDaemon(rt, time.Second).Tick(context.Background())
+	if err != nil {
 		t.Fatalf("first Tick: %v", err)
 	}
 	b, err = rt.Store.Load("webshop")
@@ -146,48 +136,99 @@ func TestClosedRoundSealsOnceTheNextRoundCloses(t *testing.T) {
 		t.Errorf("pullPending text does not carry the sealed report: %q", text)
 	}
 
-	src := ingest.StoreSource(rt.Store, "webshop")
-	rc, size, err := src.Open("001-report.md")
-	if err != nil {
-		t.Fatalf("StoreSource.Open: %v", err)
-	}
-	body, err := io.ReadAll(rc)
-	if cerr := rc.Close(); cerr != nil {
-		t.Fatalf("StoreSource.Close: %v", cerr)
-	}
-	if err != nil || !bytes.Equal(body, report) {
-		t.Errorf("StoreSource.Open(report) = %q (err %v), want %q", body, err, report)
-	}
-	if size != int64(len(report)) {
-		t.Errorf("StoreSource.Open(report) size = %d, want %d", size, len(report))
-	}
-	names, err := src.List()
+	names, err := rt.Store.RoundFiles("webshop")
 	if err != nil || !slices.Contains(names, "001-report.md") {
-		t.Errorf("StoreSource.List = %v (err %v), want the sealed 001-report.md", names, err)
-	}
-
-	// A fork cut through round 1 gets the sealed files as its own round_file
-	// rows. The fork needs a working directory of its own: ForkState's Save
-	// refuses a second active binding on webshop's CWD (/repo).
-	if err := rt.Store.ForkState("webshop", store.Binding{Name: "forked", CWD: t.TempDir()}, 1); err != nil {
-		t.Fatalf("ForkState: %v", err)
-	}
-	forked, err := rt.Store.ReadFile(rt.Store.ReportPath("forked", 1))
-	if err != nil || !bytes.Equal(forked, report) {
-		t.Errorf("forked report = %q (err %v), want %q", forked, err, report)
+		t.Errorf("RoundFiles = %v (err %v), want the sealed 001-report.md", names, err)
 	}
 
 	// The archive keeps the sealed files as rows of the archived record.
 	if _, err := rt.Store.Archive("webshop"); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
-	archived, err := rt.Store.ListArchived()
-	if err != nil || len(archived) != 1 {
-		t.Fatalf("ListArchived = %+v, %v, want exactly one record", archived, err)
+	archived, ok, err := rt.Store.Removed("webshop")
+	if err != nil || !ok {
+		t.Fatalf("Removed = %v, %v, want the binding", ok, err)
 	}
-	sealed, found, aerr := rt.Store.ArchivedFile(archived[0].RecordID, "001-report.md")
+	sealed, found, aerr := rt.Store.ArchivedFile(archived.RecordID, "001-report.md")
 	if aerr != nil || !found || !bytes.Equal(sealed, report) {
 		t.Errorf("archived report = %q (%v, ok=%v), want %q", sealed, aerr, found, report)
+	}
+}
+
+// savedRoundFile is what the index gives for a round file of a live binding, whatever
+// is in the binding's directory.
+func savedRoundFile(t *testing.T, st *store.Store, binding, name string) []byte {
+	t.Helper()
+	rec, ok, err := openStoreDB(t, st).LiveBinding("", binding)
+	if err != nil || !ok {
+		t.Fatalf("LiveBinding(%s): %v, %v", binding, ok, err)
+	}
+	body, ok, err := st.ArchivedFile(rec.ID, name)
+	if err != nil || !ok {
+		t.Fatalf("%s is not saved: %v, %v", name, ok, err)
+	}
+	return body
+}
+
+// TestClosedRoundIsSavedBeforeTheNextStarts pins that the tick that closes a round
+// leaves its files saved, with nothing sent since, and that its working copies stay
+// for whoever was handed their paths.
+func TestClosedRoundIsSavedBeforeTheNextStarts(t *testing.T) {
+	t.Parallel()
+
+	rt, b := sentBinding(t)
+	scriptRunnerExited(t, rt, b)
+	if err := os.WriteFile(rt.Store.ReportPath("webshop", 1), []byte("round 1's report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, rt.Store.DonePath("webshop", 1))
+	prompt, err := os.ReadFile(rt.Store.PromptPath("webshop", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := NewDaemon(rt, time.Second).Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if b, err = rt.Store.Load("webshop"); err != nil || b.Round != 2 {
+		t.Fatalf("Round = %d, %v; want the round closed", b.Round, err)
+	}
+	for path, want := range map[string]string{
+		rt.Store.ReportPath("webshop", 1): "round 1's report\n",
+		rt.Store.PromptPath("webshop", 1): string(prompt),
+		rt.Store.DonePath("webshop", 1):   "",
+	} {
+		if got := savedRoundFile(t, rt.Store, "webshop", filepath.Base(path)); string(got) != want {
+			t.Errorf("%s is saved as %q, want %q", filepath.Base(path), got, want)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("a working copy went with the close: %v", err)
+		}
+	}
+}
+
+// TestSealPassSavesALateFile pins the pass that comes after the close: a file that
+// changed in the latest closed round is saved again, and its working copy stays.
+func TestSealPassSavesALateFile(t *testing.T) {
+	t.Parallel()
+
+	st := storetest.New(t)
+	b := store.Binding{Name: "webshop", CWD: "/repo", Round: 2, State: store.StateActive}
+	if err := st.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	gate := st.GateLogPath("webshop", 1)
+	if err := os.WriteFile(gate, []byte("late\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WithLock(func(tx *store.Tx) error { sealRounds(st, tx, b); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := savedRoundFile(t, st, "webshop", "001-gate.log"); string(got) != "late\n" {
+		t.Errorf("saved as %q", got)
+	}
+	if _, err := os.Stat(gate); err != nil {
+		t.Errorf("the working copy is gone: %v", err)
 	}
 }
 
@@ -303,7 +344,7 @@ func TestSealPassEmptiesADoneDirOnly(t *testing.T) {
 			}
 
 			if err := st.WithLock(func(tx *store.Tx) error {
-				sealRounds(st, tx, b, policy.DefaultArtifactMaxMB*(1<<20))
+				sealRounds(st, tx, b)
 				return nil
 			}); err != nil {
 				t.Fatalf("sealRounds: %v", err)

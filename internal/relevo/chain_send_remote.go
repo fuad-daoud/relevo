@@ -28,7 +28,7 @@ func chainSendMember(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 	if b.Builder.Remote() {
 		return chainStageRemote(ctx, rt, b, text)
 	}
-	return sendChainRound(ctx, rt, tx, b, text)
+	return sendChainRound(ctx, rt.forRound(b), tx, b, text)
 }
 
 // chainStageRemote writes a remote member's staged round the one way every
@@ -87,7 +87,7 @@ func chainSendPending(ctx context.Context, rt Runtime) error {
 	if rt.Remote == nil {
 		return nil
 	}
-	chains, err := rt.Store.Chains()
+	chains, err := rt.Store.OpenChains()
 	if err != nil {
 		return err
 	}

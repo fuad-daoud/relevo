@@ -1,39 +1,36 @@
 package availability
 
 import (
-	"fmt"
-	"os"
+	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// The row half of the two histories: each observation is one row of
-// availability_event or latency_sample, and the kv documents are gone. A row
-// carries this machine's own installation id, a fresh ULID and its time as
-// Unix milliseconds. The rows are append-only, so the insert trigger beside
-// them is the only trigger they have: the prune below deletes without
-// recording, and nothing is ever updated.
+// The row half of the two histories: each observation is one row, with the id of the
+// machine that made it, a fresh ULID and its time as Unix milliseconds. The rows are
+// append-only: nothing updates or deletes one.
 
-// recordEvent commits one availability observation as one row of
-// availability_event. A failure is printed and dropped, the same rule
-// AppendEntryLocked applies to the ledger mirror: the ledger write is the one
-// that matters and it has already happened. A Deps with no shared file -- a
-// test, or a runtime built with no database open -- records nothing at all,
-// which is the machine-with-no-history reading rather than a second record.
-func recordEvent(d Deps, ev Event) {
-	if err := insertEventRow(d, ev); err != nil {
-		fmt.Fprintf(os.Stderr, "relevo: could not record history: %v\n", err)
+// ownerMark stands between a row's ULID and the client of a server whose round it is
+// about: two clients can give their bindings one name, and the binding is all else that a
+// row says of it.
+const ownerMark = "~"
+
+func eventID(owner string) string {
+	if owner == "" {
+		return db.NewID()
 	}
+	return db.NewID() + ownerMark + owner
 }
 
-// insertEventRow is one INSERT of one observation into availability_event. A
-// row that failed to insert must not fail the ledger write.
-func insertEventRow(d Deps, ev Event) error {
-	if d.History == nil {
-		return nil
-	}
-	row := db.AvailabilityEvent{
-		ID:       db.NewID(),
+func ownerOfEvent(id string) string {
+	_, owner, _ := strings.Cut(id, ownerMark)
+	return owner
+}
+
+// eventRow is one observation as the row the limits' history keeps.
+func eventRow(ev Event) db.LimitEvent {
+	row := db.LimitEvent{
+		ID:       eventID(ev.Owner),
 		AtMS:     db.UnixMS(ev.At),
 		Kind:     string(ev.Kind),
 		Provider: ev.Provider,
@@ -47,22 +44,17 @@ func insertEventRow(d Deps, ev Event) error {
 		since := db.UnixMS(ev.Since)
 		row.SinceMS = &since
 	}
-	return d.History.InsertAvailabilityEvent(d.History.Origin(), row)
+	return row
 }
 
-// recordSample commits one probe result as one row of latency_sample, under the
-// same rule recordEvent commits an observation: a failure is returned rather
-// than failed, because a probe that measured a candidate must not be reported
-// as broken because its history could not be written.
+// recordSample commits one probe result as one row of latency_sample. A failure is
+// returned and not fatal to the probe: one that measured a candidate must not be
+// reported as broken because its history could not be written.
 func recordSample(d Deps, s Sample) error {
-	return insertSampleRow(d, s)
-}
-
-func insertSampleRow(d Deps, s Sample) error {
 	if d.History == nil {
 		return nil
 	}
-	return d.History.InsertLatencySample(d.History.Origin(), db.LatencySample{
+	return d.History.InsertLatencySample(d.History.Machine(), db.LatencySample{
 		ID:      db.NewID(),
 		AtMS:    db.UnixMS(s.At),
 		Token:   s.Token,
@@ -71,22 +63,4 @@ func insertSampleRow(d Deps, s Sample) error {
 		TotalMS: s.TotalMS,
 		Err:     s.Err,
 	})
-}
-
-// PruneHistory removes every availability event and latency sample older than
-// the retention window, at d's clock, for every origin. It is the daemon's
-// maintenance step rather than a per-write one, so a machine with no daemon
-// behind it still keeps its rows; the read-time Prune on each of the two
-// documents is what covers it.
-//
-// The rows it removes are not recorded anywhere: the tables carry an insert
-// trigger alone, so an age delete exports nothing and no importer has to
-// reproduce it. Every machine prunes on its own clock, which is why the window
-// is a window rather than a set.
-func PruneHistory(d Deps) (db.HistoryPruned, error) {
-	if d.History == nil {
-		return db.HistoryPruned{}, nil
-	}
-	cutoff := db.UnixMS(d.Now().Add(-HistoryRetainWindow))
-	return d.History.PruneHistory(cutoff)
 }

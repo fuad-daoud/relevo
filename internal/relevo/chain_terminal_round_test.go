@@ -8,12 +8,12 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// requireNoOpenRows fails when ingest derives an open round for the member.
+// requireNoOpenRows fails when there is an open round for the member.
 func requireNoOpenRows(t *testing.T, d *db.DB, member string) {
 	t.Helper()
 	b, found, err := d.Binding(member)
 	if err != nil || !found {
-		t.Fatalf("mirror Binding %s: found=%v err=%v", member, found, err)
+		t.Fatalf("Binding %s: found=%v err=%v", member, found, err)
 	}
 	rounds, err := d.Rounds(b.ID)
 	if err != nil {
@@ -47,8 +47,8 @@ func requireNoticeOnClosedRound(t *testing.T, rt Runtime, member string) {
 }
 
 // TestLocalChainTerminalNoticeLeavesNoOpenRound pins that a finished local
-// chain's end notice is filed under the round it reports on, so ingest derives
-// no open round on any member.
+// chain's end notice is filed under the round it reports on, so no member
+// has an open round.
 //
 // Mutation: file the notice under the carrier's current round, and the builder's
 // round 2 holds only the notice and derives open.
@@ -65,7 +65,7 @@ func TestLocalChainTerminalNoticeLeavesNoOpenRound(t *testing.T) {
 
 	requireNoticeOnClosedRound(t, rt, "shop")
 	for _, m := range []string{"shop", "shop-rev"} {
-		d := mirrorTheChain(t, rt, m)
+		d := openStoreDB(t, rt.Store)
 		requireNoOpenRows(t, d, m)
 	}
 }
@@ -89,6 +89,6 @@ func TestMirroredChainTerminalNoticeLeavesNoOpenRound(t *testing.T) {
 	}
 
 	requireNoticeOnClosedRound(t, rt, "shop")
-	d := mirrorTheChain(t, rt, "shop")
+	d := openStoreDB(t, rt.Store)
 	requireNoOpenRows(t, d, "shop")
 }

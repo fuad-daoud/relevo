@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/hlc"
 )
 
 // Consent is the answer a repository has given to "may relevo register this
@@ -31,21 +33,14 @@ func (c Consent) Valid() error {
 // RepoConsent reads ref's answer: ConsentUnset for a repo relevo has never
 // seen, for one that has not answered, or for a ref naming neither key.
 func (d *DB) RepoConsent(ref Repo) (Consent, error) {
-	return repoConsent(context.Background(), d.sqlDB, d.origin, ref)
+	return repoConsent(context.Background(), d.sqlDB, ref)
 }
 
-// repoConsent reads ref's answer from the rows of one installation. The scope
-// is this origin's: only the row this installation wrote is this machine's
-// answer, and reading a peer's row would answer for a repository a person
-// never asked this machine about. originScope is the scope every other repo
-// read uses, so an unstamped row this machine wrote still answers here,
-// awaiting its backfill.
-func repoConsent(ctx context.Context, q queryer, origin string, ref Repo) (Consent, error) {
+func repoConsent(ctx context.Context, q queryer, ref Repo) (Consent, error) {
 	for _, k := range repoKeys(ref) {
 		var raw sql.Null[string]
 		err := q.QueryRowContext(ctx,
-			`SELECT mastermind_consent FROM repo WHERE `+originScope+` AND `+k.col+` = ?`,
-			origin, k.val).Scan(&raw)
+			`SELECT consent FROM project WHERE `+k.where, k.val).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -61,87 +56,74 @@ func repoConsent(ctx context.Context, q queryer, origin string, ref Repo) (Conse
 	return ConsentUnset, nil
 }
 
-type repoKey struct{ col, val string }
+type repoKey struct{ where, val string }
 
 // repoKeys are ref's natural keys in lookup order: origin_url first, then
-// common_dir, the order UpsertRepo prefers. An absent or empty key is skipped.
+// common_dir, the order ProjectSeen prefers. An absent or empty key is skipped.
 func repoKeys(ref Repo) []repoKey {
 	var keys []repoKey
 	if ref.OriginURL != nil && *ref.OriginURL != "" {
-		keys = append(keys, repoKey{"origin_url", *ref.OriginURL})
+		keys = append(keys, repoKey{"origin_url = ?", ProjectRemote(*ref.OriginURL)})
 	}
 	if ref.CommonDir != nil && *ref.CommonDir != "" {
-		keys = append(keys, repoKey{"common_dir", *ref.CommonDir})
+		keys = append(keys, repoKey{"id = (SELECT project_id FROM project_dir WHERE common_dir = ?)", *ref.CommonDir})
 	}
 	return keys
 }
 
-// SetRepoConsent stores ref's answer, creating the repo row when relevo has
+// SetRepoConsent stores ref's answer, creating the project row when relevo has
 // not seen the repo, and returns the row's id. ConsentUnset clears the answer:
 // the next session in the repository asks again.
 //
-// It is a person's edit of the answer, so it stamps the consent document's key
-// and signals that document. The row and the stamp cannot share a transaction:
-// the row is in the shared file, the stamp and the signal in the machine-local
-// one. The row is written first, so a failure between them leaves an answer
-// this machine holds and has not yet told anyone about, which the next consent
-// write of any key sends, because the exporter diffs the whole document. The
-// reverse order would spend a stamp, which tells every peer this machine last
-// wrote the key, on an answer that never landed.
+// It is a person's edit, so the row is stamped with it: a newer answer then wins
+// over an older one from another machine. A repository with no remote URL has
+// nothing to stamp, because no other machine can name a checkout only this one has.
 func (d *DB) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) {
+	if err := c.Valid(); err != nil {
+		return "", err
+	}
 	var id string
 	err := d.Tx(func(t *Tx) error {
-		var err error
-		id, err = t.SetRepoConsent(ref, c, now)
-		return err
+		p, err := t.ProjectSeen(textOf(ref.OriginURL), textOf(ref.CommonDir), now)
+		if err != nil {
+			return err
+		}
+		id = p.ID
+		return t.answerProject(p, c, now)
 	})
 	if err != nil {
 		return "", err
 	}
-	// A repository with no remote URL has no document key, so it has nothing
-	// to stamp and nothing to export: a peer can be asked about a URL both
-	// machines can name, not about a checkout only this machine has.
-	if key := consentKey(ref); key != "" {
-		if err := d.LocalOrSelf().Tx(func(t *Tx) error {
-			return stampConsentKey(t, ConsentDoc, consentStampKey(key))
-		}); err != nil {
-			return id, err
-		}
-	}
 	return id, nil
 }
 
-// consentKey is the consent document's key for a repository: its remote URL, and
-// the empty string for a ref naming none. The URL is the key rather than the
-// common dir because the dir is this machine's path: a peer that stored it would
-// be holding a path that means nothing there.
-func consentKey(ref Repo) string {
-	if ref.OriginURL != nil {
-		return *ref.OriginURL
+func (t *Tx) answerProject(p Project, c Consent, now time.Time) error {
+	if err := t.touchProject(p.ID); err != nil {
+		return err
 	}
-	return ""
-}
-
-// SetRepoConsent is SetRepoConsent inside tx, without a stamp: the caller is a
-// write that already holds the transaction, or an arrival from a peer, which
-// records none.
-func (t *Tx) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) {
-	if err := c.Valid(); err != nil {
-		return "", err
-	}
-	id, err := t.UpsertRepo(Repo{OriginURL: ref.OriginURL, CommonDir: ref.CommonDir, FirstSeen: now})
-	if err != nil {
-		return "", err
+	var stamp hlc.Stamp
+	if p.OriginURL != "" {
+		var err error
+		if stamp, err = hlc.Next(t.Clock(), now); err != nil {
+			return fmt.Errorf("db: stamp the answer of %s: %w", p.ID, err)
+		}
 	}
 	var answer, at any
 	if c != ConsentUnset {
 		answer, at = string(c), formatTime(now)
 	}
-	if _, err := t.exec(`UPDATE repo SET mastermind_consent = ?, consent_at = ? WHERE id = ?`,
-		answer, at, id); err != nil {
-		return "", fmt.Errorf("db: repo consent: %w", mapBusy(err))
+	if _, err := t.exec(`UPDATE project SET consent = ?, consent_at = ?, stamp = ?, machine = ? WHERE id = ?`,
+		answer, at, int64(stamp), t.machine, p.ID); err != nil {
+		return fmt.Errorf("db: repo consent: %w", mapBusy(err))
 	}
-	return id, nil
+	return nil
+}
+
+func textOf(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // SessionConsent reads a session's own answer: ConsentUnset for a session that
@@ -149,7 +131,7 @@ func (t *Tx) SetRepoConsent(ref Repo, c Consent, now time.Time) (string, error) 
 // all. The repository's answer is not consulted here: the row is this
 // machine's, and it says nothing about a session of the same id elsewhere.
 func (d *DB) SessionConsent(kind, sessionID string) (Consent, error) {
-	return sessionConsent(context.Background(), d.LocalOrSelf().sqlDB, kind, sessionID)
+	return sessionConsent(context.Background(), d.privateHalf().sqlDB, kind, sessionID)
 }
 
 func sessionConsent(ctx context.Context, q queryer, kind, sessionID string) (Consent, error) {
@@ -171,10 +153,8 @@ func sessionConsent(ctx context.Context, q queryer, kind, sessionID string) (Con
 
 // SetSessionConsent stores a session's own answer, creating the row when relevo
 // has not seen the session. ConsentUnset clears the answer. The write is
-// UPDATE-then-INSERT inside one transaction, so two calls serialise, and the
-// stamp and the export signal are recorded there too: a stamp spent on an
-// answer that then failed to keep would outrank the answer a peer recorded
-// meanwhile.
+// UPDATE-then-INSERT inside one transaction, so two calls serialise. It records
+// no stamp: a session's answer stays on the machine the session runs on.
 func (d *DB) SetSessionConsent(kind, sessionID string, c Consent, now time.Time) error {
 	if err := c.Valid(); err != nil {
 		return err
@@ -182,21 +162,12 @@ func (d *DB) SetSessionConsent(kind, sessionID string, c Consent, now time.Time)
 	if kind == "" || sessionID == "" {
 		return fmt.Errorf("db: session consent: a session needs both a kind and an id: %w", ErrInvalid)
 	}
-	return d.LocalOrSelf().Tx(func(t *Tx) error {
-		if err := t.SetSessionConsent(kind, sessionID, c, now); err != nil {
-			return err
-		}
-		return stampConsentKey(t, SessionConsentDoc, sessionConsentStampKey(kind, sessionID))
+	return d.privateHalf().Tx(func(t *Tx) error {
+		return t.setSessionConsent(kind, sessionID, c, now)
 	})
 }
 
-// SetSessionConsent is SetSessionConsent inside the caller's transaction,
-// without a stamp: the caller is a write whose key is this machine's to stamp,
-// or an arrival from a peer, which records none.
-func (t *Tx) SetSessionConsent(kind, sessionID string, c Consent, now time.Time) error {
-	if err := c.Valid(); err != nil {
-		return err
-	}
+func (t *Tx) setSessionConsent(kind, sessionID string, c Consent, now time.Time) error {
 	var answer, at any
 	if c != ConsentUnset {
 		answer, at = string(c), formatTime(now)
@@ -226,7 +197,7 @@ func (t *Tx) SetSessionConsent(kind, sessionID string, c Consent, now time.Time)
 // when no baseline was ever written. The baseline is this machine's and lives
 // with the consent beside it.
 func (d *DB) SessionTold(kind, sessionID string) (told string, ok bool, err error) {
-	return sessionTold(context.Background(), d.LocalOrSelf().sqlDB, kind, sessionID)
+	return sessionTold(context.Background(), d.privateHalf().sqlDB, kind, sessionID)
 }
 
 func sessionTold(ctx context.Context, q queryer, kind, sessionID string) (string, bool, error) {
@@ -249,12 +220,11 @@ func sessionTold(ctx context.Context, q queryer, kind, sessionID string) (string
 // creating the row when relevo has not seen the session. An empty told clears
 // the baseline, so the next read reports "never told".
 func (d *DB) SetSessionTold(kind, sessionID, told string, now time.Time) error {
-	d = d.LocalOrSelf()
 	var val, at any
 	if told != "" {
 		val, at = told, formatTime(now)
 	}
-	return d.Tx(func(t *Tx) error {
+	return d.privateHalf().Tx(func(t *Tx) error {
 		res, err := t.exec(
 			`UPDATE session_consent SET told = ?, told_at = ? WHERE harness_kind = ? AND session_id = ?`,
 			val, at, kind, sessionID)
@@ -279,18 +249,14 @@ func (d *DB) SetSessionTold(kind, sessionID, told string, now time.Time) error {
 
 // ClearSessionConsent forgets a session's own answer and its told baseline in
 // one write, so reset returns the session to the repository's answer and the
-// next status read becomes a fresh baseline. It stamps the session consent key
-// and signals the document: a cleared answer is a key the document no longer
-// holds, and the peers that still hold one have to be told to lift it.
-// Everything here is machine-local, so the write, its stamp and its signal
-// are one transaction.
+// next status read becomes a fresh baseline.
 func (d *DB) ClearSessionConsent(kind, sessionID string) error {
-	return d.LocalOrSelf().Tx(func(t *Tx) error {
+	return d.privateHalf().Tx(func(t *Tx) error {
 		if _, err := t.exec(
 			`UPDATE session_consent SET answer = NULL, answer_at = NULL, told = NULL, told_at = NULL WHERE harness_kind = ? AND session_id = ?`,
 			kind, sessionID); err != nil {
 			return fmt.Errorf("db: session consent: %w", mapBusy(err))
 		}
-		return stampConsentKey(t, SessionConsentDoc, sessionConsentStampKey(kind, sessionID))
+		return nil
 	})
 }

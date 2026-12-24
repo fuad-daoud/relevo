@@ -264,7 +264,7 @@ func Probe(ctx context.Context, d Deps, x LineExec, tokens []string, host string
 // recordLatency appends one probe result to the latency history under the store
 // lock, so a probe and a listing never see a half-written window. A history
 // failure is one stderr line; it never fails a probe. A nil History means this
-// machine keeps no shared file, so there is nowhere to record into.
+// machine keeps no stores, so there is nowhere to record into.
 func recordLatency(d Deps, r ProbeResult) {
 	if d.History == nil {
 		return

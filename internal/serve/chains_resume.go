@@ -1,18 +1,20 @@
 package serve
 
 import (
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
-	"strconv"
 	"strings"
 
+	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
 // writeChainResumeError maps a resume failure; the status was checked before the
@@ -34,77 +36,74 @@ func writeChainResumeError(w http.ResponseWriter, err error) {
 		// before the text arms below, so a reason naming another state cannot
 		// misroute it.
 		writeErr(w, http.StatusConflict, remote.CodeChainStillHalted, msg)
+	case errors.Is(err, resolve.ErrTierAboveMax), errors.Is(err, remote.ErrBadSettings),
+		errors.Is(err, resolve.ErrAllGated), errors.Is(err, resolve.ErrRoleNotServed),
+		errors.Is(err, resolve.ErrCandidateCannotRun), errors.Is(err, harness.ErrTierUnsupported):
+		// What was sent cannot run here, as a create answers it. Before the text
+		// arms, because the reason may hold any words.
+		writeChainPreflightError(w, err)
 	case strings.Contains(msg, "is running"):
 		writeErr(w, http.StatusConflict, remote.CodeChainRunning, msg)
 	case strings.Contains(msg, "is done"):
 		writeErr(w, http.StatusConflict, remote.CodeChainDone, msg)
 	case errors.Is(err, resolve.ErrUnknownRole):
-		// A --param naming an actor this server's config lacks is the caller's
-		// to fix, not a crash.
+		// A --param naming an actor the sent settings lack is the caller's to
+		// fix, not a crash.
 		writeErr(w, http.StatusBadRequest, remote.CodeUnknownActor, msg)
 	case errors.Is(err, refusal.ErrRefused):
-		// A refusal the resume itself raised -- a dirty halt, a fork
-		// conflict -- is the caller's next command, not a crash: it rides
-		// the still-halted code the client already rebuilds as a refusal.
+		// A refusal the resume itself raised, such as a dirty halt, is the
+		// caller's next command, not a crash: it rides the still-halted code
+		// the client already rebuilds as a refusal.
 		writeErr(w, http.StatusConflict, remote.CodeChainStillHalted, msg)
 	default:
 		writeErr(w, http.StatusInternalServerError, "", msg)
 	}
 }
 
-// resumeOptionsFromWire converts the resume body to relevo's options and
-// enforces the same bounds a create does. A gate that is present and empty
-// clears the check (NoGate); a present non-empty one sets it. Every field that
-// was given is also mapped onto the workflow param it fills, so the engine a
-// served chain runs reads the wire values through its own params.
-func resumeOptionsFromWire(name string, req remote.ChainResumeRequest) (relevo.ResumeOptions, string) {
-	opts := relevo.ResumeOptions{Name: name}
-	params := map[string]string{}
-	if req.MaxCorrections != nil {
-		if *req.MaxCorrections < 0 || *req.MaxCorrections > maxChainCorrections {
-			return opts, fmt.Sprintf("max_corrections must be 0 to %d", maxChainCorrections)
-		}
-		opts.MaxCorrections = req.MaxCorrections
-		params["max_corrections"] = strconv.Itoa(*req.MaxCorrections)
+// readChainResume reads and checks a resume's body and answers the refusal
+// itself. Nothing is written before it passes, so a refused resume leaves the
+// chain with the settings it has.
+func readChainResume(w http.ResponseWriter, r *http.Request, name string, limits ServerLimits) (relevo.ResumeOptions, string, bool) {
+	refused := func() (relevo.ResumeOptions, string, bool) { return relevo.ResumeOptions{}, "", false }
+	var req remote.ChainResumeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChainResumeBytes)).Decode(&req); err != nil {
+		writeChainBodyError(w, err)
+		return refused()
 	}
-	if req.Regate != nil {
-		if *req.Regate < 0 || *req.Regate > maxChainRegate {
-			return opts, fmt.Sprintf("regate must be 0 to %d", maxChainRegate)
-		}
-		opts.Regate = req.Regate
-		params["regate"] = strconv.Itoa(*req.Regate)
+	if req.Settings == nil {
+		writeErr(w, http.StatusUpgradeRequired, remote.CodeVersion, upgradeChainSender)
+		return refused()
 	}
-	opts.ReviewerActor = req.ReviewerActor
-	opts.PlannerActor = req.PlannerActor
-	opts.SecurityActor = req.SecurityActor
-	opts.Security = req.Security
-	for param, value := range map[string]string{
-		"reviewer": req.ReviewerActor, "planner": req.PlannerActor, "security": req.SecurityActor,
-	} {
-		if value != "" {
-			params[param] = value
-		}
+	if bad := cmp.Or(badChainParams(func(name string) string { return req.Params[name] }), validateChainActorIDs(req.ClientActorIDs)); bad != "" {
+		writeErr(w, http.StatusBadRequest, remote.CodeInvalid, bad)
+		return refused()
 	}
-	if req.Security != nil {
-		params["scan"] = strconv.FormatBool(*req.Security)
+	notice, err := checkChainSettings(req.Settings, limits)
+	if err != nil {
+		writeChainPreflightError(w, err)
+		return refused()
 	}
-	if req.Gate != nil {
-		if *req.Gate == "" {
-			opts.NoGate = true
-		} else {
-			opts.Gate = *req.Gate
-		}
-		params["gate"] = *req.Gate
+	return relevo.ResumeOptions{
+		Name: name, Rounds: req.Settings, Named: req.Named, From: req.From, Params: req.Params,
+		ClientInstallation: req.ClientInstallation, ClientActorIDs: req.ClientActorIDs,
+	}, notice, true
+}
+
+// badChainWorkflow holds the budgets a create's workflow carries to the bounds a
+// resume is held to. One that does not parse is the preflight's to refuse.
+func badChainWorkflow(raw []byte) string {
+	def, err := workflow.Parse(raw)
+	if err != nil {
+		return ""
 	}
-	maps.Copy(params, req.Params)
-	// From reaches the engine's own resume, which enters that step.
-	opts.From = req.From
-	if len(params) > 0 {
-		opts.Params = params
+	return badChainParams(func(name string) string { return workflow.RenderParams(def, "{{params."+name+"}}") })
+}
+
+// badChainParams holds the budgets of a create or a resume to this server's
+// bounds.
+func badChainParams(param func(name string) string) string {
+	if name, highest := remote.ChainBudgetOver(param); name != "" {
+		return fmt.Sprintf("%s must be 0 to %d", name, highest)
 	}
-	// Pins ride along verbatim under the wire's keys; the resume matches
-	// each pin against the resumed definition's members, so unpinned parts
-	// stay nil and keep their stored candidate.
-	opts.Candidates = req.Candidates
-	return opts, ""
+	return ""
 }

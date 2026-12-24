@@ -7,13 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
+	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/refusal"
+	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/workflow"
@@ -75,8 +79,8 @@ type ChainOptions struct {
 	// Server runs the whole chain on this server's daemon, so it continues
 	// when this machine is off. "" starts the chain locally.
 	Server string
-	// Workflow names the workflow the chain runs: a saved or shipped name, or
-	// a YAML/JSON file. "" is the shipped default.
+	// Workflow names the workflow the chain runs, default or direct-fix; "" is
+	// the default.
 	Workflow string
 	// Params overrides the workflow's params, keyed by param name; they win
 	// over every old flag and the policy.
@@ -85,10 +89,6 @@ type ChainOptions struct {
 	// without a pin resolves by the policy pick. A pin that does not serve
 	// the member's actor refuses the start before anything is created.
 	Candidates map[string]string
-	// Parent names the chain's parent when this is a child of a fork.
-	Parent string
-	// Task is the chain's task input text, already read from --task-file.
-	Task string
 	// DryRun resolves and validates the workflow and prints its graph without
 	// starting anything.
 	DryRun bool
@@ -118,6 +118,9 @@ type ChainResult struct {
 	// CleanupWarning names a server that cannot run the chain's cleanup: the
 	// chain runs without it. "" means no warning.
 	CleanupWarning string
+	// Notice says what a server changed about the settings sent to it, "" when
+	// nothing.
+	Notice string
 	// ManualRound is the newer builder round a resume reviewed; 0 means the
 	// resume re-ran the halted step instead.
 	ManualRound int
@@ -173,15 +176,38 @@ type chainStartPlan struct {
 // Errors: a validation refusal, ErrGitRequired, git.ErrBranchExists,
 // ErrNoMasterMindSession, or a wrapped git, store or send failure.
 func ChainStart(ctx context.Context, rt Runtime, opts ChainOptions) (ChainResult, error) {
-	// The shipped default is the workflow every chain runs when no --workflow
-	// names another, so a start always runs on the engine.
-	if opts.Workflow == "" {
-		opts.Workflow = "default"
+	def, err := ChainWorkflow(opts.Workflow)
+	if err != nil {
+		return ChainResult{}, err
 	}
+	return chainStartDefinition(ctx, rt, opts, def)
+}
+
+// chainStartDefinition starts a chain that runs def, here or on the server the
+// options name.
+func chainStartDefinition(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (ChainResult, error) {
 	if opts.Server != "" {
-		return chainStartServer(ctx, rt, opts)
+		return chainStartServer(ctx, rt, opts, def)
 	}
-	return chainStartWorkflow(ctx, rt, opts)
+	return chainStartWorkflow(ctx, rt, opts, def)
+}
+
+// ChainWorkflow is the workflow --workflow names; no name is the default. A name
+// that is not shipped is refused naming the ones that are.
+func ChainWorkflow(name string) (workflow.Definition, error) {
+	if name == "" {
+		return workflow.Default(), nil
+	}
+	def, ok := workflow.Shipped(name)
+	if !ok {
+		return workflow.Definition{}, chainUnknownWorkflow(name)
+	}
+	return def, nil
+}
+
+// chainUnknownWorkflow is the refusal of a workflow that is not shipped.
+func chainUnknownWorkflow(name string) error {
+	return refusal.New("there is no workflow %q; the workflows are %s", name, strings.Join(workflow.ShippedNames(), " and "))
 }
 
 // chainRollback removes what a failed start created: the worktree and the
@@ -283,26 +309,6 @@ func chainPlanBodies(paths []string) ([][]byte, error) {
 	return bodies, nil
 }
 
-// chainMembersFor names the parts: the builder is the chain's own name, and
-// the security member exists only when the security phase is on. The builder
-// member's actor resolves flag, then the repository entry, then the builder
-// default; repo is the chain repository's own settings.
-func chainMembersFor(opts ChainOptions, set chain.Settings, repo RepoSettings) []chainMember {
-	builder := opts.BuilderActor
-	if builder == "" {
-		builder = repo.BuilderActor
-	}
-	members := []chainMember{
-		{part: chain.MemberBuilder, name: opts.Name, actor: chainActorOrBuilder(builder), shape: store.ShapeWriter, writer: true},
-		{part: chain.MemberReviewer, name: opts.Name + "-rev", actor: set.ReviewerActor, shape: store.ShapeReader},
-		{part: chain.MemberPlanner, name: opts.Name + "-plan", actor: set.PlannerActor, shape: store.ShapeReader},
-	}
-	if set.Security {
-		members = append(members, chainMember{part: chain.MemberSecurity, name: opts.Name + "-sec", actor: set.SecurityActor, shape: store.ShapeReader})
-	}
-	return members
-}
-
 // chainActorOrBuilder is the builder member's actor, defaulting to the
 // builder actor.
 func chainActorOrBuilder(actor string) string {
@@ -316,7 +322,7 @@ func chainActorOrBuilder(actor string) string {
 // already a chain, or used by an archived chain.
 func chainFreeNames(rt Runtime, members []chainMember) error {
 	for _, m := range members {
-		if err := store.ValidName(m.name); err != nil {
+		if err := store.NewName(m.name); err != nil {
 			return err
 		}
 		if _, err := rt.Store.Load(m.name); err == nil {
@@ -353,7 +359,7 @@ func chainFreeNames(rt Runtime, members []chainMember) error {
 // old error standing. pins holds at most one map, the start's per-part
 // candidate pins; a pinned part resolves with its token exactly as a bind
 // with --candidate does, and a part without one takes the policy pick.
-// Callers without pins pass none, so the fork and resume-swap shapes stay.
+// Callers without pins pass none, so the resume-swap shape stays.
 func chainResolveActors(rt Runtime, members []chainMember, repoActors map[string]string, pins ...map[string]string) (map[string]resolve.Resolution, error) {
 	var pin map[string]string
 	if len(pins) > 0 {
@@ -371,8 +377,10 @@ func chainResolveActors(rt Runtime, members []chainMember, repoActors map[string
 		if shape != m.shape {
 			return nil, fmt.Errorf("chain %s actor %q must be a %s actor, not a %s", m.part, m.actor, m.shape, shape)
 		}
-		res, err := resolve.ResolveRole(rt.RoleRegistry(), rt.Candidates,
-			availability.Gates(AvailabilityDeps(rt)), pin[m.part], store.Binding{Role: resolve.NormRole(m.actor)}.WriterRole(), resolve.PickFor(ResolveDeps(rt)))
+		member := store.Binding{Role: resolve.NormRole(m.actor)}
+		own := rt.forRound(member)
+		res, err := resolve.ResolveRole(own.RoleRegistry(), own.Candidates,
+			availability.Gates(AvailabilityDeps(own)), pin[m.part], member.WriterRole(), resolve.PickFor(ResolveDeps(own)))
 		if err != nil {
 			return nil, err
 		}
@@ -414,25 +422,18 @@ func chainRepoActorsOrRefuse(rt Runtime, def workflow.Definition, opts ChainOpti
 // writer only, the check, regate budget and scaled round cap the chain
 // resolved. plans is the chain's plan count, which sizes the writer's cap.
 func chainBuildMembers(ctx context.Context, rt Runtime, members []chainMember, resolutions map[string]resolve.Resolution, base chainBase, set chain.Settings, plans int) ([]store.Binding, error) {
-	reg := rt.RoleRegistry()
 	built := make([]store.Binding, 0, len(members))
 	for _, m := range members {
 		res := resolutions[m.part]
 		c := res.Candidate
 		role := store.Binding{Role: resolve.NormRole(m.actor)}.WriterRole()
-		tier := resolve.ResolveTier("", c, reg, role)
-		if !m.writer {
-			var err error
-			if tier, err = resolve.ReaderTier(tier, c.Harness, rt.Policy); err != nil {
-				return nil, err
-			}
-		}
-		if err := resolve.CheckTierCap(tier, rt.Policy, false); err != nil {
+		tier, err := chainMemberTier(rt, m, c)
+		if err != nil {
 			return nil, err
 		}
 
 		opts := BindOptions{Name: m.name, Candidate: c.Ref().String(), Role: m.actor, CWD: base.worktree, Tier: string(tier)}
-		ep, _, err := resolveBuilder(ctx, rt, nil, opts, m.name)
+		ep, _, err := resolveBuilder(ctx, rt.forRound(store.Binding{Role: role}), nil, opts, m.name)
 		if err != nil {
 			return nil, err
 		}
@@ -448,6 +449,20 @@ func chainBuildMembers(ctx context.Context, rt Runtime, members []chainMember, r
 		built = append(built, b)
 	}
 	return built, nil
+}
+
+// chainMemberTier is the tier m runs c at: its actor's, floored for a reader and
+// held to this host's cap.
+func chainMemberTier(rt Runtime, m chainMember, c candidate.Candidate) (harness.Tier, error) {
+	role := store.Binding{Role: resolve.NormRole(m.actor)}.WriterRole()
+	tier := resolve.ResolveTier("", c, rt.RoleRegistry(), role)
+	if !m.writer {
+		var err error
+		if tier, err = resolve.ReaderTier(tier, c.Harness, rt.Policy); err != nil {
+			return tier, err
+		}
+	}
+	return tier, resolve.CheckTierCap(tier, rt.Policy, false)
 }
 
 // chainMemberBinding is one member's binding: the builder mirrors add's
@@ -484,25 +499,20 @@ func chainMemberBinding(m chainMember, ep store.Endpoint, token string, base cha
 
 // chainRow is the chain row a start writes: status running, phase build,
 // step building, plan 1, corrections 0, awaiting the builder's first round,
-// with the resolved settings and the part names.
-func chainRow(opts ChainOptions, set chain.Settings, members []chainMember, base chainBase, planPaths []string, now time.Time) (db.ChainRow, error) {
+// with the resolved settings, what its rounds run with, and the part names.
+func chainRow(opts ChainOptions, set chain.Settings, rounds remote.ChainRoundSettings, members []chainMember, base chainBase, planPaths []string, now time.Time) (db.ChainRow, error) {
 	paths, err := json.Marshal(planPaths)
 	if err != nil {
 		return db.ChainRow{}, fmt.Errorf("encode chain paths: %w", err)
-	}
-	settings, err := json.Marshal(set)
-	if err != nil {
-		return db.ChainRow{}, fmt.Errorf("encode chain settings: %w", err)
 	}
 	names := map[string]string{}
 	for _, m := range members {
 		names[m.part] = m.name
 	}
 	at := now.UTC()
-	return db.ChainRow{
+	row := db.ChainRow{
 		ID:             db.NewID(),
 		Name:           opts.Name,
-		Parent:         opts.Parent,
 		Status:         string(chain.StatusRunning),
 		Phase:          string(chain.PhaseBuild),
 		Step:           string(chain.StepBuilding),
@@ -510,7 +520,6 @@ func chainRow(opts ChainOptions, set chain.Settings, members []chainMember, base
 		Plans:          len(planPaths),
 		PlanPathsJSON:  paths,
 		Corrections:    0,
-		SettingsJSON:   settings,
 		AwaitingMember: chain.MemberBuilder,
 		AwaitingRound:  1,
 		Builder:        names[chain.MemberBuilder],
@@ -530,5 +539,6 @@ func chainRow(opts ChainOptions, set chain.Settings, members []chainMember, base
 		PlanStartCommit: base.commit,
 		CreatedAt:       at,
 		UpdatedAt:       at,
-	}, nil
+	}
+	return row, setChainSettings(&row, set, rounds)
 }

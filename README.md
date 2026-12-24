@@ -103,6 +103,10 @@ uninstall` removes it). A MasterMind session's `relevo mcp` notices the upgrade 
 appends a line to every tool result saying to reconnect it (`/mcp`), so the
 session loads the new server without a restart.
 
+The first command of a release that keeps its data in another way
+[converts what is there](docs/database.md#an-older-relevos-data), and leaves the old files as
+they were.
+
 ### The Claude Code plugin
 
 A Claude Code MasterMind installs relevo as a plugin. The plugin's MCP server,
@@ -150,11 +154,11 @@ and a new version's hooks and MCP server wait for approval again:
     muse plugins install relevo@relevo
     muse plugins approve relevo
 
-Muse's sandbox is the one place its MasterMind differs from Claude Code's. It
-blocks unix sockets, so the verbs that reach the owner daemon over
-`relevo.sock` — `bind`, `chain` and `config` — need muse unsandboxed: run
-them under `muse --yolo` or `muse --disable-sandbox`. The MCP tools work
-either way.
+Muse's sandbox is the one place its MasterMind differs from Claude Code's. A
+verb opens the database itself, and the sandbox leaves the state root
+read-only, so a verb run from its shell — `bind`, `chain`, `config` — stops
+with `owner_sandbox_denied`. Run muse with `--yolo` or `--disable-sandbox` for
+those. The MCP tools work either way.
 
 ## First run on a clean machine
 
@@ -262,7 +266,7 @@ relevo doctor
 ```
 It refuses to overwrite the candidates, policy or actors section without
 `--force`, and `--no-agents` skips the definitions. The configuration lives
-in relevo.db under the state root, not in a file; a file you drop into
+in a database under the state root, not in a file; a file you drop into
 `~/.config/relevo` is imported on the next command and removed. With claude
 as the only harness on `PATH`, the builder is written with no candidates,
 and init prints the command to add one. **Edit the model names it wrote** to
@@ -373,11 +377,12 @@ gives a MasterMind a name of your own.
 
 - [Command surface](docs/commands.md) — every verb, the round report and the status line.
 - [Headless builders](docs/rounds.md) — rounds, gates and running several builders at once.
-- [Remote builders](docs/remote.md) — the server, tenant isolation and the client.
+- [Remote builders](docs/remote.md) — the server and the client.
+- [Your machines](docs/machines.md) — pairing the machines of one owner.
 - [Candidates](docs/candidates.md) — models, policy, actors and permission tiers.
 - [Reader actors](docs/readers.md) — readers, planners, usage and the MasterMind.
-- [The database](docs/database.md) — the record, cloud sync and the daemon.
-- [Lifecycle hooks](docs/hooks.md) — hook events, webhooks and harness setup.
+- [The database](docs/database.md) — the record, the conversion of older data and the daemon.
+- [Harness setup](docs/hooks.md) — what each agent harness needs before its first round.
 - [Claude Code plugin](docs/plugin.md) — the MCP server, hooks and slash commands.
 
 For contributors:

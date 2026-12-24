@@ -31,6 +31,10 @@ type ServerProbe struct {
 	BuilderTier string // WhoAmI.BuilderTier; "" when !TierAware
 	MaxTier     string // WhoAmI.MaxTier;     "" when !TierAware
 
+	// TakesSettings says the server runs a round with the settings sent beside
+	// it; filled only in the "enrolled" arm.
+	TakesSettings bool
+
 	// QueueAware and Builders are filled only in the "enrolled" arm, from
 	// WhoAmI.Features/Builders.
 	QueueAware bool                 // WhoAmI.Features contains FeatureQueue
@@ -68,6 +72,7 @@ func ProbeServers(ctx context.Context, rt Runtime, servers map[string]remote.Ser
 				p.BuilderTier = who.BuilderTier
 				p.MaxTier = who.MaxTier
 			}
+			p.TakesSettings = remote.HasFeature(who, remote.FeatureRoundSettings)
 			p.QueueAware = slices.Contains(who.Features, remote.FeatureQueue)
 			if p.QueueAware {
 				p.Builders = who.Builders
@@ -149,9 +154,9 @@ func RenderServers(probes []ServerProbe) string {
 					scopes = "on"
 				}
 				if p.Builders.BudgetBytes > 0 {
-					row += fmt.Sprintf("  runners %d (ceiling %d), %d queued, scopes %s, %s/%s reserved, K=%d",
+					row += fmt.Sprintf("  runners %d (ceiling %d), %d queued, scopes %s, %s/%s reserved",
 						p.Builders.Running, p.Builders.Cap, p.Builders.Queued, scopes,
-						view.HumanBytes(p.Builders.ReservedBytes), view.HumanBytes(p.Builders.BudgetBytes), p.Builders.K)
+						view.HumanBytes(p.Builders.ReservedBytes), view.HumanBytes(p.Builders.BudgetBytes))
 				} else {
 					row += fmt.Sprintf("  runners %d/%d, %d queued, scopes %s",
 						p.Builders.Running, p.Builders.Cap, p.Builders.Queued, scopes)

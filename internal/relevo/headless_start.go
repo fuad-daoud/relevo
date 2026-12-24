@@ -13,6 +13,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -20,7 +21,10 @@ import (
 
 // startRound starts the round's process for a headless binding and records
 // its handle on the endpoint. The caller holds the state lock, has staged the
-// plan, and saves what comes back.
+// plan, and saves what comes back, with entries, before it lets the lock go.
+//
+// b and entries are therefore what the caller will save and not what it loaded: they
+// go into the record of the start, and if this relevo dies the next one saves them.
 //
 // Preconditions: b.Builder.Headless(); no live process on the endpoint;
 // rt.Runner non-nil; the stored tier is at or below max_tier unless allowYolo.
@@ -28,7 +32,7 @@ import (
 // to this round), PID 0, and the candidate's spawn_failed is in the ledger --
 // the same record a pane spawn failure leaves, because it is the same failure:
 // the candidate could not be launched. The caller decides the binding's state.
-func startRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, prompt string, allowYolo bool) (store.Binding, error) {
+func startRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, prompt string, allowYolo bool, entries ...store.LogEntry) (store.Binding, error) {
 	if rt.Runner == nil {
 		return b, spawn.ErrRunnerUnavailable
 	}
@@ -53,11 +57,15 @@ func startRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, 
 	if err != nil {
 		return b, err
 	}
-	argv, err := candidate.HeadlessLaunch(c, role, tier, roundBudget(b), prompt, housekeep.RoundTree(HousekeepDeps(rt), b), rt.Store.OutDir(b.Name), rt.Store.PromptPath(b.Name, b.Round), chain.Dir(rt.Store, tx, b.Name))
+	agents, err := rt.roundAgents(b, c.Harness, role, true)
 	if err != nil {
 		return b, err
 	}
-	return startProcess(ctx, rt, tx, b, argv, c)
+	argv, err := candidate.HeadlessLaunchWith(c, role, tier, roundBudget(b), prompt, housekeep.RoundTree(HousekeepDeps(rt), b), rt.Store.OutDir(b.Name), rt.Store.PromptPath(b.Name, b.Round), chain.Dir(rt.Store, tx, b.Name), agents)
+	if err != nil {
+		return b, err
+	}
+	return startProcessResuming(ctx, rt, tx, b, argv, c, agentEnv(agents), false, entries...)
 }
 
 // spawnFailure marks an error from Runner.Start refusing to launch. The type is
@@ -76,31 +84,36 @@ func legacyLog(rt Runtime, name string, round int) bool {
 	return err == nil
 }
 
-// startProcess is the spawn half of a headless round, shared by startRound and
-// resumeRound: argv is the complete command line, already built by the caller,
-// and c is the candidate it was built for.
+// startProcess is startProcessResuming for a fresh start that needs no
+// environment of its own.
 //
 // Preconditions: rt.Runner non-nil; argv is a complete command line.
 // Postconditions: as startRound's.
 func startProcess(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, argv []string, c candidate.Candidate) (store.Binding, error) {
-	return startProcessResuming(ctx, rt, tx, b, argv, c, false)
+	return startProcessResuming(ctx, rt, tx, b, argv, c, nil, false)
 }
 
-// startProcessResuming is startProcess for a caller that knows whether the spawn
-// resumes an existing session. A resume requires its scope when one is
+// startProcessResuming is the spawn half of a headless round, shared by
+// startRound and resumeRound: argv is the complete command line, already built
+// by the caller, c the candidate it was built for and env what that launch adds
+// to the process's environment. A resume requires its scope when one is
 // configured: silently losing it would leave the builder where a daemon
 // restart kills it, so the spawn refuses and the caller falls through to its
 // exit path as for any other resume Start error.
-func startProcessResuming(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, argv []string, c candidate.Candidate, resume bool) (store.Binding, error) {
+func startProcessResuming(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, argv []string, c candidate.Candidate, env []string, resume bool, entries ...store.LogEntry) (store.Binding, error) {
+	if why := builderCannotRun(rt, b); why != "" {
+		return b, cannotRunRefusal(b.BuilderCandidate, why)
+	}
+	b.BuilderAccount = startLogin(rt, b, c)
 	b, shimEnv, err := prepareSpawnStreamState(rt, tx, b)
 	if err != nil {
 		return b, err
 	}
-	b, spec, cleanupProc, err := buildSpawnProcSpec(ctx, rt, b, argv, c, shimEnv, resume)
+	b, spec, cleanupProc, err := buildSpawnProcSpec(ctx, rt, b, argv, c, append(shimEnv, env...), resume)
 	if err != nil {
 		return b, err
 	}
-	return classifySpawnStartError(ctx, rt, b, c, spec, cleanupProc)
+	return classifySpawnStartError(ctx, rt, tx, b, entries, c, spec, cleanupProc)
 }
 
 // prepareSpawnStreamState readies the stream state a spawn appends to: the
@@ -141,8 +154,7 @@ func prepareSpawnStreamState(rt Runtime, tx *store.Tx, b store.Binding) (store.B
 	}
 	// Record the round's segment list as a round file, so a later round can
 	// still render this round's stream with the right harness per process. A
-	// failure here is never a spawn failure: tests with no saved record hit
-	// ErrNotFound, which is fine.
+	// failure here is never a spawn failure.
 	if tx != nil {
 		body, err := json.Marshal(b.Builder.StreamSegments)
 		if err == nil {
@@ -194,7 +206,7 @@ func buildSpawnProcSpec(ctx context.Context, rt Runtime, b store.Binding, argv [
 	}
 	spec := spawn.ProcSpec{
 		Dir: housekeep.RoundTree(HousekeepDeps(rt), b), Argv: argv,
-		Env:        append(append(roundEnvFor(b, accountFor(rt, c)), shimEnv...), prepEnv...),
+		Env:        append(append(roundEnvFor(b, loginFor(rt, b, c)), shimEnv...), prepEnv...),
 		TmpDir:     tmpDir,
 		LogPath:    logPath,
 		StreamPath: rt.Store.StreamPath(b.Name, b.Round),
@@ -209,12 +221,14 @@ func buildSpawnProcSpec(ctx context.Context, rt Runtime, b store.Binding, argv [
 // classifySpawnStartError starts the round's process and classifies a start
 // failure: a host failure comes back plain, while a candidate failure gates
 // the candidate and is marked for the lost-builder path's one fresh attempt.
-func classifySpawnStartError(ctx context.Context, rt Runtime, b store.Binding, c candidate.Candidate, spec spawn.ProcSpec, cleanupProc func()) (store.Binding, error) {
-	h, err := rt.Runner.Start(ctx, spec)
+func classifySpawnStartError(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, c candidate.Candidate, spec spawn.ProcSpec, cleanupProc func()) (store.Binding, error) {
+	open := b
+	open.Builder.LogPath = spec.LogPath
+	h, err := launch.Starter{Runner: rt.Runner, Now: rt.Now, Tx: tx}.Start(ctx, spec, launch.Intent{Part: store.PartRound, Binding: open, Entries: entries})
 	if err != nil {
 		// Nothing started, so the directory the preparation made goes back.
 		cleanupProc()
-		// A tenant-boundary refusal and a scope collision are the host's, not the
+		// A boundary-setup refusal and a scope collision are the host's, not the
 		// candidate's: neither gates the candidate nor is a spawnFailure, since
 		// a runner that fails to *start* for a host reason has not proved the
 		// candidate cannot run. Gating it would gate a candidate that never
@@ -224,8 +238,9 @@ func classifySpawnStartError(ctx context.Context, rt Runtime, b store.Binding, c
 		// collide the same way. freeRoundScope is the primary guard, but a
 		// scope loading between the probe and the Start still arrives here as
 		// an ordinary error. A frozen slice is the host's too: gating it would
-		// gate a candidate that never ran, for a thaw only a human can do.
-		if errors.Is(err, spawn.ErrBoundarySetup) || isScopeBusy(err) || errors.Is(err, spawn.ErrScopeUnavailable) || spawn.IsFrozenUnitError(err.Error()) {
+		// gate a candidate that never ran, for a thaw only a human can do. So is a
+		// start that could not be recorded.
+		if errors.Is(err, spawn.ErrBoundarySetup) || isScopeBusy(err) || errors.Is(err, spawn.ErrScopeUnavailable) || errors.Is(err, launch.ErrNotRecorded) || spawn.IsFrozenUnitError(err.Error()) {
 			return b, fmt.Errorf("start headless builder for %q (%s): %w", b.Name, c.Ref().String(), err)
 		}
 		availability.RecordSpawnFailureLocked(AvailabilityDeps(rt), c.Ref().String(), b.Name, err)
@@ -246,8 +261,9 @@ func classifySpawnStartError(ctx context.Context, rt Runtime, b store.Binding, c
 // renders its argv through the harness's resume selector.
 //
 // It has startRound's pre- and postconditions. ErrResumeUnsupported comes back
-// wrapped and unchanged, so the caller can fall back to a fresh relaunch.
-func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, sessionID, prompt string, allowYolo bool) (store.Binding, error) {
+// wrapped and unchanged, so the caller can fall back to a fresh relaunch, and so
+// does errLoginMoved, which is one.
+func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, sessionID, prompt string, allowYolo bool, entries ...store.LogEntry) (store.Binding, error) {
 	if rt.Runner == nil {
 		return b, spawn.ErrRunnerUnavailable
 	}
@@ -258,6 +274,9 @@ func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	c, err := rt.Candidates.Lookup(ref)
 	if err != nil {
 		return b, fmt.Errorf("binding %q builder candidate: %w", b.Name, err)
+	}
+	if login := startLogin(rt, b, c); login != b.BuilderAccount {
+		return b, fmt.Errorf("%w: it was on %s, and the round now runs on %s", errLoginMoved, b.BuilderAccount, login)
 	}
 	// The session only resolves under the login that wrote it, so a row a human
 	// moved meanwhile is put back before the harness resumes.
@@ -290,8 +309,14 @@ func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	if l.PromptAt < 0 {
 		return b, fmt.Errorf("harness %q has no print form", c.Harness)
 	}
-	definition, err := candidate.Definition(l, c.Harness, role)
+	agents, err := rt.roundAgents(b, c.Harness, role, true)
 	if err != nil {
+		return b, err
+	}
+	var definition string
+	if agents != nil {
+		l, definition = l.WithRoundAgents(*agents), agents.Definition()
+	} else if definition, err = candidate.Definition(l, c.Harness, role); err != nil {
 		return b, err
 	}
 	sel, err := h.ResumeBuild(sessionID, l, prompt, roundBudget(b), housekeep.RoundTree(HousekeepDeps(rt), b), rt.Store.OutDir(b.Name), rt.Store.PromptPath(b.Name, b.Round), chain.Dir(rt.Store, tx, b.Name), definition)
@@ -299,5 +324,5 @@ func resumeRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 		return b, err
 	}
 	argv := append([]string{h.Binary}, sel...)
-	return startProcessResuming(ctx, rt, tx, b, argv, c, true)
+	return startProcessResuming(ctx, rt, tx, b, argv, c, agentEnv(agents), true, entries...)
 }

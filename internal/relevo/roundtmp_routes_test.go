@@ -177,7 +177,7 @@ func TestDoneRemovesTmp(t *testing.T) {
 	dir := roundTmpPath(rt, "webshop", 1)
 	mustExist(t, dir)
 
-	b.Builder = clearProcess(b.Builder)
+	b.Builder = b.Builder.WithoutProcess()
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestUnbindRemovesTmp(t *testing.T) {
 	dir := roundTmpPath(rt, "webshop", 1)
 	mustExist(t, dir)
 
-	b.Builder = clearProcess(b.Builder)
+	b.Builder = b.Builder.WithoutProcess()
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatal(err)
 	}

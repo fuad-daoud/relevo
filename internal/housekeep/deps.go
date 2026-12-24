@@ -42,6 +42,9 @@ type Deps struct {
 	// Teardown is the engine's worktree teardown as plain values: what the
 	// finished binding's worktree came to, without the engine's outcome type.
 	Teardown func(ctx context.Context, b store.Binding, dryRun bool) TeardownOutcome
+	// StopRunners stops the gate, check and consults of a binding that is about to
+	// go, and returns what it could not stop. Nil stops nothing.
+	StopRunners func(ctx context.Context, tx *store.Tx, name string) ([]string, error)
 	// AskUnbind asks a remote binding's server to release it, outside any
 	// lock. The engine owns the remote client the ask goes through.
 	AskUnbind func(ctx context.Context, b store.Binding, force bool) error
@@ -54,9 +57,6 @@ type Deps struct {
 	// Abandon records the binding's current builder session as abandoned and
 	// clears the id. The caller saves.
 	Abandon func(b store.Binding) store.Binding
-	// ClearProcess is the endpoint between rounds: no pid, no start time, no
-	// log. Identity is untouched.
-	ClearProcess func(e store.Endpoint) store.Endpoint
 	// Halt settles a binding into needs-you with the message, through the
 	// same path every other halt takes.
 	Halt func(ctx context.Context, tx *store.Tx, b store.Binding, message string) (store.Binding, error)

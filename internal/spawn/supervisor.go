@@ -56,7 +56,8 @@ const PressureTotalFragment = `relevo_pressure_total() {
 // scope: a plain spawn from inside a round's scope inherits that cgroup too.
 // The reap's self pid comes from /proc/self/stat, never $$, which systemd-run's
 // unit syntax rewrites and which would make the supervisor reap itself; a TERM
-// exits 143 before the trailer.
+// exits 143 before the trailer. It drops TokenEnv first, so the token stays out of
+// the builder and of all the builder writes.
 //
 // The memory samples live in a file unlinked the moment fd 7 holds it open:
 // the daemon sweeps a round's temp directory once the round closes on its
@@ -66,6 +67,7 @@ const PressureTotalFragment = `relevo_pressure_total() {
 // without swap accounting samples anon alone.
 const SupervisorScript = ReapFragment + SampleAggFragment + PressureTotalFragment + `want=$1
 shift
+unset RELEVO_RUNNER_TOKEN
 trap 'kill "$sampjob" 2>/dev/null; exit 143' TERM
 { echo 500 >/proc/self/oom_score_adj; } 2>/dev/null || true
 samp=""; sampjob=""
@@ -120,8 +122,3 @@ if [ -n "$want" ]; then
   esac
 fi
 printf '\nrelevo-exit:%s\n' "$rc"`
-
-// ContainerSupervisorScript is SupervisorScript with one added line: it exits
-// with the builder's own code, so `podman run` returns it and the outer
-// supervisor's trailer carries it rather than sh's zero.
-const ContainerSupervisorScript = SupervisorScript + "\nexit \"$rc\""

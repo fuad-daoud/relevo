@@ -3,43 +3,80 @@ package relevo
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
+	"github.com/fuad-daoud/relevo/internal/launch"
+	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
-	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
-// An idle remote binding must not queue a synced write per tick: the daemon
-// polls every binding each tick, and each save is an outbox row every other
-// machine pulls. The first sightings may record the server's status word, so
-// the test warms up before it counts.
-func TestIdleRemoteBindingsQueueNoSyncedWritePerTick(t *testing.T) {
+// TestAnIdleTickWritesNothing covers a machine whose bindings have nothing to
+// do: the daemon ticks all day, and a row each tick writes costs the disk for
+// nothing. The first ticks may record what they see first, so the test warms up
+// before it counts.
+func TestAnIdleTickWritesNothing(t *testing.T) {
 	t.Parallel()
 
 	w := newIdleWorld(t)
-	seedOutboxWrite(t, w.mdb, "idle-control")
-	control := outboxCount(t, w.raw)
+	for _, name := range []string{"done", "resting", "archived", "given"} {
+		w.seedLocal(t, name)
+	}
 	w.tick(t)
 	w.tick(t)
-	if got := outboxCount(t, w.raw); got < control {
-		t.Fatalf("the control write did not survive two ticks with sync on: %d rows before, %d after",
-			control, got)
-	}
-	if err := w.mdb.TruncateOutbox(); err != nil {
-		t.Fatalf("truncate outbox: %v", err)
-	}
+	w.tick(t)
+	w.writes.Reset(t)
 	for i := 0; i < 20; i++ {
 		w.tick(t)
 	}
-	if rows := idleOutboxRows(t, w.raw); len(rows) != 0 {
-		t.Errorf("20 idle ticks queued %d outbox rows, want 0: %v", len(rows), rows)
+	if rows := w.writes.Rows(t); len(rows) != 0 {
+		t.Errorf("20 idle ticks changed %d rows, want 0: %v", len(rows), rows)
 	}
+}
+
+// TestAGateThatOnlyRunsOutWritesNothing covers the limits of an idle machine: a gate
+// that holds, one that ran out and one that runs out while the daemon ticks are read
+// against the clock, so their end is no write.
+func TestAGateThatOnlyRunsOutWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	w := newIdleWorld(t)
+	w.seedLocal(t, "resting")
+	for subject, until := range map[string]time.Time{
+		"held": {}, "gone": w.now.Add(-time.Minute), "ending": w.now.Add(10 * time.Second),
+	} {
+		if err := w.d.rt.Gates.Record(availability.Entry{
+			Kind: availability.RateLimited, Subject: subject, At: w.now.Add(-time.Hour), Until: until, Source: "relevo",
+		}); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+	}
+	availability.RecordSpawnFailure(AvailabilityDeps(w.d.rt), testAgyRef, "resting", errors.New("boom"))
+	w.tick(t)
+	w.tick(t)
+	w.tick(t)
+	w.writes.Reset(t)
+	for i := 0; i < 20; i++ {
+		w.tick(t)
+		if _, err := Status(context.Background(), w.d.rt); err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+	}
+	if rows := w.writes.Rows(t); len(rows) != 0 {
+		t.Errorf("20 idle ticks changed %d rows, want 0: %v", len(rows), rows)
+	}
+}
+
+func TestAnIdleRemoteBindingWritesNothing(t *testing.T) {
+	t.Parallel()
 
 	t.Run("volatile clocks", func(t *testing.T) {
 		w := newIdleWorld(t)
@@ -52,32 +89,28 @@ func TestIdleRemoteBindingsQueueNoSyncedWritePerTick(t *testing.T) {
 		}
 		w.tick(t)
 		w.tick(t)
-		if err := w.mdb.TruncateOutbox(); err != nil {
-			t.Fatalf("truncate outbox: %v", err)
-		}
+		w.writes.Reset(t)
 		for i := 0; i < 20; i++ {
 			w.tick(t)
 		}
-		if rows := idleOutboxRows(t, w.raw); len(rows) != 0 {
-			t.Errorf("20 idle ticks against moving clocks queued %d outbox rows, want 0: %v",
+		if rows := w.writes.Rows(t); len(rows) != 0 {
+			t.Errorf("20 idle ticks against moving clocks changed %d rows, want 0: %v",
 				len(rows), rows)
 		}
 	})
 
 	// A lone blip on the link is noise, not an outage: the binding keeps its
-	// status and queues nothing. Consecutive failures confirm the outage and
-	// flip every served binding at once, and the flip is what reaches the
-	// outbox rather than the noise around it.
+	// status and writes nothing. Consecutive failures confirm the outage and
+	// flip every served binding at once, and the flip is what is written rather
+	// than the noise around it.
 	t.Run("flaky link", func(t *testing.T) {
 		w := newIdleWorld(t)
 		w.d.backoff.now = func() time.Time { return w.now }
 		w.tick(t)
 		w.tick(t)
-		if err := w.mdb.TruncateOutbox(); err != nil {
-			t.Fatalf("truncate outbox: %v", err)
-		}
+		w.writes.Reset(t)
 		// One failed read, then the server answers again: still idle,
-		// unstamped, nothing queued.
+		// unstamped, nothing written.
 		blips := 0
 		w.fr.beforeCall = func(call string) {
 			if blips > 0 && strings.HasPrefix(call, "GetBinding:") {
@@ -97,8 +130,8 @@ func TestIdleRemoteBindingsQueueNoSyncedWritePerTick(t *testing.T) {
 			t.Fatalf("status %q since %v after one blip, want idle and no outage",
 				got.Builder.RemoteStatus, got.RemoteUnreachableSince)
 		}
-		if rows := idleOutboxRows(t, w.raw); len(rows) != 0 {
-			t.Errorf("one blip queued %d outbox rows, want 0: %v", len(rows), rows)
+		if rows := w.writes.Rows(t); len(rows) != 0 {
+			t.Errorf("one blip changed %d rows, want 0: %v", len(rows), rows)
 		}
 
 		// Consecutive refused failures spanning one prefetch bound confirm
@@ -118,7 +151,7 @@ func TestIdleRemoteBindingsQueueNoSyncedWritePerTick(t *testing.T) {
 		}
 
 		// The server answers again: idle, no stamp, and the idle ticks after
-		// that queue nothing more.
+		// that write nothing more.
 		w.fr.getBindingErr = nil
 		w.now = w.now.Add(2 * serverBackoff)
 		w.tick(t)
@@ -130,42 +163,32 @@ func TestIdleRemoteBindingsQueueNoSyncedWritePerTick(t *testing.T) {
 			t.Fatalf("status %q since %v after the outage, want idle and no outage",
 				got.Builder.RemoteStatus, got.RemoteUnreachableSince)
 		}
-		if err := w.mdb.TruncateOutbox(); err != nil {
-			t.Fatalf("truncate outbox: %v", err)
-		}
+		w.writes.Reset(t)
 		for i := 0; i < 5; i++ {
 			w.tick(t)
 		}
-		if rows := idleOutboxRows(t, w.raw); len(rows) != 0 {
-			t.Errorf("5 idle ticks queued %d outbox rows, want 0: %v", len(rows), rows)
+		if rows := w.writes.Rows(t); len(rows) != 0 {
+			t.Errorf("5 idle ticks changed %d rows, want 0: %v", len(rows), rows)
 		}
 	})
 }
 
-// idleWorld is two remote bindings whose server has no round running, on a
-// machine whose sync is on so the tick's truncate stays off it and every row
-// the polls queue is still there to count.
+// idleWorld is a machine with two remote bindings whose server has no round
+// running, and a count of every row any file of its database changes.
 type idleWorld struct {
-	mdb *db.DB
-	raw *sql.DB
-	fr  *fakeRemote
-	now time.Time
-	d   *Daemon
+	writes *dbtest.Writes
+	fr     *fakeRemote
+	now    time.Time
+	d      *Daemon
 }
 
 func newIdleWorld(t *testing.T) *idleWorld {
 	t.Helper()
-	st := storetest.New(t)
+	rt := newRuntime(t)
+	st := rt.Store
 	mdb, err := st.DB()
 	if err != nil {
 		t.Fatalf("store db: %v", err)
-	}
-	local, err := relevosync.LocalHandle(mdb)
-	if err != nil {
-		t.Fatalf("LocalHandle: %v", err)
-	}
-	if err := relevosync.MarkEnabled(local, true, baseTime); err != nil {
-		t.Fatalf("MarkEnabled: %v", err)
 	}
 	first := remoteBinding("zen")
 	second := remoteBinding("zen")
@@ -179,14 +202,49 @@ func newIdleWorld(t *testing.T) *idleWorld {
 	w.fr = &fakeRemote{getBindingResp: remote.BindingView{
 		State: string(store.StateActive), Round: 1, RoundState: remote.RoundIdle,
 	}}
-	w.d = NewDaemon(Runtime{Store: st, Remote: w.fr, Now: func() time.Time { return w.now }}, time.Second)
-	raw, err := db.OpenRaw(st.DBPath())
-	if err != nil {
-		t.Fatalf("db.OpenRaw: %v", err)
-	}
-	t.Cleanup(func() { _ = raw.Close() })
-	w.mdb, w.raw = mdb, raw
+	// Every handle is the runtime's own, so no write goes past the counter.
+	rt.DB, rt.History, rt.Gates, rt.Remote = mdb, mdb, availability.MachineGates(mdb), w.fr
+	rt.MasterMinds = &mastermind.DBRegistry{KV: db.TxKV{DB: mdb}, Now: func() time.Time { return w.now }}
+	rt.Now = func() time.Time { return w.now }
+	// As in production, where every lock looks for starts that are not settled.
+	launch.SettleWith(st, rt.Runner, rt.Now)
+	w.d = NewDaemon(rt, time.Second)
+	w.writes = dbtest.CountWrites(t, st.StoresDir())
 	return w
+}
+
+// seedLocal adds one local binding with a closed, delivered round, in the state
+// its name says.
+func (w *idleWorld) seedLocal(t *testing.T, name string) {
+	t.Helper()
+	st := w.d.rt.Store
+	b := store.Binding{
+		Name: name, CWD: t.TempDir(), Round: 1, State: store.StateActive,
+		MasterMind: store.Endpoint{Kind: "claude", SessionID: "sess"},
+		Builder:    store.Endpoint{Kind: "agy", Mode: store.ModeHeadless},
+	}
+	if name == "done" {
+		b.State = store.StateDone
+	}
+	if err := st.Save(b); err != nil {
+		t.Fatalf("save %s: %v", name, err)
+	}
+	for _, e := range []store.LogEntry{
+		{Round: 1, TS: baseTime, Direction: store.DirToBuilder, Kind: store.KindPrompt, Confirmed: true},
+		{Round: 1, TS: baseTime, Direction: store.DirToMasterMind, Kind: store.KindReport, Confirmed: true},
+	} {
+		if err := st.AppendLog(name, e); err != nil {
+			t.Fatalf("log of %s: %v", name, err)
+		}
+	}
+	switch name {
+	case "archived":
+		if _, err := st.Archive(name); err != nil {
+			t.Fatalf("archive %s: %v", name, err)
+		}
+	case "given":
+		storetest.GiveAway(t, st, name, otherMachine, "laptop")
+	}
 }
 
 func (w *idleWorld) tick(t *testing.T) {
@@ -197,25 +255,23 @@ func (w *idleWorld) tick(t *testing.T) {
 	w.now = w.now.Add(time.Second)
 }
 
-// idleOutboxRows lists every outbox entry's table and pk, for a failure
-// message that names what an idle tick rewrote.
-func idleOutboxRows(t *testing.T, raw *sql.DB) []string {
+func queryStrings(t *testing.T, raw *sql.DB, query string) []string {
 	t.Helper()
-	rows, err := raw.Query(`SELECT tbl, pk FROM sync_outbox ORDER BY seq`)
+	rows, err := raw.Query(query)
 	if err != nil {
-		t.Fatalf("read sync_outbox: %v", err)
+		t.Fatalf("%s: %v", query, err)
 	}
-	t.Cleanup(func() { _ = rows.Close() })
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
-		var tbl, pk string
-		if err := rows.Scan(&tbl, &pk); err != nil {
-			t.Fatalf("scan sync_outbox: %v", err)
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			t.Fatalf("%s: scan: %v", query, err)
 		}
-		out = append(out, tbl+":"+pk)
+		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("walk sync_outbox: %v", err)
+		t.Fatalf("%s: %v", query, err)
 	}
 	return out
 }

@@ -311,6 +311,22 @@ func checkWithDetailPrefix(checks []Check, prefix string) *Check {
 	return nil
 }
 
+// TestServerChecksNameAServerToUpgrade: a server that takes no settings refuses
+// every round sent to it, so doctor says which side to upgrade before one is.
+func TestServerChecksNameAServerToUpgrade(t *testing.T) {
+	probes := []relevo.ServerProbe{
+		{Name: "old", State: "enrolled", TierAware: true},
+		{Name: "new", State: "enrolled", TierAware: true, TakesSettings: true},
+	}
+	checks := serverChecks(probes)
+	if c := checkWithDetailPrefix(checks, "server old does not take a round's settings"); c == nil || c.Severity != SevWarn || c.Fix != "upgrade relevo on old" {
+		t.Errorf("old server's check = %+v, want a warning that says what to upgrade", c)
+	}
+	if c := checkWithDetailPrefix(checks, "server new does not"); c != nil {
+		t.Errorf("new server's check = %+v, want none", c)
+	}
+}
+
 // TestServerChecksScopesWarning pins the scopes warning and the quota:
 // a queue-aware, enrolled server without systemd scopes gets a SevWarn row
 // naming the daemon-restart risk, in addition to its builders census text on
@@ -361,7 +377,7 @@ func TestServerChecksScopesWarning(t *testing.T) {
 }
 
 // TestBuildersTextSeatsReservation pins the seat halves of the builders
-// census: a server reporting a budget names the reservation and K, while a
+// census: a server reporting a budget names the reservation, while a
 // pre-seat server keeps today's runners clause byte-identical. Pure over
 // hand-built probes -- no harness, no network.
 //
@@ -373,10 +389,10 @@ func TestBuildersTextSeatsReservation(t *testing.T) {
 	seat := relevo.ServerProbe{
 		QueueAware: true, Builders: &remote.BuildersView{
 			Running: 2, Queued: 1, Cap: 3, Scopes: false,
-			ReservedBytes: 4831838208, BudgetBytes: 12992276029, K: 2,
+			ReservedBytes: 4831838208, BudgetBytes: 12992276029,
 		},
 	}
-	if got, want := buildersText(seat), "runners 2 (ceiling 3), 1 queued, scopes off, 4.5 GiB/12.1 GiB reserved, K=2"; got != want {
+	if got, want := buildersText(seat), "runners 2 (ceiling 3), 1 queued, scopes off, 4.5 GiB/12.1 GiB reserved"; got != want {
 		t.Errorf("buildersText(seat) = %q, want %q", got, want)
 	}
 
@@ -583,12 +599,6 @@ func (s *stubDoctorEnv) DaemonRunning(ctx context.Context) (bool, error) {
 // record" when daemonInfoOK is false.
 func (s *stubDoctorEnv) DaemonInfo() (store.DaemonInfo, bool, error) {
 	return s.daemonInfo, s.daemonInfoOK, nil
-}
-
-// WALHealFailure satisfies Env: no test in this file sets the marker, so it
-// always reads absent.
-func (s *stubDoctorEnv) WALHealFailure() (store.WALHealFailure, bool, error) {
-	return store.WALHealFailure{}, false, nil
 }
 func (s *stubDoctorEnv) ServiceUnit() (ServiceUnit, error) { return ServiceUnit{}, nil }
 func (s *stubDoctorEnv) LookPath(binary string) (string, error) {
@@ -855,10 +865,8 @@ func TestDoctorChecksCustomWriterDefinition(t *testing.T) {
 	}
 }
 
-// TestDatabaseCheckRow pins the `database` row: the path, the file size,
-// the schema version, the binding_record live/archived counts, and the route
-// the row was reached by. Every open migrates, so the row carries the migrated
-// state directly.
+// TestDatabaseCheckRow pins the one `database` row of both files: their folder,
+// their size together, the format, and the live and archived binding counts.
 func TestDatabaseCheckRow(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "relevo")
 	st := store.New(root)
@@ -880,13 +888,13 @@ func TestDatabaseCheckRow(t *testing.T) {
 	if c.Severity != SevOK {
 		t.Errorf("severity = %v, want ok", c.Severity)
 	}
-	for _, want := range []string{st.DBPath(), "schema v", "1 live, 1 archived", "via file"} {
+	for _, want := range []string{st.StoresDir(), "format ", "1 live, 1 archived"} {
 		if !strings.Contains(c.Detail, want) {
 			t.Errorf("detail = %q, want it to contain %q", c.Detail, want)
 		}
 	}
-	if got := strings.Count(c.Detail, " · "); got != 4 {
-		t.Errorf("detail = %q, want five ` · `-separated parts, got %d separators", c.Detail, got)
+	if got := strings.Count(c.Detail, " · "); got != 3 {
+		t.Errorf("detail = %q, want four ` · `-separated parts, got %d separators", c.Detail, got)
 	}
 }
 

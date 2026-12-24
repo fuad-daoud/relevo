@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -31,7 +30,7 @@ func TestAddRemoteRecordsLink(t *testing.T) {
 			Installation: "01SRVINSTALL",
 		},
 	}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	if _, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"}); err != nil {
 		t.Fatalf("Add failed: %v", err)
@@ -40,7 +39,7 @@ func TestAddRemoteRecordsLink(t *testing.T) {
 	if fr.createBindingReq.ClientBindingID == "" {
 		t.Fatal("CreateBindingRequest.ClientBindingID is empty, want the pre-minted record id")
 	}
-	inst, err := installation.Load(filepath.Dir(st.DBPath()))
+	inst, err := installation.Load(st.Root())
 	if err != nil {
 		t.Fatalf("installation.Load: %v", err)
 	}

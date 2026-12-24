@@ -24,8 +24,8 @@ var registryServeVerbs = []verbEntry{
 	{
 		Name:    "serve enroll",
 		Summary: "enroll a client's public key",
-		Args:    "--label <label> --key \"<ed25519 line>\" [--user <unix user>] [--state <dir>] [--json]",
-		Flags:   []string{"--json", "--key", "--label", "--state", "--user"},
+		Args:    "--label <label> --key \"<ed25519 line>\" [--state <dir>] [--json]",
+		Flags:   []string{"--json", "--key", "--label", "--state"},
 		Output:  "json:ServeEnrollDoc",
 		Exit:    []int{0, 1, 2},
 		Errors:  []string{"conflict", "internal", "usage"},
@@ -56,6 +56,15 @@ var registryServeVerbs = []verbEntry{
 		Output:  "json:ServeInitDoc",
 		Exit:    []int{0, 1, 2},
 		Errors:  []string{"internal", "usage"},
+	},
+	{
+		Name:    "serve reassign",
+		Summary: "give the rounds a revoked client has not collected to another client",
+		Args:    "<lost> <other> [--state <dir>] [--json]",
+		Flags:   []string{"--json", "--state"},
+		Output:  "json:ServeReassignDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"client_not_found", "conflict", "internal", "not_available", "refused", "usage"},
 	},
 	{
 		Name:    "serve remove-stray",

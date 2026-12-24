@@ -12,37 +12,46 @@ import (
 
 // flowThreeActorsWorkflow reaches three actors, so a start creates three
 // members and a forced failure on one leaves none.
-const flowThreeActorsWorkflow = `name: three
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: review } }
-  review: { run: assistant, seed: "review", on: { verdict=pass: done, verdict=changes: scan } }
-  scan: { run: researcher, seed: "scan", on: { done: done } }
+const flowThreeActorsWorkflow = `{
+  "name": "three",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "review"}},
+    "review": {"run": "assistant", "seed": "review", "on": {"verdict=pass": "done", "verdict=changes": "scan"}},
+    "scan": {"run": "researcher", "seed": "scan", "on": {"done": "done"}}
+  }
+}
 `
 
 // flowTwoChecksWorkflow carries two different non-empty check commands, which
 // one placed writer cannot answer from its single pulled gate record.
-const flowTwoChecksWorkflow = `name: twochecks
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: first } }
-  first: { check: "make check", on: { green: second, red: { halt: "red" } } }
-  second: { check: "make test", on: { green: done, red: { halt: "red" } } }
+const flowTwoChecksWorkflow = `{
+  "name": "twochecks",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "first"}},
+    "first": {"check": "make check", "on": {"green": "second", "red": {"halt": "red"}}},
+    "second": {"check": "make test", "on": {"green": "done", "red": {"halt": "red"}}}
+  }
+}
 `
 
 // flowPlacedCheckWorkflow gives one writer and one check command, the shape a
 // placed writer's pulled gate can answer.
-const flowPlacedCheckWorkflow = `name: placedcheck
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: check } }
-  check: { check: "make check", on: { green: done, red: { halt: "red" } } }
+const flowPlacedCheckWorkflow = `{
+  "name": "placedcheck",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "make check", "on": {"green": "done", "red": {"halt": "red"}}}
+  }
+}
 `
 
 // TestWorkflowChainStartCreatesMembersAllOrNone pins the all-or-none create: a
@@ -58,11 +67,10 @@ func TestWorkflowChainStartCreatesMembersAllOrNone(t *testing.T) {
 		t.Fatalf("plant the blocking file: %v", err)
 	}
 
-	_, err := ChainStart(context.Background(), rt, ChainOptions{
+	_, err := chainStartDefinition(context.Background(), rt, ChainOptions{
 		Name: "shop", Feature: "auth", MasterMindID: testMasterMindName,
-		Plans:    []string{writePlan(t, "build it")},
-		Workflow: writeWorkflowFile(t, flowThreeActorsWorkflow),
-	})
+		Plans: []string{writePlan(t, "build it")},
+	}, flowDefinition(t, flowThreeActorsWorkflow))
 	if err == nil {
 		t.Fatal("ChainStart = nil, want the third member's failure")
 	}
@@ -91,11 +99,10 @@ func TestPlacedStartRefusesWhenServerLacksCheck(t *testing.T) {
 	t.Parallel()
 
 	rt, _ := chainPlacedRuntime(t, chainRemoteFake(), chainRemoteRows())
-	_, err := ChainStart(context.Background(), rt, ChainOptions{
+	_, err := chainStartDefinition(context.Background(), rt, ChainOptions{
 		Name: "shop", Feature: "auth", MasterMindID: testMasterMindName,
-		Plans:    []string{writePlan(t, "build it")},
-		Workflow: writeWorkflowFile(t, flowTwoChecksWorkflow),
-	})
+		Plans: []string{writePlan(t, "build it")},
+	}, flowDefinition(t, flowTwoChecksWorkflow))
 	if err == nil {
 		t.Fatal("ChainStart = nil, want the placed-writer check refusal")
 	}

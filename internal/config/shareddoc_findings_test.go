@@ -23,26 +23,26 @@ func mustLoadAndBody(t *testing.T, s *Store) {
 
 func localKeyCount(t *testing.T, s *Store) int {
 	t.Helper()
-	keys, err := s.db.LocalOrSelf().ConfigLocalKeys("")
+	keys, err := s.db.SettingLocalKeys("")
 	if err != nil {
-		t.Fatalf("ConfigLocalKeys: %v", err)
+		t.Fatalf("SettingLocalKeys: %v", err)
 	}
 	return len(keys)
 }
 
 // TestApplyDropsPeerMachineFieldsFromTheSharedBody pins that machine fields on
 // an arriving account item or policy body land nowhere: not in the shared row
-// and not in what Items re-exports.
+// and not in what Items hands out.
 func TestApplyDropsPeerMachineFieldsFromTheSharedBody(t *testing.T) {
 	t.Parallel()
 
-	s := openRootedStore(t)
+	s := openBoundStore(t)
 	seedDocConfig(t, s)
-	if err := s.Doc().Apply("accounts/work", json.RawMessage(
+	if err := arrive(s.Doc(), "accounts/work", json.RawMessage(
 		`{"name":"work","harness":"claude","groups":["anthropic"],"config_dir":"/peer/dir","home":"/peer/home"}`)); err != nil {
 		t.Fatalf("Apply(accounts/work): %v", err)
 	}
-	if err := s.Doc().Apply("policy", json.RawMessage(
+	if err := arrive(s.Doc(), "policy", json.RawMessage(
 		`{"order":{"builder":["claude/anthropic/sonnet"]},"serve":{"max_builders":9}}`)); err != nil {
 		t.Fatalf("Apply(policy): %v", err)
 	}
@@ -72,7 +72,7 @@ func TestApplyDropsPeerMachineFieldsFromTheSharedBody(t *testing.T) {
 	mustLoadAndBody(t, s)
 }
 
-// TestStaleLocalRowNeverResurrectsADeletedItem pins that a config_local row for
+// TestStaleLocalRowNeverResurrectsADeletedItem pins that a setting_local row for
 // an agent, actor or server the shared body no longer holds is ignored.
 func TestStaleLocalRowNeverResurrectsADeletedItem(t *testing.T) {
 	t.Parallel()
@@ -87,7 +87,7 @@ func TestStaleLocalRowNeverResurrectsADeletedItem(t *testing.T) {
 			"servers/ghost":  `{"url":"https://ghost"}`,
 			"agents/my-exec": `{}`,
 		} {
-			if err := tx.ConfigLocalPut(key, []byte(patch), now); err != nil {
+			if err := tx.SettingLocalPut(key, []byte(patch), now); err != nil {
 				return err
 			}
 		}
@@ -122,7 +122,7 @@ func TestLocalWriteNeverAddsOrRemovesShared(t *testing.T) {
 		"remove accounts section": {Accounts: json.RawMessage(`null`)},
 		"add an agent": {Agents: json.RawMessage(
 			`{"my-exec":{"shape":"writer","native":{"claude":{"agent":"my-exec"}}},"fresh":{"shape":"reader"}}`)},
-		"write an absent section": {Hooks: json.RawMessage(`{"state_changed":[["/x"]]}`)},
+		"write an absent section": {Servers: json.RawMessage(docServers)},
 	}
 	for name, doc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -137,7 +137,7 @@ func TestLocalWriteNeverAddsOrRemovesShared(t *testing.T) {
 				t.Fatalf("PutLocal = %v, want an invalid-value refusal", err)
 			}
 			if n := localKeyCount(t, s); n != before {
-				t.Errorf("config_local holds %d rows after a refused write, want the %d it held", n, before)
+				t.Errorf("setting_local holds %d rows after a refused write, want the %d it held", n, before)
 			}
 			mustLoadAndBody(t, s)
 		})

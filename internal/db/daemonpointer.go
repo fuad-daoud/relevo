@@ -17,15 +17,13 @@ type DaemonPointer struct {
 	StartedAt time.Time `json:"started_at"`
 }
 
-// WriteDaemonPointer records the running daemon in the serve.daemon row. The
-// row names a pid, a state root and a listen address on this machine, so it is
-// written to -- and read from -- the machine-local file.
+// WriteDaemonPointer records the running daemon in the serve.daemon row.
 func WriteDaemonPointer(d *DB, p DaemonPointer) error {
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return fmt.Errorf("write daemon pointer: %w", err)
 	}
-	if err := d.LocalOrSelf().KVPut(daemonKVKey, data); err != nil {
+	if err := d.KVPut(daemonKVKey, data); err != nil {
 		return fmt.Errorf("write daemon pointer: %w", err)
 	}
 	return nil
@@ -36,7 +34,7 @@ func ReadDaemonPointer(d *DB) (p DaemonPointer, ok bool, err error) {
 	if d == nil {
 		return DaemonPointer{}, false, nil
 	}
-	data, ok, err := d.LocalOrSelf().KVGet(daemonKVKey)
+	data, ok, err := d.KVGet(daemonKVKey)
 	if err != nil {
 		return DaemonPointer{}, false, fmt.Errorf("read daemon pointer: %w", err)
 	}
@@ -54,5 +52,5 @@ func RemoveDaemonPointer(d *DB) error {
 	if d == nil {
 		return nil
 	}
-	return d.LocalOrSelf().KVDelete(daemonKVKey)
+	return d.KVDelete(daemonKVKey)
 }

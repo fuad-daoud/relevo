@@ -1,9 +1,7 @@
 package db
 
 import (
-	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -68,16 +66,15 @@ func TestRepoConsentRoundTrip(t *testing.T) {
 		t.Errorf("RepoConsent fallback = %q, want yes", c)
 	}
 
-	// An ingest upsert fills a missing column and must not clear the answer.
-	if _, err := d.UpsertRepo(Repo{OriginURL: ptr("https://github.com/o/r"), CommonDir: ptr("/repo/.git"), FirstSeen: now}); err != nil {
-		t.Fatalf("UpsertRepo: %v", err)
-	}
+	// A binding in the checkout must not clear the answer, nor must the checkout's
+	// first remote.
+	seeProject(t, d, "https://github.com/o/r", "/repo/.git")
 	c, err = d.RepoConsent(Repo{OriginURL: ptr("https://github.com/o/r")})
 	if err != nil {
-		t.Fatalf("RepoConsent after upsert: %v", err)
+		t.Fatalf("RepoConsent after the project was seen: %v", err)
 	}
 	if c != ConsentYes {
-		t.Errorf("consent after upsert = %q, want yes", c)
+		t.Errorf("consent after the project was seen = %q, want yes", c)
 	}
 }
 
@@ -114,98 +111,9 @@ func TestSetRepoConsentClearsUnset(t *testing.T) {
 	}
 }
 
-// TestMigration010AddsRepoConsent pins the upgrade: a v9 database with a repo
-// row gains the two columns at 010, the old row reads unset, and a second
-// apply is a no-op.
-func TestMigration010AddsRepoConsent(t *testing.T) {
-	sqlDB := rawSQLDB(t, filepath.Join(t.TempDir(), "relevo.db"))
-	if err := applyMigrations(sqlDB, migrationFilesUpTo(t, 9)); err != nil {
-		t.Fatalf("applyMigrations through 009: %v", err)
-	}
-	if _, err := sqlDB.Exec(`INSERT INTO repo (id, origin_url, common_dir, first_seen)
-		VALUES ('r1', 'https://github.com/o/r', '/repo/.git', '2026-09-01T00:00:00.000Z')`); err != nil {
-		t.Fatalf("insert repo: %v", err)
-	}
-
-	ten := migrationFilesUpTo(t, 10)
-	if err := applyMigrations(sqlDB, ten); err != nil {
-		t.Fatalf("applyMigrations 010: %v", err)
-	}
-
-	if err := applyMigrations(sqlDB, ten); err != nil {
-		t.Fatalf("second applyMigrations 010: %v", err)
-	}
-	var rows int
-	if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM schema_version WHERE version = 10`).Scan(&rows); err != nil {
-		t.Fatalf("count schema_version: %v", err)
-	}
-	if rows != 1 {
-		t.Errorf("schema_version rows for 10 = %d, want 1", rows)
-	}
-
-	// The read happens at the current schema rather than at 010: the consent
-	// read scopes to this origin's row, and the origin column arrives at 014. A
-	// v10 file is only ever read by a binary that has migrated it on, so
-	// reading at 010 would test a shape no caller ever asks for.
-	if err := applyMigrations(sqlDB, migrationFilesUpTo(t, 99)); err != nil {
-		t.Fatalf("applyMigrations to the current schema: %v", err)
-	}
-	c, err := repoConsent(context.Background(), sqlDB, "", Repo{OriginURL: ptr("https://github.com/o/r")})
-	if err != nil {
-		t.Fatalf("repoConsent after 010: %v", err)
-	}
-	if c != ConsentUnset {
-		t.Errorf("existing repo consent = %q, want unset", c)
-	}
-}
-
-// TestMigration011AddsSessionConsent pins the upgrade: a v10 database gains the
-// session_consent table at 011, an unseen session reads unset with no told
-// baseline, and a second apply is a no-op.
-func TestMigration011AddsSessionConsent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	sqlDB := rawSQLDB(t, path)
-	if err := applyMigrations(sqlDB, migrationFilesUpTo(t, 10)); err != nil {
-		t.Fatalf("applyMigrations through 010: %v", err)
-	}
-
-	eleven := migrationFilesUpTo(t, 11)
-	if err := applyMigrations(sqlDB, eleven); err != nil {
-		t.Fatalf("applyMigrations 011: %v", err)
-	}
-
-	// An unseen session has no row, which reads as unset with no baseline.
-	var n int
-	if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM session_consent WHERE harness_kind = 'claude' AND session_id = 's1'`).Scan(&n); err != nil {
-		t.Fatalf("count session_consent: %v", err)
-	}
-	if n != 0 {
-		t.Errorf("session_consent rows for an unseen session = %d, want 0", n)
-	}
-	if c, err := sessionConsent(context.Background(), sqlDB, "claude", "s1"); err != nil || c != ConsentUnset {
-		t.Errorf("sessionConsent(unseen) = (%q, %v), want unset", c, err)
-	}
-	if told, ok, err := sessionTold(context.Background(), sqlDB, "claude", "s1"); err != nil || ok || told != "" {
-		t.Errorf("sessionTold(unseen) = (%q, %v, %v), want no baseline", told, ok, err)
-	}
-
-	// A second apply of 011 is a no-op: CREATE TABLE IF NOT EXISTS, version
-	// guard and all.
-	if err := applyMigrations(sqlDB, eleven); err != nil {
-		t.Fatalf("second applyMigrations 011: %v", err)
-	}
-	var rows int
-	if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM schema_version WHERE version = 11`).Scan(&rows); err != nil {
-		t.Fatalf("count schema_version: %v", err)
-	}
-	if rows != 1 {
-		t.Errorf("schema_version rows for 11 = %d, want 1", rows)
-	}
-}
-
 // TestSessionConsentRoundTrip pins the session answer and told writes on an
 // upgraded file: the answer overwrites, told round-trips, and an invalid value
-// is refused.
+// is refused, and so is a session without a kind or an id.
 func TestSessionConsentRoundTrip(t *testing.T) {
 	d := openTestDB(t)
 
@@ -243,6 +151,11 @@ func TestSessionConsentRoundTrip(t *testing.T) {
 
 	if err := d.SetSessionConsent("claude", "s1", Consent("maybe"), consentNow()); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("SetSessionConsent(maybe) error = %v, want ErrInvalid", err)
+	}
+	for _, s := range []struct{ kind, id string }{{"", "s1"}, {"claude", ""}} {
+		if err := d.SetSessionConsent(s.kind, s.id, ConsentYes, consentNow()); !errors.Is(err, ErrInvalid) {
+			t.Errorf("SetSessionConsent(%q, %q) error = %v, want ErrInvalid", s.kind, s.id, err)
+		}
 	}
 }
 

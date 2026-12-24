@@ -38,11 +38,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/mcp"
 	"github.com/fuad-daoud/relevo/internal/policy"
@@ -95,16 +97,6 @@ func TestHeadlessE2E(t *testing.T) {
 	// The hook, relevo mcp and every mastermind verb detect a Claude Code session
 	// from the environment; this process plays that session.
 	t.Setenv("CLAUDECODE", "1")
-
-	// The whole round runs over a /tmp socket: the owner switch installed here
-	// routes every db.Open/OpenWith this process makes -- the store, the gates,
-	// the claims, the mastermind registry -- through an in-process owner. It is
-	// the transparency switch (db.SetOwnerHop) with no env gate.
-	ownerCleanup, err := dbtest.InstallOwner()
-	if err != nil {
-		t.Fatalf("install the in-process owner: %v", err)
-	}
-	t.Cleanup(ownerCleanup)
 
 	// -- 1. A fake `claude` first on PATH -----------------------------------
 	t.Setenv("PATH", writeFakeHarness(t)+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -439,10 +431,8 @@ if [ -n "$artifact" ]; then
 
 	# A chain member's round reads a seed, not a plan: each seed template opens
 	# with its own sentence, and that first line is what says which part of the
-	# chain this round is. The triage template's first line asks whether to
-	# build, and the task text it carries in the same line answers yes or no. A
-	# first line that matches none of them is an ordinary reader round, and
-	# keeps the fixed final message.
+	# chain this round is. A first line that matches none of them is an ordinary
+	# reader round, and keeps the fixed final message.
 	#
 	# The reviewer's verdict needs to tell its first round from its second. No
 	# per-round marker exists in the seed (and inventing one would be a design
@@ -484,14 +474,6 @@ if [ -n "$artifact" ]; then
 	"Scan the branch for security problems.")
 		check_seed_inputs
 		msg='# Security scan\n\nThe branch has one finding: a shell variable expanded unquoted in the fake harness.\n\n'"$fence"'relevo\nfindings: 1\n'"$fence"'\n\n'"$fence"'relevo\nstatus: done\nhalted_at: \"\"\nchanged_paths: []\ncommands_run: []\nnot_done: []\n'"$fence"'\n'
-		;;
-	"Should we build this?"*)
-		check_seed_inputs
-		answer=yes
-		case "$seed" in
-		*"answer no") answer=no ;;
-		esac
-		msg='# Triage\n\nThe task text decided this one.\n\n'"$fence"'relevo\nanswer: '"$answer"'\n'"$fence"'\n\n'"$fence"'relevo\nstatus: done\nhalted_at: \"\"\nchanged_paths: []\ncommands_run: []\nnot_done: []\n'"$fence"'\n'
 		;;
 	esac
 
@@ -539,8 +521,8 @@ git -C "$worktree" commit -q -m "fake harness: one round"
 
 # RELEVO_FAKE_STREAM_LINES streams the round before it closes: the
 # write-ceiling scenario raises it while the pinned row count stays put, so
-# streaming volume is proven not to reach the sync log. The lines are spaced
-# apart so the daemon's ticks watch the stream grow, as a real builder's does.
+# streaming volume is proven to cost no rows. The lines are spaced apart so
+# the daemon's ticks watch the stream grow, as a real builder's does.
 i=0
 while [ "$i" -lt "${RELEVO_FAKE_STREAM_LINES:-0}" ]; do
 	i=$((i + 1))
@@ -598,7 +580,8 @@ func newHeadlessRuntime(t *testing.T, root, configDir string) (relevo.Runtime, *
 		}
 	}
 
-	st := store.New(root)
+	st, runner := store.New(root), proc.New()
+	launch.SettleWith(st, runner, time.Now)
 	gitClient := git.NewClient("git", 10*time.Second, 0)
 
 	// Gates live in the store root's database, as buildRuntime wires them;
@@ -612,11 +595,11 @@ func newHeadlessRuntime(t *testing.T, root, configDir string) (relevo.Runtime, *
 	rt := relevo.Runtime{
 		DiskFree:    plentyDisk,
 		Git:         gitClient,
-		Runner:      proc.New(),
+		Runner:      runner,
 		Store:       st,
 		Candidates:  candidates,
 		Registry:    regRoles,
-		Gates:       mdb,
+		Gates:       availability.MachineGates(mdb),
 		History:     mdb,
 		Policy:      pol,
 		Now:         time.Now,
@@ -735,10 +718,28 @@ func startPush(t *testing.T, ctx context.Context, rt relevo.Runtime, mastermindI
 		Deliverers:  rt.Deliverers,
 		MasterMinds: rt.MasterMinds,
 	}
-	go func() { _ = delivery.RunPush(ctx, deps, mastermindID, holderOut) }()
+	holderCtx, stopHolder := context.WithCancel(ctx)
+	held := make(chan struct{})
+	go func() {
+		defer close(held)
+		_ = delivery.RunPush(holderCtx, deps, mastermindID, holderOut)
+	}()
 
 	c := &pushClient{t: t, deps: deps, mastermindID: mastermindID}
 	go c.read(clientRead)
+
+	t.Cleanup(func() {
+		// The holder writes its claim and admits under the state root until it
+		// returns, and that root is under a temp dir whose removal runs after
+		// this: a write that lands mid-removal creates a lock file again (the
+		// database's, or the root's after making the root anew) and the removal
+		// fails. So it is stopped and waited for here, not left to the
+		// scenario's cancel. Closing the line side unblocks the reader
+		// goroutine, and a holder blocked writing a line.
+		stopHolder()
+		_ = clientRead.Close()
+		<-held
+	})
 
 	// Wait for RunPush to take the claim before the test proceeds: the holder
 	// runs in a goroutine, and a claim that is not yet written would let the
@@ -753,12 +754,6 @@ func startPush(t *testing.T, ctx context.Context, rt relevo.Runtime, mastermindI
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-
-	t.Cleanup(func() {
-		// Closing the line side unblocks the reader goroutine; the holder
-		// itself ends on the scenario's context cancel.
-		_ = clientRead.Close()
-	})
 	return c
 }
 
@@ -849,14 +844,20 @@ func startMCP(t *testing.T, ctx context.Context, rt relevo.Runtime, mastermindID
 	}
 	c := &mcpClient{t: t, srv: srv, in: clientWrite, waiters: map[int]chan map[string]any{}}
 
-	go func() { _ = srv.Serve(ctx, srvIn, srvOut) }()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = srv.Serve(ctx, srvIn, srvOut)
+	}()
 	go c.read(clientRead)
 
 	t.Cleanup(func() {
 		// Closing the request side turns Serve's read loop into an EOF; closing
-		// the response side unblocks the reader goroutine.
+		// the response side unblocks the reader goroutine. Serve's verbs write
+		// the store under a temp dir, so it is waited for before that dir goes.
 		_ = clientWrite.Close()
 		_ = clientRead.Close()
+		<-served
 	})
 
 	if resp := c.call(ctx, "initialize", map[string]any{"protocolVersion": mcp.ProtocolVersion}); resp["error"] != nil {
@@ -1004,6 +1005,10 @@ func runWait(t *testing.T, ctx context.Context, rt relevo.Runtime, name string, 
 	case out := <-done:
 		return out
 	case <-time.After(roundDeadline):
+		// The wait keeps its registration live with writes; it ends before
+		// the failure ends the test and the temp dirs it writes go.
+		stop()
+		<-done
 		t.Fatalf("relevo wait --name %s --timeout %s did not return within %s (the round never closed)", name, timeout, roundDeadline)
 	}
 	return waitOutcome{}
@@ -1184,22 +1189,20 @@ func plentyDisk(string) (uint64, error) { return 1 << 62, nil }
 // --- the per-round write ceiling -------------------------------------------
 
 const (
-	// ceilingE2EBindingRecords is the most binding_record rows a round may
-	// queue, enumerated from the measured rows: send (the save that opens
+	// ceilingE2EBindingRecords is the most binding rows a round may
+	// write, enumerated from the measured rows: send (the save that opens
 	// round 1), the round's first progress observation (the tick that creates
-	// the record's progress object -- its tree fields are synced), the close
+	// the record's progress object, whose tree fields are the record's own), the close
 	// (the save that files the report), and Done (the save that settles the
 	// binding). A quiet round can close before its first observation, so it
-	// may queue one fewer; a ceiling, not a count, is what stays true. The delivery confirm
-	// moves only the report entry's event row, not the record; every tick
-	// in between moves the stream cursor, the progress clocks and the
-	// served live copy -- machine-local overlay fields -- and writes no
-	// shared row at all.
+	// may write one fewer; a ceiling, not a count, is what stays true. The
+	// delivery confirm moves only the report entry's event row, not the
+	// record; every tick in between moves the stream cursor, the progress
+	// clocks and the served live copy -- machine-local overlay fields -- and
+	// writes no shared row at all.
 	ceilingE2EBindingRecords = 4
-	// The ingest mirror runs on the daemon's ticks with the machine database
-	// wired, as it does in production; its first sighting of the mastermind
-	// is burned before the window, and a mirror run is not a new sighting,
-	// so nothing in the round may queue a mastermind outbox row.
+	// The hook noted the mastermind's session before the window, and a save is not a
+	// new sighting, so nothing in the round may write a session row.
 	ceilingE2EMastermindRows = 0
 
 	// The two streaming volumes: a quiet round and one whose builder streams
@@ -1209,27 +1212,27 @@ const (
 	ceilingHeavyLines = "200"
 )
 
-// TestHeadlessRoundQueuesNoSyncedWritePerTick pins the same ceiling on the
+// TestHeadlessRoundWritesNoRecordPerTick pins the same ceiling on the
 // real headless round: one daemon tick loop with a fake harness streaming
 // ~0 lines and one streaming 200 lines across many ticks must each stay
-// within the transition rows and queue no mastermind rows at all.
-func TestHeadlessRoundQueuesNoSyncedWritePerTick(t *testing.T) {
+// within the transition rows and write no session rows at all.
+func TestHeadlessRoundWritesNoRecordPerTick(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
 	for _, lines := range []string{ceilingQuietLines, ceilingHeavyLines} {
 		got := runCeilingRound(t, ctx, lines)
 		if got.BindingRecords > ceilingE2EBindingRecords {
-			t.Errorf("a round streaming %s lines queued %d binding_record rows, want at most %d (send, first observation, close, done): any other row is a per-tick shared-row rewrite",
+			t.Errorf("a round streaming %s lines wrote %d binding rows, want at most %d (send, first observation, close, done): any other row is a per-tick shared-row rewrite",
 				lines, got.BindingRecords, ceilingE2EBindingRecords)
 		}
 		if got.MastermindRows != ceilingE2EMastermindRows {
-			t.Errorf("a round streaming %s lines queued %d mastermind rows, want %d", lines, got.MastermindRows, ceilingE2EMastermindRows)
+			t.Errorf("a round streaming %s lines wrote %d session rows, want %d", lines, got.MastermindRows, ceilingE2EMastermindRows)
 		}
 	}
 }
 
-// ceilingCounts is one whole round's outbox cost on the counted tables.
+// ceilingCounts is one whole round's writes to the counted tables.
 type ceilingCounts struct {
 	BindingRecords int
 	MastermindRows int
@@ -1237,9 +1240,8 @@ type ceilingCounts struct {
 
 // runCeilingRound builds the TestHeadlessE2E world (isolated state, the fake
 // claude, the hook-registered mastermind, a live push holder), and runs one
-// full round of it with the daemon's ingest mirror wired to the machine
-// database: the same per-tick mirror a served machine runs. The outbox is
-// truncated at round start and counted after Done.
+// full round of it with the machine database wired, as a served machine
+// runs. The rows written are counted from round start through Done.
 func runCeilingRound(t *testing.T, ctx context.Context, streamLines string) ceilingCounts {
 	t.Helper()
 
@@ -1251,27 +1253,18 @@ func runCeilingRound(t *testing.T, ctx context.Context, streamLines string) ceil
 	t.Setenv("RELEVO_FAKE_STREAM_LINES", streamLines)
 	t.Setenv("PATH", writeFakeHarness(t)+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	ownerCleanup, err := dbtest.InstallOwner()
-	if err != nil {
-		t.Fatalf("install the in-process owner: %v", err)
-	}
-	t.Cleanup(ownerCleanup)
-
 	configDir := filepath.Join(home, ".config", "relevo")
 	writeCandidatesAndPolicy(t, configDir)
 	root := filepath.Join(home, ".local", "state", "relevo")
 	rt, reg := newHeadlessRuntime(t, root, configDir)
 	repo := newRepo(t)
-	return runCeilingRoundWithMirror(t, ctx, rt, reg, repo, home)
+	return countCeilingRound(t, ctx, rt, reg, repo, home)
 }
 
-// runCeilingRoundWithMirror is the round itself, kept short of the setup.
-func runCeilingRoundWithMirror(t *testing.T, ctx context.Context, rt relevo.Runtime, reg *mastermind.DBRegistry, repo, home string) ceilingCounts {
+// countCeilingRound is the round itself, kept short of the setup.
+func countCeilingRound(t *testing.T, ctx context.Context, rt relevo.Runtime, reg *mastermind.DBRegistry, repo, home string) ceilingCounts {
 	t.Helper()
 
-	// The daemon's mirror: with the machine database wired, every tick that
-	// changes a binding's revision runs the ingest pass, exactly as it does
-	// on a synced machine.
 	mdb, err := rt.Store.DB()
 	if err != nil {
 		t.Fatalf("machine db: %v", err)
@@ -1279,10 +1272,9 @@ func runCeilingRoundWithMirror(t *testing.T, ctx context.Context, rt relevo.Runt
 	rt.DB = mdb
 	daemon := relevo.NewDaemon(rt, 200*time.Millisecond)
 
-	// The daemon empties the machine's outbox once every five minutes while
-	// sync is off, and prunes mastermind records no live binding names: one
-	// tick on the empty world burns that truncate before anything is
-	// registered, so the counted window holds the round's writes alone.
+	// The daemon prunes mastermind records no live binding names: one tick on
+	// the empty world does that before anything is registered, so the counted
+	// window holds the round's writes alone.
 	if err := daemon.Tick(ctx); err != nil {
 		t.Fatalf("warm-up Tick: %v", err)
 	}
@@ -1299,18 +1291,15 @@ func runCeilingRoundWithMirror(t *testing.T, ctx context.Context, rt relevo.Runt
 		t.Fatalf("relevo.Add(%s): %v", name, err)
 	}
 
-	// One tick over the just-added binding lets the mirror see it first: the
-	// mastermind row's one insert is a new sighting, not a re-stamp, and the
-	// counted window measures the running round's cost.
+	// One tick over the just-added binding settles what it sees first, so the counted
+	// window measures the running round's cost.
 	if err := daemon.Tick(ctx); err != nil {
-		t.Fatalf("mirror-prime Tick: %v", err)
+		t.Fatalf("settling Tick: %v", err)
 	}
 
 	// Round start: the window opens at the send, so the pinned count
 	// enumerates every shared row a running round may still write.
-	if err := mdb.TruncateOutbox(); err != nil {
-		t.Fatalf("truncate outbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, rt.Store.StoresDir())
 
 	plan := writePlan(t, "ceiling.md", "# Ceiling round\n\nOne line of work.\n")
 	if _, err := relevo.Send(ctx, rt, name, plan, relevo.SendOptions{}); err != nil {
@@ -1335,26 +1324,8 @@ func runCeilingRoundWithMirror(t *testing.T, ctx context.Context, rt relevo.Runt
 		t.Fatalf("relevo.Done(%s): %v", name, err)
 	}
 
-	br, mm := ceilingRows(t, mdb)
-	return ceilingCounts{BindingRecords: br, MastermindRows: mm}
-}
-
-// ceilingRows counts the binding_record and mastermind entries waiting in the
-// shared outbox; reading the log does not drain it.
-func ceilingRows(t *testing.T, d *db.DB) (int, int) {
-	t.Helper()
-	entries, err := d.DrainOutbox(100000)
-	if err != nil {
-		t.Fatalf("read outbox: %v", err)
+	return ceilingCounts{
+		BindingRecords: len(writes.Rows(t, "binding")),
+		MastermindRows: len(writes.Rows(t, "session")),
 	}
-	var br, mm int
-	for _, e := range entries {
-		switch e.Table {
-		case "binding_record":
-			br++
-		case "mastermind":
-			mm++
-		}
-	}
-	return br, mm
 }

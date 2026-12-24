@@ -5,29 +5,18 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
-	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/remote"
-	relevosync "github.com/fuad-daoud/relevo/internal/sync"
+	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
 // A secret value is stored where the CLI can reach it, so the surfaces that
 // print the config are exactly where it would leak. These tests pin each of
-// them with a canary: the value is written through the real `secret set` path
+// them with a generated key: the value is written through the real `secret set` path
 // and every command a person would run in this situation is checked for it.
 //
 // No test here reaches a network or spawns anything: they are the in-process
 // `run` entry point with a temporary home.
-
-// canarySecret is the plaintext these tests watch for. It is a value nothing
-// else in the tree holds, so finding it means a surface printed it.
-const canarySecret = "CANARY-3f9a-plaintext-that-must-never-travel"
-
-// secretFixtureKey is the key the canary is sealed under, so the document's
-// export path runs too.
-var secretFixtureKey = []byte("0123456789abcdef0123456789abcdef")
 
 // seedSecret sets a value through the CLI, so the revision the write records is
 // the one a real machine would hold rather than one a test wrote directly.
@@ -49,26 +38,16 @@ func seedSecret(t *testing.T, name, value string) {
 // key's own secret: a surface that leaked the value would print it.
 func cliSecret(t *testing.T) (value, leak string) {
 	t.Helper()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
-		t.Fatalf("remote.Generate: %v", err)
+		t.Fatalf("keys.Generate: %v", err)
 	}
-	pem, err := remote.MarshalPrivate(kp)
+	pem, err := keys.MarshalPrivate(kp)
 	if err != nil {
-		t.Fatalf("remote.MarshalPrivate: %v", err)
+		t.Fatalf("keys.MarshalPrivate: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(pem)), "\n")
 	return string(pem), lines[len(lines)/2]
-}
-
-// localOf is the machine-local file the sync package writes its key to.
-func localOf(t *testing.T, d *db.DB) relevosync.Local {
-	t.Helper()
-	local, err := relevosync.LocalHandle(d)
-	if err != nil {
-		t.Fatalf("LocalHandle: %v", err)
-	}
-	return local
 }
 
 // seedConfigAndSecret leaves a machine with a candidate and a secret, which is
@@ -104,11 +83,6 @@ type surface struct {
 // and something has to be looked at: the ones that read the config, the ones
 // that list what is stored, the ones that report on the machine, and the
 // revision log.
-//
-// `db sync status` is not here because it answers through the running daemon's
-// socket, and a machine with no daemon has nothing for it to report; the text
-// that surface would show is the trouble marker, which the sync package pins
-// without a socket.
 func surfacesToCheck() []surface {
 	return []surface{
 		{args: []string{"config"}},
@@ -189,98 +163,5 @@ func TestTheRevisionLogNamesTheSecretAndNotItsValue(t *testing.T) {
 	}
 	if strings.Contains(string(revs), leak) {
 		t.Errorf("config log printed the value:\n%s", revs)
-	}
-}
-
-// TestTheSupersedingRevisionOfASecretCarriesNoValue pins the value-bearing
-// revision path this document must not use. A secret that lost to a newer local
-// edit is recorded as lost, naming the secret and the reason, and a reader
-// rolling back to that revision gets the config back unchanged.
-func TestTheSupersedingRevisionOfASecretCarriesNoValue(t *testing.T) {
-	initRoot(t)
-	rt, err := newRuntime()
-	if err != nil {
-		t.Fatalf("newRuntime: %v", err)
-	}
-	d, err := rt.Store.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	store := config.Open(d)
-	sealed, err := relevosync.SealSecret(relevosync.Keyring{Epoch: 1, Keys: map[int][]byte{1: secretFixtureKey}}, relevosync.SecretR2Bucket, []byte(canarySecret))
-	if err != nil {
-		t.Fatalf("SealSecret: %v", err)
-	}
-	doc := store.SecretsDoc()
-	if err := d.LocalOrSelf().Tx(func(tx *db.Tx) error {
-		return doc.SupersedeIn(tx, relevosync.SecretR2Bucket, sealed, "laptop",
-			"an entry stamped 5 from laptop is older than the one applied, stamped 9 from contabo")
-	}); err != nil {
-		t.Fatalf("SupersedeIn: %v", err)
-	}
-
-	for _, args := range [][]string{
-		{"config", "log"},
-		{"config", "log", "--json"},
-		{"config", "export"},
-	} {
-		out, stderr, err := captureOutput(t, func() error { return run(args) })
-		if err != nil {
-			t.Fatalf("relevo %s: %v (stderr: %s)", strings.Join(args, " "), err, stderr)
-		}
-		for stream, text := range map[string][]byte{"stdout": out, "stderr": stderr} {
-			if strings.Contains(string(text), canarySecret) {
-				t.Errorf("relevo %s printed the superseded value on %s:\n%s", strings.Join(args, " "), stream, text)
-			}
-			if strings.Contains(string(text), strings.Trim(string(sealed), `"{}`)) {
-				t.Errorf("relevo %s printed the envelope on %s:\n%s", strings.Join(args, " "), stream, text)
-			}
-		}
-	}
-}
-
-// TestAnArrivingSecretIsRecordedByNameAndOrigin pins the applied path through the
-// CLI, which is the surface that reports what a peer sent.
-func TestAnArrivingSecretIsRecordedByNameAndOrigin(t *testing.T) {
-	initRoot(t)
-	rt, err := newRuntime()
-	if err != nil {
-		t.Fatalf("newRuntime: %v", err)
-	}
-	d, err := rt.Store.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	store := config.Open(d)
-	sealed, err := relevosync.SealSecret(relevosync.Keyring{Epoch: 1, Keys: map[int][]byte{1: secretFixtureKey}}, relevosync.SecretR2Bucket, []byte(canarySecret))
-	if err != nil {
-		t.Fatalf("SealSecret: %v", err)
-	}
-	// The key is stored before the arrival, because that is the order a real
-	// machine is in: an unlocked machine, receiving an entry.
-	if err := relevosync.SetKey(localOf(t, d), secretFixtureKey, time.Unix(0, 0).UTC()); err != nil {
-		t.Fatalf("SetKey: %v", err)
-	}
-	doc := store.SecretsDoc()
-	if err := d.LocalOrSelf().Tx(func(tx *db.Tx) error {
-		refusal, err := doc.ApplyIn(tx, relevosync.SecretR2Bucket, sealed, "laptop")
-		if refusal != nil || err != nil {
-			t.Fatalf("ApplyIn: refusal %v, err %v", refusal, err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("apply the arriving secret: %v", err)
-	}
-
-	out, stderr, err := captureOutput(t, func() error { return run([]string{"config", "log"}) })
-	if err != nil {
-		t.Fatalf("config log: %v (stderr: %s)", err, stderr)
-	}
-	text := string(out) + string(stderr)
-	if !strings.Contains(text, "sync:laptop") {
-		t.Errorf("the arrival is not recorded as one from laptop:\n%s", out)
-	}
-	if strings.Contains(text, canarySecret) {
-		t.Errorf("the arrival printed the value:\n%s", out)
 	}
 }

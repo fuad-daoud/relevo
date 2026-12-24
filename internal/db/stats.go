@@ -1,12 +1,13 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
 )
 
-var statsTables = []string{"repo", "mastermind", "binding", "round", "event", "artifact", "transcript", "ingest_cursor"}
+var statsTables = []string{"project", "session", "binding", "round", "event", "round_file"}
 
 // Stats summarises row counts per table, the db's on-disk size, its schema
 // version and the newest round's started_at.
@@ -20,7 +21,7 @@ func (d *DB) Stats() (Stats, error) {
 		rowsMap[tbl] = n
 	}
 
-	version, err := d.Version()
+	version, err := formatOf(context.Background(), d.sqlDB)
 	if err != nil {
 		return Stats{}, fmt.Errorf("db: stats: %w", err)
 	}

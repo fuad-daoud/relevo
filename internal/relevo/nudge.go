@@ -2,6 +2,7 @@ package relevo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -154,7 +155,6 @@ func nudgeResume(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 		return b, false, nil
 	}
 	sess := b.Builder.StreamSessionID
-	keep := b.RoundStartedAt
 	// The outgoing segment is read with the close's budget, not the live
 	// peek's: the session has exited and its stream is sealed, so a
 	// large record's parse must be allowed to finish -- the 500 ms live
@@ -164,33 +164,34 @@ func nudgeResume(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	prior := recordUsage(ctx, rt, src)
 	recordAllowance(rt, src)
 	prompt := nudgePromptFor(rt, b)
-	next, err := resumeRound(ctx, rt, tx, b, sess, prompt, false)
+	note := fmt.Sprintf("%s (ended its turn %s): resumed session %s of %s: same candidate, not counted",
+		nudgeNotePrefix, text.WithoutArtifact(b.Shape == store.ShapeReader), sess, b.BuilderCandidate)
+	open, entry := resumedRound(b, prior, note, now)
+	next, err := resumeRound(ctx, rt, tx, open, sess, prompt, false, entry)
+	if errors.Is(err, errLoginMoved) {
+		return startOverOnLogin(ctx, rt, tx, b, "ended its turn "+text.WithoutArtifact(b.Shape == store.ShapeReader), prior, now)
+	}
 	if err != nil {
 		slog.Warn("nudge resume failed; falling through to the exit path",
 			"binding", b.Name, "round", b.Round, "session", sess, "err", err)
 		return b, false, nil
 	}
-	note := fmt.Sprintf("%s (ended its turn %s): resumed session %s of %s: same candidate, not counted",
-		nudgeNotePrefix, text.WithoutArtifact(b.Shape == store.ShapeReader), sess, b.BuilderCandidate)
-	return settleResumed(tx, b, next, keep, prior, note, now)
+	return next, true, tx.SaveWithLog(next, entry)
 }
 
-// settleResumed is the tail both same-session resumes share.
-func settleResumed(tx *store.Tx, b, next store.Binding, keep time.Time, prior *usage.Usage, note string, now time.Time) (store.Binding, bool, error) {
-	next.RoundStartedAt = keep
+// resumedRound is what a same-session resume, or startOverOnLogin, saves once its process
+// runs. The round keeps its RoundStartedAt.
+func resumedRound(next store.Binding, prior *usage.Usage, note string, now time.Time) (store.Binding, store.LogEntry) {
 	next.State = store.StateActive
 	// The round is running again, so a halt a previous attempt in it left goes
 	// with it, every field: the notification key it still carries dedups the
 	// next halt of this same round, so leaving it behind swallows it silently.
 	// OwedHalt is left alone -- a pending notification for an already closed
 	// round, still owed -- as the other revive paths leave it (bind.go).
-	next = ClearHaltFields(next)
+	next = next.WithoutHalt()
 	next.Progress = &store.Progress{SampledAt: now, TreeAt: now, OutputAt: now, ResumedAt: now}
-	if err := tx.AppendLog(b.Name, store.LogEntry{
-		TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Confirmed: true,
+	return next, store.LogEntry{
+		TS: now, Round: next.Round, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Confirmed: true,
 		Usage: prior, Note: note,
-	}); err != nil {
-		return next, true, err
 	}
-	return next, true, nil
 }

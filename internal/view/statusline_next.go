@@ -105,17 +105,21 @@ func haltNext(name string, round int, w *Waiting, detail string) *Next {
 // resume it once the cause is fixed, or close it -- and a row that named only
 // the first left a reader who has given up with no command to run. A halt on a
 // repair arm with one feeding check names that check's --from, which re-runs
-// it; the repair round itself is only in the end delivery.
-func chainHaltNext(name, detail, resumeCheck string) *Next {
+// it; the repair round itself is only in the end delivery. A chain that cannot
+// be resumed has the close alone.
+func chainHaltNext(name, detail string, f ChainFacts) *Next {
 	text := "Resolve " + name
 	if detail != "" {
 		text += ": " + detail
 	}
-	if resumeCheck != "" {
-		text += fmt.Sprintf(" -- `relevo chain --resume --name %s --from %s` once the cause is fixed, or `relevo done %s` closes it", name, resumeCheck, name)
-		return &Next{Label: "resolve the halt", Text: text}
+	switch {
+	case f.CannotResume:
+		text += fmt.Sprintf(" -- `relevo done %s` closes it", name)
+	case f.ResumeCheck != "":
+		text += fmt.Sprintf(" -- `relevo chain --resume --name %s --from %s` once the cause is fixed, or `relevo done %s` closes it", name, f.ResumeCheck, name)
+	default:
+		text += fmt.Sprintf(" -- `relevo chain --resume --name %s` once the cause is fixed, or `relevo done %s` closes it", name, name)
 	}
-	text += fmt.Sprintf(" -- `relevo chain --resume --name %s` once the cause is fixed, or `relevo done %s` closes it", name, name)
 	return &Next{Label: "resolve the halt", Text: text}
 }
 

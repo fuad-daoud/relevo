@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/text"
@@ -11,7 +12,7 @@ import (
 
 // GCOptions controls how finished bindings are cleared away.
 type GCOptions struct {
-	// Delete removes each finished binding's directory instead of archiving it.
+	// Delete forgets each finished binding without marking it as archived.
 	// Archiving is the default because every other destruction decision in relevo
 	// keeps by default, and the round logs are the only record of how a feature
 	// was built.
@@ -48,6 +49,9 @@ type GCResult struct {
 	KeptReason      string       `json:"kept_reason,omitempty"`
 	WorktreeGone    string       `json:"worktree_gone,omitempty"` // recorded worktree whose directory no longer exists
 	Refs            []RefOutcome `json:"refs,omitempty"`
+	// ProcessErr names the processes of the binding that could not be stopped. It
+	// was archived or deleted anyway, so nothing else says that they run.
+	ProcessErr string `json:"process_err,omitempty"`
 	// ServerErr is why a remote binding's server could not be asked to release
 	// it; the binding was archived or deleted locally anyway.
 	ServerErr string `json:"server_err,omitempty"`
@@ -95,23 +99,10 @@ func GC(ctx context.Context, deps Deps, opts GCOptions) ([]GCResult, error) {
 				continue
 			}
 
-			res := newGCResult(b)
-			outcome := deps.Teardown(ctx, b, opts.DryRun)
-			res.WorktreeRemoved = outcome.Removed
-			res.WorktreeKept = outcome.Kept
-			res.KeptReason = outcome.Reason
-			res.WorktreeGone = outcome.Gone
-			if outcome.Kept == "" {
-				res.Refs = gcRefs(ctx, deps, b, opts.DryRun)
+			res, err := gcLocal(ctx, deps, tx, b, opts)
+			if err != nil {
+				return err
 			}
-
-			res.BindingKept = outcome.Kept != "" && !opts.Force
-			if !opts.DryRun && !res.BindingKept {
-				if err := gcRemove(tx, b.Name, opts, &res); err != nil {
-					return err
-				}
-			}
-
 			out = append(out, res)
 		}
 
@@ -130,6 +121,36 @@ func GC(ctx context.Context, deps Deps, opts GCOptions) ([]GCResult, error) {
 	}
 
 	return append(out, cleared...), nil
+}
+
+// gcLocal clears one binding whose tree is on this machine.
+func gcLocal(ctx context.Context, deps Deps, tx *store.Tx, b store.Binding, opts GCOptions) (GCResult, error) {
+	res := newGCResult(b)
+	if !opts.DryRun && deps.StopRunners != nil {
+		// First, as they work in the tree that is judged next.
+		failed, err := deps.StopRunners(ctx, tx, b.Name)
+		if err != nil {
+			return res, err
+		}
+		res.ProcessErr = strings.Join(failed, "; ")
+	}
+	outcome := deps.Teardown(ctx, b, opts.DryRun)
+	res.WorktreeRemoved = outcome.Removed
+	res.WorktreeKept = outcome.Kept
+	res.KeptReason = outcome.Reason
+	res.WorktreeGone = outcome.Gone
+	if outcome.Kept == "" {
+		res.Refs = gcRefs(ctx, deps, b, opts.DryRun)
+	}
+
+	res.BindingKept = outcome.Kept != "" && !opts.Force
+	if !opts.DryRun && !res.BindingKept {
+		if err := gcRemove(tx, b.Name, opts, &res); err != nil {
+			return res, err
+		}
+	}
+
+	return res, nil
 }
 
 func gcInScope(b store.Binding, opts GCOptions) bool {

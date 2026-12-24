@@ -33,7 +33,7 @@ var ErrSeedOverCap = errors.New("planner seed over cap")
 
 // pendingRoundFile returns the round's completion marker or report if either
 // is already on disk: the round's work is finished and the daemon has not yet
-// ingested the close, so a send into this round would race it. The done marker
+// taken in the close, so a send into this round would race it. The done marker
 // is checked first because the close keys on it. Any stat error, not-exist
 // included, counts as absent: an unreadable directory must not block a send.
 func pendingRoundFile(rt Runtime, name string, round int) (string, bool) {
@@ -158,6 +158,11 @@ func loadBindingAndTier(rt Runtime, name, file string, opts SendOptions) ([]byte
 	if err != nil {
 		return nil, "", "", store.Binding{}, err
 	}
+	if opts.Settle != nil {
+		if b, _, err = opts.Settle(b); err != nil {
+			return nil, "", "", store.Binding{}, err
+		}
+	}
 	return body, tier, tierFrom, b, nil
 }
 
@@ -166,13 +171,10 @@ func resolveSendCandidate(ctx context.Context, rt Runtime, name string, b store.
 	// memory, so every later precondition (the argv, the advisory gate note,
 	// the dry run) is computed against the builder this round will actually
 	// use. Nothing is saved here: Send re-applies the change under its lock.
-	// A remote binding's candidates decide on the server, so only the token's
-	// shape is checked here.
 	var pick *resolve.Resolution
 	var repickFrom, repickWhy string
 	// remoteBuilder is what a remote binding's sendRemote is handed: the
-	// canonical token when --candidate resolved to one, else the argument as
-	// typed.
+	// canonical token of --candidate, "" without one.
 	remoteBuilder := opts.Builder
 	if opts.Builder != "" {
 		entries, err := rt.Store.ReadLog(name)
@@ -183,21 +185,13 @@ func resolveSendCandidate(ctx context.Context, rt Runtime, name string, b store.
 			return store.Binding{}, nil, "", "", "", &CandidateRoundOpenError{Name: name, Round: b.Round}
 		}
 		if b.Builder.Remote() {
-			// A remote binding's candidates decide on the server, so a
-			// value with "/" is only shape-checked here. A value with no
-			// "/" is a name, resolved locally to its canonical token: a
-			// candidate only the server has must be named by its token.
-			if strings.Contains(opts.Builder, "/") {
-				if _, err := candidate.ParseRef(opts.Builder); err != nil {
-					return store.Binding{}, nil, "", "", "", fmt.Errorf("%w %s: %w", ErrBadBuilder, opts.Builder, err)
-				}
-			} else {
-				c, err := rt.Candidates.Resolve(opts.Builder)
-				if err != nil {
-					return store.Binding{}, nil, "", "", "", fmt.Errorf("%w %s: unknown candidate %q; a candidate only the server has must be named by its harness/provider/model token", ErrBadBuilder, opts.Builder, opts.Builder)
-				}
-				remoteBuilder = c.Ref().String()
+			// The round brings its candidates, so the one to run is this
+			// machine's; whether it can run is the server's answer.
+			res, err := resolve.ResolveRole(rt.RoleRegistry(), rt.Candidates, nil, opts.Builder, b.WriterRole())
+			if err != nil {
+				return store.Binding{}, nil, "", "", "", fmt.Errorf("%w %s: %w", ErrBadBuilder, opts.Builder, err)
 			}
+			remoteBuilder = res.Token()
 		} else {
 			p, err := resolveSendBuilder(rt, b.WriterRole(), b.BuilderCandidate, opts.Builder, b.CWD)
 			if err != nil {
@@ -314,7 +308,11 @@ func checkLocalLaunch(ctx context.Context, rt Runtime, name string, pf preflight
 		return preflight{}, err
 	}
 	pf.prompt = prompt
-	argv, err := candidate.HeadlessLaunch(c, role, tier, roundBudget(b), prompt, housekeep.RoundTree(HousekeepDeps(rt), b), rt.Store.OutDir(b.Name), pf.promptPath, chain.Dir(rt.Store, nil, name))
+	agents, err := rt.roundAgents(b, c.Harness, role, false)
+	if err != nil {
+		return preflight{}, err
+	}
+	argv, err := candidate.HeadlessLaunchWith(c, role, tier, roundBudget(b), prompt, housekeep.RoundTree(HousekeepDeps(rt), b), rt.Store.OutDir(b.Name), pf.promptPath, chain.Dir(rt.Store, nil, name), agents)
 	if err != nil {
 		return preflight{}, err
 	}
@@ -323,7 +321,7 @@ func checkLocalLaunch(ctx context.Context, rt Runtime, name string, pf preflight
 	// The gate is advisory only: a gated candidate can still be sent to, it
 	// just tells the human the daemon would switch away after the start.
 	for _, g := range resolve.WithSkillGates(ResolveDeps(rt), availability.Gates(AvailabilityDeps(rt)), b.CWD, nil) {
-		if g.Token == b.BuilderCandidate && (g.Kind == availability.RateLimited || g.Kind == availability.RolesMissing || g.Kind == availability.SkillMissing || windowBlock(g)) {
+		if g.Token == b.BuilderCandidate && (g.Kind == availability.RateLimited || g.Kind == availability.RolesMissing || g.Kind == availability.SkillMissing || g.Kind == availability.CannotRun || windowBlock(g)) {
 			gate := g
 			pf.gate = &gate
 			break

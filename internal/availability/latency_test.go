@@ -23,10 +23,10 @@ func TestLatencyRowReadsBackAsItsSample(t *testing.T) {
 	d := testDeps(t)
 	at := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 
-	if err := insertSampleRow(d, Sample{
+	if err := recordSample(d, Sample{
 		At: at, Token: "claude/test/m", Host: "box", TTFTMS: 640, TotalMS: 900,
 	}); err != nil {
-		t.Fatalf("insertSampleRow: %v", err)
+		t.Fatalf("recordSample: %v", err)
 	}
 
 	got, err := LoadLatency(d)

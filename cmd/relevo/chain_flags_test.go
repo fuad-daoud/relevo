@@ -10,15 +10,29 @@ import (
 // every refusal fires in chainOptions or chainResumeOptions, before a runtime
 // is built, so nothing touches a state directory and no harness runs.
 
-// TestChainFlagsServerRefusesWorkflow pins that --server refuses the flags the
-// server cannot carry yet, naming its workflow feature in the refusal.
-func TestChainFlagsServerRefusesWorkflow(t *testing.T) {
-	_, _, err := captureOutput(t, func() error {
-		return run([]string{"chain", "--name", "shop", "--server", "zen", "--workflow", "custom"})
-	})
+// TestChainFlagsRefuseAnUnknownWorkflow pins that --workflow takes the two
+// shipped names alone, here, on a server and on a dry run: a name that was once
+// saved and a file path are refused naming the two there are.
+func TestChainFlagsRefuseAnUnknownWorkflow(t *testing.T) {
+	for _, name := range []string{"custom", "./custom.yaml", "../shipped/default"} {
+		for _, extra := range [][]string{nil, {"--server", "zen"}, {"--dry-run"}} {
+			args := append([]string{"chain", "--name", "shop", "--workflow", name}, extra...)
+			_, _, err := captureOutput(t, func() error { return run(args) })
+			ce := requireCLIError(t, err, codeRefused, "")
+			want := `there is no workflow "` + name + `"; the workflows are default and direct-fix`
+			if ce.message != want {
+				t.Errorf("run(%v) message = %q, want %q", args, ce.message, want)
+			}
+		}
+	}
+}
+
+// TestConfigHasNoWorkflowVerb pins that a workflow can no longer be saved.
+func TestConfigHasNoWorkflowVerb(t *testing.T) {
+	_, _, err := captureOutput(t, func() error { return run([]string{"config", "workflow", "add", "x.yaml"}) })
 	ce := requireCLIError(t, err, codeUsage, "")
-	if !strings.Contains(ce.message, "workflow") {
-		t.Errorf("message = %q, want the server's workflow feature", ce.message)
+	if !strings.Contains(ce.message, `unknown command "workflow"`) {
+		t.Errorf("message = %q, want the unknown command", ce.message)
 	}
 }
 
@@ -37,35 +51,6 @@ func TestChainFlagsServerTakesShippedWorkflow(t *testing.T) {
 	}
 }
 
-// TestChainFlagsServerStillRefusesTaskFrom pins that --server still refuses the
-// inputs no server carries yet, naming the flag and the workflow feature.
-func TestChainFlagsServerStillRefusesTaskFrom(t *testing.T) {
-	for _, args := range [][]string{
-		{"--task", "build it"},
-		{"--task-file", chainPlanArg(t)},
-		{"--from", "review"},
-	} {
-		full := append([]string{"chain", "--name", "shop", "--server", "zen"}, args...)
-		_, _, err := captureOutput(t, func() error { return run(full) })
-		ce := requireCLIError(t, err, codeUsage, "")
-		if !strings.Contains(ce.message, args[0]) || !strings.Contains(ce.message, "workflow feature") {
-			t.Errorf("message = %q, want it to name %s and the workflow feature", ce.message, args[0])
-		}
-	}
-}
-
-// TestChainFlagsTaskExclusive pins that --task and --task-file are refused
-// together, before either is read.
-func TestChainFlagsTaskExclusive(t *testing.T) {
-	_, _, err := captureOutput(t, func() error {
-		return run([]string{"chain", "--name", "shop", "--task", "build it", "--task-file", "task.md"})
-	})
-	ce := requireCLIError(t, err, codeUsage, "")
-	if !strings.Contains(ce.message, "--task") {
-		t.Errorf("message = %q, want it to name --task", ce.message)
-	}
-}
-
 // TestChainFlagsFromNeedsResume pins that --from is refused on a start, naming
 // the --resume it belongs to.
 func TestChainFlagsFromNeedsResume(t *testing.T) {
@@ -78,23 +63,10 @@ func TestChainFlagsFromNeedsResume(t *testing.T) {
 	}
 }
 
-// TestChainFlagsCustomWorkflowStarts pins that a workflow other than the
-// shipped default now parses into a start: the engine can drive it, so no flag
-// combination refuses it before a runtime is built.
-func TestChainFlagsCustomWorkflowStarts(t *testing.T) {
-	opts, err := chainOptionsFrom(t, "--name", "shop", "--plan", "plan.md", "--no-feature", "--workflow", "custom")
-	if err != nil {
-		t.Fatalf("chainOptions(--workflow custom): %v", err)
-	}
-	if opts.Workflow != "custom" {
-		t.Errorf("Workflow = %q, want custom", opts.Workflow)
-	}
-}
-
-// TestChainFlagsParamsParseIntoOptions pins that a dry run carries --param and
-// --task into the start options without starting anything.
+// TestChainFlagsParamsParseIntoOptions pins that a dry run carries --param
+// into the start options without starting anything.
 func TestChainFlagsParamsParseIntoOptions(t *testing.T) {
-	opts, err := chainOptionsFrom(t, "--name", "shop", "--dry-run", "--param", "reviewer=assistant", "--task", "build it")
+	opts, err := chainOptionsFrom(t, "--name", "shop", "--dry-run", "--param", "reviewer=assistant")
 	if err != nil {
 		t.Fatalf("chainOptions: %v", err)
 	}
@@ -103,9 +75,6 @@ func TestChainFlagsParamsParseIntoOptions(t *testing.T) {
 	}
 	if opts.Params["reviewer"] != "assistant" {
 		t.Errorf("Params[reviewer] = %q, want assistant", opts.Params["reviewer"])
-	}
-	if opts.Task != "build it" {
-		t.Errorf("Task = %q, want build it", opts.Task)
 	}
 
 	if _, err := chainOptionsFrom(t, "--name", "shop", "--param", "reviewer"); err == nil {

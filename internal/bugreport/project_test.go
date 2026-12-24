@@ -12,8 +12,8 @@ import (
 )
 
 // TestDefaultBundleCarriesNoContent pins the allow-list rule: the fixture hides
-// a marker in the transcript path, the entry payload, the hook output and the
-// status tail, and none of them may reach either rendering.
+// a marker in the transcript path, the entry payload and the status
+// tail, and none of them may reach either rendering.
 func TestDefaultBundleCarriesNoContent(t *testing.T) {
 	b := fixtureBundle()
 	renders := map[string]string{
@@ -21,7 +21,7 @@ func TestDefaultBundleCarriesNoContent(t *testing.T) {
 		"json":     asJSON(t, b.Doc()),
 	}
 	for what, text := range renders {
-		for _, marker := range []string{transcriptMarker, payloadMarker, hookOutputMarker, tailMarker} {
+		for _, marker := range []string{transcriptMarker, payloadMarker, tailMarker} {
 			if strings.Contains(text, marker) {
 				t.Errorf("the default %s bundle carries %q:\n%s", what, marker, text)
 			}

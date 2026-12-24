@@ -19,8 +19,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/hooks"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/policy"
@@ -30,7 +28,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
-	"github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
 
@@ -58,13 +55,15 @@ type Git interface {
 	// writes a snapshot, so a binding's progress sample is cheap.
 	TreeFingerprint(ctx context.Context, dir string) (string, error)
 	RevListCount(ctx context.Context, dir, from, to string) (int, error)
+	// RevList returns the commits of from..to, oldest first; an empty from names to
+	// alone.
+	RevList(ctx context.Context, dir, from, to string) ([]string, error)
 	BranchExists(ctx context.Context, dir, branch string) (bool, error)
 	CreateBranch(ctx context.Context, dir, branch, commit string) error
 	// CreateTrackingBranch is the existing-branch form of creation: add --branch
 	// uses it when only origin/<name> exists, before CheckoutWorktree.
 	CreateTrackingBranch(ctx context.Context, dir, branch, upstream string) error
 	Remotes(ctx context.Context, dir string) ([]string, error)
-	RemoteURL(ctx context.Context, dir, remote string) (string, error)
 	DeleteBranch(ctx context.Context, dir, branch string) error
 	AddWorktree(ctx context.Context, dir, path, branch, commit string) error
 	// AddDetachedWorktree is AddWorktree without a branch: a throwaway tree
@@ -98,8 +97,7 @@ type Git interface {
 	RefOnRemote(ctx context.Context, dir, ref string) (bool, error)
 	CommitTree(ctx context.Context, dir, tree, parent, message string) (string, error)
 	// InitBare initializes a bare repository at path; an existing bare repo is
-	// left as it is. It is on the runtime so a user-mode server creates the
-	// owner's bare repo through the owner's credentialed git client.
+	// left as it is.
 	InitBare(ctx context.Context, path string) error // CommitAll stages the whole working tree (git add -A) and commits it
 	// with relevo's fixed identity, returning the new HEAD sha, or ("", nil)
 	// when there was nothing to commit.
@@ -119,7 +117,7 @@ type Git interface {
 	// unset key is ("", nil), not an error.
 	Identity(ctx context.Context, dir string) (name, email string, err error)
 	// CurrentBranch names the branch dir has checked out, or "" when HEAD
-	// is detached. add/fork record it as a binding's BaseRef, the branch
+	// is detached. add records it as a binding's BaseRef, the branch
 	// `relevo land` rebases onto.
 	CurrentBranch(ctx context.Context, dir string) (string, error)
 	// Fetch fetches ref from remote, so origin/<ref> resolves afterwards.
@@ -131,15 +129,7 @@ type Git interface {
 	// escape hatch). On a conflict it returns the unmerged paths and aborts
 	// the merge, leaving the worktree as it was.
 	Merge(ctx context.Context, dir, ref string) ([]string, error)
-	// MergeKeep is Merge that leaves a conflict in the tree: it returns the
-	// unmerged paths and keeps the merge in progress, so the builder a fork
-	// routes to can resolve the markers in the tree it is handed.
-	MergeKeep(ctx context.Context, dir, ref string) ([]string, error)
-	// Push pushes branch to remote, force-with-lease when the rebase rewrote
-	// a branch that already exists there.
-	Push(ctx context.Context, dir, remote, branch string, forceWithLease bool) error
-	// RemoteBranchExists reports whether remote already has branch, which
-	// decides whether a push needs the lease.
+	// RemoteBranchExists reports whether remote already has branch.
 	RemoteBranchExists(ctx context.Context, dir, remote, branch string) (bool, error)
 }
 
@@ -159,7 +149,7 @@ type Runtime struct {
 
 	// TmpRoot is the state directory this runtime's rounds and checks create
 	// their per-process entries under, through the store's tmp-entry helpers.
-	// Empty means no per-process dirs: every test, and container mode.
+	// Empty means no per-process dirs, as in most tests.
 	TmpRoot string
 
 	// DiskFree reads the free bytes under a path for the disk preflight; nil
@@ -175,37 +165,18 @@ type Runtime struct {
 	// opencode seam, so no flip is attempted.
 	OpencodeAuth OpencodeAuth
 
-	// Gates is where the availability ledger and the availability history live
-	// the store root's database. A nil Gates means no gates
-	// store is configured -- gates read as empty, and every write is dropped
-	// with an error.
-	//
-	// The ledger map -- which writer lands in which row and which reader
-	// reads it -- is documented at the union that joins the two rows, in
-	// gateunion.go.
-	Gates db.KV
+	// Gates is where the availability ledger and its history live. A nil Gates
+	// means no gates store is configured -- gates read as empty, and every write
+	// is dropped with an error.
+	Gates availability.GateStore
 
-	// GatesDB is the machine-local file Gates is bound to, as a handle that can
-	// open a transaction. It is what the gates document records its write
-	// stamps and its export signal in, so both belong to the same transaction
-	// as the ledger write that caused them. Nil whenever Gates is not that
-	// file, and then a gate write is stamped nowhere and signals nothing.
-	GatesDB *db.DB
-
-	// GatesLocal is the host's machine-local ledger row "ledger", set only on
-	// the server's runtimes beside a Gates bound to the `serve.`-prefixed row.
-	// When it is set, AvailabilityDeps binds Deps.Gates to the union of the
-	// two rows, so both steer served picks and switches exactly as they steer
-	// local ones. Reading the union never double-counts a subject live in both
-	// rows, and writing through it keeps every entry in its own row: a served
-	// write lands in "serve.ledger", never in the host's own.
-	GatesLocal db.KV
-
-	// SyncNow asks for a sync attempt now rather than at the end of the export
-	// debounce, which is what a gate a person just recorded is worth. The daemon
-	// installs its own; nil on a CLI one-shot with no daemon to ask, and then
-	// the next ordinary trigger exports the gate.
-	SyncNow func()
+	// GatesLocal is the host's own ledger, set only on the server's runtimes
+	// beside a Gates that is the server's. When it is set, AvailabilityDeps binds
+	// Deps.Gates to the union of the two (gateunion.go), so both steer served
+	// picks and switches exactly as they steer local ones. Reading the union
+	// never double-counts a subject live in both, and a served write lands in the
+	// server's, never in the host's own.
+	GatesLocal availability.GateStore
 
 	// InFlight counts the live rounds per candidate token across every binding
 	// the resolver knows, leaving out the binding named by its argument. Nil
@@ -216,16 +187,13 @@ type Runtime struct {
 	// must treat nil the same as a machine with no db.
 	DB *db.DB
 
-	// History is the shared file the availability_event and latency_sample rows
-	// are read from and written into, when one is open. It is the shared file,
-	// not the machine-local one Gates and Latency bind, because a history row
-	// travels through the outbox like every other shared row, while a kv
-	// document travels as a document.
+	// History is where the limit and latency histories are read, and the latency
+	// samples written, when a database is open.
 	//
 	// It is separate from DB because the two answer different questions: History
 	// is needed by every surface that renders a gate or a latency figure, so a
 	// runtime with no DB still has one. historyDB resolves the pair for
-	// AvailabilityDeps, so a caller that sets either alone still gets the file.
+	// AvailabilityDeps, so a caller that sets either alone still gets the rows.
 	History *db.DB
 
 	// Config is the database-backed config store newRuntime imports into and
@@ -249,6 +217,39 @@ type Runtime struct {
 	// the daemon logs each once.
 	ConfigWarnings []string
 
+	// ForRound is this runtime narrowed to what one binding's round runs with,
+	// on a host whose rounds bring their own candidates, registry and agents.
+	// Nil means every binding runs with this runtime's own.
+	ForRound func(rt Runtime, b store.Binding) Runtime
+
+	// WithSettings narrows this runtime to one actor's settings of a chain, on a
+	// host that runs other people's. Nil means the settings are this machine's
+	// own.
+	WithSettings func(rt Runtime, s remote.RoundSettings) (Runtime, error)
+
+	// LimitSettings holds one actor's settings of a chain to what this host
+	// allows now. Set where WithSettings is; nil changes nothing.
+	LimitSettings func(rt Runtime, s remote.RoundSettings) remote.RoundSettings
+
+	// RoundOutput is the output label an actor's agent has in the settings a
+	// chain's round runs with; nil reads the config.
+	RoundOutput func(actor, definition string) string
+
+	// CannotRun says why this host cannot run a candidate at all; nil gates
+	// nothing. ForRound sets it.
+	CannotRun func(candidate.Candidate) string
+
+	// NotesTravel is availability.Deps.NotesTravel. ForRound sets it.
+	NotesTravel bool
+
+	// LoginSent is availability.Deps.LoginSent. ForRound sets it.
+	LoginSent func(candidate, login string) bool
+
+	// RoundAgents plans how a launch runs the agents its round brought, and
+	// with write puts their files in the round's own directory. Nil means the
+	// definitions installed in the harness's home. ForRound sets it.
+	RoundAgents func(b store.Binding, kind string, role harness.RoleSpec, write bool) (*harness.RoundAgents, error)
+
 	// Usage reads what a round consumed from the harness's own record.
 	// Nil means every round records Basis unknown, note "no reader".
 	Usage usage.Reader
@@ -262,16 +263,8 @@ type Runtime struct {
 	Fetcher release.Fetcher
 
 	Now       func() time.Time
-	Hooks     hooks.Dispatcher
 	Remote    RemoteClient
 	Transport remote.TreeTransport
-
-	// Sync is the machine-local sync seam: the bounded push-then-pull the
-	// daemon drives after a seal that wrote files and again on the idle
-	// window, with each outcome recorded in the local markers the statusline
-	// reads. Nil means this machine has no sync wired at all, so both
-	// triggers skip and the statusline reads markers nobody writes.
-	Sync *sync.Runner
 
 	// NewID mints a consult id. Nil means a crypto/rand id.
 	NewID func() string
@@ -324,10 +317,10 @@ type Runtime struct {
 	// waiting on still escalates.
 	Waits delivery.WaitClaimStore
 
-	// MasterMinds is the mastermind registry. bind, add, fork and
-	// ask resolve their mastermind through it, and the daemon back-fills a
-	// binding with no MasterMindID set. Nil means no registry is configured
-	// and resolution then fails with ErrNoMasterMind.
+	// MasterMinds is the mastermind registry. bind, add and ask resolve their
+	// mastermind through it, and the daemon back-fills a binding with no
+	// MasterMindID set. Nil means no registry is configured and resolution then
+	// fails with ErrNoMasterMind.
 	MasterMinds mastermind.Registry
 
 	// ProcStart reads a process's start time in Unix seconds, the pid-reuse
@@ -365,6 +358,11 @@ type Runtime struct {
 	// unchanged.
 	CloseServedRound func(ctx context.Context, rt Runtime, b store.Binding) store.Binding
 
+	// KeepServed keeps the commits and the uncommitted work of an owned binding's last
+	// round where they outlive its branch and its worktree. It runs before either goes,
+	// and an error keeps both. Nil on a runtime that serves nobody.
+	KeepServed func(ctx context.Context, rt Runtime, b store.Binding) error
+
 	// FoldCheckCost folds a settled check's measurement into its round's cost
 	// sample, raising the sample's burst to the max. Nil on runtimes without
 	// a cost root, so the local daemon records nothing.
@@ -401,28 +399,14 @@ func (rt Runtime) RoleRegistry() *roles.Registry {
 	return resolve.LegacyRegistry(rt.Candidates, rt.Policy)
 }
 
-// IngestDeps builds internal/ingest's Deps from rt: Git carries through
-// nil-safe (a nil rt.Git converts to a nil ingest.GitFacts, since both are
-// true nil interfaces), and Now is time.Now.
-func IngestDeps(rt Runtime) ingest.Deps {
-	return ingest.Deps{
-		Git: rt.Git,
-		Now: time.Now,
-	}
-}
-
 // AvailabilityDeps builds internal/availability's Deps from rt. Now carries
 // through nil-safe as time.Now, since a zero Runtime has no clock; the roles
 // registry is passed as the lazy builder rt.RoleRegistry, so availability
 // never builds it eagerly.
 //
-// History is historyDB(rt) -- the shared file, whose outbox is the one the sync
-// drains -- while Gates is rt.Gates, the machine-local kv view the ledger lives
-// in. A row that travels and a machine-local record that does not are not the
-// same thing, so they are not the same handle. A served runtime sets
-// GatesLocal beside a prefixed Gates, and Gates then binds to their union
-// (gateunion.go): the server-wide row and the host's own, one gate per
-// subject, every write landing in its own row.
+// A served runtime sets GatesLocal beside the server's Gates, and Gates then binds
+// to their union (gateunion.go): one gate per subject, every write landing in the
+// server's.
 func AvailabilityDeps(rt Runtime) availability.Deps {
 	now := rt.Now
 	if now == nil {
@@ -430,7 +414,7 @@ func AvailabilityDeps(rt Runtime) availability.Deps {
 	}
 	gates := rt.Gates
 	if gates != nil && rt.GatesLocal != nil {
-		gates = gateUnionKV{primary: gates, host: rt.GatesLocal, now: now}
+		gates = gateUnion{GateStore: gates, host: rt.GatesLocal, now: now}
 	}
 	return availability.Deps{
 		Store:        rt.Store,
@@ -441,13 +425,14 @@ func AvailabilityDeps(rt Runtime) availability.Deps {
 		Now:          now,
 		Roles:        rt.Roles,
 		RoleRegistry: rt.RoleRegistry,
-		Local:        rt.GatesDB,
-		SyncNow:      rt.SyncNow,
 		InFlight:     inFlightOf(rt),
+		CannotRun:    rt.CannotRun,
+		NotesTravel:  rt.NotesTravel,
+		LoginSent:    rt.LoginSent,
 	}
 }
 
-// historyDB is the shared file the two history tables are reached through:
+// historyDB is the handle the histories are reached through:
 // History where a runtime sets one, else DB; a runtime that sets neither is
 // a machine with no database and reads empty.
 func historyDB(rt Runtime) *db.DB {
@@ -526,11 +511,6 @@ var ErrRemoteUnavailable = errors.New("no remote client configured; run relevo c
 
 type RemoteClient interface {
 	WhoAmI(ctx context.Context, server string) (remote.WhoAmI, error)
-	// Actor reads a server's answer for one actor, the same answer a create
-	// naming it would get, so a placement probe can decide before anything is
-	// created. A server without the placement feature answers 404.
-	Actor(ctx context.Context, server, actor, candidate string) (remote.ActorView, error)
-	Candidates(ctx context.Context, server string) (remote.CandidatesResponse, error)
 	CreateBinding(ctx context.Context, server string, req remote.CreateBindingRequest) (remote.BindingView, error)
 	GetBinding(ctx context.Context, server, name string) (remote.BindingView, error)
 	// StartRound's retryOnUnreachable is the caller's answer to whether the
@@ -538,7 +518,9 @@ type RemoteClient interface {
 	// dedupes a repeated send may be sent the same round twice.
 	// force carries SendOptions.Force to the server's own seed-cap check, and
 	// is gated on remote.FeatureForce before the call.
-	StartRound(ctx context.Context, server, name string, round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error)
+	// settings is an encoded remote.RoundSettings, gated on
+	// remote.FeatureRoundSettings before the call.
+	StartRound(ctx context.Context, server, name string, round int, plan, settings []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error)
 	RoundFile(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error)
 	RoundFileFrom(ctx context.Context, server, name string, round int, kind string, from int64) (io.ReadCloser, remote.FileRange, error)
 	// RoundArtifacts and RoundArtifact read a closed reader round's artifacts;
@@ -546,7 +528,15 @@ type RemoteClient interface {
 	RoundArtifacts(ctx context.Context, server, name string, round int) (remote.ArtifactList, error)
 	RoundArtifact(ctx context.Context, server, name string, round int, rel string) (io.ReadCloser, error)
 	RoundBundle(ctx context.Context, server, name string, round int, since string) (io.ReadCloser, error)
-	Ack(ctx context.Context, server, name string, round int) (remote.BindingView, error)
+	// Unconfirmed lists the closed rounds the server still waits for this client to
+	// collect, the oldest first. RoundManifest names all of one, RoundContent reads one
+	// of its files from an offset on, and ConfirmRound tells the server that all of it
+	// is held. binding is the server's record id in these three, as it is in
+	// RoundBundle for such a round.
+	Unconfirmed(ctx context.Context, server string) ([]remote.UnconfirmedRound, error)
+	RoundManifest(ctx context.Context, server, binding string, round int) (remote.Manifest, error)
+	RoundContent(ctx context.Context, server, binding string, round int, hash string, from int64) (io.ReadCloser, error)
+	ConfirmRound(ctx context.Context, server, binding string, round int, req remote.ConfirmRequest) error
 	Unavailable(ctx context.Context, server, name, token, reason string, until time.Time) error
 	Available(ctx context.Context, server, subject string) (remote.AvailableResponse, error)
 	Done(ctx context.Context, server, name string) (remote.BindingView, error)

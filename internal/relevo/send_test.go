@@ -14,6 +14,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/delivery"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
@@ -843,6 +844,7 @@ type proberOnlyRunner struct {
 }
 
 func (r proberOnlyRunner) ScopeActive(_ context.Context, unit string) (bool, error) {
+	dbtest.TxLint()
 	return r.active[unit], nil
 }
 
@@ -1509,11 +1511,11 @@ func TestSendBuilderRefusedWhileRoundOpen(t *testing.T) {
 	}
 }
 
-// TestSendRefusedWhileDoneMarkerNotIngested pins that a round whose builder
+// TestSendRefusedWhileDoneMarkerNotTakenIn pins that a round whose builder
 // has already written its completion marker, but whose close the daemon has
-// not yet ingested, is refused: the round is over, and restaging its plan
+// not yet taken in, is refused: the round is over, and restaging its plan
 // would start a second builder the daemon would close on the stale marker.
-func TestSendRefusedWhileDoneMarkerNotIngested(t *testing.T) {
+func TestSendRefusedWhileDoneMarkerNotTakenIn(t *testing.T) {
 	t.Parallel()
 
 	rt, fr := switchSetup(t)
@@ -1568,10 +1570,10 @@ func TestSendRefusedWhileDoneMarkerNotIngested(t *testing.T) {
 	}
 }
 
-// TestSendRefusedWhileReportNotIngested is the same refusal for a round whose
+// TestSendRefusedWhileReportNotTakenIn is the same refusal for a round whose
 // builder wrote only its report: the report alone proves the builder is done,
 // even though the marker has not appeared yet.
-func TestSendRefusedWhileReportNotIngested(t *testing.T) {
+func TestSendRefusedWhileReportNotTakenIn(t *testing.T) {
 	t.Parallel()
 
 	rt, fr := switchSetup(t)
@@ -1653,7 +1655,7 @@ func TestSendAfterExitWithoutReportStillResends(t *testing.T) {
 }
 
 // TestSendProceedsOnceRoundClosed pins that the refusal is tied to the current
-// round, not to the files: once the round closes (the daemon ingests the marker
+// round, not to the files: once the round closes (the daemon takes in the marker
 // and advances), the next round has no marker and the send goes through, staged
 // at the new round's plan path.
 func TestSendProceedsOnceRoundClosed(t *testing.T) {

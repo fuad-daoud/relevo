@@ -4,5 +4,6 @@
   "archived": true,
   "worktree": "/w/alpha",
   "kept_reason": "",
-  "process_stopped": 4242
+  "process_stopped": 4242,
+  "process_err": "gate pid 7: still there"
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -49,6 +50,11 @@ type SendOptions struct {
 	// Force sends a planner actor's seed even when it is over seedMaxBytes: a
 	// planner's input is a seed, and forcing is the explicit escape.
 	Force bool
+	// Settle sets on the binding what this round runs with, when that came with
+	// the round, and returns the log entries that say how it was picked. It is
+	// asked twice, before the checks and again under the lock, so it must only
+	// read. Nil leaves the binding as it is.
+	Settle func(store.Binding) (store.Binding, []store.LogEntry, error)
 }
 
 // RemoteSendDeps holds the remote-send orchestration above the engine as
@@ -89,6 +95,8 @@ type preflight struct {
 	// re-picked between rounds, repickWhy the reason; "" otherwise. When
 	// repickFrom is non-empty, pick is non-nil.
 	repickFrom, repickWhy string
+	// settled is what SendOptions.Settle said under the lock.
+	settled []store.LogEntry
 
 	promptPath, reportPath, donePath string
 	prompt                           string // composePrompt(...) -- computed, never sent
@@ -116,6 +124,8 @@ func Send(ctx context.Context, rt Runtime, name, file string, opts SendOptions) 
 		return SendResult{}, err
 	}
 
+	recordMissingRepo(ctx, rt, pf.b)
+
 	// A remote binding's preflight stops at the read-only checks; the round
 	// itself is still shipped above the engine, which contacts the server.
 	if pf.b.Builder.Remote() {
@@ -128,14 +138,7 @@ func Send(ctx context.Context, rt Runtime, name, file string, opts SendOptions) 
 	repoBaseline := escapeRepoBaseline(ctx, rt, pf.b, baseline)
 	hintRound := pf.b.Round
 
-	// spawned is the process startRound launched, if any: the deferred
-	// failure path after the lock stops a builder this send started but
-	// could not finish recording.
-	var spawned *spawn.ProcHandle
-
-	var round int
-	var driftLineOut string
-	var pickLine string
+	var sent sentRound
 
 	// The whole round advance is one critical section: the daemon rewrites this
 	// same binding on every tick, and a lost update here would re-send a plan
@@ -146,19 +149,34 @@ func Send(ctx context.Context, rt Runtime, name, file string, opts SendOptions) 
 		if err != nil {
 			return err
 		}
-		b, planPath, started, staged, err := stagePlanAndStart(ctx, rt, tx, name, b, pf, opts, baseline, baselineHead)
-		spawned, round = started, staged
+		if opts.Settle != nil {
+			if b, pf.settled, err = opts.Settle(b); err != nil {
+				return err
+			}
+		}
+		stamp := func(b store.Binding, planPath string) sentRound {
+			return stampSentRound(ctx, rt, tx, b, planPath, pf, opts, baseline, baselineHead, repoBaseline, hintRound)
+		}
+		sent, err = stagePlanAndStart(ctx, rt, tx, name, b, pf, opts, baseline, baselineHead, stamp)
 		if err != nil {
 			return err
 		}
-		round, driftLineOut, pickLine, err = stampSentRound(ctx, rt, tx, b, planPath, pf, opts, baseline, baselineHead, repoBaseline, hintRound)
+		if !opts.Defer && sendAfterSpawn != nil {
+			err = sendAfterSpawn(name)
+		}
+		if err == nil {
+			err = tx.SaveWithLog(sent.b, sent.entries...)
+		}
+		if err != nil && !opts.Defer {
+			return rollbackSpawnedBuilder(ctx, rt, tx, sent.b, err)
+		}
 		return err
 	})
 	if err != nil {
-		return SendResult{}, rollbackSpawnedBuilder(ctx, rt, name, spawned, round, err)
+		return SendResult{}, err
 	}
 
-	return SendResult{Round: round, Drift: driftLineOut, Pick: pickLine}, nil
+	return SendResult{Round: sent.b.Round, Drift: sent.drift, Pick: sent.pick}, nil
 }
 
 func recheckSendGuards(ctx context.Context, rt Runtime, tx *store.Tx, name string, opts SendOptions, pf preflight) (store.Binding, error) {
@@ -169,6 +187,9 @@ func recheckSendGuards(ctx context.Context, rt Runtime, tx *store.Tx, name strin
 	// Re-check under the lock, exactly as the preflight's read-only check
 	// did: the chain may have started between the two.
 	if err := chain.RefuseRunningMember(tx, name); err != nil {
+		return store.Binding{}, err
+	}
+	if err := refuseUnsettled(tx, name); err != nil {
 		return store.Binding{}, err
 	}
 	if b.State == store.StateBroken {
@@ -240,87 +261,90 @@ func recheckSendGuards(ctx context.Context, rt Runtime, tx *store.Tx, name strin
 	return b, nil
 }
 
-func stagePlanAndStart(ctx context.Context, rt Runtime, tx *store.Tx, name string, b store.Binding, pf preflight, opts SendOptions, baseline, baselineHead string) (store.Binding, string, *spawn.ProcHandle, int, error) {
+// sentRound is a sent round as it will be saved: the binding and its log entries, and
+// the lines the sender is told.
+type sentRound struct {
+	b           store.Binding
+	entries     []store.LogEntry
+	drift, pick string
+}
+
+// stagePlanAndStart stages the plan and starts the round's process, unless the send is
+// deferred. stamp makes the round that will be saved out of the binding.
+func stagePlanAndStart(ctx context.Context, rt Runtime, tx *store.Tx, name string, b store.Binding, pf preflight, opts SendOptions, baseline, baselineHead string, stamp func(store.Binding, string) sentRound) (sentRound, error) {
 	planPath := rt.Store.PromptPath(name, b.Round)
 	reportPath := rt.Store.ReportPath(name, b.Round)
 	donePath := rt.Store.DonePath(name, b.Round)
 	if err := StagePlan(planPath, pf.body); err != nil {
-		return store.Binding{}, "", nil, 0, fmt.Errorf("stage plan at %s: %w", planPath, err)
+		return sentRound{}, fmt.Errorf("stage plan at %s: %w", planPath, err)
 	}
 
 	text := composePrompt(rt, tx, b, planPath, reportPath, donePath)
 
-	deferred := opts.Defer
-
-	if !deferred {
-		// A live scope for this round means a builder for it is already
-		// alive -- most likely an earlier send started one whose writes
-		// failed. Refuse before spawning a second one; nothing is
-		// saved and the staged plan is removed, like the tier-unsupported
-		// branch below.
-		if unit := scopeUnitName(b); scopeRunning(ctx, rt, unit) {
-			_ = os.Remove(planPath)
-			return store.Binding{}, "", nil, 0, fmt.Errorf("binding %q round %d: scope %s.scope is still running -- a builder for this round is already alive (an earlier send may have started it); inspect it with systemctl --user status %s.scope, and relevo stop %s ends it: %w",
-				name, b.Round, unit, unit, name, ErrScopeActive)
-		}
-		// A reader round runs in a throwaway scratch worktree, never in
-		// b.CWD. Create it from the round's captured baseline
-		// before anything is spawned; if it cannot be created, the round
-		// does not start, and there is never a fallback to b.CWD.
-		if b.Shape == store.ShapeReader {
-			if _, err := housekeep.CreateScratchFrom(ctx, HousekeepDeps(rt), b, b.Round, baselineHead, baseline); err != nil {
-				return store.Binding{}, "", nil, 0, err
-			}
-		}
-		started, err := startRound(ctx, rt, tx, b, text, opts.AllowYolo)
-		if err != nil {
-			if errors.Is(err, harness.ErrTierUnsupported) || errors.Is(err, harness.ErrExtraArgsPermission) {
-				_ = os.Remove(planPath)
-				return store.Binding{}, "", nil, 0, err
-			}
-			// The plan is staged and the round is open; nothing was
-			// started. NEEDS YOU says so in status, and the ledger's
-			// spawn_failed (written by startRound) gates the candidate
-			// for the next pick.
-			b.State = store.StateNeedsYou
-			b.Halt = spawnHaltText(err)
-			b.HaltAt = rt.Now().UTC()
-			// The builder change is still recorded first, so the log
-			// explains why the round was sent to the new candidate.
-			var failEntries []store.LogEntry
-			if pf.pick != nil {
-				failEntries = append(failEntries, resolve.PickEntry(rt.Now().UTC(), b.Round, "builder", *pf.pick))
-			}
-			if saveErr := tx.SaveWithLog(b, failEntries...); saveErr != nil {
-				return store.Binding{}, "", nil, 0, fmt.Errorf("%w; and saving NEEDS YOU failed: %w", err, saveErr)
-			}
-			return store.Binding{}, "", nil, 0, err
-		}
-		b = started
-		h := handleOf(started.Builder)
-		spawned := &h
-		if sendAfterSpawn != nil {
-			if err := sendAfterSpawn(name); err != nil {
-				return store.Binding{}, "", spawned, b.Round, err
-			}
-		}
-		return b, planPath, spawned, b.Round, nil
+	if opts.Defer {
+		return stamp(b, planPath), nil
 	}
-	return b, planPath, nil, 0, nil
+	// A live scope for this round means a builder for it is already
+	// alive -- most likely an earlier send started one whose writes
+	// failed. Refuse before spawning a second one; nothing is
+	// saved and the staged plan is removed, like the tier-unsupported
+	// branch below.
+	if unit := scopeUnitName(b); scopeRunning(ctx, rt, unit) {
+		_ = os.Remove(planPath)
+		return sentRound{}, fmt.Errorf("binding %q round %d: scope %s.scope is still running -- a builder for this round is already alive (an earlier send may have started it); inspect it with systemctl --user status %s.scope, and relevo stop %s ends it: %w",
+			name, b.Round, unit, unit, name, ErrScopeActive)
+	}
+	// A reader round runs in a throwaway scratch worktree, never in
+	// b.CWD. Create it from the round's captured baseline
+	// before anything is spawned; if it cannot be created, the round
+	// does not start, and there is never a fallback to b.CWD.
+	if b.Shape == store.ShapeReader {
+		if _, err := housekeep.CreateScratchFrom(ctx, HousekeepDeps(rt), b, b.Round, baselineHead, baseline); err != nil {
+			return sentRound{}, err
+		}
+	}
+	sent := stamp(b, planPath)
+	started, err := startRound(ctx, rt, tx, sent.b, text, opts.AllowYolo, sent.entries...)
+	if err != nil {
+		if errors.Is(err, harness.ErrTierUnsupported) || errors.Is(err, harness.ErrExtraArgsPermission) {
+			_ = os.Remove(planPath)
+			return sentRound{}, err
+		}
+		// The plan is staged and the round is open; nothing was
+		// started. NEEDS YOU says so in status, and the ledger's
+		// spawn_failed (written by startRound) gates the candidate
+		// for the next pick.
+		b.State = store.StateNeedsYou
+		b.Halt = spawnHaltText(err)
+		b.HaltAt = rt.Now().UTC()
+		// The builder change is still recorded first, so the log
+		// explains why the round was sent to the new candidate.
+		var failEntries []store.LogEntry
+		if pf.pick != nil {
+			failEntries = append(failEntries, resolve.PickEntry(rt.Now().UTC(), b.Round, "builder", *pf.pick))
+		}
+		if saveErr := tx.SaveWithLog(b, failEntries...); saveErr != nil {
+			return sentRound{}, fmt.Errorf("%w; and saving NEEDS YOU failed: %w", err, saveErr)
+		}
+		return sentRound{}, err
+	}
+	sent.b = started
+	return sent, nil
 }
 
-func stampSentRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, planPath string, pf preflight, opts SendOptions, baseline, baselineHead, repoBaseline string, hintRound int) (int, string, string, error) {
+// stampSentRound is what a send saves. It is made before the process is started, as
+// startRound puts it into the record of the start.
+func stampSentRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, planPath string, pf preflight, opts SendOptions, baseline, baselineHead, repoBaseline string, hintRound int) sentRound {
 	// pending collects this round's log entries, so the binding and all of
 	// them are written in one transaction.
-	var pending []store.LogEntry
+	pending := pf.settled[:len(pf.settled):len(pf.settled)]
 
 	late := false
 
 	// The pick entry is filed under the new round, before its plan entry,
-	// so builderForRound attributes the round to the new builder. It goes
-	// after startRound on purpose: an ErrTierUnsupported /
-	// ErrExtraArgsPermission early return saves nothing, so a builder
-	// change that did not happen must not be recorded.
+	// so builderForRound attributes the round to the new builder. Only a round
+	// that started is saved with it: a builder change that did not happen must
+	// not be recorded.
 	var pickLine string
 	if pf.pick != nil {
 		pending = append(pending, resolve.PickEntry(rt.Now().UTC(), b.Round, "builder", *pf.pick))
@@ -344,7 +368,6 @@ func stampSentRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 		}
 	}
 
-	round := b.Round
 	b.RoundBaselineTree = baseline
 	b.RoundBaselineHead = baselineHead
 	b.RoundRepoBaselineTree = repoBaseline
@@ -359,11 +382,14 @@ func stampSentRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 	// The halt that stopped the previous attempt goes with the attempt, all
 	// of it: reason, stamp and the kind naming its episode. A human re-send
 	// is a fresh attempt, so the next halt in this round notifies again.
-	b = ClearHaltFields(b)
+	b = b.WithoutHalt()
 	// An owed notification goes with the halt it was about: the re-send is
 	// the human answering that halt, so the entry it still owes would land
 	// under a round the human has already moved past.
 	b.OwedHalt = nil
+	// What the last close owed goes with it too: this round takes the place of the
+	// repair, and a chain does not move on by a close a person has sent past.
+	b = b.WithoutOwedSteps()
 	b.RoundSwitches = 0
 	b.RoundExcluded = nil
 	b.RoundOOMKills = 0
@@ -404,31 +430,27 @@ func stampSentRound(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 		b.RoundVerify = rt.Policy.VerifyDefault()
 	}
 
-	if err := tx.SaveWithLog(b, pending...); err != nil {
-		return 0, "", "", err
-	}
-	return round, driftLine, pickLine, nil
+	return sentRound{b: b, entries: pending, drift: driftLine, pick: pickLine}
 }
 
-func rollbackSpawnedBuilder(ctx context.Context, rt Runtime, name string, spawned *spawn.ProcHandle, round int, sendErr error) error {
-	if spawned == nil {
-		return sendErr
-	}
+func rollbackSpawnedBuilder(ctx context.Context, rt Runtime, tx *store.Tx, sent store.Binding, sendErr error) error {
 	// The process is running but the send could not record it: stop
 	// it, and say so in its log, before returning. The binding
 	// and its log entries are one transaction, so nothing of this
 	// round was recorded: the previous state stands and the mastermind
-	// may resend.
-	stream := ""
-	if round > 0 {
-		stream = rt.Store.StreamPath(name, round)
-	}
-	kerr := rt.Runner.Kill(context.WithoutCancel(ctx), *spawned, stream)
+	// may resend. It happens under the lock that started the process: the next
+	// holder takes a start that is not settled for one whose relevo died, and
+	// would save the round.
+	name, round, spawned := sent.Name, sent.Round, handleOf(sent.Builder)
+	kerr := rt.Runner.Kill(context.WithoutCancel(ctx), spawned, rt.Store.StreamPath(name, round))
 	if kerr != nil {
 		return fmt.Errorf("%w; and stopping the builder it started (pid %d) failed: %w", sendErr, spawned.PID, kerr)
 	}
 	// The rollback killed the round's process outside stopProcess, so
 	// it removes the temp dir the start prepared.
 	housekeep.RemoveRoundTmp(HousekeepDeps(rt), store.Binding{Name: name}, round)
+	if err := tx.RunnerForget(name, store.PartRound, round); err != nil {
+		slog.Warn("the record of a stopped builder stays", "binding", name, "round", round, "err", err)
+	}
 	return fmt.Errorf("%w; the builder it started (pid %d) was stopped", sendErr, spawned.PID)
 }

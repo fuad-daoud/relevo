@@ -5,17 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 )
 
-var errSimulatedBusy = errors.New("turso: database is busy: database is locked")
+var errSimulatedBusy = errors.New("database is locked")
 
-// simulateEngineBug leaves conn inside a transaction and reports busy, the
-// state the engine leaves behind when a busy BEGIN IMMEDIATE races a commit.
-func simulateEngineBug(ctx context.Context, conn *sql.Conn) error {
+// busyInsideATransaction reports busy and leaves conn inside a transaction, the
+// worst state a failed BEGIN IMMEDIATE could leave behind. SQLite leaves none
+// open, so only a hook reaches the rollback that guards against it.
+func busyInsideATransaction(ctx context.Context, conn *sql.Conn) error {
 	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return err
 	}
@@ -35,7 +34,7 @@ func setBeginHook(t *testing.T, h func(context.Context, *sql.Conn) error) {
 
 func openBusyTestDB(t *testing.T) *DB {
 	t.Helper()
-	d, err := Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := Open(filepath.Join(t.TempDir(), "stores"), Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -66,7 +65,7 @@ func TestTxBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	setBeginHook(t, func(ctx context.Context, conn *sql.Conn) error {
 		calls++
 		if calls == 1 {
-			return simulateEngineBug(ctx, conn)
+			return busyInsideATransaction(ctx, conn)
 		}
 		return realBegin(ctx, conn)
 	})
@@ -92,7 +91,7 @@ func TestTxBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 func TestTxGivesUpOnABusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	d := openBusyTestDB(t)
 	d.beginRetry = 100 * time.Millisecond
-	setBeginHook(t, simulateEngineBugEveryTime)
+	setBeginHook(t, busyInsideATransaction)
 
 	ran := false
 	err := d.Tx(func(*Tx) error {
@@ -109,30 +108,13 @@ func TestTxGivesUpOnABusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	requirePooledConnBegins(t, d)
 }
 
-func simulateEngineBugEveryTime(ctx context.Context, conn *sql.Conn) error {
-	return simulateEngineBug(ctx, conn)
-}
-
-func TestMigrationBusyBeginLeavesTheConnectionUsable(t *testing.T) {
-	d := openBusyTestDB(t)
-	setBeginHook(t, simulateEngineBugEveryTime)
-
-	fsys := fstest.MapFS{"migrations/9999_x.sql": {Data: []byte("SELECT 1;")}}
-	err := applyOneMigration(d.sqlDB, fsys, "9999_x.sql", 9999)
-	if err == nil || !strings.Contains(err.Error(), "begin migration") {
-		t.Fatalf("applyOneMigration = %v, want a begin migration error", err)
-	}
-	setBeginHook(t, nil)
-	requirePooledConnBegins(t, d)
-}
-
 func TestRepairInvalidTextBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	d := openBusyTestDB(t)
 	conn, err := d.sqlDB.Conn(context.Background())
 	if err != nil {
 		t.Fatalf("Conn: %v", err)
 	}
-	setBeginHook(t, simulateEngineBugEveryTime)
+	setBeginHook(t, busyInsideATransaction)
 
 	_, err = repairInvalidText(conn)
 	if !errors.Is(err, ErrBusy) {
@@ -140,5 +122,30 @@ func TestRepairInvalidTextBusyBeginLeavesTheConnectionUsable(t *testing.T) {
 	}
 	_ = conn.Close()
 	setBeginHook(t, nil)
+	requirePooledConnBegins(t, d)
+}
+
+// TestTxDoesNotRetryOnAConnectionItCouldNotRollBack covers a busy BEGIN whose
+// rollback fails: the connection may still be inside a transaction, so another
+// BEGIN on it is not tried.
+func TestTxDoesNotRetryOnAConnectionItCouldNotRollBack(t *testing.T) {
+	d := openBusyTestDB(t)
+	begins := 0
+	setBeginHook(t, func(_ context.Context, conn *sql.Conn) error {
+		begins++
+		if err := conn.Close(); err != nil {
+			return err
+		}
+		return errSimulatedBusy
+	})
+
+	err := d.Tx(func(*Tx) error { return errors.New("the transaction ran") })
+	if !errors.Is(err, ErrBusy) {
+		t.Errorf("Tx = %v, want busy", err)
+	}
+	if begins != 1 {
+		t.Errorf("BEGIN ran %d times, want once", begins)
+	}
+	beginHook = nil
 	requirePooledConnBegins(t, d)
 }

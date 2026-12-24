@@ -15,84 +15,72 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-// TestChainServerTakesWorkflow pins which --workflow values may be combined
-// with --server: empty and shipped names ride the workflow wire path, so the
-// client can post them; anything else still needs a proven workflow server.
-func TestChainServerTakesWorkflow(t *testing.T) {
+// TestServerWithoutChainSettingsIsRefused pins that a server which would run a
+// chain with its own config gets none, neither started nor resumed, and that the
+// one sentence says which side to upgrade.
+func TestServerWithoutChainSettingsIsRefused(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"", "default", "direct-fix"} {
-		if !ChainServerTakesWorkflow(name) {
-			t.Errorf("ChainServerTakesWorkflow(%q) = false, want true", name)
-		}
-	}
-	for _, name := range []string{"custom", "custom.yaml", "/tmp/custom.yaml"} {
-		if ChainServerTakesWorkflow(name) {
-			t.Errorf("ChainServerTakesWorkflow(%q) = true, want false", name)
-		}
-	}
-}
-
-// TestServerChainShippedDirectFixNeedsWorkflowFeature pins the silent-default
-// close: a direct-fix chain against a server without the workflow feature is
-// refused naming the server, the workflow and the missing feature before
-// anything exists, while a server with the feature proceeds on the workflow
-// wire path.
-func TestServerChainShippedDirectFixNeedsWorkflowFeature(t *testing.T) {
-	t.Parallel()
-
-	t.Run("old server refuses", func(t *testing.T) {
-		t.Parallel()
-
-		fr := chainServerFake()
-		rt, fg, _ := chainServerRuntime(t, fr)
-		opts := chainServerOpts(t)
-		opts.Workflow = "direct-fix"
-
-		_, err := ChainStart(context.Background(), rt, opts)
-		if err == nil {
-			t.Fatal("ChainStart = nil, want the workflow-feature refusal")
-		}
-		want := "server zen cannot run workflow direct-fix (missing the \"workflow\" feature)"
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("err = %q, want it to contain %q", err.Error(), want)
+	const want = "server zen does not take a chain's settings; upgrade relevo on server zen"
+	refused := func(t *testing.T, fr *fakeRemote, err error) {
+		t.Helper()
+		if err == nil || err.Error() != want || !errors.Is(err, refusal.ErrRefused) {
+			t.Errorf("err = %v, want the refusal %q", err, want)
 		}
 		for _, c := range fr.calls {
-			if strings.HasPrefix(c, "CreateChain") {
-				t.Errorf("CreateChain called: %v, want it refused beforehand", fr.calls)
+			if !strings.HasPrefix(c, "WhoAmI") {
+				t.Errorf("calls = %v, want only WhoAmI", fr.calls)
 			}
 		}
-		assertNothingCreated(t, rt, fg, "shop")
-	})
-
-	t.Run("new server proceeds", func(t *testing.T) {
-		t.Parallel()
-
+	}
+	for _, name := range []string{"default", "direct-fix"} {
 		fr := chainServerFake()
-		fr.whoAmIResp.Features = append(fr.whoAmIResp.Features, remote.FeatureWorkflow)
-		rt, _, ft := chainServerRuntime(t, fr)
-		ft.snapshotResp = remote.Snapshot{
-			Heads: map[string]string{"refs/relevo/shop/out": seedRemoteBase},
-			Body:  io.NopCloser(strings.NewReader("bundle-bytes")),
-		}
-
+		fr.noChainSettings = true
+		rt, fg, _ := chainServerRuntime(t, fr)
 		opts := chainServerOpts(t)
-		opts.Workflow = "direct-fix"
-		res, err := ChainStart(context.Background(), rt, opts)
-		if err != nil {
-			t.Fatalf("ChainStart: %v", err)
-		}
-		def, err := workflow.Parse(fr.createChainReq.Workflow)
-		if err != nil {
-			t.Fatalf("parse posted Workflow: %v", err)
-		}
-		if def.Name != "direct-fix" {
-			t.Errorf("posted Workflow name = %q, want direct-fix, not the default", def.Name)
-		}
-		if res.Chain.Name != "shop" {
-			t.Errorf("Chain.Name = %q, want shop", res.Chain.Name)
-		}
-	})
+		opts.Workflow = name
+		_, err := ChainStart(context.Background(), rt, opts)
+		refused(t, fr, err)
+		assertNothingCreated(t, rt, fg, "shop")
+	}
+
+	fr := chainServerFake()
+	fr.noChainSettings = true
+	rt, _, _ := chainServerRuntime(t, fr)
+	seedServerChain(t, rt, "shop")
+	_, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop"})
+	refused(t, fr, err)
+}
+
+// TestServerChainPostsDirectFix pins that a direct-fix chain is posted as itself,
+// never as the default.
+func TestServerChainPostsDirectFix(t *testing.T) {
+	t.Parallel()
+
+	fr := chainServerFake()
+	fr.whoAmIResp.Features = append(fr.whoAmIResp.Features, remote.FeatureWorkflow)
+	rt, _, ft := chainServerRuntime(t, fr)
+	ft.snapshotResp = remote.Snapshot{
+		Heads: map[string]string{"refs/relevo/shop/out": seedRemoteBase},
+		Body:  io.NopCloser(strings.NewReader("bundle-bytes")),
+	}
+
+	opts := chainServerOpts(t)
+	opts.Workflow = "direct-fix"
+	res, err := ChainStart(context.Background(), rt, opts)
+	if err != nil {
+		t.Fatalf("ChainStart: %v", err)
+	}
+	def, err := workflow.Parse(fr.createChainReq.Workflow)
+	if err != nil {
+		t.Fatalf("parse posted Workflow: %v", err)
+	}
+	if def.Name != "direct-fix" {
+		t.Errorf("posted Workflow name = %q, want direct-fix, not the default", def.Name)
+	}
+	if res.Chain.Name != "shop" {
+		t.Errorf("Chain.Name = %q, want shop", res.Chain.Name)
+	}
 }
 
 // TestServerChainMixedVersionRefusesDirectFix pins that a mixed-version server
@@ -116,8 +104,8 @@ func TestServerChainMixedVersionRefusesDirectFix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal direct-fix: %v", err)
 		}
-		req := servedChainRequest("shop")
-		req.Workflow = raw
+		req := servedChainRequest(t, rt, "shop", nil)
+		req.Workflow, req.Settings = raw, sentRounds(t, rt, raw, nil)
 		plan, err := ServedChainPreflight(rt, req)
 		if err != nil {
 			t.Fatalf("ServedChainPreflight(direct-fix): %v, want the new server to take it", err)

@@ -91,56 +91,28 @@ func Status(ctx context.Context, rt Runtime) (view.Report, error) {
 		return view.Report{}, err
 	}
 	rep = view.ApplyChains(rt.Store, rep, chains)
-	rep.HandedOver = handedOverRows(rt)
-	return rep, nil
-}
-
-// handedOverRows lists the bindings another machine writes now. A failed read
-// leaves the list empty: the live rows are the report, and this is a footnote.
-func handedOverRows(rt Runtime) []view.HandedOverRow {
-	left, err := rt.Store.Left()
-	if err != nil || len(left) == 0 {
-		return nil
-	}
-	d, err := rt.Store.DB()
-	if err != nil {
-		return nil
-	}
-	labels := map[string]string{}
-	if list, lerr := d.InstallationList(); lerr == nil {
-		counts := map[string]int{}
-		for _, in := range list {
-			if in.Label != "" {
-				counts[in.Label]++
-			}
-		}
-		for _, in := range list {
-			if in.Label != "" && counts[in.Label] == 1 {
-				labels[in.ID] = in.Label
-			}
-		}
-	}
-	seen := map[string]bool{}
-	var out []view.HandedOverRow
-	for _, l := range left {
-		if seen[l.Name] || l.Owner != rt.Store.Owner() {
-			continue
-		}
-		seen[l.Name] = true
-		to := labels[l.ToWriter]
-		if to == "" {
-			to = l.ToWriter
-		}
-		pending, _ := d.OutboxPendingFor(l.RootID)
-		out = append(out, view.HandedOverRow{Name: l.Name, To: to, Kind: l.Kind, NotExported: pending > 0})
-	}
-	return out
+	rep.Uncollected, err = uncollected(rt)
+	return rep, err
 }
 
 // statusRow is one binding's row with no report-wide bulk read: the
 // single-row path, which resolves each fact with its own store call.
 func statusRow(ctx context.Context, rt Runtime, b store.Binding) (view.BindingStatus, error) {
 	return statusRowWith(ctx, rt, b, nil)
+}
+
+// MachineReport is a report without rows: what is so of this machine's data, whoever's builders
+// they are. What of it cannot be read is left out, as it must not take the rows from a status:
+// doctor tells of it.
+func MachineReport(rt Runtime) (rep view.Report) {
+	if d, err := rt.Store.DBIfExists(); err == nil && d != nil {
+		rep.OldCopy, _ = d.OldCopy()
+	}
+	if rt.Config != nil {
+		conflicts, _ := rt.Config.Conflicts()
+		rep.SettingConflicts = view.SettingConflictsOf(conflicts)
+	}
+	return rep
 }
 
 func buildReport(ctx context.Context, rt Runtime, bindings []store.Binding) (view.Report, error) {
@@ -159,7 +131,8 @@ func buildReport(ctx context.Context, rt Runtime, bindings []store.Binding) (vie
 	// `status --json` and the statusline agree.
 	rows = view.SortRows(rows)
 
-	rep := view.Report{Bindings: rows}
+	rep := MachineReport(rt)
+	rep.Bindings = rows
 	rep.Gated = availability.GatesFrom(AvailabilityDeps(rt), loadLedgerOnce(rt))
 	return rep, nil
 }
@@ -311,6 +284,7 @@ func statusLogHead(rt Runtime, b store.Binding, row *view.BindingStatus) ([]stor
 	if err != nil {
 		return nil, err
 	}
+	entries = store.OwnLog(entries)
 	for _, e := range entries {
 		if store.IsPromptKind(e.Kind) && e.Round > row.PlanRound {
 			row.PlanRound = e.Round

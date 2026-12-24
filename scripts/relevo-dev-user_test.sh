@@ -130,10 +130,10 @@ refuses 'a name with a slash is refused' 'invalid sandbox name' \
 refuses 'port 7777 is refused' 'port 7777 is the default' \
 	sh "$script" create demo --port 7777 "$repo" "$dry"
 
-# A name whose socket path would not fit sun_path can never bind, so it is
-# refused before the account is created.
+# The pattern bounds the length too, so a long name is refused before the account
+# is created.
 long=$(printf 'a%.0s' $(seq 1 70))
-refuses 'an over-long socket path is refused' 'sun_path limit' \
+refuses 'an over-long name is refused' 'invalid sandbox name' \
 	sh "$script" create "$long" "$repo" "$dry"
 
 # The create plan runs the clone and the build as the target user, under env -i

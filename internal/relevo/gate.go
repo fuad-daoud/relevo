@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/housekeep"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/text"
@@ -17,15 +18,15 @@ import (
 // the payload: enough to see why it failed, not enough to flood it.
 const gateTailLines = 5
 
-// gateStep advances the gate for a round whose marker exists. Pure with
-// respect to the store: it touches only rt.Runner, the clock and files under
-// the binding dir. Returns the updated binding, and either done == false
-// (the gate is running; caller returns gating) or done == true with the
-// record to attach to the report.
+// gateStep advances the gate for a round whose marker exists. It saves the
+// binding when it started a process, and else leaves that to the caller. It
+// returns the updated binding, and either done == false (the gate is running;
+// the caller returns gating) or done == true with the record to attach to the
+// report.
 //
 //	b.Gate == ""                         -> done, rec == nil          (no gate; zero cost)
 //	rt.Runner == nil                     -> done, rec{Result:"error", Note:"no runner"}
-//	GateRun == nil                       -> Start; on error rec{Result:"error", Note: err}; else GateRun set, KindGate entry appended, done == false
+//	GateRun == nil                       -> Start; on error rec{Result:"error", Note: err}; else GateRun set and saved with a KindGate entry, done == false
 //	GateRun != nil, Alive                -> if now - StartedAt >= timeout: Kill, rec{Result:"timeout"}; else done == false
 //	GateRun != nil, exited               -> code, ok := ExitCode(stream); !ok -> rec{Result:"error", Note:"no exit trailer"}; code == 0 -> "pass"; else "fail"
 //
@@ -43,29 +44,37 @@ func gateStep(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding) (s
 		CPUPin:   housekeep.RoundPinText(b),
 		Timeout:  gateTimeoutFor(b, rt.Policy),
 		Env:      baseEnvEntry(b),
+		Tx:       tx,
 	}
 
 	if rt.Runner == nil {
 		return b, true, &store.GateRecord{Command: b.Gate, Result: "error", Note: "no runner", LogPath: spec.LogPath}, nil
 	}
 
+	began := "gate started: " + b.Gate
+	if b.GateRun != nil {
+		began = "gate restarted (lost to a daemon restart): " + spec.Command
+	}
+	entry := gateLogEntry(rt, b, began)
+	spec.Intent = func(run store.GateRun) launch.Intent {
+		return launch.Intent{Part: store.PartGate, Binding: withGateRun(b, run), Entries: []store.LogEntry{entry}}
+	}
+
 	if b.GateRun == nil {
 		run, rec, err := startGateProc(ctx, rt, spec, 0)
-		if err != nil {
+		if environmentRefusal(err) {
 			// A frozen slice refusal travels typed for chain checks; a round
-			// gate keeps the error record it has always written, worded as
-			// the gate's own refusal. Only a freeze arrives here typed.
+			// gate writes an error record worded as the gate's own refusal.
 			return b, true, frozenGateRecord(rt, spec), nil
 		}
-		if rec != nil {
-			return b, true, rec, err
-		}
-		run.Round = b.Round
-		b.GateRun = &run
-		if err := appendGateLog(rt, tx, b, "gate started: "+b.Gate); err != nil {
+		if err != nil {
 			return b, false, nil, err
 		}
-		return b, false, nil, nil
+		if rec != nil {
+			return b, true, rec, nil
+		}
+		b = withGateRun(b, run)
+		return b, false, nil, tx.SaveWithLog(b, entry)
 	}
 
 	next, done, rec, err := advanceGateProc(ctx, rt, *b.GateRun, spec)
@@ -77,12 +86,8 @@ func gateStep(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding) (s
 		return b, true, frozenGateRecord(rt, spec), nil
 	}
 	if next != nil {
-		next.Round = b.Round
-		b.GateRun = next
-		if err := appendGateLog(rt, tx, b, "gate restarted (lost to a daemon restart): "+spec.Command); err != nil {
-			return b, false, nil, err
-		}
-		return b, false, nil, nil
+		b = withGateRun(b, *next)
+		return b, false, nil, tx.SaveWithLog(b, entry)
 	}
 	if done {
 		b.GateRun = nil
@@ -90,10 +95,17 @@ func gateStep(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding) (s
 	return b, done, rec, err
 }
 
-// appendGateLog records a gate run's start on the binding's log, so the
+// withGateRun is b with run as the gate of its round.
+func withGateRun(b store.Binding, run store.GateRun) store.Binding {
+	run.Round = b.Round
+	b.GateRun = &run
+	return b
+}
+
+// gateLogEntry records a gate run's start on the binding's log, so the
 // mastermind can see when a gate began or was re-run after a restart.
-func appendGateLog(rt Runtime, tx *store.Tx, b store.Binding, note string) error {
-	return tx.AppendLog(b.Name, store.LogEntry{
+func gateLogEntry(rt Runtime, b store.Binding, note string) store.LogEntry {
+	return store.LogEntry{
 		TS:        rt.Now().UTC(),
 		Round:     b.Round,
 		Direction: store.DirToMasterMind,
@@ -101,7 +113,7 @@ func appendGateLog(rt Runtime, tx *store.Tx, b store.Binding, note string) error
 		Path:      rt.Store.GateLogPath(b.Name, b.Round),
 		Note:      note,
 		Confirmed: true,
-	})
+	}
 }
 
 // gateTimeoutFor is the timeout that bounds one gate run: the binding's own

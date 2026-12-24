@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/resolve"
+	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
@@ -33,7 +35,7 @@ func chainServerFake() *fakeRemote {
 	return &fakeRemote{
 		whoAmIResp: remote.WhoAmI{Features: []string{
 			remote.FeatureChain, remote.FeatureReaders, remote.FeatureOrigin,
-			remote.FeaturePlacement, remote.FeatureChainMember, remote.FeatureLabels,
+			remote.FeatureChainMember, remote.FeatureLabels,
 		}},
 		createChainResp: chainServerView("shop", seedRemoteBase),
 	}
@@ -98,7 +100,7 @@ func seedServerChain(t *testing.T, rt Runtime, name string) store.Binding {
 	ctx := context.Background()
 	opts := ChainOptions{Name: name, Feature: "auth", MasterMindID: testMasterMindName}
 	settings := chainSettings(rt.Policy, opts, false, RepoSettings{})
-	members := chainMembersFor(opts, settings, RepoSettings{})
+	members := seededMembers(name)
 	repo := rt.Store.Dir(name)
 	repoRef := captureRepo(ctx, rt, repo)
 	built := make([]store.Binding, 0, len(members))
@@ -382,8 +384,8 @@ func TestChainStartServerPostsOneCreateAndRecordsTheMirror(t *testing.T) {
 	if len(req.Plans) != 1 || req.Plans[0] != "build it" {
 		t.Errorf("create plans = %q, want the plan text", req.Plans)
 	}
-	if req.Settings.ReviewerActor != "reviewer" || req.Settings.PlannerActor != "lite-planner" || req.Settings.MaxCorrections != 3 {
-		t.Errorf("create settings = %+v, want the resolved policy", req.Settings)
+	if got, want := slices.Sorted(maps.Keys(req.Settings)), []string{"builder", "lite-planner", "reviewer"}; !slices.Equal(got, want) {
+		t.Errorf("create settings are of %v, want %v", got, want)
 	}
 	if req.Feature != "auth" {
 		t.Errorf("create feature = %q, want auth", req.Feature)
@@ -391,8 +393,17 @@ func TestChainStartServerPostsOneCreateAndRecordsTheMirror(t *testing.T) {
 	if req.Author == nil || req.Author.Name != "Test User" || req.Author.Email != "test@example.com" {
 		t.Errorf("create author = %+v, want the fake git identity", req.Author)
 	}
-	if len(req.ClientBindingIDs) != 3 {
-		t.Errorf("client binding ids = %v, want one per member", req.ClientBindingIDs)
+	if len(req.ClientActorIDs) != 3 {
+		t.Errorf("client actor ids = %v, want one per member", req.ClientActorIDs)
+	}
+	for _, m := range res.Members {
+		stored, err := rt.Store.RecordID(m.Name)
+		if err != nil {
+			t.Fatalf("RecordID: %v", err)
+		}
+		if id := req.ClientActorIDs[chain.FlowActorName(m.Role)]; id == "" || stored != id {
+			t.Errorf("%s record id = %q, want %q, the one the server was sent", m.Name, stored, id)
+		}
 	}
 	if fr.createChainBundle == nil || string(fr.createChainBundle) != "bundle-bytes" {
 		t.Errorf("bundle = %q, want the snapshot body", fr.createChainBundle)
@@ -525,7 +536,7 @@ func TestServerChainMirrorNeverAdvancesLocally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chainApply on a mirror member: %v", err)
 	}
-	if !store.SameBinding(next, b) {
+	if !sameBinding(t, next, b) {
 		t.Errorf("chainApply changed the mirror: %+v -> %+v", b, next)
 	}
 	if events := chainTrace(t, rt, "shop"); len(events) != 0 {
@@ -738,53 +749,10 @@ func TestChainSweepAndPendingSendSkipServerChains(t *testing.T) {
 	}
 }
 
-// TestServerChainRefusesCustomWorkflowWithoutFeature pins that a custom
-// workflow on a server lacking the workflow feature is refused with the server
-// and feature named, before CreateChain is called.
-func TestServerChainRefusesCustomWorkflowWithoutFeature(t *testing.T) {
-	t.Parallel()
-
-	fr := chainServerFake()
-	rt, fg, _ := chainServerRuntime(t, fr)
-	const customYAML = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: done
-`
-	wfPath := filepath.Join(t.TempDir(), "custom.yaml")
-	if err := os.WriteFile(wfPath, []byte(customYAML), 0o644); err != nil {
-		t.Fatalf("write workflow: %v", err)
-	}
-
-	opts := chainServerOpts(t)
-	opts.Workflow = wfPath
-
-	_, err := ChainStart(context.Background(), rt, opts)
-	if err == nil {
-		t.Fatal("ChainStart = nil, want refusal for server missing workflow feature")
-	}
-	wantMsg := fmt.Sprintf("server zen cannot run workflow %s (missing the \"workflow\" feature)", wfPath)
-	if !strings.Contains(err.Error(), wantMsg) {
-		t.Errorf("err = %q, want it to contain %q", err.Error(), wantMsg)
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "CreateChain") {
-			t.Errorf("CreateChain called: %v, want it refused beforehand", fr.calls)
-		}
-	}
-	assertNothingCreated(t, rt, fg, "shop")
-}
-
-// TestServerChainOldServerRefusesTakenMemberName pins that the name-collision
-// guard is not lost on the old-server path: without the workflow feature the
-// client derives the member names itself, so a member name already bound
-// locally still refuses the start before any create.
-func TestServerChainOldServerRefusesTakenMemberName(t *testing.T) {
+// TestServerChainRefusesTakenMemberName pins that a member name already bound on
+// this machine refuses the start before any create: the mirror would have no
+// place for it.
+func TestServerChainRefusesTakenMemberName(t *testing.T) {
 	t.Parallel()
 
 	fr := chainServerFake()
@@ -809,47 +777,9 @@ func TestServerChainOldServerRefusesTakenMemberName(t *testing.T) {
 	assertNothingCreated(t, rt, fg, "shop")
 }
 
-// TestServerChainDefaultOnOldServerSendsSettings pins the new-client/old-server
-// compatibility: when the server lacks the workflow feature, the default
-// workflow sends settings and client binding ids.
-func TestServerChainDefaultOnOldServerSendsSettings(t *testing.T) {
-	t.Parallel()
-
-	fr := chainServerFake()
-	rt, _, ft := chainServerRuntime(t, fr)
-	ft.snapshotResp = remote.Snapshot{
-		Heads: map[string]string{"refs/relevo/shop/out": seedRemoteBase},
-		Body:  io.NopCloser(strings.NewReader("bundle-bytes")),
-	}
-
-	opts := chainServerOpts(t)
-	res, err := ChainStart(context.Background(), rt, opts)
-	if err != nil {
-		t.Fatalf("ChainStart: %v", err)
-	}
-
-	req := fr.createChainReq
-	if len(req.Workflow) != 0 {
-		t.Errorf("create Workflow = %s, want empty for old server", req.Workflow)
-	}
-	if req.Settings.ReviewerActor != "reviewer" || req.Settings.MaxCorrections != 3 {
-		t.Errorf("create Settings = %+v, want resolved settings", req.Settings)
-	}
-	if len(req.ClientBindingIDs) != 3 {
-		t.Errorf("ClientBindingIDs = %v, want 3 entries", req.ClientBindingIDs)
-	}
-	if len(req.ClientActorIDs) != 0 {
-		t.Errorf("ClientActorIDs = %v, want empty", req.ClientActorIDs)
-	}
-	if res.Chain.Name != "shop" {
-		t.Errorf("Chain.Name = %q, want shop", res.Chain.Name)
-	}
-}
-
-// TestServerChainSendsWorkflowWhenFeaturePresent pins the new-client/new-server
-// path: when the server advertises the workflow feature, the client sends the
-// workflow definition and actor IDs, omitting settings.
-func TestServerChainSendsWorkflowWhenFeaturePresent(t *testing.T) {
+// TestServerChainSendsTheWorkflowAndActorIDs pins that the client sends the
+// workflow definition and one id per actor of it.
+func TestServerChainSendsTheWorkflowAndActorIDs(t *testing.T) {
 	t.Parallel()
 
 	fr := chainServerFake()
@@ -876,12 +806,6 @@ func TestServerChainSendsWorkflowWhenFeaturePresent(t *testing.T) {
 	}
 	if def.Name != "default" {
 		t.Errorf("Workflow name = %q, want default", def.Name)
-	}
-	if req.Settings != (remote.ChainSettings{}) {
-		t.Errorf("Settings = %+v, want empty zero value", req.Settings)
-	}
-	if len(req.ClientBindingIDs) != 0 {
-		t.Errorf("ClientBindingIDs = %v, want empty", req.ClientBindingIDs)
 	}
 	used := workflow.UsedActors(def)
 	if len(req.ClientActorIDs) != len(used) {
@@ -1077,171 +1001,73 @@ func TestServerChainMembersComeFromView(t *testing.T) {
 	}
 }
 
-// TestChainServerRequestCarriesPinsByPart pins the legacy create's pins: a
-// settings create carries the CLI's part-keyed pins verbatim, and an unpinned
-// one carries none.
-func TestChainServerRequestCarriesPinsByPart(t *testing.T) {
+// TestServerChainCreateNamesTheActorsAPersonPinned pins the pinned start: the
+// named candidate is the first its actor is sent with, the actor is named beside
+// it, and an unpinned start names none.
+func TestServerChainCreateNamesTheActorsAPersonPinned(t *testing.T) {
 	t.Parallel()
 
-	pins := map[string]string{"builder": "opencode/test/m", "reviewer": "claude/test/m"}
-	opts := ChainOptions{Name: "shop", Feature: "auth", Candidates: pins}
-	plan := chainServerPlan{repoID: strings.Repeat("a", 64), base: seedRemoteBase}
-	req := chainServerRequest(opts, plan, chainServerIDs{})
-	if !reflect.DeepEqual(req.Candidates, pins) {
-		t.Errorf("candidates = %v, want the part-keyed pins %v", req.Candidates, pins)
-	}
-	if len(req.Workflow) != 0 {
-		t.Errorf("workflow = %s, want empty for a settings create", req.Workflow)
-	}
-
-	bare := chainServerRequest(ChainOptions{Name: "shop"}, plan, chainServerIDs{})
-	if bare.Candidates != nil {
-		t.Errorf("candidates = %v, want nil for an unpinned create", bare.Candidates)
-	}
-	raw, err := json.Marshal(bare)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if bytes.Contains(raw, []byte(`"candidates"`)) {
-		t.Errorf("wire body = %s, want no candidates key for an unpinned create", raw)
-	}
-}
-
-// TestChainServerRequestRekeysPinsByActor pins the workflow create's pins: a
-// workflow create carries them keyed by actor, as the server names the
-// members, with an unknown part riding along for the preflight to refuse.
-func TestChainServerRequestRekeysPinsByActor(t *testing.T) {
-	t.Parallel()
-
-	members := []chainMember{
-		{part: chain.MemberBuilder, name: "shop", actor: "builder"},
-		{part: chain.MemberReviewer, name: "shop-rev", actor: "reviewer"},
-		{part: chain.MemberPlanner, name: "shop-plan", actor: "lite-planner"},
-	}
-	pins := map[string]string{
-		"builder":  "opencode/test/m",
-		"planner":  "claude/test/m",
-		"security": "claude/test/m",
-	}
-	opts := ChainOptions{Name: "shop", Feature: "auth", Candidates: pins}
-	plan := chainServerPlan{
-		hasWorkflow: true, def: workflow.Definition{Name: "custom"},
-		repoID: strings.Repeat("a", 64), base: seedRemoteBase, members: members,
-	}
-	req := chainServerRequest(opts, plan, chainServerIDs{byActor: map[string]string{"builder": "id-1"}})
-	want := map[string]string{
-		"builder":      "opencode/test/m",
-		"lite-planner": "claude/test/m",
-		"security":     "claude/test/m",
-	}
-	if !reflect.DeepEqual(req.Candidates, want) {
-		t.Errorf("candidates = %v, want the actor-keyed pins %v", req.Candidates, want)
-	}
-}
-
-// TestServerChainCreateCarriesPinsToTheServer pins the whole pinned start: a
-// workflow create posts actor-keyed pins and a settings create part-keyed
-// ones, each resolved without a client-side registry refusal.
-func TestServerChainCreateCarriesPinsToTheServer(t *testing.T) {
-	t.Parallel()
-
-	t.Run("workflow create keys pins by actor", func(t *testing.T) {
-		t.Parallel()
-
-		fr := chainServerFake()
-		fr.whoAmIResp.Features = append(fr.whoAmIResp.Features, remote.FeatureWorkflow)
-		rt, _, ft := chainServerRuntime(t, fr)
-		ft.snapshotResp = remote.Snapshot{
-			Heads: map[string]string{"refs/relevo/shop/out": seedRemoteBase},
-			Body:  io.NopCloser(strings.NewReader("bundle-bytes")),
-		}
-
-		opts := chainServerOpts(t)
-		opts.Candidates = map[string]string{"builder": "opencode/test/m", "planner": "claude/test/m"}
-		if _, err := ChainStart(context.Background(), rt, opts); err != nil {
-			t.Fatalf("ChainStart: %v", err)
-		}
-		want := map[string]string{"builder": "opencode/test/m", "lite-planner": "claude/test/m"}
-		if !reflect.DeepEqual(fr.createChainReq.Candidates, want) {
-			t.Errorf("candidates = %v, want the actor-keyed pins %v", fr.createChainReq.Candidates, want)
-		}
-		if len(fr.createChainReq.ClientActorIDs) == 0 {
-			t.Error("client actor ids are empty, want one per member")
-		}
-	})
-
-	t.Run("settings create keys pins by part", func(t *testing.T) {
-		t.Parallel()
-
-		fr := chainServerFake()
-		rt, _, ft := chainServerRuntime(t, fr)
-		ft.snapshotResp = remote.Snapshot{
-			Heads: map[string]string{"refs/relevo/shop/out": seedRemoteBase},
-			Body:  io.NopCloser(strings.NewReader("bundle-bytes")),
-		}
-
-		opts := chainServerOpts(t)
-		opts.Candidates = map[string]string{"builder": "opencode/test/m"}
-		if _, err := ChainStart(context.Background(), rt, opts); err != nil {
-			t.Fatalf("ChainStart: %v", err)
-		}
-		want := map[string]string{"builder": "opencode/test/m"}
-		if !reflect.DeepEqual(fr.createChainReq.Candidates, want) {
-			t.Errorf("candidates = %v, want the part-keyed pins %v", fr.createChainReq.Candidates, want)
-		}
-	})
-}
-
-// TestServerChainPinnedCreateRefusesAnUnknownActor pins the guarded member
-// computation: a pinned workflow create whose definition names an actor the
-// client does not configure is refused before anything is posted, while the
-// same unpinned create skips the computation and posts.
-func TestServerChainPinnedCreateRefusesAnUnknownActor(t *testing.T) {
-	t.Parallel()
-
-	runtimeWithoutPlanner := func(t *testing.T, fr *fakeRemote) (Runtime, *fakeTransport) {
+	start := func(t *testing.T, pins map[string]string) (remote.CreateChainRequest, error) {
 		t.Helper()
-		rt, _, ft := chainServerRuntime(t, fr)
-		fr.whoAmIResp.Features = append(fr.whoAmIResp.Features, remote.FeatureWorkflow)
+		fr := chainServerFake()
+		rt, _, _ := chainServerRuntime(t, fr)
+		rt.Candidates = candidateSet(t, chainPinCandidatesJSON)
 		rows := chainRemoteRows()
-		delete(rows, "lite-planner")
+		rows["reviewer"] = roles.Row{Candidates: []string{"claude/test/m", "claude/test/alt"}}
 		rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
-		ft.snapshotResp = remote.Snapshot{
-			Heads: map[string]string{"refs/relevo/shop/out": seedRemoteBase},
-			Body:  io.NopCloser(strings.NewReader("bundle-bytes")),
-		}
-		return rt, ft
+		opts := chainServerOpts(t)
+		opts.Candidates = pins
+		_, err := ChainStart(context.Background(), rt, opts)
+		return fr.createChainReq, err
 	}
 
-	t.Run("pinned", func(t *testing.T) {
-		t.Parallel()
+	req, err := start(t, map[string]string{"reviewer": "claude/test/alt", "planner": "claude/test/m"})
+	if err != nil {
+		t.Fatalf("ChainStart: %v", err)
+	}
+	if want := []string{"lite-planner", "reviewer"}; !slices.Equal(req.Named, want) {
+		t.Errorf("named = %v, want the actors %v", req.Named, want)
+	}
+	if got := settingsRefs(req.Settings["reviewer"]); len(got) != 2 || got[0] != "claude/test/alt" {
+		t.Errorf("reviewer candidates = %v, want the named claude/test/alt first", got)
+	}
 
-		fr := chainServerFake()
-		rt, _ := runtimeWithoutPlanner(t, fr)
-		opts := chainServerOpts(t)
-		opts.Candidates = map[string]string{"builder": "opencode/test/m"}
-		_, err := ChainStart(context.Background(), rt, opts)
-		if err == nil {
-			t.Fatal("ChainStart = nil, want the unknown-actor refusal")
+	if req, err = start(t, nil); err != nil || len(req.Named) != 0 {
+		t.Errorf("unpinned start = %v named, %v; want none", req.Named, err)
+	}
+	for what, tc := range map[string]struct {
+		pins map[string]string
+		want string
+	}{
+		"a candidate of another actor": {map[string]string{"builder": "claude/test/alt"}, `does not serve actor "builder"`},
+		"a part the chain has not":     {map[string]string{"security": "claude/test/m"}, "has no security member to pin"},
+	} {
+		if req, err = start(t, tc.pins); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", what, err, tc.want)
 		}
-		if !strings.Contains(err.Error(), "lite-planner") {
-			t.Errorf("err = %q, want it to name the unconfigured actor", err.Error())
+		if req.Name != "" {
+			t.Errorf("%s: a chain was posted", what)
 		}
-		if len(fr.createChainReq.Plans) != 0 {
-			t.Errorf("create = %+v, want nothing posted after the refusal", fr.createChainReq)
-		}
-	})
+	}
+}
 
-	t.Run("unpinned", func(t *testing.T) {
-		t.Parallel()
+// TestServerChainRefusesAnUnknownActor pins that an actor this machine does not
+// configure is refused before anything is posted: the server has nothing but
+// what this machine sends for it.
+func TestServerChainRefusesAnUnknownActor(t *testing.T) {
+	t.Parallel()
 
-		fr := chainServerFake()
-		rt, _ := runtimeWithoutPlanner(t, fr)
-		if _, err := ChainStart(context.Background(), rt, chainServerOpts(t)); err != nil {
-			t.Fatalf("ChainStart(unpinned) = %v, want the server to resolve the members", err)
-		}
-		if len(fr.createChainReq.Plans) == 0 {
-			t.Error("create carries no plans, want the posted create")
-		}
-	})
+	fr := chainServerFake()
+	rt, fg, _ := chainServerRuntime(t, fr)
+	rows := chainRemoteRows()
+	delete(rows, "lite-planner")
+	rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
+	_, err := ChainStart(context.Background(), rt, chainServerOpts(t))
+	if !errors.Is(err, resolve.ErrUnknownRole) || !strings.Contains(err.Error(), "lite-planner") {
+		t.Errorf("err = %v, want the unknown-actor refusal naming lite-planner", err)
+	}
+	if len(fr.calls) != 0 {
+		t.Errorf("calls = %v, want none after a local refusal", fr.calls)
+	}
+	assertNothingCreated(t, rt, fg, "shop")
 }

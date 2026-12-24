@@ -48,7 +48,7 @@ func overlaySwapBinding(existing, fresh store.Binding, m chainMember) store.Bind
 }
 
 // applyServedRepin overlays one served member's stored binding with its
-// re-pin's pick from the server's own registry, inside the caller's lock.
+// re-pin's pick from the settings the chain was sent, inside the caller's lock.
 // The pin's token comes from the preflight's resolution, which already
 // refused a pin no candidate serves, and the pick re-resolves it so the
 // member's kind and tier match the pinned candidate. A refused pick leaves
@@ -80,6 +80,7 @@ func overlayServedSwapBinding(existing store.Binding, m chainMember, pick served
 	existing.Shape = m.shape
 	existing.Builder.Kind = pick.kind
 	existing.BuilderCandidate = pick.token
+	existing.BuilderAccount = pick.account
 	existing.BuilderPinned = pick.pinned
 	existing.Tier = pick.tier
 	return existing
@@ -237,7 +238,7 @@ func chainResumeSwapLocal(ctx context.Context, rt Runtime, tx *store.Tx, c db.Ch
 	return c, tx.ChainPut(c)
 }
 
-func chainResumeSwapServed(rt Runtime, tx *store.Tx, c db.ChainRow, builder store.Binding, add, swap []chainMember, rows []db.ChainMemberRow, snap *chainResumeSnapshot) (db.ChainRow, error) {
+func chainResumeSwapServed(rt Runtime, tx *store.Tx, c db.ChainRow, builder store.Binding, add, swap []chainMember, rows []db.ChainMemberRow, snap *chainResumeSnapshot, opts ResumeOptions) (db.ChainRow, error) {
 	if builder.Serve == nil {
 		return c, fmt.Errorf("chain %s has a served builder with no serve facts", c.Name)
 	}
@@ -261,6 +262,7 @@ func chainResumeSwapServed(rt Runtime, tx *store.Tx, c db.ChainRow, builder stor
 		bare: builder.Serve.BareRepo, base: builder.Base, feature: c.Feature, ticket: c.Ticket,
 		subdir:     builder.Subdir,
 		authorName: builder.Serve.AuthorName, authorEmail: builder.Serve.AuthorEmail,
+		installation: opts.ClientInstallation, clientIDs: opts.ClientActorIDs,
 		plans: c.Plans, settings: set,
 		now: rt.Now().UTC(),
 	}
@@ -281,14 +283,11 @@ func chainResumeSwapServed(rt Runtime, tx *store.Tx, c db.ChainRow, builder stor
 
 // chainResumeSyncMembers adds or swaps the planned members the definition now
 // needs, validating candidate gating and shapes before writing anything.
-func chainResumeSyncMembers(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, snap *chainResumeSnapshot) (db.ChainRow, error) {
-	actors := rt.RoleRegistry().WorkflowActors()
-	planned, err := chain.MemberNames(c.Name, def, actors)
+func chainResumeSyncMembers(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, snap *chainResumeSnapshot, opts ResumeOptions) (db.ChainRow, error) {
+	members, err := chainMembersOf(rt, c.Name, def)
 	if err != nil {
 		return c, err
 	}
-	keeper := chain.WriterKeeper(def, workflow.UsedActors(def), actors)
-	members := chainWorkflowMembers(def, planned, keeper)
 	rows, err := chainFlowMembers(tx, c)
 	if err != nil {
 		return c, err
@@ -302,7 +301,7 @@ func chainResumeSyncMembers(ctx context.Context, rt Runtime, tx *store.Tx, c db.
 		return c, fmt.Errorf("chain %s has no builder member to place the new members beside: %w", c.Name, err)
 	}
 	if builder.Owner != "" {
-		return chainResumeSwapServed(rt, tx, c, builder, add, swap, rows, snap)
+		return chainResumeSwapServed(rt, tx, c, builder, add, swap, rows, snap, opts)
 	}
 	return chainResumeSwapLocal(ctx, rt, tx, c, builder, add, swap, rows, snap)
 }

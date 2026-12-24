@@ -28,14 +28,16 @@ type chainWFStart struct {
 	// start's ChainResult names the tier that supplied the check.
 	gateRes resolve.GateResolution
 	// cleanupRes is the cleanup resolution the start line reports.
-	cleanupRes   CleanupResolution
-	repo         string
-	ticket       string
-	bodies       [][]byte
-	in           workflow.StartInputs
-	planned      []chain.PlannedMember
-	members      []chainMember
-	resolutions  map[string]resolve.Resolution
+	cleanupRes  CleanupResolution
+	repo        string
+	ticket      string
+	bodies      [][]byte
+	in          workflow.StartInputs
+	planned     []chain.PlannedMember
+	members     []chainMember
+	resolutions map[string]resolve.Resolution
+	// rounds is what every actor of def runs with until the chain ends.
+	rounds       remote.ChainRoundSettings
 	placements   map[string]resolve.PlacementResolution
 	remote       *chainRemotePlan
 	mastermind   store.Endpoint
@@ -46,12 +48,12 @@ type chainWFStart struct {
 	subdir string
 }
 
-// chainStartWorkflow starts a chain that runs the named user workflow: it
-// resolves and validates the definition, cuts the worktree, creates one
+// chainStartWorkflow starts a chain on this machine that runs def: it resolves
+// the params and validates the definition, cuts the worktree, creates one
 // member per actor the workflow uses, and stores the definition with the
 // engine's start state.
-func chainStartWorkflow(ctx context.Context, rt Runtime, opts ChainOptions) (ChainResult, error) {
-	plan, err := chainResolveWorkflowStart(ctx, rt, opts)
+func chainStartWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (ChainResult, error) {
+	plan, err := chainResolveWorkflowStart(ctx, rt, opts, def)
 	if err != nil {
 		return ChainResult{}, err
 	}
@@ -60,8 +62,8 @@ func chainStartWorkflow(ctx context.Context, rt Runtime, opts ChainOptions) (Cha
 
 // chainResolveWorkflowStart runs every precondition of a workflow start
 // read-only.
-func chainResolveWorkflowStart(ctx context.Context, rt Runtime, opts ChainOptions) (chainWFStart, error) {
-	plan, err := chainResolveWorkflowBase(ctx, rt, opts)
+func chainResolveWorkflowStart(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (chainWFStart, error) {
+	plan, err := chainResolveWorkflowBase(ctx, rt, opts, def)
 	if err != nil {
 		return chainWFStart{}, err
 	}
@@ -74,13 +76,9 @@ func chainResolveWorkflowStart(ctx context.Context, rt Runtime, opts ChainOption
 	return chainResolveWorkflowRemote(ctx, rt, opts, plan)
 }
 
-// chainResolveWorkflowBase resolves the definition, the repository, and the
-// workflow params read-only, seeding the start plan.
-func chainResolveWorkflowBase(ctx context.Context, rt Runtime, opts ChainOptions) (chainWFStart, error) {
-	def, _, err := resolve.ResolveWorkflow(rt.Config, opts.Workflow)
-	if err != nil {
-		return chainWFStart{}, err
-	}
+// chainResolveWorkflowBase resolves the repository and the definition's params
+// read-only, seeding the start plan.
+func chainResolveWorkflowBase(ctx context.Context, rt Runtime, opts ChainOptions, def workflow.Definition) (chainWFStart, error) {
 	// The chain's repository is resolved before the params are computed: the
 	// gate param and the chain settings both read the repository's own
 	// settings.
@@ -137,29 +135,45 @@ func chainResolveWorkflowMembers(ctx context.Context, rt Runtime, opts ChainOpti
 	if plan.bodies, err = chainPlanBodiesFor(opts); err != nil {
 		return chainWFStart{}, err
 	}
-	given := workflow.Given{Plans: len(plan.bodies) > 0, Task: opts.Task != ""}
+	given := workflow.Given{Plans: len(plan.bodies) > 0}
 	if err := chainValidateWorkflow(rt, plan.def, given); err != nil {
 		return chainWFStart{}, err
 	}
 
-	actors := rt.RoleRegistry().WorkflowActors()
-	planned, err := chain.MemberNames(opts.Name, plan.def, actors)
-	if err != nil {
+	if plan.planned, err = chain.MemberNames(opts.Name, plan.def, rt.RoleRegistry().WorkflowActors()); err != nil {
 		return chainWFStart{}, err
 	}
-	plan.planned = planned
-	plan.keeper = chain.WriterKeeper(plan.def, workflow.UsedActors(plan.def), actors)
-	if cap := chain.NameCap(opts.Name, planned); len(opts.Name) > cap {
-		return chainWFStart{}, refusal.New("chain name %q exceeds %d characters (the longest member suffix is %s)", opts.Name, cap, chain.LongestMemberSuffix(opts.Name, planned))
+	plan.keeper = chain.WriterKeeper(plan.def, workflow.UsedActors(plan.def), rt.RoleRegistry().WorkflowActors())
+	if plan.members, err = chainNewMembers(rt, opts.Name, plan.def); err != nil {
+		return chainWFStart{}, err
 	}
-	plan.members = chainWorkflowMembers(plan.def, planned, plan.keeper)
-	if err := chainFreeNames(rt, plan.members); err != nil {
+	if plan.rounds, err = buildChainRounds(rt, plan.def, chainPinsByActor(opts.Candidates, plan.members), nil); err != nil {
+		return chainWFStart{}, err
+	}
+	if rt, err = rt.withChainRounds(plan.rounds); err != nil {
 		return chainWFStart{}, err
 	}
 	if plan.resolutions, err = chainResolveActors(rt, plan.members, plan.repoActors, opts.Candidates); err != nil {
 		return chainWFStart{}, err
 	}
 	return plan, nil
+}
+
+// chainNewMembers is the members a chain called name starts with, refusing a name
+// their suffixes leave no room for and one that is taken.
+func chainNewMembers(rt Runtime, name string, def workflow.Definition) ([]chainMember, error) {
+	planned, err := chain.MemberNames(name, def, rt.RoleRegistry().WorkflowActors())
+	if err != nil {
+		return nil, err
+	}
+	if cap := chain.NameCap(name, planned); len(name) > cap {
+		return nil, refusal.New("chain name %q exceeds %d characters (the longest member suffix is %s)", name, cap, chain.LongestMemberSuffix(name, planned))
+	}
+	members, err := chainMembersOf(rt, name, def)
+	if err != nil {
+		return nil, err
+	}
+	return members, chainFreeNames(rt, members)
 }
 
 // chainResolveWorkflowPlacements resolves every member's placement read-only
@@ -174,9 +188,6 @@ func chainResolveWorkflowPlacements(ctx context.Context, rt Runtime, opts ChainO
 		res := plan.resolutions[part]
 		res.Placement = p
 		plan.resolutions[part] = res
-	}
-	if err := chainRefuseForkPlacedWriter(opts, plan.def, plan); err != nil {
-		return chainWFStart{}, err
 	}
 
 	rec, haveRec, err := resolveVerbMasterMind(rt, opts.MasterMindID)
@@ -193,7 +204,7 @@ func chainResolveWorkflowPlacements(ctx context.Context, rt Runtime, opts ChainO
 	for i := range plan.bodies {
 		items[i] = rt.Store.ChainPlanPath(opts.Name, i+1)
 	}
-	plan.in = workflow.StartInputs{Plans: items, Task: opts.Task}
+	plan.in = workflow.StartInputs{Plans: items}
 	return plan, nil
 }
 
@@ -210,6 +221,9 @@ func chainResolveWorkflowRemote(ctx context.Context, rt Runtime, opts ChainOptio
 		}
 		if chainHasCheckStep(plan.def) && !remote.HasFeature(plan.remote.who, remote.FeatureCheck) {
 			return chainWFStart{}, refusal.New("chain %s places a writer on server %s, which lacks the %q feature", plan.planned[0].Name, plan.remote.server, remote.FeatureCheck)
+		}
+		if err := checkWriterToSend(plan.rounds, plan.keeper, plan.def, plan.repo); err != nil {
+			return chainWFStart{}, err
 		}
 	}
 	return plan, nil
@@ -229,34 +243,6 @@ func chainRefuseReaderBuilder(def workflow.Definition, actors map[string]workflo
 		return refusal.New("chain builder actor %q must be a writer actor, not a reader", name)
 	}
 	return nil
-}
-
-// chainRefuseForkPlacedWriter refuses a workflow with a fork step on a server
-// or on a placed writer, naming W4 as not supported yet.
-func chainRefuseForkPlacedWriter(opts ChainOptions, def workflow.Definition, plan chainWFStart) error {
-	if !workflowHasFork(def) {
-		return nil
-	}
-	if opts.Server != "" {
-		return refusal.New("workflow %s has a fork step: forks on a server are not supported yet (W4)", def.Name)
-	}
-	for _, m := range plan.members {
-		if m.writer {
-			if p := plan.placements[m.part]; !p.Local() {
-				return refusal.New("workflow %s has a fork step: forks on placed writer %s are not supported yet (W4)", def.Name, m.name)
-			}
-		}
-	}
-	return nil
-}
-
-func workflowHasFork(def workflow.Definition) bool {
-	for _, step := range def.Steps {
-		if step.Fork != nil {
-			return true
-		}
-	}
-	return false
 }
 
 // chainValidateWorkflowOpts refuses a bad name or feature choice before
@@ -293,14 +279,31 @@ func chainValidateWorkflow(rt Runtime, def workflow.Definition, given workflow.G
 		Actors: rt.RoleRegistry().WorkflowActors(),
 		Given:  &given,
 		Seeds:  workflow.ShippedSeeds(),
-		Workflow: func(name string) (workflow.Definition, bool) {
-			d, _, err := resolve.ResolveWorkflow(rt.Config, name)
-			return d, err == nil
-		},
 	}
-	problems := workflow.Validate(def, env)
+	return chainRefuseProblems(def, workflow.Validate(def, env))
+}
+
+// chainValidateSent is chainValidateWorkflow for a chain another machine sent.
+// It sends the actors the chain can reach and no other, so one that only a step
+// cut by the params names is unknown here and no problem: the sender, which has
+// it, checked that step.
+func chainValidateSent(rt Runtime, def workflow.Definition, given workflow.Given) error {
+	used := workflow.UsedActors(def)
+	env := workflow.Env{Actors: rt.RoleRegistry().WorkflowActors(), Given: &given, Seeds: workflow.ShippedSeeds()}
+	problems := slices.DeleteFunc(workflow.Validate(def, env), func(p workflow.Problem) bool {
+		actor := workflow.RenderParams(def, def.Steps[p.Step].Run)
+		return chainUnknownActor(p) && !slices.Contains(used, actor)
+	})
+	return chainRefuseProblems(def, problems)
+}
+
+func chainUnknownActor(p workflow.Problem) bool {
+	return p.Rule == workflow.RuleKind && strings.Contains(p.Detail, "unknown actor")
+}
+
+func chainRefuseProblems(def workflow.Definition, problems []workflow.Problem) error {
 	for _, p := range problems {
-		if p.Rule == workflow.RuleKind && strings.Contains(p.Detail, "unknown actor") {
+		if chainUnknownActor(p) {
 			return refusal.Classed(resolve.ErrUnknownRole, fmt.Sprintf("%s (define it with: relevo config set actors.%s ...)", p, workflow.RenderParams(def, def.Steps[p.Step].Run)))
 		}
 	}
@@ -379,10 +382,16 @@ type chainPreparedWorkflow struct {
 	remote  bool
 	gate    string
 	unwind  func()
+	// saved is whether the chain is in the store, which then needs all that was made for it.
+	saved bool
+}
+
+func (p chainWFStart) remoteBuilder() bool {
+	return len(p.placements) > 0 && !p.placements[chain.MemberBuilder].Local()
 }
 
 func chainBuildStartMembers(ctx context.Context, rt Runtime, opts ChainOptions, plan chainWFStart) ([]store.Binding, chainBase, func(), bool, error) {
-	remote := len(plan.placements) > 0 && !plan.placements[chain.MemberBuilder].Local()
+	remote := plan.remoteBuilder()
 	if remote {
 		synth := chainStartPlan{
 			settings: plan.settings, repo: plan.repo, ticket: plan.ticket,
@@ -459,7 +468,7 @@ func chainPrepareWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pl
 	if rt.Now != nil {
 		now = rt.Now
 	}
-	row, err := chainRow(opts, plan.settings, plan.members, rowBase, planPaths, now())
+	row, err := chainRow(opts, plan.settings, plan.rounds, plan.members, rowBase, planPaths, now())
 	if err != nil {
 		if !remote {
 			chainRollback(ctx, rt, plan.repo, rowBase.worktree, rowBase.branch)
@@ -478,6 +487,7 @@ func chainPrepareWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pl
 		return chainPreparedWorkflow{}, fmt.Errorf("encode chain workflow: %w", err)
 	}
 	start, acts := workflow.Start(plan.def, plan.in)
+	start.Starting = chainResumeStarting(start, acts, false)
 	stateJSON, err := json.Marshal(start)
 	if err != nil {
 		if !remote {
@@ -501,44 +511,51 @@ func chainPrepareWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pl
 	}, nil
 }
 
-// chainPersistAndStartWorkflow writes the row, members and notes under the
-// caller's transaction, copies plans, and runs the start actions.
-func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx, prep chainPreparedWorkflow) (ChainResult, error) {
-	if err := tx.CreateChain(prep.row, prep.built); err != nil {
-		return ChainResult{}, err
-	}
-	if err := chainAppendPickNotes(tx, rt, prep.plan.members, prep.plan.resolutions); err != nil {
-		return ChainResult{}, err
-	}
-	stored, err := chainStoredMembers(rt, prep.plan.members)
-	if err != nil {
-		return ChainResult{}, err
-	}
+// chainPersistAndStartWorkflow copies the plans, writes the row, members and notes
+// under the caller's transaction, and runs the start actions.
+//
+// The row is saved with its first start marked, and the plans are there before it: a
+// relevo that dies after the save leaves a chain that the next one starts from them.
+func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx, prep *chainPreparedWorkflow) (ChainResult, error) {
 	if err := chainCopyPlans(rt, prep.opts.Name, prep.plan.bodies); err != nil {
-		return ChainResult{}, fmt.Errorf("chain %q started, but copying its plans failed: %w", prep.opts.Name, err)
+		return ChainResult{}, fmt.Errorf("copy the plans of chain %q: %w", prep.opts.Name, err)
 	}
-	if prep.opts.Task != "" {
-		if err := writeChainTask(rt, prep.opts.Name, prep.opts.Task); err != nil {
-			return ChainResult{}, fmt.Errorf("chain %q started, but writing its task failed: %w", prep.opts.Name, err)
-		}
+	if err := tx.CreateChain(prep.row, prep.built); err != nil {
+		chainRemovePlans(rt, prep.opts.Name, len(prep.plan.bodies))
+		return ChainResult{}, err
 	}
-
-	st := prep.start
-	for _, act := range prep.acts {
-		if err := chainRunAction(ctx, rt, tx, prep.row, prep.plan.def, prep.start, &st, workflow.Event{}, act); err != nil {
-			return ChainResult{}, err
-		}
+	prep.saved = true
+	stored, err := chainStoredMembers(rt, prep.plan.members)
+	if err == nil {
+		err = chainAppendPickNotes(tx, rt, prep.plan.members, prep.plan.resolutions)
 	}
-	return chainStartResult(tx, prep, prep.row, stored), nil
+	if err == nil {
+		err = chainRunStartActions(ctx, rt, tx, prep.row, prep.plan.def, prep.start, prep.acts)
+	}
+	if err != nil {
+		return ChainResult{}, chainStartFailedOnceSaved(ctx, rt, tx, prep.opts.Name, err)
+	}
+	return chainStartResult(tx, *prep, prep.row, stored), nil
 }
 
 func chainCreateWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, plan chainWFStart) (ChainResult, error) {
+	rt, err := rt.withChainRounds(plan.rounds)
+	if err != nil {
+		return ChainResult{}, err
+	}
+	release := func() {}
+	if !plan.remoteBuilder() {
+		if release, err = holdCut(ctx, rt); err != nil {
+			return ChainResult{}, err
+		}
+	}
+	defer release()
 	prep, err := chainPrepareWorkflow(ctx, rt, opts, plan)
 	if err != nil {
 		return ChainResult{}, err
 	}
 	defer func() {
-		if prep.unwind != nil {
+		if prep.unwind != nil && !prep.saved {
 			prep.unwind()
 		}
 	}()
@@ -546,42 +563,20 @@ func chainCreateWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pla
 	var res ChainResult
 	if err := rt.Store.WithLock(func(tx *store.Tx) error {
 		var perr error
-		res, perr = chainPersistAndStartWorkflow(ctx, rt, tx, prep)
+		res, perr = chainPersistAndStartWorkflow(ctx, rt, tx, &prep)
 		return perr
 	}); err != nil {
-		if !prep.remote {
+		if !prep.remote && !prep.saved {
 			chainRollback(ctx, rt, plan.repo, prep.rowBase.worktree, prep.rowBase.branch)
 		}
 		return ChainResult{}, err
 	}
-	prep.unwind = nil
 	if prep.remote {
 		if err := chainSendPending(ctx, rt); err != nil {
 			return ChainResult{}, fmt.Errorf("chain %q started, but its remote member could not be handed its round: %w", prep.opts.Name, err)
 		}
 	}
 	return res, nil
-}
-
-// chainRunStartActions runs a start's actions in one critical section, after
-// the row exists.
-func chainRunStartActions(ctx context.Context, rt Runtime, name string, def workflow.Definition, start workflow.State, acts []workflow.Action) error {
-	return rt.Store.WithLock(func(tx *store.Tx) error {
-		c, err := tx.Chain(name)
-		if err != nil {
-			return err
-		}
-		st, err := chain.WorkflowState(c)
-		if err != nil {
-			return err
-		}
-		for _, act := range acts {
-			if err := chainRunAction(ctx, rt, tx, c, def, st, &st, workflow.Event{}, act); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
 
 func chainMemberWriter(members []chainMember, name string) bool {
@@ -591,9 +586,4 @@ func chainMemberWriter(members []chainMember, name string) bool {
 		}
 	}
 	return false
-}
-
-// writeChainTask writes a chain's task-input copy so {{task}} can render it.
-func writeChainTask(rt Runtime, name, task string) error {
-	return os.WriteFile(rt.Store.ChainTaskPath(name), []byte(task), 0o644)
 }

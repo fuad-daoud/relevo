@@ -14,6 +14,9 @@ type ServerEntry struct {
 	Fingerprint string `json:"fingerprint,omitempty"` // sha256:<hex>
 	CA          string `json:"ca,omitempty"`          // "" (pin) | "system"
 	Insecure    bool   `json:"insecure,omitempty"`
+	// Audience is what a request is signed for when the entry is no server but a machine of
+	// the owner, whose address and certificate come from its pairing.
+	Audience string `json:"-"`
 }
 
 type Servers map[string]ServerEntry // key: the server's short name
@@ -73,6 +76,8 @@ func AudienceOf(entry ServerEntry) (string, error) {
 		return "", errors.New("url has no host")
 	}
 	switch {
+	case entry.Audience != "":
+		return entry.Audience, nil
 	case entry.Insecure, entry.CA == "system":
 		return HostAudience(u.Hostname()), nil
 	default:

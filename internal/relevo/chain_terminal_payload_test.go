@@ -139,17 +139,18 @@ func TestLegacyPayloadOffRepairArmKeepsTodayText(t *testing.T) {
 		return raw
 	}
 	def := mustRaw(workflow.Default())
-	two, err := workflow.Parse([]byte(`name: twogates
-inputs: { plans: optional }
-params: { gate: make check, budget: 0 }
-start: build
-steps:
-  build: { run: builder, seed: "build it", on: { done: gate-a } }
-  gate-a: { check: "{{params.gate}}", on: { green: gate-b, red: arm } }
-  gate-b: { check: "{{params.gate}}", on: { green: done, red: arm } }
-  arm: { run: builder, seed: "fix it",
-         budget: { max: "{{params.budget}}", per: build, then: gate-a },
-         on: { done: gate-a } }
+	two, err := workflow.Parse([]byte(`{
+  "name": "default",
+  "inputs": {"plans": "optional"},
+  "params": {"gate": "make check", "budget": 0},
+  "start": "build",
+  "steps": {
+    "build": {"run": "builder", "seed": "build it", "on": {"done": "gate-a"}},
+    "gate-a": {"check": "{{params.gate}}", "on": {"green": "gate-b", "red": "arm"}},
+    "gate-b": {"check": "{{params.gate}}", "on": {"green": "done", "red": "arm"}},
+    "arm": {"run": "builder", "seed": "fix it", "budget": {"max": "{{params.budget}}", "per": "build", "then": "gate-a"}, "on": {"done": "gate-a"}}
+  }
+}
 `))
 	if err != nil {
 		t.Fatalf("parse two-check workflow: %v", err)
@@ -247,5 +248,36 @@ func TestHaltPayloadOnChangesRequestedKeepsToday(t *testing.T) {
 	}
 	if strings.Contains(got, "--from") {
 		t.Errorf("payload %q names --from on a correction-budget halt", got)
+	}
+}
+
+// TestHaltPayloadOfAChainThatCannotRunNamesOnlyTheClose pins both sites on a
+// chain whose resume is always refused: even where a check would be re-run, the
+// payload offers the close alone.
+func TestHaltPayloadOfAChainThatCannotRunNamesOnlyTheClose(t *testing.T) {
+	t.Parallel()
+
+	custom := workflow.Default()
+	custom.Name = "my-own"
+	def, err := json.Marshal(custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := workflow.State{Status: workflow.StatusHalted, At: "repair"}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := db.ChainRow{Name: "shop", Branch: "relevo/shop",
+		Status: string(chain.StatusHalted), WorkflowJSON: def, StateJSON: raw}
+	mirror := c
+	mirror.Server, mirror.Reason = "zen", chain.CannotRun(c)
+	for site, got := range map[string]string{
+		"workflow": wfPayloadOfRow(t, c, st),
+		"mirror":   chainTerminalPayload(mirror, 0),
+	} {
+		if !strings.Contains(got, " `relevo done shop` closes it.") || strings.Contains(got, "--resume") || strings.Contains(got, "--from") {
+			t.Errorf("%s payload = %q, want the close alone", site, got)
+		}
 	}
 }

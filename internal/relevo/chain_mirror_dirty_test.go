@@ -87,8 +87,7 @@ func remoteDoneViewOf(b store.Binding, dirtyCommit string) remote.BindingView {
 // pull and the sync install one closed round.
 func mirrorCatchUp(t *testing.T, rt Runtime, b store.Binding, dirtyCommit string) {
 	t.Helper()
-	a := &catchUpAck{
-		Server: "zen", Name: b.Name, Round: b.Round, BindingRound: b.Round,
+	a := &closedRound{
 		View:       remoteDoneViewOf(b, dirtyCommit),
 		HaveReport: true, HaveDiff: true,
 	}

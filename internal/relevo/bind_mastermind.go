@@ -9,7 +9,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// resolveVerbMasterMind is how bind, add, fork and ask get their mastermind:
+// resolveVerbMasterMind is how bind, add and ask get their mastermind:
 // flag > env > host > session. ref is the caller's --mastermind value; ""
 // resolves from the environment, the parent process and its session.
 //

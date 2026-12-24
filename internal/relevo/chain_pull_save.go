@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -12,7 +13,7 @@ import (
 // clearSettledPollFacts drops the poll's queue and live facts once the round
 // has left the queue and stopped running. A queued or running round's facts are
 // the poll's: the chain view carries neither, so clearing them here would undo
-// the poll's write on every tick and resync the shared row.
+// the poll's write on every tick and rewrite the shared row.
 func clearSettledPollFacts(b *store.Binding, state remote.RoundState) {
 	if state == remote.RoundQueued || state == remote.RoundRunning {
 		return
@@ -47,4 +48,18 @@ func chainPullPutIfChanged(tx *store.Tx, snap, row db.ChainRow) error {
 		return nil
 	}
 	return tx.ChainPut(row)
+}
+
+// pulledPin is the mirror member b with the pin its server has. The candidate
+// comes with it, or a resume would keep the one named before; without a pin the
+// candidate is left to the poll, which logs a switch.
+func pulledPin(b store.Binding, mv remote.ChainMemberView) store.Binding {
+	b.BuilderPinned = mv.Pinned
+	if !mv.Pinned {
+		return b
+	}
+	if ref, err := candidate.ParseRef(mv.View.Candidate); err == nil {
+		b.BuilderCandidate, b.Builder.Kind = mv.View.Candidate, ref.Harness
+	}
+	return b
 }

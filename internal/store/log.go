@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
 
@@ -117,12 +116,11 @@ func HasKind(entries []LogEntry, round int, dir Direction, kind Kind) bool {
 // RoundOpen reports whether round is open: a prompt went out for it and no
 // report has come back. This is the one definition of "open" in the system.
 //
-// It lives here because three readers need it and none of them can import each
-// other: the daemon and the served view decide whether a round is in flight,
-// `stop` decides whether there is something to stop, and the history ingest
-// decides what a round's outcome was. Two spellings of the condition would
-// disagree, showing a closed round as open (so `stop` refuses to end it) or an
-// open one as closed.
+// It lives here because its readers cannot import each other: the daemon and
+// the served view decide whether a round is in flight, `stop` decides whether
+// there is something to stop, and a round's row takes its outcome from it. Two
+// spellings of the condition would disagree, showing a closed round as open (so
+// `stop` refuses to end it) or an open one as closed.
 //
 // The log is the whole answer, not the binding's state word: a round that has a
 // prompt and no report is open whatever the state says, so a halt, a pause or a
@@ -132,11 +130,22 @@ func RoundOpen(entries []LogEntry, round int) bool {
 	return HasPrompt(entries, round) && !HasKind(entries, round, DirToMasterMind, KindReport)
 }
 
+// RoundInFlight is RoundOpen for a local binding. A remote binding's round can
+// be prompted on its server -- a chain started there sends its own prompts -- so
+// its log here may hold no prompt for a round that is running; for it, a current
+// round with no report yet is in flight.
+func RoundInFlight(b Binding, entries []LogEntry) bool {
+	if b.Builder.Remote() {
+		return b.Round > 0 && !HasKind(entries, b.Round, DirToMasterMind, KindReport)
+	}
+	return RoundOpen(entries, b.Round)
+}
+
 // LogEntry is one relayed message. An unconfirmed DirToMasterMind entry is also
 // relevo's pending-delivery record, which makes a crash mid-delivery
 // recoverable without a second file.
 type LogEntry struct {
-	// Seq is the 1-based position in the log; appendLog overwrites whatever a
+	// Seq is the 1-based position in the log; a save overwrites whatever a
 	// caller passed.
 	Seq         int        `json:"seq,omitempty"`
 	TS          time.Time  `json:"ts"`
@@ -322,7 +331,7 @@ func (s *Store) ClearAdmitIndex(name string, idx int) error {
 }
 
 func (t *Tx) AppendLog(name string, e LogEntry) error {
-	return t.s.appendLog(name, e)
+	return t.appendLog(name, e)
 }
 
 func (t *Tx) ReadLog(name string) ([]LogEntry, error) {
@@ -377,56 +386,29 @@ func (t *Tx) ClaimableForMasterMindThrough(name string, round int) ([]PendingEnt
 
 // appendLog stamps TS when the caller left it zero and assigns Seq from the
 // binding's stored events.
-func (s *Store) appendLog(name string, e LogEntry) error {
-	if err := ValidName(name); err != nil {
+func (t *Tx) appendLog(name string, e LogEntry) error {
+	s := t.s
+	if err := s.ownName(name); err != nil {
 		return err
 	}
 	d, err := s.dbForWrite()
 	if err != nil {
 		return err
 	}
-	rec, ok, err := d.RecordGet(s.owner, name)
+	cur, err := s.live(d, name)
 	if err != nil {
 		return fmt.Errorf("append log for %q: %w", name, err)
 	}
 	// The log belongs to a binding the store already knows, exactly as
 	// log.jsonl was a file inside the binding's directory.
-	if !ok {
+	if cur == nil {
 		return fmt.Errorf("append log for %q: %w", name, ErrNotFound)
 	}
-
-	n, err := d.EventMaxSeq(rec.ID)
-	if err != nil {
-		return err
-	}
-	if n >= s.maxLog() {
-		return fmt.Errorf("log exceeds %d entries", s.maxLog())
-	}
-
-	ev, err := encodeEvent(e, n+1)
-	if err != nil {
-		return err
-	}
-
 	if err := s.ensureBindingDir(name); err != nil {
 		return fmt.Errorf("create binding dir: %w", err)
 	}
-
-	return d.EventAppend(rec.ID, ev)
-}
-
-// encodeEvent is shared by appendLog and SaveWithLog so both write identical
-// rows.
-func encodeEvent(e LogEntry, seq int) (db.RecordEvent, error) {
-	if e.TS.IsZero() {
-		e.TS = time.Now().UTC()
-	}
-	e.Seq = seq
-	encoded, err := json.Marshal(e)
-	if err != nil {
-		return db.RecordEvent{}, fmt.Errorf("encode log entry: %w", err)
-	}
-	return recordEventOf(e, string(encoded)), nil
+	save := bindingSave{s: s, id: cur.row.ID, cur: cur, b: cur.b, entries: []LogEntry{e}}
+	return t.commitSave(d, &save)
 }
 
 // readLog returns every entry in order; a binding with no record yields nil,
@@ -435,45 +417,21 @@ func (s *Store) readLog(name string) ([]LogEntry, error) {
 	if s.onReadLog != nil {
 		s.onReadLog(name)
 	}
-	d, err := s.dbForRead()
-	if err != nil {
-		return nil, err
-	}
-	if d == nil {
-		return nil, nil
-	}
-	rec, ok, err := d.RecordGet(s.owner, name)
-	if err != nil {
-		return nil, fmt.Errorf("read log for %q: %w", name, err)
-	}
-	if !ok {
-		return nil, nil
-	}
-	events, err := d.EventsOf(rec.ID, 0)
-	if err != nil {
-		return nil, fmt.Errorf("read log for %q: %w", name, err)
-	}
-	return logEntriesOf(events)
+	return s.readLogAfter(name, 0)
 }
 
 // readLogAfter returns the entries whose Seq is greater than after; a log with
 // no such entry yields nil, nil.
 func (s *Store) readLogAfter(name string, after int) ([]LogEntry, error) {
 	d, err := s.dbForRead()
-	if err != nil {
+	if err != nil || d == nil {
 		return nil, err
 	}
-	if d == nil {
-		return nil, nil
+	id, err := s.liveID(d, name)
+	if err != nil || id == "" {
+		return nil, err
 	}
-	rec, ok, err := d.RecordGet(s.owner, name)
-	if err != nil {
-		return nil, fmt.Errorf("read log for %q: %w", name, err)
-	}
-	if !ok {
-		return nil, nil
-	}
-	events, err := d.EventsOf(rec.ID, after)
+	events, err := d.EventsAfter(id, after)
 	if err != nil {
 		return nil, fmt.Errorf("read log for %q: %w", name, err)
 	}
@@ -514,73 +472,4 @@ func (s *Store) pendingForMasterMindThrough(name string, round int) ([]PendingEn
 	}
 
 	return pending, nil
-}
-
-// confirmIndex marks the idx'th event in Seq order as delivered by route.
-//
-// It patches the entry's JSON through a map[string]json.RawMessage, so a key a
-// newer relevo wrote survives this binary. It takes an index rather than
-// re-deriving "the entry we must have meant", so callers holding the lock
-// across pendingForMasterMind and this call confirm exactly the entry they read.
-func (s *Store) confirmIndex(name string, idx int, route string) error {
-	// This write does not pass through read, and the name still becomes a path
-	// in the sibling helpers, so it takes the same first-line refusal.
-	if err := ValidName(name); err != nil {
-		return err
-	}
-	d, err := s.dbForWrite()
-	if err != nil {
-		return err
-	}
-	rec, ok, err := d.RecordGet(s.owner, name)
-	if err != nil {
-		return fmt.Errorf("read log for %q: %w", name, err)
-	}
-	var events []db.RecordEvent
-	if ok {
-		if events, err = d.EventsOf(rec.ID, 0); err != nil {
-			return fmt.Errorf("read log for %q: %w", name, err)
-		}
-	}
-	if idx < 0 || idx >= len(events) {
-		return fmt.Errorf("confirm entry %d for %q: log has %d entries", idx, name, len(events))
-	}
-	ev := events[idx]
-	if ev.Confirmed {
-		return nil
-	}
-
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(ev.JSON), &m); err != nil {
-		return fmt.Errorf("decode log entry %d for %q: %w", idx, name, err)
-	}
-
-	now := time.Now().UTC()
-	delivered, err := json.Marshal(now)
-	if err != nil {
-		return fmt.Errorf("encode delivered_at: %w", err)
-	}
-	m["confirmed"] = json.RawMessage("true")
-	m["delivered_at"] = delivered
-	if route != "" {
-		encodedRoute, err := json.Marshal(route)
-		if err != nil {
-			return fmt.Errorf("encode route: %w", err)
-		}
-		m["route"] = encodedRoute
-	}
-
-	// Seq is written through so a reader of the JSON alone still sees it.
-	encodedSeq, err := json.Marshal(ev.Seq)
-	if err != nil {
-		return fmt.Errorf("encode seq: %w", err)
-	}
-	m["seq"] = encodedSeq
-
-	patched, err := json.Marshal(m)
-	if err != nil {
-		return fmt.Errorf("encode log entry: %w", err)
-	}
-
-	return d.EventConfirm(rec.ID, ev.Seq, now, route, string(patched))
 }

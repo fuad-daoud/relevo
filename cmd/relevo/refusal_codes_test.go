@@ -122,6 +122,18 @@ func TestSendBusyIsRefusedWithAWayOut(t *testing.T) {
 			wantNext: "relevo stop",
 			wantText: "scope is still running",
 		},
+		{
+			name:     "unsettled start",
+			err:      refusal.Classed(relevo.ErrStartUnsettled, "plb: cannot tell whether that process runs"),
+			wantNext: "relevo unbind",
+			wantText: "plb: cannot tell",
+		},
+		{
+			name:     "unsettled start of a chain",
+			err:      refusal.Classed(relevo.ErrChainUnsettled, "plc: cannot tell whether that process runs"),
+			wantNext: "relevo chain --resume",
+			wantText: "plc: cannot tell",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -161,6 +173,8 @@ func TestBusySentinelsAreRefusals(t *testing.T) {
 		{"builder busy", relevo.ErrBuilderBusy},
 		{"report pending", relevo.ErrReportPending},
 		{"scope active", relevo.ErrScopeActive},
+		{"unsettled start", relevo.ErrStartUnsettled},
+		{"unsettled start of a chain", relevo.ErrChainUnsettled},
 	} {
 		wrapped := fmt.Errorf("binding %q (pid 1): %w", "plb", c.sent)
 		if !errors.Is(wrapped, c.sent) {
@@ -314,12 +328,16 @@ func TestWriteErrorChainCreateFailuresAreCoded(t *testing.T) {
 	}
 }
 
-func TestWaitFailureMapsOnlyNotFoundToBindingNotFound(t *testing.T) {
+func TestWaitFailureMapsEachCauseToItsCode(t *testing.T) {
 	t.Parallel()
 
 	code, next, ok := codedOf(t, waitFailure(fmt.Errorf("smoke: %w", store.ErrNotFound)))
 	if !ok || code != codeBindingNotFound || next != "relevo status --all" {
 		t.Fatalf("waitFailure(ErrNotFound) = (%q, %q, %v)", code, next, ok)
+	}
+	code, next, ok = codedOf(t, waitFailure(&store.OtherMachineError{Name: "smoke", Asked: "workshop/smoke", Machine: "workshop-id"}))
+	if !ok || code != codeRefused || next != "" {
+		t.Fatalf("waitFailure(ErrOtherMachine) = (%q, %q, %v), want refused", code, next, ok)
 	}
 	code, _, ok = codedOf(t, waitFailure(errors.New("boom")))
 	if !ok || code != codeInternal {

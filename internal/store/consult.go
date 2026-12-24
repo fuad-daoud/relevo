@@ -26,8 +26,8 @@ const (
 //
 // It is deliberately not a Binding: a consult has no round counter, no diff
 // baseline, no worktree and no persistent session, and modelling it as a
-// Binding would leave every one of those fields dead while forcing Status, gc,
-// Fork and doctor to filter it out.
+// Binding would leave every one of those fields dead while forcing Status, gc
+// and doctor to filter it out.
 //
 // "Read-only" describes how the role is configured, not something relevo
 // enforces: a consult's writes are not observable to relevo, so the role is a
@@ -63,6 +63,9 @@ type Consult struct {
 	// Note is why a silent consult gave up; empty for running and done.
 	Note string `json:"note,omitempty"`
 }
+
+// Live reports whether the consult has a process, or is about to have one.
+func (c Consult) Live() bool { return c.State == ConsultSpawning || c.State == ConsultRunning }
 
 // consultAlias is Consult without its methods, for the ordinary decode.
 type consultAlias Consult

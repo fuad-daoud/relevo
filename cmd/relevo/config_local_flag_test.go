@@ -53,9 +53,6 @@ func TestLocalFlagSendsAnyEditLocal(t *testing.T) {
 	// shortcut for "a machine field", it is "this machine only", and a caller
 	// who asks for it gets it whatever the path was.
 	for _, sec := range config.Sections {
-		if sec == config.Sync {
-			continue
-		}
 		var local recordingWriter
 		if err := writeConfigSection(&local, sec, edited, true); err != nil {
 			t.Fatalf("writeConfigSection(%s, local): %v", sec, err)

@@ -12,7 +12,7 @@ stop rather than improvise -- is in the injected relevo guide
 (`internal/mastermind/guide.md`), not here. What
 follows is what is specific to this machine and this repo.
 
-- Candidates, actors and policy live in relevo.db; `relevo config` shows and
+- Candidates, actors and policy live in relevo's databases; `relevo config` shows and
   edits them. A builder's order is its actor's candidate list
   (`actors.builder.candidates`), and `relevo config` shows the current pick.
 - relevo stops a builder *process* in exactly four places: `relevo done` and
@@ -26,8 +26,8 @@ follows is what is specific to this machine and this repo.
   bind --resume` restores a released worktree; rebind a DONE binding only
   after that restore.
 - A headless round's output is its stream
-  `~/.local/state/relevo/<name>/NNN-runner.jsonl` (stderr included; sealed into the
-  database after the round). Read it rendered with `relevo show <name> --round N --transcript`.
+  `~/.local/state/relevo/<name>/NNN-runner.jsonl` (stderr included; saved in
+  `~/.local/state/relevo/.stores/files` when the round closes). Read it rendered with `relevo show <name> --round N --transcript`.
 - This repository's chains run on its own agents (`dev/agents`, installed by
   `sh scripts/dev-agents.sh` and recorded on the repository's entry by that
   script), so `relevo chain ...` needs no actor flags. A first
@@ -65,13 +65,13 @@ The laptop, zen and contabo only ever run a tagged release (`docs/runbook.md`,
 "Installing and deploying"); every untagged build -- a branch, main's head, a
 test build -- runs only in a sandbox.
 
-Never `make install` a test build over the developer's install: it shares one
-database, one daemon and one binary path with production, so concurrent
+Never `make install` a test build over the developer's install: it shares its
+databases, one daemon and one binary path with production, so concurrent
 versions corrupt each other and there is no rollback. Two flows exist:
 
 - Default, no root: `scripts/relevo-sandbox.sh create <name>`, then
   `scripts/relevo-sandbox.sh shell <name>`. The sandbox carries an isolated
-  binary, database, daemon and harness homes. See `docs/env-sandbox.md`.
+  binary, databases, daemon and harness homes. See `docs/env-sandbox.md`.
 - Full UID separation: `scripts/relevo-dev-user.sh`, which needs root. See
   `docs/dev-sandbox.md`.
 

@@ -218,18 +218,6 @@ func candidatesCheck() Check {
 	}
 }
 
-// clientKeyReplaced reads what this machine's own file recorded when an
-// arriving client key took the place of the one it held. A row that will
-// not read is reported as no swap: a corrupt row is worse to interrupt an
-// operator with than a missing warning.
-func clientKeyReplaced(cfg *config.Store) ClientKeyReplacedInput {
-	swapped, ok, err := cfg.ReadClientKeyReplaced()
-	if err != nil || !ok {
-		return ClientKeyReplacedInput{}
-	}
-	return ClientKeyReplacedInput{Swapped: true, From: swapped.From, To: swapped.To}
-}
-
 // RunReport runs every check `relevo doctor` has. The cmd-owned facts
 // arrive through deps; the bundle calls this so both carry the same report.
 // (Named RunReport because Report is the report type.)
@@ -270,7 +258,7 @@ func RunReport(rt relevo.Runtime, L config.Loaded, deps Deps) (Report, error) {
 	appendServeScopeRows(&rep, rt, env)
 	appendPolicyRows(&rep, rt, env, L)
 	appendSessionRows(&rep, rt, env, kinds, deps)
-	appendHookRows(&rep, rt)
+	appendFileRows(&rep, rt)
 
 	return rep, nil
 }
@@ -332,26 +320,4 @@ func editedRenderedAgents(store *config.Store) []EditedFile {
 		}
 	}
 	return out
-}
-
-// hookFileCheck reads the config's carried hook scripts and the drifted
-// ones. A config store that cannot be opened leaves the row off.
-func hookFileCheck(open func() (*config.Store, error)) Check {
-	store, err := open()
-	if err != nil {
-		return Check{Name: "hook-files", Detail: "hook-files: config store unavailable", Severity: SevOK, ProbeFailed: true}
-	}
-	doc, err := store.HookDoc()
-	if err != nil {
-		return Check{Name: "hook-files", Detail: "hook-files: config store unavailable", Severity: SevOK, ProbeFailed: true}
-	}
-	edited, err := store.DriftedHookFiles()
-	if err != nil {
-		return Check{Name: "hook-files", Detail: "hook-files: config store unavailable", Severity: SevOK, ProbeFailed: true}
-	}
-	files := make([]EditedFile, 0, len(edited))
-	for _, file := range edited {
-		files = append(files, EditedFile{Path: file.Path, Hash: file.Hash})
-	}
-	return HookFilesCheck(HookFilesCheckInput{Carried: len(doc.Files), Edited: files})
 }

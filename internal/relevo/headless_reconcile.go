@@ -29,7 +29,7 @@ func reconcileHeadless(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 		return b, err
 	}
 	if !store.RoundOpen(entries, b.Round) {
-		return reconcileIdleNoRound(ctx, rt, tx, b)
+		return reconcileIdleNoRound(ctx, rt, tx, recordServedClose(ctx, rt, b, entries))
 	}
 
 	// A queued round has no process and no clocks: nothing to reconcile until
@@ -39,11 +39,7 @@ func reconcileHeadless(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 		return b, nil
 	}
 
-	// The marker close runs in reconcileMarkedClose below.
-	// queueReport's reset clears RoundVerify: read the verify flag before the
-	// close consumes it, as the pane path does.
-	wantVerify := b.RoundVerify
-	next, done, err := reconcileMarkedClose(ctx, rt, tx, b, entries, wantVerify)
+	next, done, err := reconcileMarkedClose(ctx, rt, tx, b, entries)
 	if err != nil {
 		return b, err
 	}
@@ -90,7 +86,21 @@ func reconcileHeadless(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	}
 
 	// The exited builder is reconciled in reconcileExitedBuilder below.
-	return reconcileExitedBuilder(ctx, rt, tx, b, entries, wantVerify, switchable)
+	return reconcileExitedBuilder(ctx, rt, tx, b, entries, switchable)
+}
+
+// recordServedClose records the last closed round of an owned binding when that is still
+// to do: the close is saved before the facts its owner collects the round by, and git may
+// have refused them or the process may have died in between.
+func recordServedClose(ctx context.Context, rt Runtime, b store.Binding, entries []store.LogEntry) store.Binding {
+	last := b.Round - 1
+	if b.Owner == "" || b.Serve == nil || b.Serve.ClosedRound >= last || rt.CloseServedRound == nil {
+		return b
+	}
+	if !HasEntry(entries, last, store.DirToMasterMind, store.KindReport) {
+		return b
+	}
+	return rt.CloseServedRound(ctx, rt, b)
 }
 
 // reconcileIdleNoRound settles a tick with no open round: a stray process is
@@ -114,7 +124,7 @@ func reconcileIdleNoRound(ctx context.Context, rt Runtime, tx *store.Tx, b store
 				housekeep.RemoveRoundTmp(HousekeepDeps(rt), b, b.Round)
 			}
 		}
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 		b.StalledSince = time.Time{}
 	}
 	if b.State == store.StateBroken {
@@ -122,7 +132,7 @@ func reconcileIdleNoRound(ctx context.Context, rt Runtime, tx *store.Tx, b store
 		// The fault that broke the binding is over, so the halt that
 		// recorded it goes with it: left in place the next send is
 		// refused with 409 round_halted naming a switch already replaced.
-		b = ClearHaltFields(b)
+		b = b.WithoutHalt()
 	}
 	return deliverAndSettle(ctx, rt, tx, b)
 }
@@ -130,7 +140,7 @@ func reconcileIdleNoRound(ctx context.Context, rt Runtime, tx *store.Tx, b store
 // reconcileMarkedClose runs the marker close for an open round: the marker is
 // the contract, so a present marker closes the round whatever the process did.
 // done reports whether the tick ends here with next to return.
-func reconcileMarkedClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, wantVerify bool) (store.Binding, bool, error) {
+func reconcileMarkedClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry) (store.Binding, bool, error) {
 	// The marker is the contract: the process is done with whatever it exits
 	// as, and it exits on its own. Never Kill here. A report without a marker
 	// is a process still working. The escape check runs before closeOnMarker,
@@ -144,7 +154,7 @@ func reconcileMarkedClose(ctx context.Context, rt Runtime, tx *store.Tx, b store
 			markerNote = git.EscapedNote
 		}
 	}
-	next, closed, gating, err := markerClose(ctx, rt, tx, b, entries, markerNote, wantVerify)
+	next, closed, gating, err := markerClose(ctx, rt, tx, b, entries, markerNote)
 	if err != nil {
 		return b, false, err
 	}
@@ -206,9 +216,9 @@ func reconcileLiveBuilder(ctx context.Context, rt Runtime, tx *store.Tx, b store
 // re-check, the unmarked-report close, and the exit without a report path
 // below it. The save and deliver order of the original tick is kept, and the
 // escape halt keeps its precedence before the rate-limit gate.
-func reconcileExitedBuilder(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, wantVerify, switchable bool) (store.Binding, error) {
+func reconcileExitedBuilder(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, switchable bool) (store.Binding, error) {
 	codeText := exitScopeAndCode(ctx, rt, b)
-	if next, done, err := exitLateMarker(ctx, rt, tx, b, entries, wantVerify); err != nil || done {
+	if next, done, err := exitLateMarker(ctx, rt, tx, b, entries); err != nil || done {
 		return next, err
 	}
 	if next, done, err := exitUnmarkedReport(ctx, rt, tx, b, entries, codeText); err != nil || done {

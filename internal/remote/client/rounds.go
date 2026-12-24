@@ -18,22 +18,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
-// roundFileDeadline is a variable so a test can shorten the download deadline.
-var roundFileDeadline = 2 * time.Minute
-
-// deadlineBody ties a download's cancel function to its response body, so the
-// per-attempt deadline stops its timer when the caller closes the body.
-type deadlineBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (d *deadlineBody) Close() error {
-	err := d.ReadCloser.Close()
-	d.cancel()
-	return err
-}
-
 func startRoundDeadline(size int64) time.Duration {
 	d := 30*time.Second + time.Duration(size/(256*1024))*time.Second
 	if d > 10*time.Minute {
@@ -44,7 +28,7 @@ func startRoundDeadline(size int64) time.Duration {
 
 // spoolStartRound writes the multipart body once to a temp file so every retry
 // re-reads the same plan and bundle bytes; on error the temp file is removed.
-func spoolStartRound(round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, verify *bool) (tmp *os.File, size int64, bodySHA []byte, contentType string, err error) {
+func spoolStartRound(round int, plan, settings []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, verify *bool) (tmp *os.File, size int64, bodySHA []byte, contentType string, err error) {
 	tmp, err = tmpdir.CreateTemp("", "relevo-start-round-*.tmp")
 	if err != nil {
 		return nil, 0, nil, "", fmt.Errorf("create temp file: %w", err)
@@ -58,7 +42,7 @@ func spoolStartRound(round int, plan []byte, bundle io.Reader, tier, candidate s
 
 	hasher := sha256.New()
 	mw := multipart.NewWriter(io.MultiWriter(tmp, hasher))
-	if err = writeStartRoundFields(mw, round, plan, tier, candidate, force, tags, verify); err != nil {
+	if err = writeStartRoundFields(mw, round, plan, settings, tier, candidate, force, tags, verify); err != nil {
 		return nil, 0, nil, "", err
 	}
 	if err = copyBundleField(mw, bundle); err != nil {
@@ -73,12 +57,15 @@ func spoolStartRound(round int, plan []byte, bundle io.Reader, tier, candidate s
 	return tmp, size, hasher.Sum(nil), mw.FormDataContentType(), nil
 }
 
-func writeStartRoundFields(mw *multipart.Writer, round int, plan []byte, tier, candidate string, force bool, tags []remote.TagRef, verify *bool) error {
+func writeStartRoundFields(mw *multipart.Writer, round int, plan, settings []byte, tier, candidate string, force bool, tags []remote.TagRef, verify *bool) error {
 	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
 		return fmt.Errorf("write round field: %w", err)
 	}
 	if err := mw.WriteField("plan", string(plan)); err != nil {
 		return fmt.Errorf("write plan field: %w", err)
+	}
+	if err := mw.WriteField("settings", string(settings)); err != nil {
+		return fmt.Errorf("write settings field: %w", err)
 	}
 	if tier != "" {
 		if err := mw.WriteField("tier", tier); err != nil {
@@ -131,14 +118,16 @@ func copyBundleField(mw *multipart.Writer, bundle io.Reader) error {
 	return nil
 }
 
-// StartRound begins a round on the server. tags nil or empty omits the field;
-// candidate "" leaves the binding's builder unchanged; force carries the
-// --force opt-out of the seed cap; verify nil takes the server's own policy.
+// StartRound begins a round on the server with settings, an encoded
+// remote.RoundSettings. tags nil or empty omits the field; candidate names the
+// one candidate this round runs, and "" the first of the sent ones that can
+// run; force carries the --force opt-out of the seed cap; verify nil takes the
+// server's own policy.
 //
 // retryOnUnreachable is safe only when the server advertised
 // remote.FeatureIdempotentSend.
-func (c *Client) StartRound(ctx context.Context, server, name string, round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
-	tmp, size, bodySHA, contentType, err := spoolStartRound(round, plan, bundle, tier, candidate, force, tags, verify)
+func (c *Client) StartRound(ctx context.Context, server, name string, round int, plan, settings []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
+	tmp, size, bodySHA, contentType, err := spoolStartRound(round, plan, settings, bundle, tier, candidate, force, tags, verify)
 	if err != nil {
 		return remote.BindingView{}, err
 	}
@@ -176,13 +165,11 @@ func (c *Client) startRoundAttempt(ctx context.Context, server, path string, tmp
 func (c *Client) RoundFile(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error) {
 	path := fmt.Sprintf("/v1/bindings/%s/rounds/%d/files/%s", url.PathEscape(name), round, url.PathEscape(kind))
 	return retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (io.ReadCloser, error) {
-		actx, cancel := context.WithTimeout(ctx, roundFileDeadline)
-		resp, err := c.do(actx, server, "GET", path, nil, nil, "")
+		resp, err := c.download(ctx, server, path)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
-		return &deadlineBody{ReadCloser: resp.Body, cancel: cancel}, nil
+		return resp.Body, nil
 	})
 }
 
@@ -194,16 +181,11 @@ type roundFileResult struct {
 func (c *Client) RoundFileFrom(ctx context.Context, server, name string, round int, kind string, from int64) (io.ReadCloser, remote.FileRange, error) {
 	path := fmt.Sprintf("/v1/bindings/%s/rounds/%d/files/%s?from=%d", url.PathEscape(name), round, url.PathEscape(kind), from)
 	res, err := retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (roundFileResult, error) {
-		actx, cancel := context.WithTimeout(ctx, roundFileDeadline)
-		resp, err := c.do(actx, server, "GET", path, nil, nil, "")
+		resp, err := c.download(ctx, server, path)
 		if err != nil {
-			cancel()
 			return roundFileResult{}, err
 		}
-		return roundFileResult{
-			body:      &deadlineBody{ReadCloser: resp.Body, cancel: cancel},
-			fileRange: remote.ParseFileRange(resp.Header),
-		}, nil
+		return roundFileResult{body: resp.Body, fileRange: remote.ParseFileRange(resp.Header)}, nil
 	})
 	if err != nil {
 		return nil, remote.FileRange{}, err
@@ -241,13 +223,11 @@ func (c *Client) RoundArtifacts(ctx context.Context, server, name string, round 
 func (c *Client) RoundArtifact(ctx context.Context, server, name string, round int, rel string) (io.ReadCloser, error) {
 	path := fmt.Sprintf("/v1/bindings/%s/rounds/%d/artifacts/%s", url.PathEscape(name), round, escapeRel(rel))
 	return retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (io.ReadCloser, error) {
-		actx, cancel := context.WithTimeout(ctx, roundFileDeadline)
-		resp, err := c.do(actx, server, "GET", path, nil, nil, "")
+		resp, err := c.download(ctx, server, path)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
-		return &deadlineBody{ReadCloser: resp.Body, cancel: cancel}, nil
+		return resp.Body, nil
 	})
 }
 
@@ -258,17 +238,14 @@ func (c *Client) RoundBundle(ctx context.Context, server, name string, round int
 		path += "?since=" + url.QueryEscape(since)
 	}
 	return retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (io.ReadCloser, error) {
-		actx, cancel := context.WithTimeout(ctx, roundFileDeadline)
-		resp, err := c.do(actx, server, "GET", path, nil, nil, "")
+		resp, err := c.download(ctx, server, path)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusNoContent {
 			_ = resp.Body.Close()
-			cancel()
 			return nil, nil
 		}
-		return &deadlineBody{ReadCloser: resp.Body, cancel: cancel}, nil
+		return resp.Body, nil
 	})
 }

@@ -11,9 +11,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/convert"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/mcp"
 	"github.com/fuad-daoud/relevo/internal/relevo"
+	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
 // relevo mcp starts beside the plugin's SessionStart hook, so ErrNoMasterMind is
@@ -51,52 +53,17 @@ func cmdMCP(args []string) error {
 		return exitCodeErr{code: 2}
 	}
 
-	rt, err := newRuntime()
+	tools, err := mcpToolsNow(kind, *mastermindFlag)
 	if err != nil {
 		return err
 	}
-
-	// Resolve this mastermind, retrying while the hook may still be running. An
-	// opencode server has no identity to resolve here: each tool call resolves
-	// then.
-	var (
-		rec     mastermind.Record
-		haveRec bool
-	)
-	if kind != "opencode" {
-		r, ok, rerr := awaitMCPMasterMind(rt, *mastermindFlag)
-		if rerr != nil {
-			fmt.Fprintf(os.Stderr, "relevo mcp: %v\n", rerr)
-			return exitCodeErr{code: 2}
-		}
-		rec, haveRec = r, ok
-	}
-
-	version := buildVersion()
-	reportMCPMode(haveRec, kind, rec)
-
-	verbs, err := mcpVerbs(rt, kind, rec.ID, *mastermindFlag)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "relevo mcp: %v\n", err)
-		return exitCodeErr{code: 2}
-	}
-
 	srv := &mcp.Server{
-		Verbs:   verbs,
-		Version: version,
+		Verbs:   tools,
+		Version: buildVersion(),
 		Mode:    mcp.ModeTools,
 		Kind:    kind,
 		Log:     os.Stderr,
-		// The daemon may re-exec onto a newer relevo mid-session, so every tool
-		// result carries the notice; the read is cached and a read error is no
-		// notice at all.
-		Notice: cachedString(mcpNoticeTTL, time.Now, func() string {
-			info, ok, err := rt.Store.ReadDaemonInfo()
-			if err != nil {
-				return ""
-			}
-			return mcpNotice(version, info, ok)
-		}),
+		Notice:  tools.notice,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -115,6 +82,82 @@ func cmdMCP(args []string) error {
 		return serveErr
 	}
 	return nil
+}
+
+// mcpToolsNow builds the tools. Where an older relevo's data waits to be converted they
+// come with the first call after that: a harness takes a server that does not answer its
+// first question at once for a broken one, and that is shown in the session.
+func mcpToolsNow(kind, flagVal string) (*lateTools, error) {
+	root, err := tmpdir.DefaultRoot()
+	if err != nil {
+		return nil, err
+	}
+	needed, err := convert.Needed(root)
+	if err != nil {
+		return nil, err
+	}
+	if needed {
+		fmt.Fprintln(os.Stderr, "relevo mcp: the data is from an older relevo; the tools work once it is converted")
+		return &lateTools{needed: func() (bool, error) { return convert.Needed(root) }, open: func() (openedTools, error) {
+			rt, err := newRuntime()
+			if err != nil {
+				return openedTools{}, err
+			}
+			// Nobody is waited for here: a call finds its MasterMind by itself.
+			return openMCPTools(rt, kind, mastermind.Record{}, flagVal)
+		}}, nil
+	}
+	rt, err := newRuntime()
+	if err != nil {
+		return nil, err
+	}
+
+	// Resolve this mastermind, retrying while the hook may still be running. An
+	// opencode server has no identity to resolve here: each tool call resolves
+	// then.
+	var (
+		rec     mastermind.Record
+		haveRec bool
+	)
+	if kind != "opencode" {
+		r, ok, rerr := awaitMCPMasterMind(rt, flagVal)
+		if rerr != nil {
+			return nil, mcpRefusal(rerr)
+		}
+		rec, haveRec = r, ok
+	}
+	reportMCPMode(haveRec, kind, rec)
+	tools, err := openMCPTools(rt, kind, rec, flagVal)
+	if err != nil {
+		return nil, mcpRefusal(err)
+	}
+	return &lateTools{opened: &tools}, nil
+}
+
+func mcpRefusal(err error) error {
+	fmt.Fprintf(os.Stderr, "relevo mcp: %v\n", err)
+	return exitCodeErr{code: 2}
+}
+
+func openMCPTools(rt relevo.Runtime, kind string, rec mastermind.Record, flagVal string) (openedTools, error) {
+	verbs, err := mcpVerbs(rt, kind, rec.ID, flagVal)
+	if err != nil {
+		return openedTools{}, err
+	}
+	version := buildVersion()
+	return openedTools{
+		verbs: &daemonVerbs{Verbs: verbs, ensure: func() { ensureDaemon(rt.Store.Root(), verbArgs) }},
+		// The daemon may re-exec onto a newer relevo mid-session, so every tool
+		// result carries the notice; the read is cached and a read error is no
+		// notice at all.
+		notice: cachedString(mcpNoticeTTL, time.Now, func() string {
+			info, ok, err := rt.Store.ReadDaemonInfo()
+			if err != nil {
+				return ""
+			}
+			return mcpNotice(version, info, ok)
+		}),
+	}, nil
 }
 
 // awaitMCPMasterMind resolves this session's record, retrying while the hook

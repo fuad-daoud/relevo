@@ -65,11 +65,43 @@ func TestRoundArtifactsListsTheActorsRoundSortedOutputFirst(t *testing.T) {
 	}
 }
 
-func TestArtifactRelsOfAnUnknownBindingIsNotFound(t *testing.T) {
+// TestTheArtifactsOfARemovedBinding pins that a name without a live binding lists what its
+// last one saved, and that by its id a binding keeps its own once the name is another's.
+func TestTheArtifactsOfARemovedBinding(t *testing.T) {
+	t.Parallel()
+
+	st, b := liveArtifacts(t, map[string]string{"findings.md": "f", "site/index.html": "page"})
+	id, err := st.RecordID(b.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Delete(b.Name); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	check := func(what string, got []ArtifactFile, err error) {
+		t.Helper()
+		if err != nil || len(got) != 2 || got[0].Rel != "findings.md" || got[1].Rel != "site/index.html" || got[1].Size != int64(len("page")) {
+			t.Errorf("%s = %+v, %v, want both files of the removed binding", what, got, err)
+		}
+	}
+	got, err := RoundArtifacts(st, b.Name, 1, "builder", "findings.md")
+	check("by its name", got, err)
+
+	if err := st.Save(b); err != nil {
+		t.Fatalf("a second binding of the name: %v", err)
+	}
+	if got, err := RoundArtifacts(st, b.Name, 1, "builder", ""); err != nil || len(got) != 0 {
+		t.Errorf("the second binding's = %v, %v, want none", got, err)
+	}
+	got, err = SavedArtifacts(st, id, 1, "builder", "findings.md")
+	check("by its id", got, err)
+}
+
+func TestRoundArtifactsOfAnUnknownBindingIsNotFound(t *testing.T) {
 	t.Parallel()
 
 	st := storetest.New(t)
-	_, err := ArtifactRels(st, "nobody", 1, "builder")
+	_, err := RoundArtifacts(st, "nobody", 1, "builder", "")
 	if !errors.Is(err, store.ErrNotFound) || !strings.Contains(err.Error(), `binding "nobody" not found (live or archived)`) {
 		t.Errorf("err = %v, want the live-or-archived not-found refusal", err)
 	}
@@ -135,7 +167,7 @@ func TestArtifactSizeAndCapWording(t *testing.T) {
 	if got := FormatMB(2097152); got != "2" {
 		t.Errorf("FormatMB(2 MiB) = %q, want 2", got)
 	}
-	want := "artifacts over the cap: 2.5 > 2 MB; raise policy.artifact_max_mb to seal them"
+	want := "artifacts over the cap: 2.5 > 2 MB; all of them are saved. Check that the round should write that much, or raise policy.artifact_max_mb"
 	if got := ArtifactCapReason(2621440, 2<<20); got != want {
 		t.Errorf("ArtifactCapReason = %q, want %q", got, want)
 	}

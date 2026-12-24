@@ -8,9 +8,8 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
-
-	yaml "go.yaml.in/yaml/v3"
 )
 
 // OutputKind is the kind of an actor output declaration.
@@ -96,30 +95,7 @@ func (o Outputs) Artifacts() []string {
 	return keys
 }
 
-// ParseOutputs reads an outputs map from JSON or YAML with the same generic
-// decode the definition parser uses, so the two formats produce the same
-// Outputs by construction.
-func ParseOutputs(data []byte) (Outputs, error) {
-	v, err := parseOutputValue(data)
-	if err != nil {
-		return nil, err
-	}
-	return decodeOutputs(v, "")
-}
-
-func parseOutputValue(data []byte) (any, error) {
-	if firstNonSpace(data) == '{' {
-		return parseOutputJSON(data)
-	}
-	var v any
-	if err := yaml.Unmarshal(data, &v); err != nil {
-		return nil, fmt.Errorf("workflow: %w", err)
-	}
-	return stringKeys(v), nil
-}
-
-// parseOutputJSON decodes one JSON document and rejects trailing data, the same
-// strictness ParseJSON applies.
+// parseOutputJSON decodes one JSON document and rejects trailing data.
 func parseOutputJSON(data []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -197,6 +173,82 @@ func decodeOutput(v any, path string) (Output, error) {
 	default:
 		return Output{}, fmt.Errorf("%s: want one-of, count or artifact, got %s", orRoot(path), typeName(v))
 	}
+}
+
+func objectAt(v any, path string) (map[string]any, error) {
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: want an object, got %s", orRoot(path), typeName(v))
+	}
+	return obj, nil
+}
+
+func listAt(v any, path string) ([]any, error) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: want a list, got %s", orRoot(path), typeName(v))
+	}
+	return list, nil
+}
+
+func asString(v any, path string) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("%s: want a string, got %s", orRoot(path), typeName(v))
+	}
+	return s, nil
+}
+
+func onlyKeys(obj map[string]any, path string, allowed ...string) error {
+	known := make(map[string]bool, len(allowed))
+	for _, key := range allowed {
+		known[key] = true
+	}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		if !known[key] {
+			return fmt.Errorf("%s: unknown field %q", orRoot(path), key)
+		}
+	}
+	return nil
+}
+
+func typeName(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case string:
+		return "string"
+	case json.Number:
+		return "number"
+	case []any:
+		return "list"
+	case map[string]any:
+		return "object"
+	default:
+		return fmt.Sprintf("%T", v)
+	}
+}
+
+// orRoot names the whole document when a path is empty, so a top-level error
+// still says where it was found.
+func orRoot(path string) string {
+	if path == "" {
+		return "workflow"
+	}
+	return path
+}
+
+func fieldPath(base, key string) string {
+	if base == "" {
+		return key
+	}
+	return base + "." + key
+}
+
+func entryPath(base, key string) string {
+	return base + "[" + strconv.Quote(key) + "]"
 }
 
 // Footer returns the prompt text a runner must end its output with: one line

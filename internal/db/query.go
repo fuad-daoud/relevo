@@ -14,18 +14,12 @@ import (
 // while one that must tell usage from a refused statement can tell them apart.
 var ErrNotOneStatement = errors.New("not exactly one statement")
 
-// ErrPragmaNotReadOnly reports a PRAGMA the read-only seam will not run. The
-// engine's query_only does not cover `PRAGMA x = ...`, so an assignment would
-// reach the database; only the read form is allowed, and only for the names on
+// ErrPragmaNotReadOnly reports a PRAGMA the read-only seam will not run.
+// query_only refuses an assignment that writes the file's header, such as
+// user_version, but not one that changes the connection, such as
+// writable_schema; only the read form is allowed, and only for the names on
 // readOnlyPragmas. It is wrapped with ErrInvalid for callers mapping usage.
 var ErrPragmaNotReadOnly = errors.New("pragma is not one of the read-only forms")
-
-// ErrRecursive reports a statement that names RECURSIVE. The owner protocol has
-// no way to interrupt a statement, so RECURSIVE is refused as a cheap first
-// line; what actually ends a runaway is the owner, which refuses ad-hoc reads
-// while it reaps the daemon. It is wrapped with ErrInvalid for callers mapping
-// usage.
-var ErrRecursive = errors.New("recursive is not allowed in a read-only statement")
 
 // readOnlyPragmas are the PRAGMA names the read-only seam accepts in the bare
 // form `PRAGMA name`, in the order the refusal names them. A pragma outside this
@@ -172,15 +166,10 @@ var readOnlyKeywords = map[string]bool{
 //
 // The connection is never returned to the pool: query_only is a per-connection
 // setting, so handing it back would fail a later writer that happens to get it.
-// On a dialled handle the discard also ends the owner's pinned connection,
-// which holds the same setting.
 func (d *DB) QueryReadOnly(ctx context.Context, stmt string, onRow func(columns []string, values []any) error) error {
 	one, err := singleStatement(stmt)
 	if err != nil {
 		return err
-	}
-	if mentionsRecursive(one) {
-		return fmt.Errorf("db: query read-only: RECURSIVE is not allowed: %w: %w", ErrInvalid, ErrRecursive)
 	}
 	switch keyword := strings.ToUpper(firstKeyword(one)); {
 	case !readOnlyKeywords[keyword]:
@@ -215,13 +204,12 @@ func (d *DB) QueryReadOnly(ctx context.Context, stmt string, onRow func(columns 
 		_ = conn.Close()
 	}()
 
-	// query_only takes 1, not ON: Turso's parser refuses the keyword spelling
-	// that the engine's own openPragmas already avoids.
 	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = 1"); err != nil {
 		return fmt.Errorf("db: query read-only: %w", err)
 	}
-	// BEGIN is defence in depth: query_only does not block `PRAGMA x = ...`, so
-	// a writing assignment past the read-form check still rolls back here.
+	// BEGIN is defence in depth: query_only does not block every
+	// `PRAGMA x = ...`, so a write that such an assignment opens the way to still
+	// rolls back here.
 	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return fmt.Errorf("db: query read-only: %w", err)
 	}
@@ -397,35 +385,4 @@ func explainPragma(stmt string) string {
 		return ""
 	}
 	return strings.TrimSpace(stmt[i:])
-}
-
-// mentionsRecursive reports whether stmt names RECURSIVE outside a string, a
-// quoted identifier or a comment, where a substring match would also refuse
-// `SELECT 'recursive'`. It reuses the statement splitter's skips, so the two
-// agree on what is code.
-func mentionsRecursive(stmt string) bool {
-	for i := 0; i < len(stmt); {
-		switch c := stmt[i]; {
-		case c == '\'' || c == '"' || c == '`':
-			i = skipQuoted(stmt, i, c)
-		case c == '[':
-			i = skipQuoted(stmt, i, ']')
-		case c == '-' && i+1 < len(stmt) && stmt[i+1] == '-':
-			i = skipLineComment(stmt, i)
-		case c == '/' && i+1 < len(stmt) && stmt[i+1] == '*':
-			i = skipBlockComment(stmt, i)
-		case isKeywordByte(c):
-			j := i
-			for j < len(stmt) && isKeywordByte(stmt[j]) {
-				j++
-			}
-			if strings.EqualFold(stmt[i:j], "RECURSIVE") {
-				return true
-			}
-			i = j
-		default:
-			i++
-		}
-	}
-	return false
 }

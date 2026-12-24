@@ -516,7 +516,7 @@ func TestGateAndServedCheckCarryTheBindingBase(t *testing.T) {
 		if !reflect.DeepEqual(spec.Env, want) {
 			t.Fatalf("servedCheckSpec Env = %v, want %v", spec.Env, want)
 		}
-		if _, _, err := startGateProc(context.Background(), rt, spec, 0); err != nil {
+		if _, _, err := startCheckProc(t, rt, spec); err != nil {
 			t.Fatal(err)
 		}
 		if len(fr.specs) != 1 || !reflect.DeepEqual(fr.specs[0].Env, want) {

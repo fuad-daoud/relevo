@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/proc"
+	"github.com/fuad-daoud/relevo/internal/store"
 )
 
 // TestNewRuntimeAlwaysWiresTheTransport pins that a runtime built with no
@@ -51,5 +52,46 @@ func TestNewRuntimeSetsTmpRoot(t *testing.T) {
 	}
 	if rt.TmpRoot == "" {
 		t.Error(`TmpRoot = "", want the state root's own tmp directory`)
+	}
+}
+
+// TestNewRuntimeSettlesWhatADeadRelevoStarted pins that every command looks for a start
+// nobody finished, before it reads a binding. The start here is from another boot, so
+// no process is looked for.
+func TestNewRuntimeSettlesWhatADeadRelevoStarted(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	rt, err := newRuntime()
+	if err != nil {
+		t.Fatalf("newRuntime: %v", err)
+	}
+	b := store.Binding{Name: "webshop", CWD: t.TempDir(), Round: 1, State: store.StateActive}
+	if err := rt.Store.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Store.WithLock(func(tx *store.Tx) error {
+		_, err := tx.RunnerStarting(store.RunnerStart{Part: store.PartRound, Token: "t", Site: "another-boot pid:[1] 0", Binding: &b})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	open := func() int {
+		d, err := rt.Store.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := d.RunnersOpen("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	if n := open(); n != 1 {
+		t.Fatalf("%d open starts, want the one just made", n)
+	}
+	if err := rt.Store.WithLock(func(*store.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if n := open(); n != 0 {
+		t.Errorf("%d open starts after a lock, want none", n)
 	}
 }

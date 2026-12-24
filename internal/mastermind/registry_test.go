@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/db"
 )
 
 func TestRegistryCreateRejectsSessionTaken(t *testing.T) {
@@ -213,3 +215,70 @@ func TestGetRejectsAMalformedID(t *testing.T) {
 }
 
 func sessionName(i int) string { return "s" + strconv.Itoa(i) }
+
+// sessionID is the id the history has for a Claude session, "" when it knows none.
+func sessionID(t *testing.T, reg *DBRegistry, session string) string {
+	t.Helper()
+	row, _, err := reg.KV.(db.TxKV).DB.SessionBySession("claude", session)
+	if err != nil {
+		t.Fatalf("SessionBySession: %v", err)
+	}
+	return row.ID
+}
+
+// TestARegistrationIsNotedInTheHistory pins which sessions the history has: each one a
+// record was registered with or moved to, and none that was refused.
+func TestARegistrationIsNotedInTheHistory(t *testing.T) {
+	reg := testRegistry(t)
+	mustCreate(t, reg, record("mm_aaaaaaaaaaaa", "alpha", "claude", "sess-1", 0))
+	if got := sessionID(t, reg, "sess-1"); got != "mm_aaaaaaaaaaaa" {
+		t.Errorf("session sess-1 = %q, want the record's id", got)
+	}
+
+	if _, err := reg.Create(record("mm_bbbbbbbbbbbb", "alpha", "claude", "sess-2", 0)); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("Create = %v, want ErrNameTaken", err)
+	}
+	if got := sessionID(t, reg, "sess-2"); got != "" {
+		t.Errorf("a refused session = %q, want none", got)
+	}
+
+	if _, err := reg.MoveSession("mm_aaaaaaaaaaaa", "sess-3", testNow); err != nil {
+		t.Fatalf("MoveSession: %v", err)
+	}
+	if got := sessionID(t, reg, "sess-3"); got != "mm_aaaaaaaaaaaa" {
+		t.Errorf("session sess-3 = %q, want the record that moved to it", got)
+	}
+	if _, err := reg.MoveSession("mm_cccccccccccc", "sess-4", testNow); err == nil {
+		t.Fatal("a record that does not exist moved")
+	}
+	if got := sessionID(t, reg, "sess-4"); got != "" {
+		t.Errorf("a refused move's session = %q, want none", got)
+	}
+
+	rec, _, err := Init(reg, InitInput{Kind: "claude", SessionID: "sess-5", CWD: "/repo", Now: testNow})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if got := sessionID(t, reg, "sess-5"); got != rec.ID {
+		t.Errorf("session sess-5 = %q, want %q", got, rec.ID)
+	}
+}
+
+// deafKV is a registry's rows over a history that takes no session.
+type deafKV struct{ db.TxKV }
+
+func (deafKV) SessionSeen(db.Session) error { return db.ErrInvalid }
+
+// TestARegistrationOutlivesItsNote pins that a session the history did not take is
+// registered all the same.
+func TestARegistrationOutlivesItsNote(t *testing.T) {
+	reg := testRegistry(t)
+	reg.KV = deafKV{reg.KV.(db.TxKV)}
+	mustCreate(t, reg, record("mm_aaaaaaaaaaaa", "alpha", "claude", "sess-1", 0))
+	if _, err := reg.MoveSession("mm_aaaaaaaaaaaa", "sess-2", testNow); err != nil {
+		t.Errorf("MoveSession: %v", err)
+	}
+	if _, _, err := Init(reg, InitInput{Kind: "claude", SessionID: "sess-5", CWD: "/repo", Now: testNow}); err != nil {
+		t.Errorf("Init: %v", err)
+	}
+}

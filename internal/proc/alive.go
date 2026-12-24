@@ -14,11 +14,15 @@ import (
 	"github.com/fuad-daoud/relevo/internal/spawn"
 )
 
+// realPID reports whether a process can have the pid. EndedPID may be above what BSD's ps
+// takes, and one pid it does not take fails the question for all of them.
+func realPID(pid int) bool { return pid > 0 && pid != spawn.EndedPID }
+
 // Alive reports whether the handle's process exists, is not a zombie, and
 // started within a second of when the handle says. A missing pid is (false,
 // nil); only ps itself failing to run is an error.
 func (r *Runner) Alive(ctx context.Context, h spawn.ProcHandle) (bool, error) {
-	if h.PID <= 0 {
+	if !realPID(h.PID) {
 		return false, nil
 	}
 	started, state, err := psInfo(ctx, h.PID)
@@ -43,7 +47,7 @@ func (r *Runner) AliveBatch(ctx context.Context, handles []spawn.ProcHandle) (ma
 	pids := make([]string, 0, len(handles))
 	seen := make(map[int]bool, len(handles))
 	for _, h := range handles {
-		if h.PID <= 0 || seen[h.PID] {
+		if !realPID(h.PID) || seen[h.PID] {
 			continue
 		}
 		seen[h.PID] = true

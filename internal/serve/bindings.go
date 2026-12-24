@@ -5,19 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
-	"github.com/fuad-daoud/relevo/internal/isolate"
+	"github.com/fuad-daoud/relevo/internal/harness"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
-	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/store"
-	"github.com/fuad-daoud/relevo/internal/text"
 )
 
 // Allowed reports whether caller may perform verb on binding b. Exported for
@@ -38,6 +39,7 @@ func isHex(s string) bool {
 	return true
 }
 
+// loadBinding returns the caller's binding and the runtime its rounds run with.
 func (s *Server) loadBinding(caller remote.ClientID, name string) (store.Binding, relevo.Runtime, error) {
 	if caller == "" {
 		return store.Binding{}, relevo.Runtime{}, store.ErrNotFound
@@ -55,7 +57,7 @@ func (s *Server) loadBinding(caller remote.ClientID, name string) (store.Binding
 	if err != nil {
 		return store.Binding{}, relevo.Runtime{}, err
 	}
-	return b, rt, nil
+	return b, s.roundRuntime(rt, b), nil
 }
 
 // validAuthor reports whether a wire author is storable: a non-empty name and
@@ -73,14 +75,28 @@ func validAuthorPart(s string) bool {
 	return !strings.ContainsAny(s, "\n\r\x00<>")
 }
 
+// maxCreateBytes bounds a create's body, which is a handful of short fields.
+const maxCreateBytes = 1 << 20
+
 // parseCreateRequest decodes and validates the wire create request; the returned
 // message is the 400 to answer, empty when it is well formed.
 func parseCreateRequest(r *http.Request) (remote.CreateBindingRequest, string) {
 	var req remote.CreateBindingRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxCreateBytes))
+	if err != nil {
+		return req, "request body: " + err.Error()
+	}
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal(body, &sent); err != nil {
 		return req, err.Error()
 	}
-	if err := store.ValidName(req.Name); err != nil {
+	if sentByOlderClient(slices.Collect(maps.Keys(sent))) {
+		return req, upgradeSender
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return req, err.Error()
+	}
+	if err := store.NewName(req.Name); err != nil {
 		return req, err.Error()
 	}
 	if len(req.RepoID) != 64 || !isHex(req.RepoID) || strings.ToLower(req.RepoID) != req.RepoID {
@@ -113,6 +129,10 @@ func parseCreateRequest(r *http.Request) (remote.CreateBindingRequest, string) {
 // save.
 func (s *Server) handleCreateBinding(w http.ResponseWriter, r *http.Request) {
 	req, bad := parseCreateRequest(r)
+	if bad == upgradeSender {
+		writeErr(w, http.StatusUpgradeRequired, remote.CodeVersion, bad)
+		return
+	}
 	if bad != "" {
 		writeErr(w, http.StatusBadRequest, remote.CodeInvalid, bad)
 		return
@@ -131,16 +151,6 @@ func (s *Server) handleCreateBinding(w http.ResponseWriter, r *http.Request) {
 	if _, err := rt.Store.Load(req.Name); err == nil {
 		writeErr(w, http.StatusConflict, remote.CodeInvalid, "binding exists")
 		return
-	}
-
-	// A user-mode create needs a resolvable tenant before it makes anything: an
-	// owner with no declared user, or one that is not on this host, is refused
-	// here rather than by a round that halts later.
-	if s.cfg.Isolation == isolate.ModeUser {
-		if _, err := s.tenantFor(caller); err != nil {
-			writeErr(w, http.StatusUnprocessableEntity, remote.CodeInvalid, err.Error())
-			return
-		}
 	}
 
 	b, unpin, ok := s.buildServedBinding(w, r.Context(), rt, caller, req)
@@ -172,6 +182,8 @@ func (s *Server) handleCreateBinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, remote.CodeInvalid, "binding exists")
 		return
 	}
+	// An earlier binding of this name may have left its settings here.
+	s.settings.drop(rt.Store.Dir(req.Name))
 	if reloaded, err := rt.Store.Load(req.Name); err == nil {
 		b = reloaded
 	}
@@ -184,18 +196,22 @@ func (s *Server) handleCreateBinding(w http.ResponseWriter, r *http.Request) {
 // prune inside the pin-to-row-save window deterministically.
 var bindCreateSeam func()
 
-// buildServedBinding resolves the request's role against this server's own
-// registry -- the client's roles.json never travels -- creates the bare repo
-// and picks the role's candidate and tier. It writes the failure itself and
+// buildServedBinding creates the bare repo and the binding's row. What its
+// rounds run with -- the actor, the candidates, the check -- comes with each
+// round, so the row names none of it yet. It writes the failure itself and
 // returns ok=false, so a refused create leaves no bare repo behind. The bare
 // repo comes back pinned: the caller releases the pin once the row that
 // references it is saved, because between InitBare and that save no row names
 // the repo and the tick's prune would otherwise delete it.
 func (s *Server) buildServedBinding(w http.ResponseWriter, ctx context.Context, rt relevo.Runtime, caller remote.ClientID, req remote.CreateBindingRequest) (store.Binding, func(), bool) {
-	role := resolve.NormRole(req.Role)
-	shape, ok := s.servedShape(w, rt, req.Role, req.Gate)
-	if !ok {
-		return store.Binding{}, nil, false
+	tier := req.Tier
+	if tier != "" {
+		t, err := harness.ParseTier(tier)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, remote.CodeInvalid, err.Error())
+			return store.Binding{}, nil, false
+		}
+		tier, _ = lowerTier(string(t), ServerLimits{MaxTier: rt.Policy.MaxTierOrDefault()})
 	}
 
 	repoRoot, err := s.repoRoot(caller)
@@ -206,11 +222,6 @@ func (s *Server) buildServedBinding(w http.ResponseWriter, ctx context.Context, 
 	bare := filepath.Join(repoRoot, req.RepoID+".git")
 	if !insideRoot(repoRoot, bare) {
 		writeErr(w, http.StatusBadRequest, remote.CodeInvalid, "repo_id escapes the owner's repo root")
-		return store.Binding{}, nil, false
-	}
-	roleName := text.OrText(role, "builder")
-	candidateToken, harnessKind, tier, ok := pickServedTier(w, rt, roleName, req.Candidate, req.Tier)
-	if !ok {
 		return store.Binding{}, nil, false
 	}
 
@@ -231,29 +242,23 @@ func (s *Server) buildServedBinding(w http.ResponseWriter, ctx context.Context, 
 
 	now, cwd := s.cfg.Now(), rt.Store.WorktreePath(req.Name)
 	return store.Binding{
-		Name:             req.Name,
-		Owner:            string(caller),
-		CWD:              cwd,
-		Subdir:           req.Subdir,
-		Worktree:         cwd,
-		Branch:           "relevo/" + req.Name,
-		Base:             req.BaseCommit,
-		Repo:             bare,
-		Builder:          store.Endpoint{Kind: harnessKind, Mode: store.ModeHeadless, AgentName: req.Name},
-		BuilderCandidate: candidateToken,
-		BuilderPinned:    req.Candidate != "",
-		Link:             servedLink(req),
-		Tier:             string(tier),
-		Role:             role,
-		Shape:            shape,
-		Round:            1,
-		State:            store.StateActive,
-		RoundCap:         req.RoundCap,
-		RoundTimeoutMS:   req.RoundTimeoutMS,
-		Feature:          req.Feature,
-		Ticket:           req.Ticket,
-		Gate:             req.Gate,
-		Regate:           relevo.ResolveRegate(req.Regate, rt.Policy),
+		Name:     req.Name,
+		Owner:    string(caller),
+		CWD:      cwd,
+		Subdir:   req.Subdir,
+		Worktree: cwd,
+		Branch:   "relevo/" + req.Name,
+		Base:     req.BaseCommit,
+		Repo:     bare,
+		Builder:  store.Endpoint{Mode: store.ModeHeadless, AgentName: req.Name},
+		Link:     servedLink(req),
+		Tier:     tier,
+		Shape:    store.ShapeWriter,
+		Round:    1,
+		State:    store.StateActive,
+		RoundCap: req.RoundCap,
+		Feature:  req.Feature,
+		Ticket:   req.Ticket,
 		Serve: &store.ServeFacts{
 			RepoID:      req.RepoID,
 			BareRepo:    bare,
@@ -292,10 +297,9 @@ func (s *Server) handleListBindings(w http.ResponseWriter, r *http.Request) {
 }
 
 // lastSeenEvery is how stale a binding's recorded contact may get before a poll
-// records it again. A client polls each of its bindings every daemon tick, and
-// every save is a binding_record row that sync exports whole and every other
-// machine pulls: recording each poll ran the shared database's traffic to
-// several gigabytes a day. Its readers -- the admin's last contact and the
+// records it again. A client polls each of its bindings every daemon tick, and a
+// save rewrites the whole binding record: recording each poll would cost a disk
+// write per binding per tick. Its readers -- the admin's last contact and the
 // abandoned-binding sweep -- measure in hours and days, so an hour is the
 // coarsest a contact may read without misleading either.
 const lastSeenEvery = time.Hour
@@ -404,6 +408,10 @@ func (s *Server) handleDone(w http.ResponseWriter, r *http.Request) {
 
 	res, err := relevo.Done(r.Context(), rt, name)
 	if err != nil {
+		if relevo.IsUnsettled(err) {
+			writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, err.Error())
+			return
+		}
 		errStr := strings.ToLower(err.Error())
 		if strings.Contains(errStr, "round") && strings.Contains(errStr, "open") {
 			writeErr(w, http.StatusConflict, remote.CodeRoundOpen, err.Error())
@@ -412,6 +420,9 @@ func (s *Server) handleDone(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "", err.Error())
 		return
 	}
+
+	// A round that halted never closed, so its agent files are still here.
+	relevo.RemoveRoundAgents(rt.Store, name)
 
 	if err := rt.Store.WithLock(func(tx *store.Tx) error {
 		b2, err := tx.Load(name)
@@ -481,6 +492,7 @@ func (s *Server) handleUnbind(w http.ResponseWriter, r *http.Request) {
 		WorktreeKept:    res.WorktreeKept,
 		KeptReason:      res.KeptReason,
 		WorktreeGone:    res.WorktreeGone,
+		ProcessErr:      res.ProcessErr,
 	})
 }
 
@@ -506,13 +518,21 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	entries, _ := rt.Store.ReadLog(name)
 	switch remote.RoundStateOf(b, entries) {
 	case remote.RoundIdle, remote.RoundClosed:
-		writeErr(w, http.StatusConflict, remote.CodeNothingToStop, relevo.ErrNothingToStop.Error())
-		return
+		// The repair round that a failed check bought is not open yet, and a stop cancels it.
+		if b.OwedRepair == 0 {
+			writeErr(w, http.StatusConflict, remote.CodeNothingToStop, relevo.ErrNothingToStop.Error())
+			return
+		}
 	}
 
-	if _, err := relevo.Stop(r.Context(), rt, name, relevo.StopOptions{}); err != nil {
+	res, err := relevo.Stop(r.Context(), rt, name, relevo.StopOptions{})
+	if err != nil {
 		if errors.Is(err, relevo.ErrNothingToStop) {
 			writeErr(w, http.StatusConflict, remote.CodeNothingToStop, err.Error())
+			return
+		}
+		if relevo.IsUnsettled(err) {
+			writeErr(w, http.StatusConflict, remote.CodeStartUnsettled, err.Error())
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "", err.Error())
@@ -523,7 +543,12 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		b = reloaded
 	}
 	entries, _ = rt.Store.ReadLog(name)
-	writeJSON(w, http.StatusOK, s.servedView(rt, b, entries))
+	view := s.servedView(rt, b, entries)
+	if res.Action == relevo.StopActionCancelled {
+		// No round closed by it, so no entry of the log tells the view.
+		view.Stopped = res.Action
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 // handleAvailable lifts the server-wide ledger's rate-limit gate on a subject's
@@ -548,7 +573,9 @@ func (s *Server) handleAvailable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	provider, removed, err := availability.Available(relevo.AvailabilityDeps(rt), req.Subject, availability.ClearedByMasterMind)
+	deps := relevo.AvailabilityDeps(rt)
+	deps.Candidates = s.gateSet(rt, req.Subject)
+	provider, removed, err := availability.Available(deps, req.Subject, availability.ClearedByMasterMind)
 	if err != nil {
 		writeErr(w, http.StatusUnprocessableEntity, remote.CodeInvalid, err.Error())
 		return

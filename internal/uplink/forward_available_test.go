@@ -80,7 +80,6 @@ func TestForwardAvailableSkipsStaleServer(t *testing.T) {
 	saveOpenGate(t, st, "open-remote", "zen")
 
 	fr := &fakeRemote{
-		candidatesResp:  remote.CandidatesResponse{Candidates: []remote.CandidateView{{Token: testOpencodeRef, Name: "m"}}},
 		availableErrFor: func(string, string) error { return staleAnswer() },
 	}
 	rt := relevo.Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
@@ -206,48 +205,4 @@ func TestForwardAvailableResolvesNameToToken(t *testing.T) {
 		}
 	}
 	t.Errorf("calls = %v, want one Available:alpha:%s", fr.calls, testClaudeRef)
-}
-
-// TestForwardAvailableSendsTheServerTokenForTheSameName is the clear mirror of
-// TestForwardUnavailableSendsTheServerTokenForTheSameName: the server's own
-// token reaches Available, so the server's ledger clears the provider it gates.
-func TestForwardAvailableSendsTheServerTokenForTheSameName(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	st := storetest.New(t)
-
-	b := remoteBinding("zen")
-	b.Name = "open-remote"
-	b.CWD = "/fake/open-remote"
-	if err := st.Save(b); err != nil {
-		t.Fatal(err)
-	}
-
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{
-			{Token: "opencode/server-group/test-model-1", Name: "test-model-1"},
-		}},
-	}
-	rt := relevo.Runtime{
-		Store:      st,
-		Remote:     fr,
-		Candidates: candidateSet(t, forwardClientCandidatesJSON),
-		Now:        func() time.Time { return baseTime },
-	}
-
-	lines := ForwardAvailable(ctx, rt, "test-model-1")
-	if len(lines) != 1 {
-		t.Fatalf("lines = %v, want one line for the one server", lines)
-	}
-
-	var available []string
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Available:") {
-			available = append(available, c)
-		}
-	}
-	if !slices.Equal(available, []string{"Available:zen:opencode/server-group/test-model-1"}) {
-		t.Fatalf("Available calls = %v, want exactly one for the server token", available)
-	}
 }

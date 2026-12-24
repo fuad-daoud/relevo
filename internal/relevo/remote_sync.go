@@ -41,7 +41,8 @@ func writeTempAndRename(root, dest string, r io.Reader) error {
 	if err := housekeep.EnsureRealDir(root, dir); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(dest)+".tmp.*")
+	// The dot keeps a write under way out of the round's files.
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".tmp.*")
 	if err != nil {
 		return err
 	}
@@ -223,7 +224,7 @@ func applyRemoteView(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 
 	// A member of a server chain observes the live round only: a close, an
 	// idle round or a wait for a human -- needs_you or broken -- is the chain
-	// pull's to install and ack, so this apply writes the status word and stops.
+	// pull's to install, so this apply writes the status word and stops.
 	if f.Observe {
 		switch view.RoundState {
 		case remote.RoundNeedsYou, remote.RoundClosed, remote.RoundIdle, remote.RoundBroken:
@@ -231,13 +232,21 @@ func applyRemoteView(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 		}
 	}
 
+	// A close comes before whatever the server does now: it is the one that advances
+	// this binding's round, so a halt taken first would strand the round behind it.
+	if view.RoundState == remote.RoundIdle && b.State == store.StateBroken {
+		b.State = store.StateActive
+	}
+	if f.CatchUp != nil {
+		next, err := applyCatchUp(ctx, rt, tx, b, f.CatchUp)
+		return next, true, err
+	}
+
 	switch view.RoundState {
 	case remote.RoundQueued, remote.RoundRunning:
 		return mirrorQueuedRunning(rt, tx, b, view, f)
 	case remote.RoundNeedsYou, remote.RoundBroken:
-		return settleNeedsYouBroken(ctx, rt, tx, b, view, f)
-	case remote.RoundClosed, remote.RoundIdle:
-		return settleClosedIdle(ctx, rt, tx, b, view, f)
+		return settleNeedsYouBroken(ctx, rt, tx, b, view)
 	default:
 		return b, true, nil
 	}
@@ -298,75 +307,16 @@ func mirrorQueuedRunning(rt Runtime, tx *store.Tx, b store.Binding, view remote.
 	return b, false, nil
 }
 
-// settleNeedsYouBroken settles a round waiting on a human: a close outranks
-// the wait, so catch-up comes first and the halt second. A halt and a close
-// are not exclusive on the wire -- a round that closed and then halted again
-// reports both, and the close is the one that advances the round -- so halting
-// without collecting it would strand the round behind the halt word forever.
-// A broken round shares this arm: no builder behind it means a human is what
-// it waits on, and a close outranks a break, so it owes no catch-up here.
-func settleNeedsYouBroken(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView, f *remoteFetch) (store.Binding, bool, error) {
-	name := b.Name
+// settleNeedsYouBroken halts a round that waits on a human. A broken round shares this
+// arm: no builder behind it means a human is what it waits on.
+func settleNeedsYouBroken(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView) (store.Binding, bool, error) {
 	b.StalledSince = view.StalledSince
 	if view.ClosedRound >= b.Round {
-		if f.CatchUp != nil && f.CatchUp.Round == view.ClosedRound {
-			next, a, err := applyCatchUp(ctx, rt, tx, b, view, f.CatchUp)
-			f.Settle = a
-			// The catch-up owns the tick's outcome whenever it ran,
-			// settled or not. Falling through to the halt below would discard
-			// `next` and halt the stale `b` with view.Halt: the deciding
-			// reason clobbered, a second entry for a round already
-			// notified, a second delivery, and the failure counters
-			// dropped so the budget never accumulates here. The
-			// retry-no-halt outcomes stop here too -- they owe no halt.
-			return next, true, err
-		}
-		next, err := catchUp(ctx, rt, tx, b, view)
-		if err != nil {
-			return next, true, err
-		}
-		// The catch-up advanced the round; there is nothing left to
-		// halt the advanced round for.
-		return next, true, nil
-	}
-	b, err := haltAndSettleKind(ctx, rt, tx, b, name+": "+remoteHaltText(view.RoundState, view.Halt), haltKindFor(view.RoundState))
-	return b, false, err
-}
-
-// settleClosedIdle settles a closed or idle round: either collects the close
-// the server named, or reports the round collected with nothing left to do.
-// A lost reply to /ack leaves the server Idle with this round closed while the
-// client never recorded the report, so the idle arm re-collects -- a repeat
-// ack is idempotent on the server, so catching up again is safe.
-func settleClosedIdle(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, view remote.BindingView, f *remoteFetch) (store.Binding, bool, error) {
-	name := b.Name
-	if view.RoundState == remote.RoundClosed {
-		if view.ClosedRound >= b.Round {
-			if f.CatchUp != nil && f.CatchUp.Round == view.ClosedRound {
-				next, a, err := applyCatchUp(ctx, rt, tx, b, view, f.CatchUp)
-				f.Settle = a
-				return next, true, err
-			}
-			next, err := catchUp(ctx, rt, tx, b, view)
-			return next, true, err
-		}
+		// The fetch missed a close that is still owed, and the next one brings it.
 		return b, true, nil
 	}
-	if b.State == store.StateBroken {
-		b.State = store.StateActive
-	}
-	entries, rerr := tx.ReadLog(name)
-	if rerr == nil && view.ClosedRound >= b.Round &&
-		!HasEntry(entries, b.Round, store.DirToMasterMind, store.KindReport) {
-		if f.CatchUp != nil && f.CatchUp.Round == view.ClosedRound {
-			next, a, err := applyCatchUp(ctx, rt, tx, b, view, f.CatchUp)
-			f.Settle = a
-			return next, true, err
-		}
-		next, err := catchUp(ctx, rt, tx, b, view)
-		return next, true, err
-	}
-	return b, true, nil
+	b, err := haltAndSettleKind(ctx, rt, tx, b, b.Name+": "+remoteHaltText(view.RoundState, view.Halt), haltKindFor(view.RoundState))
+	return b, false, err
 }
 
 // observeRemote fetches for b and applies the result inline, under whatever
@@ -375,9 +325,7 @@ func settleClosedIdle(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bin
 func observeRemote(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding) (store.Binding, bool, error) {
 	f := fetchRemote(ctx, rt, b)
 	next, deliver, err := applyRemote(ctx, rt, tx, b, &f)
-	if f.Settle != nil {
-		next, err = settleCatchUpInline(ctx, rt, tx, next, f.Settle)
-	}
+	f.release()
 	return next, deliver, err
 }
 
@@ -405,58 +353,7 @@ func reconcileRemote(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 	if err != nil || !deliver {
 		return next, err
 	}
-	if pre != nil && pre.Settle != nil {
-		return next, nil
-	}
 	return deliverAndSettle(ctx, rt, tx, next)
-}
-
-// settleCatchUp finishes a catch-up after the lock was released: the ack, then
-// the report under a fresh lock, guarded against a binding that moved on.
-// reconcile is true for the daemon's tick, which also delivers the queued
-// payload and emits the tick's mutation events; the read verbs collect
-// without either.
-func settleCatchUp(ctx context.Context, rt Runtime, a *catchUpAck, reconcile bool) error {
-	if err := ackCatchUp(ctx, rt, a); err != nil {
-		return nil
-	}
-	return rt.Store.WithLock(func(tx *store.Tx) error {
-		cur, err := tx.Load(a.Name)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if !a.matches(cur) {
-			return nil
-		}
-		next, err := applyCatchUpReport(ctx, rt, tx, cur, a)
-		if err != nil {
-			return err
-		}
-		if reconcile {
-			next, err = deliverAndSettle(ctx, rt, tx, next)
-			if err != nil {
-				return err
-			}
-		}
-		// The narrowed verdict: a save that moved only live fields persists
-		// the overlay and announces nothing, exactly as it skips the emit.
-		changed, err := tx.SaveWithOverlay(next)
-		if err != nil {
-			return err
-		}
-		if !changed {
-			return nil
-		}
-		if reconcile {
-			// Announced after the commit, like the daemon's own tick: a save
-			// that failed announces nothing.
-			emitCommitted(ctx, rt, cur, next)
-		}
-		return nil
-	})
 }
 
 // SyncRemote runs one read-only observe pass over every remote binding that
@@ -496,7 +393,8 @@ func SyncRemote(ctx context.Context, rt Runtime) (int, error) {
 		if changed {
 			synced++
 		}
-		if err = settleBindingCatchUp(ctx, rt, &f, err); err != nil {
+		f.release()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
@@ -536,17 +434,6 @@ func observeAndSaveBinding(ctx context.Context, rt Runtime, name string, f *remo
 		return nil
 	})
 	return changed, err
-}
-
-// settleBindingCatchUp releases the fetch's temps and settles a catch-up the
-// apply installed: the ack runs outside the lock, unblocking the report the
-// pass collected.
-func settleBindingCatchUp(ctx context.Context, rt Runtime, f *remoteFetch, err error) error {
-	f.release()
-	if err == nil && f.Settle != nil {
-		return settleCatchUp(ctx, rt, f.Settle, false)
-	}
-	return err
 }
 
 // pullAndSendChains moves server chains and ships their staged rounds: a

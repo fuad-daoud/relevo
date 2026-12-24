@@ -136,30 +136,6 @@ func TestSeatBudget(t *testing.T) {
 	}
 }
 
-func TestEstimateK(t *testing.T) {
-	counts := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 100}
-	tests := []struct {
-		name    string
-		counts  []int
-		ceiling int
-		want    int
-	}{
-		{name: "no history starts at two", counts: nil, ceiling: 8, want: 2},
-		{name: "no history is clamped by the ceiling", counts: nil, ceiling: 1, want: 1},
-		{name: "p95 ignores the outlier", counts: counts, ceiling: 100, want: 19},
-		{name: "above ceiling clamps to ceiling", counts: counts, ceiling: 3, want: 3},
-		{name: "all-zero counts floor to one", counts: []int{0, 0, 0, 0, 0, 0}, ceiling: 8, want: 1},
-		{name: "ceiling below one reads as one", counts: counts, ceiling: 0, want: 1},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := estimateK(tc.counts, tc.ceiling); got != tc.want {
-				t.Fatalf("estimateK(%v, %d) = %d, want %d", tc.counts, tc.ceiling, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestNearestRankEdges(t *testing.T) {
 	if got := nearestRank(nil, 90); got != 0 {
 		t.Fatalf("nearestRank(nil, 90) = %d, want 0", got)

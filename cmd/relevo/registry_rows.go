@@ -29,11 +29,11 @@ var registryBindChain = []verbEntry{
 	{
 		Name:    "chain",
 		Summary: "start a chain: build, review and correct across a list of plans",
-		Args:    "--name <n> (--plan <file> [--plan <file>...] (--feature <label>|--no-feature) | --resume) [--workflow <name|path>] [--param k=v] [--task <text>|--task-file <path>] [--dry-run] [--json]",
+		Args:    "--name <n> (--plan <file> [--plan <file>...] (--feature <label>|--no-feature) | --resume) [--workflow default|direct-fix] [--param k=v] [--dry-run] [--json]",
 		Flags: []string{
 			"--base", "--builder-actor", "--candidate", "--cleanup", "--cleanup-after", "--dry-run", "--feature", "--from", "--gate", "--json", "--mastermind", "--max-corrections",
 			"--name", "--no-cleanup", "--no-feature", "--no-gate", "--no-security", "--param", "--plan", "--planner-actor", "--regate",
-			"--resume", "--reviewer-actor", "--security", "--security-actor", "--server", "--task", "--task-file",
+			"--resume", "--reviewer-actor", "--security", "--security-actor", "--server",
 			"--ticket", "--workflow",
 		},
 		Output: "json:ChainDoc",
@@ -53,7 +53,19 @@ var registryDaemonVerb = []verbEntry{
 	},
 }
 
-var registryDoctorSend = []verbEntry{
+var registryConvertVerb = []verbEntry{
+	{
+		Name:    "convert",
+		Summary: "convert an older relevo's data, or take the stores out of use before an older relevo is installed again",
+		Args:    "[--state <dir>] [--leave-unsent] [--set-aside] [--json]",
+		Flags:   []string{"--json", "--leave-unsent", "--set-aside", "--state"},
+		Output:  "json:{folder,counts,dropped,changed,notes,differences,aside}",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"conflict", "internal", "owner_sandbox_denied", "refused", "unmigrated", "usage"},
+	},
+}
+
+var registryDoctorHistory = []verbEntry{
 	{
 		Name:    "doctor",
 		Summary: "preflight check: plugin, daemon, harness binaries, roles, release",
@@ -82,15 +94,6 @@ var registryDoctorSend = []verbEntry{
 		Errors:  []string{"internal", "not_available", "policy_refused", "usage"},
 	},
 	{
-		Name:    "handover",
-		Summary: "give a binding to another machine: push its branch, release the tree, flip the writer",
-		Args:    "NAME --to MACHINE [--remote R] [--json]",
-		Flags:   []string{"--json", "--name", "--remote", "--to"},
-		Output:  "json:HandoverDoc",
-		Exit:    []int{0, 1, 2},
-		Errors:  []string{"binding_not_found", "internal", "refused", "usage"},
-	},
-	{
 		Name:    "help",
 		Summary: "print the usage text, or the registry document with --json",
 		Args:    "[--json [<verb>]]",
@@ -111,6 +114,9 @@ var registryDoctorSend = []verbEntry{
 		Exit:   []int{0, 1, 2},
 		Errors: []string{"internal", "usage"},
 	},
+}
+
+var registryMastermindSend = []verbEntry{
 	{
 		Name:    "mastermind",
 		Summary: "register this MasterMind, and list, rename or forget records",
@@ -255,7 +261,7 @@ var registryTail = []verbEntry{
 		},
 		Output: "json:ShowResult; --log prints NDJSON events",
 		Exit:   []int{0, 1, 2},
-		Errors: []string{"artifact_not_found", "binding_not_found", "internal", "round_not_found", "usage"},
+		Errors: []string{"artifact_not_found", "binding_not_found", "internal", "not_available", "refused", "round_not_found", "usage"},
 	},
 	{
 		Name:    "status",
@@ -272,15 +278,6 @@ var registryTail = []verbEntry{
 		Args:    "[NAME] [--json]",
 		Flags:   []string{"--json", "--name"},
 		Output:  "json:StopDoc",
-		Exit:    []int{0, 1, 2},
-		Errors:  []string{"binding_not_found", "internal", "usage"},
-	},
-	{
-		Name:    "takeover",
-		Summary: "make this machine the writer of a binding another machine writes",
-		Args:    "NAME --force [--json]",
-		Flags:   []string{"--force", "--json", "--name"},
-		Output:  "json:TakeoverDoc",
 		Exit:    []int{0, 1, 2},
 		Errors:  []string{"binding_not_found", "internal", "refused", "usage"},
 	},
@@ -321,7 +318,7 @@ var registryTail = []verbEntry{
 		Flags:   []string{"--any", "--json", "--name", "--peek", "--round", "--timeout"},
 		Output:  "json:WaitDoc",
 		Exit:    []int{0, 2, 3, 4, 5, 6, 124},
-		Errors:  []string{"binding_not_found", "internal", "round_not_found", "usage"},
+		Errors:  []string{"binding_not_found", "internal", "refused", "round_not_found", "usage"},
 	},
 }
 
@@ -332,9 +329,12 @@ var registryTail = []verbEntry{
 var registry = slices.Concat(
 	registryBindChain,
 	registryConfigVerbs,
+	registryConvertVerb,
 	registryDaemonVerb,
 	registryDBVerbs,
-	registryDoctorSend,
+	registryDoctorHistory,
+	registryMachineVerbs,
+	registryMastermindSend,
 	registryServeVerbs,
 	registryTail,
 )

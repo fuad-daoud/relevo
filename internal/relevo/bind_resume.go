@@ -43,16 +43,9 @@ func resume(ctx context.Context, rt Runtime, opts BindOptions, mastermindEP stor
 
 func resumeRestoreWorktree(ctx context.Context, rt Runtime, opts BindOptions, mastermindEP store.Endpoint) (store.Binding, string, resolve.Resolution, bool, error) {
 	var res resolve.Resolution
-	b, err := resumeLoad(rt, opts.Name)
+	b, err := rt.Store.Load(opts.Name)
 	if err != nil {
 		return store.Binding{}, "", resolve.Resolution{}, false, err
-	}
-	if mine, err := handedToMe(rt, opts.Name); err != nil {
-		return store.Binding{}, "", resolve.Resolution{}, false, err
-	} else if mine && carriesOldPaths(rt, b) {
-		if b, err = resumeHandedOver(ctx, rt, opts, b); err != nil {
-			return store.Binding{}, "", resolve.Resolution{}, false, err
-		}
 	}
 
 	// A remote binding's mode is fixed at creation, so none of the
@@ -174,6 +167,18 @@ func resumeRebindBuilder(ctx context.Context, rt Runtime, opts *BindOptions, b s
 	return b, builder, res2, true, nil
 }
 
+// recheckRebind refuses a new builder for a binding that is done, and for one whose last
+// start nobody can tell about: that start would be saved over the new builder.
+func recheckRebind(tx *store.Tx, b store.Binding, rebinding, restore bool) error {
+	if !rebinding {
+		return nil
+	}
+	if b.State == store.StateDone && !restore {
+		return fmt.Errorf("binding %q is done: `relevo bind` to start fresh", b.Name)
+	}
+	return refuseUnsettled(tx, b.Name)
+}
+
 func resumeApplyCommit(rt Runtime, opts BindOptions, mastermindEP store.Endpoint, b store.Binding, builder store.Endpoint, res resolve.Resolution, rebinding, restore bool, ticket string) (store.Binding, resolve.Resolution, error) {
 	var out store.Binding
 	err := rt.Store.WithLock(func(tx *store.Tx) error {
@@ -181,8 +186,8 @@ func resumeApplyCommit(rt Runtime, opts BindOptions, mastermindEP store.Endpoint
 		if err != nil {
 			return err
 		}
-		if rebinding && b.State == store.StateDone && !restore {
-			return fmt.Errorf("binding %q is done: `relevo bind` to start fresh", opts.Name)
+		if err := recheckRebind(tx, b, rebinding, restore); err != nil {
+			return err
 		}
 		// RepoRef and Feature stay untouched beyond the overrides below: a
 		// resume re-points endpoints, it does not rediscover facts.
@@ -202,7 +207,7 @@ func resumeApplyCommit(rt Runtime, opts BindOptions, mastermindEP store.Endpoint
 		// A resume is a fresh attempt, so the previous halt goes with it: the
 		// per-round key would dedup the next halt against a reason nobody is
 		// looking at. OwedHalt is left alone.
-		b = ClearHaltFields(b)
+		b = b.WithoutHalt()
 		b.State = store.StateActive
 		// A resume is a fresh attempt, so the previous round's progress,
 		// stall, exploring and stale stamps go with it.
@@ -223,7 +228,7 @@ func resumeApplyCommit(rt Runtime, opts BindOptions, mastermindEP store.Endpoint
 			b.BuilderCandidate = res.Token() // "" when adopting a pane
 			b.BuilderAccount = res.Account
 			b.BuilderPinned = res.How == resolve.HowExplicit
-			b = ClearHaltFields(b)
+			b = b.WithoutHalt()
 			// The owed notification goes with the halt: the replacement is a
 			// fresh attempt, and the old entry would notify a halt of a round
 			// nobody is running.
@@ -312,7 +317,7 @@ func resumeRemote(ctx context.Context, rt Runtime, opts BindOptions, mastermindE
 		if opts.MasterMindID != "" {
 			cur.MasterMindID = opts.MasterMindID
 		}
-		cur = ClearHaltFields(cur)
+		cur = cur.WithoutHalt()
 		cur.State = store.StateActive
 		if err := tx.Save(cur); err != nil {
 			return err

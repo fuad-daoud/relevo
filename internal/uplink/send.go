@@ -29,6 +29,12 @@ import (
 // nothing local, so a caller may run it outside the state lock; the chain
 // composes it with its own chain-aware record half.
 func Ship(ctx context.Context, rt relevo.Runtime, b store.Binding, planBody []byte, tier, builder string, force bool, verify *bool) (remote.BindingView, string, map[string]string, error) {
+	// Before the server is asked anything: settings that may not be sent leave
+	// no trace there.
+	settings, err := shipSettings(rt, b, builder)
+	if err != nil {
+		return remote.BindingView{}, "", nil, err
+	}
 	server, who, err := shipServer(ctx, rt, b, tier, builder, force)
 	if err != nil {
 		return remote.BindingView{}, "", nil, err
@@ -55,7 +61,7 @@ func Ship(ctx context.Context, rt relevo.Runtime, b store.Binding, planBody []by
 	if err != nil {
 		return remote.BindingView{}, "", nil, err
 	}
-	view, err := startRound(ctx, rt, server, name, b.Round, planBody, bundleReader, tier, builder, force, tags, who, verify)
+	view, err := startRound(ctx, rt, server, name, b.Round, planBody, settings, bundleReader, tier, builder, force, tags, who, verify)
 	if err != nil {
 		return remote.BindingView{}, "", nil, err
 	}
@@ -80,6 +86,15 @@ func couldNotStartError(name, server string, round int, view remote.BindingView)
 	return errors.New(msg)
 }
 
+// shipSettings is what b's round is sent with, checked and encoded.
+func shipSettings(rt relevo.Runtime, b store.Binding, builder string) ([]byte, error) {
+	s, err := relevo.BuildRoundSettings(rt, b, builder)
+	if err != nil {
+		return nil, err
+	}
+	return relevo.EncodeRoundSettings(s, b.CWD, b.Repo)
+}
+
 // shipServer checks the three clients a ship needs and asks the server one
 // WhoAmI that answers every question the ship asks about it, refusing a
 // requested tier, candidate change or force the server does not advertise.
@@ -101,6 +116,9 @@ func shipServer(ctx context.Context, rt relevo.Runtime, b store.Binding, tier, b
 	who, err := rt.Remote.WhoAmI(ctx, server)
 	if err != nil {
 		return "", remote.WhoAmI{}, err
+	}
+	if !remote.HasFeature(who, remote.FeatureRoundSettings) {
+		return "", remote.WhoAmI{}, relevo.NoRoundSettingsError(server)
 	}
 	if tier != "" && !slices.Contains(who.Features, remote.FeatureTier) {
 		return "", remote.WhoAmI{}, fmt.Errorf("%w: server %s does not carry a permission tier (pre-tier server); upgrade it or drop --tier", relevo.ErrServerPreTier, server)
@@ -184,11 +202,11 @@ func shipTags(ctx context.Context, rt relevo.Runtime, b store.Binding) ([]remote
 // startRound starts the round on the server and maps a refusal to the error
 // the client reports: the already-started answer reads as success, every
 // other answer as the refusal it is.
-func startRound(ctx context.Context, rt relevo.Runtime, server, name string, round int, planBody []byte, bundle io.Reader, tier, builder string, force bool, tags []remote.TagRef, who remote.WhoAmI, verify *bool) (remote.BindingView, error) {
+func startRound(ctx context.Context, rt relevo.Runtime, server, name string, round int, planBody, settings []byte, bundle io.Reader, tier, builder string, force bool, tags []remote.TagRef, who remote.WhoAmI, verify *bool) (remote.BindingView, error) {
 	// The retry is safe only on a server that dedupes a repeated send:
 	// without idempotent_send a retry could re-queue a round that did start,
 	// so a gateway error is reported as unreachable instead.
-	view, err := rt.Remote.StartRound(ctx, server, name, round, planBody, bundle, tier, builder, force, tags,
+	view, err := rt.Remote.StartRound(ctx, server, name, round, planBody, settings, bundle, tier, builder, force, tags,
 		slices.Contains(who.Features, remote.FeatureIdempotentSend), verify)
 	if err == nil {
 		return view, nil
@@ -200,7 +218,7 @@ func startRound(ctx context.Context, rt relevo.Runtime, server, name string, rou
 			view.RoundState = remote.RoundRunning
 			return view, nil
 		}
-		return remote.BindingView{}, startRoundRefusal(name, server, round, httpErr)
+		return remote.BindingView{}, startRoundRefusal(rt.Store, name, server, round, httpErr)
 	}
 	if errors.Is(err, client.ErrUnreachable) {
 		cause := strings.TrimPrefix(err.Error(), client.ErrUnreachable.Error()+": ")
@@ -212,17 +230,21 @@ func startRound(ctx context.Context, rt relevo.Runtime, server, name string, rou
 // startRoundRefusal reports the server's refusal as given: a round that is
 // running or queued, or a binding that cannot start at all, each names
 // itself in the message rather than restating as "running".
-func startRoundRefusal(name, server string, round int, httpErr *client.HTTPError) error {
+func startRoundRefusal(st *store.Store, name, server string, round int, httpErr *client.HTTPError) error {
 	switch {
 	case httpErr.Status == 409 && (httpErr.Body.Code == remote.CodeRoundOpen || httpErr.Body.Code == remote.CodeRoundHalted):
 		return &relevo.RemoteRoundOpenError{
 			Name: name, Server: server, Round: round, Message: httpErr.Body.Message,
 			Halted: httpErr.Body.Code == remote.CodeRoundHalted,
 		}
+	case httpErr.Status == 409 && httpErr.Body.Code == remote.CodeStartUnsettled:
+		return refusal.Classed(relevo.UnsettledClass(st, name), httpErr.Body.Message)
 	case httpErr.Status == 422 && httpErr.Body.Code == remote.CodeTierAboveMax:
 		return fmt.Errorf("%w: %s", resolve.ErrTierAboveMax, httpErr.Body.Message)
 	case httpErr.Status == 422 && httpErr.Body.Code == remote.CodeInvalid && resolve.TierUnsupportedMessage(httpErr.Body.Message):
 		return resolve.TierUnsupportedFromWire(httpErr.Body.Message)
+	case httpErr.Status == 422 && strings.Contains(httpErr.Body.Message, resolve.ErrAllGated.Error()):
+		return refusal.Classed(resolve.ErrAllGated, server+": "+httpErr.Body.Message)
 	case httpErr.Status == 422:
 		return fmt.Errorf("%s: %s", server, httpErr.Body.Message)
 	default:
@@ -286,16 +308,21 @@ func Record(rt relevo.Runtime, tx *store.Tx, b store.Binding, view remote.Bindin
 	return sendRound, pickLine, tx.Save(cur)
 }
 
-// recordBuilderPick files the pick entry for a --candidate change, which the
-// server applies and the client records as the server canonicalised it, so
-// the next observation sees view.Candidate already recorded and writes no
-// spurious switch. The pick entry is filed under the sent round, before its
-// plan entry.
+// recordBuilderPick files the pick entry when the server took another candidate
+// than the last round ran on, or changed something about the round, so the next
+// observation sees view.Candidate already recorded and writes no spurious
+// switch. The entry is filed under the sent round, before its plan entry.
 func recordBuilderPick(tx *store.Tx, cur *store.Binding, view remote.BindingView, server, builder string, now time.Time) (string, error) {
-	if builder == "" || view.Candidate == "" || view.Candidate == cur.BuilderCandidate {
+	if builder != "" {
+		cur.BuilderPinned = true
+	}
+	if view.Candidate == "" || (view.Candidate == cur.BuilderCandidate && view.Notice == "") {
 		return "", nil
 	}
-	pick := relevo.RemotePickEntry(now, server, view.Candidate, true, cur.Round, resolve.PlacementResolution{})
+	pick := relevo.RemotePickEntry(now, server, view.Candidate, builder != "", cur.Round, resolve.PlacementResolution{})
+	if view.Notice != "" {
+		pick.Note += "; " + view.Notice
+	}
 	if err := tx.AppendLog(cur.Name, pick); err != nil {
 		return "", fmt.Errorf("append builder pick log: %w", err)
 	}
@@ -321,11 +348,14 @@ func resetResendRound(cur *store.Binding, view remote.BindingView, heads map[str
 	// The halt that stopped the previous attempt goes with the attempt, all of
 	// it: reason, stamp and the kind naming its episode. A human re-send is a
 	// fresh attempt, so the next halt in this round notifies again.
-	*cur = relevo.ClearHaltFields(*cur)
+	*cur = cur.WithoutHalt()
 	// An owed notification goes with the halt it was about: the re-send is the
 	// human answering that halt, so the entry it still owes would land under a
 	// round the human has already moved past.
 	cur.OwedHalt = nil
+	// What the last close owed goes with it too: this round takes the place of the
+	// repair, and a chain does not move on by a close a person has sent past.
+	*cur = cur.WithoutOwedSteps()
 	cur.RoundSwitches = 0
 	cur.RoundExcluded = nil
 	cur.RoundOOMKills = 0

@@ -31,111 +31,11 @@ const (
 // chainCheckStarting is a run's result while its row exists but its process
 // is not recorded yet. A row that survives to a tick in this state has no
 // process to advance, so the tick settles it as an error.
-const chainCheckStarting = "starting"
+const chainCheckStarting = store.ChainCheckStarting
 
 // chainCheckStopped is the result a run carries when a stop or a done ends
 // it: the run must never drive the engine, so the row keeps the word.
 const chainCheckStopped = "stopped"
-
-// chainCheckPut is a test seam: nil in production, where the row that fills a
-// spawned run's PID is written through tx.ChainCheckPut. A test sets it to
-// inject a row-write failure after the process exists, which is the window that
-// must not leave an orphan behind.
-var chainCheckPut func(tx *store.Tx, name string, row db.ChainCheckRow) error
-
-func putChainCheck(tx *store.Tx, name string, row db.ChainCheckRow) error {
-	if chainCheckPut != nil {
-		return chainCheckPut(tx, name, row)
-	}
-	return tx.ChainCheckPut(name, row)
-}
-
-// chainStartCheck starts one chain check run in the chain's tree, scoped to
-// the gate quota; the check's log streams to the round-file path the row
-// records, sealed into a round_file row when the run ends.
-//
-// The tracking row is written first, as "starting", so a crash between spawn
-// and PID fill leaves a settleable row, not an untracked process. A spawn
-// that fails marks the row failed; a PID fill that fails kills the process.
-func chainStartCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, step, command string) (int, error) {
-	if rt.Runner == nil {
-		return 0, errors.New("no runner")
-	}
-	run, err := tx.ChainCheckNextRun(c.Name)
-	if err != nil {
-		return 0, err
-	}
-	visit, err := chainCheckVisit(tx, c.Name, step)
-	if err != nil {
-		return 0, err
-	}
-	member, round, err := chainCheckLogTarget(tx, c)
-	if err != nil {
-		return 0, err
-	}
-	if err := chainCheckEnsureSet(rt, tx, c); err != nil {
-		return 0, err
-	}
-	spec := chainCheckSpec(rt, c, run, command, rt.Store.CheckLogPath(member, round, run))
-	spec.CPUPin = chainCheckPin(tx, c)
-	// Refused before the row is written, and returned typed: the chain halts
-	// on the environment's reason instead of recording a red check.
-	if err := preflightDisk(rt, spec.Dir); err != nil {
-		return 0, err
-	}
-	row := db.ChainCheckRow{
-		Run: run, Step: step, Visit: visit, Command: command,
-		Result: chainCheckStarting, Log: spec.LogPath, CreatedAt: rt.Now().UTC(),
-	}
-	if err := tx.ChainCheckPut(c.Name, row); err != nil {
-		return 0, err
-	}
-	got, rec, serr := startGateProc(ctx, rt, spec, 0)
-	if serr != nil {
-		// A frozen slice refused the spawn: the tracking row settles as
-		// could-not-start, never red and never sealed, and the refusal
-		// returns typed, so the flow halts on the environment wording. Only
-		// a freeze arrives here typed.
-		row.Result = chainCheckCouldNotStart
-		row.Note = serr.Error()
-		if perr := tx.ChainCheckPut(c.Name, row); perr != nil {
-			return 0, perr
-		}
-		return 0, serr
-	}
-	if rec != nil {
-		row.Result = "error"
-		row.Note = rec.Note
-		if perr := tx.ChainCheckPut(c.Name, row); perr != nil {
-			return 0, perr
-		}
-		return 0, fmt.Errorf("chain %s check %d: %s", c.Name, run, rec.Note)
-	}
-	row.PID, row.StartedAt, row.Attempt = got.PID, got.StartedAt, got.Attempt
-	row.Result = ""
-	if err := putChainCheck(tx, c.Name, row); err != nil {
-		// The row cannot name the process just started, so the chain would
-		// never learn of it: kill it and report the write failure.
-		h := spawn.ProcHandle{PID: got.PID, StartedAt: time.Unix(got.StartedAt, 0)}
-		if kerr := rt.Runner.Kill(ctx, h, spec.LogPath); kerr != nil {
-			slog.Warn("chain check: kill after a failed row write", "chain", c.Name, "run", run, "err", kerr)
-		}
-		return 0, err
-	}
-	return run, nil
-}
-
-// chainStartOrAdoptCheck starts a check run unless one is alive: a resume
-// re-entering a check step adopts the earlier run rather than starting a
-// second one on the same tree.
-func chainStartOrAdoptCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, step, command string) (int, error) {
-	if run, err := chainCheckLiveRun(ctx, rt, tx, c); err != nil {
-		return 0, err
-	} else if run > 0 {
-		return run, nil
-	}
-	return chainStartCheck(ctx, rt, tx, c, step, command)
-}
 
 // chainCheckLiveRun returns the oldest unsettled run still alive, or 0.
 // Runs are contiguous, so the first unsettled one is the only candidate.
@@ -197,8 +97,21 @@ func chainKillRunningChecks(ctx context.Context, rt Runtime, tx *store.Tx, c db.
 		}
 		row.Result = chainCheckStopped
 		row.Note = chainCheckStopped
+		r := tx.UnsettledCheck(c)
+		unsettled := r != nil && r.Round == run
+		if unsettled {
+			// The verbs that come here have told the human first. Refusing again would
+			// leave the chain with no way out, so the row says what is not known.
+			row.Note = chainCheckStopped + "; relevo cannot tell whether its process still runs"
+			slog.Warn("chain check stopped, and its process may still run", "chain", c.Name, "run", run)
+		}
 		if err := tx.ChainCheckPut(c.Name, row); err != nil {
 			return err
+		}
+		if unsettled {
+			if err := tx.ChainCheckForget(c, run); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -258,6 +171,7 @@ func chainAdvanceCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 
 	spec := chainCheckSpec(rt, c, run, row.Command, row.Log)
 	spec.CPUPin = chainCheckPin(tx, c)
+	spec.Tx, spec.Intent = tx, chainCheckIntent(c, row)
 	state := store.GateRun{PID: row.PID, StartedAt: row.StartedAt, Attempt: row.Attempt, Command: row.Command}
 	next, done, rec, err := advanceGateProc(ctx, rt, state, spec)
 	if environmentRefusal(err) {
@@ -271,7 +185,7 @@ func chainAdvanceCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 		return "", row.Log, err
 	}
 	if next != nil {
-		row.PID, row.StartedAt, row.Attempt = next.PID, next.StartedAt, next.Attempt
+		row = runningChainCheck(row, *next)
 		if err := tx.ChainCheckPut(c.Name, row); err != nil {
 			return "", row.Log, err
 		}
@@ -308,7 +222,7 @@ func chainAdvanceCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 // per chain: steps run one at a time. A settled check feeds check_closed to
 // the engine in the same critical section.
 func tickChainChecks(ctx context.Context, rt Runtime) {
-	chains, err := rt.Store.Chains()
+	chains, err := rt.Store.OpenChains()
 	if err != nil {
 		slog.Warn("chain check tick: list chains", "err", err)
 		return
@@ -346,6 +260,9 @@ func chainAdvanceOneCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.Ch
 	if chain.OnServer(c) {
 		return nil
 	}
+	if halted, err := chainHaltUnsettled(ctx, rt, tx, c); halted || err != nil {
+		return err
+	}
 	st, err := chain.WorkflowState(c)
 	if err != nil {
 		return err
@@ -353,9 +270,17 @@ func chainAdvanceOneCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.Ch
 	if st.Awaiting.Step == "" || st.Awaiting.Member != "" {
 		return nil
 	}
+	// The chain sweep brings such a chain up to date first: a run that is in flight is
+	// not the one the state awaits.
+	if st.Starting != nil {
+		return nil
+	}
 	def, err := chain.WorkflowDef(c)
 	if err != nil {
 		return err
+	}
+	if halted, herr := chainHaltStranded(ctx, rt, tx, c, def, st); halted || herr != nil {
+		return herr
 	}
 	for run := 1; ; run++ {
 		row, err := tx.ChainCheck(c.Name, run)
@@ -512,20 +437,30 @@ func chainCheckSpec(rt Runtime, c db.ChainRow, run int, command, logPath string)
 	}
 }
 
-func chainCheckVisit(tx *store.Tx, name, step string) (int, error) {
-	visit := 1
-	for run := 1; ; run++ {
+// chainNextRun returns the number and the visit of the run that a step starts next. A
+// last run that is still starting came to nothing with the relevo that started it, as one
+// whose process is there has been settled and one whose process may be there halts the
+// chain: its number is taken again.
+func chainNextRun(tx *store.Tx, name, step string) (run, visit int, err error) {
+	var last db.ChainCheckRow
+	visit = 1
+	for run = 1; ; run++ {
 		row, err := tx.ChainCheck(name, run)
 		if errors.Is(err, store.ErrNotFound) {
-			return visit, nil
+			break
 		}
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if row.Step == step {
 			visit++
 		}
+		last = row
 	}
+	if last.Result == chainCheckStarting && last.Step == step {
+		return last.Run, last.Visit, nil
+	}
+	return run, visit, nil
 }
 
 // chainCheckLogTarget names the member and round a check log is keyed to. A

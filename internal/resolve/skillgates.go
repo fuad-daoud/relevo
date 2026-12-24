@@ -62,6 +62,9 @@ func skillGates(d Deps, dir, home string, probe skillProbe) []availability.Gate 
 			}
 			for _, name := range role.Skills {
 				if note := missingSkillNote(probe, actor, ref.Harness, name, dir, home); note != "" {
+					if d.NotesTravel {
+						note = fmt.Sprintf("skill %s is not installed for %s on this host", name, ref.Harness)
+					}
 					out = append(out, availability.Gate{
 						Token: tok, Kind: availability.SkillMissing, Role: actor,
 						Since: time.Now(), Note: note, Source: "relevo",

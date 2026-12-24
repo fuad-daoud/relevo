@@ -2,6 +2,7 @@ package relevo
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -382,8 +383,8 @@ func TestTickCatchesUpWithoutTheStateLock(t *testing.T) {
 	if got.Builder.LastKnown != "c0ffee" {
 		t.Errorf("LastKnown = %q, want the view's result commit", got.Builder.LastKnown)
 	}
-	if n := countCalls(fr, "Ack:"); n != 1 {
-		t.Errorf("Ack calls = %d, want 1", n)
+	if n := countCalls(fr, "ConfirmRound:"); n != 0 {
+		t.Errorf("ConfirmRound calls = %d, want 0: a report says nothing of the round's other files", n)
 	}
 	if n := countCalls(fr, "RoundBundle:"); n != 1 {
 		t.Errorf("RoundBundle calls = %d, want 1", n)
@@ -391,9 +392,59 @@ func TestTickCatchesUpWithoutTheStateLock(t *testing.T) {
 	assertNoFetchTemps(t, st, "api", 1)
 }
 
+// TestEachMissedRoundBringsItsOwnReport ticks a machine that was away while three rounds
+// closed: each delivery has the files and the facts of its own round, the oldest first.
+func TestEachMissedRoundBringsItsOwnReport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := storetest.New(t)
+	if err := st.Save(remoteBinding("zen")); err != nil {
+		t.Fatal(err)
+	}
+	fr := roundClosedRemote()
+	fr.getBindingResp.ClosedRound, fr.getBindingResp.DiffNote = 3, "diff of round 3"
+	for round := 1; round <= 3; round++ {
+		fr.getBindingResp.Rounds = append(fr.getBindingResp.Rounds,
+			remote.ClosedRoundView{Round: round, DiffNote: fmt.Sprintf("diff of round %d", round)})
+	}
+	fr.roundFileFunc = func(_ context.Context, _, _ string, round int, kind string) (io.ReadCloser, error) {
+		if kind != "report" && kind != "diff" {
+			return nil, notFound(kind)
+		}
+		return io.NopCloser(strings.NewReader(fmt.Sprintf("%s of round %d\n", kind, round))), nil
+	}
+	rt := Runtime{Store: st, Remote: fr, Transport: &fakeTransport{}, Now: func() time.Time { return baseTime }}
+	d := NewDaemon(rt, time.Second)
+	for round := 1; round <= 3; round++ {
+		if err := d.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := st.Load("api"); err != nil || b.Round != round+1 {
+			t.Fatalf("after %d ticks the binding is at round %d, %v, want %d", round, b.Round, err, round+1)
+		}
+		for kind, path := range map[string]string{"report": st.ReportPath("api", round), "diff": st.DiffPath("api", round)} {
+			if body, err := st.ReadFile(path); err != nil || string(body) != fmt.Sprintf("%s of round %d\n", kind, round) {
+				t.Errorf("the %s of round %d = %q, %v", kind, round, body, err)
+			}
+		}
+		entries, err := st.ReadLog("api")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Kind == store.KindReport && !strings.Contains(e.Payload, fmt.Sprintf("finished round %d on zen", e.Round)) {
+				t.Errorf("the report entry of round %d says %q", e.Round, e.Payload)
+			}
+			if e.Kind == store.KindDiff && e.Note != fmt.Sprintf("diff of round %d", e.Round) {
+				t.Errorf("the diff entry of round %d says %q", e.Round, e.Note)
+			}
+		}
+	}
+}
+
 // TestCatchUpDiscardedWhenDoneMidFetch pins that a binding marked DONE while
 // the catch-up is still downloading is left alone: the report stays a temp
-// file, no ack goes out, and nothing is queued.
+// file, nothing is confirmed, and nothing is queued.
 func TestCatchUpDiscardedWhenDoneMidFetch(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
@@ -436,8 +487,8 @@ func TestCatchUpDiscardedWhenDoneMidFetch(t *testing.T) {
 	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
 		t.Fatalf("a report entry exists for a discarded fetch: %+v", entries)
 	}
-	if n := countCalls(fr, "Ack:"); n != 0 {
-		t.Fatalf("Ack calls = %d, want 0", n)
+	if n := countCalls(fr, "ConfirmRound:"); n != 0 {
+		t.Fatalf("ConfirmRound calls = %d, want 0", n)
 	}
 	assertNoFetchTemps(t, st, "api", 1)
 }
@@ -477,8 +528,8 @@ func TestCatchUpFetchAbortLeavesNothing(t *testing.T) {
 	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
 		t.Fatalf("a report entry exists for an aborted fetch: %+v", entries)
 	}
-	if n := countCalls(fr, "Ack:"); n != 0 {
-		t.Fatalf("Ack calls = %d, want 0", n)
+	if n := countCalls(fr, "ConfirmRound:"); n != 0 {
+		t.Fatalf("ConfirmRound calls = %d, want 0", n)
 	}
 	if n := countCalls(fr, "RoundBundle:"); n != 0 {
 		t.Fatalf("RoundBundle calls = %d, want 0", n)
@@ -523,115 +574,6 @@ func TestTickCatchUpMissingReportHalts(t *testing.T) {
 	if !strings.Contains(got.Halt, "closed round 1 without a report file") {
 		t.Errorf("Halt = %q, want the existing reportless-close text", got.Halt)
 	}
-}
-
-// TestTickAcksWithoutTheStateLock pins the round-close ack as a call outside
-// the state lock: it runs after the apply committed its bookkeeping, the
-// report is queued afterwards, and no download temp survives.
-func TestTickAcksWithoutTheStateLock(t *testing.T) {
-	ctx := context.Background()
-	st := storetest.New(t)
-	if err := st.Save(remoteBinding("zen")); err != nil {
-		t.Fatal(err)
-	}
-	fr := roundClosedRemote()
-	fr.roundBundleResp = nil
-	fr.beforeCall = func(call string) {
-		if !strings.HasPrefix(call, "Ack:") {
-			return
-		}
-		got, err := st.Load("api")
-		if err != nil {
-			t.Fatalf("load during ack: %v", err)
-		}
-		if got.Builder.LastKnown != "c0ffee" {
-			t.Errorf("LastKnown during ack = %q, want the committed result commit", got.Builder.LastKnown)
-		}
-		if !lockFreeWithin(t, st, 2*time.Second) {
-			t.Errorf("%s ran while the state lock was held", call)
-		}
-	}
-	rt := Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
-
-	if err := NewDaemon(rt, time.Second).Tick(ctx); err != nil {
-		t.Fatalf("Tick: %v", err)
-	}
-
-	entries, err := st.ReadLog("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
-		t.Fatalf("no round 1 report entry: %+v", entries)
-	}
-	got, err := st.Load("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Round != 2 {
-		t.Errorf("Round = %d, want 2", got.Round)
-	}
-	if n := countCalls(fr, "Ack:"); n != 1 {
-		t.Errorf("Ack calls = %d, want 1", n)
-	}
-	assertNoFetchTemps(t, st, "api", 1)
-}
-
-// TestSyncRemoteAcksWithoutTheStateLock pins the same property on the
-// no-daemon read path, which reaches the ack through a different call site:
-// the ack runs with the state lock free, after the apply committed, and the
-// report is queued afterwards.
-func TestSyncRemoteAcksWithoutTheStateLock(t *testing.T) {
-	ctx := context.Background()
-	st := storetest.New(t)
-	if err := st.Save(remoteBinding("zen")); err != nil {
-		t.Fatal(err)
-	}
-	fr := roundClosedRemote()
-	fr.roundBundleResp = nil
-	fr.beforeCall = func(call string) {
-		if !strings.HasPrefix(call, "Ack:") {
-			return
-		}
-		got, err := st.Load("api")
-		if err != nil {
-			t.Fatalf("load during ack: %v", err)
-		}
-		if got.Builder.LastKnown != "c0ffee" {
-			t.Errorf("LastKnown during ack = %q, want the committed result commit", got.Builder.LastKnown)
-		}
-		if !lockFreeWithin(t, st, 2*time.Second) {
-			t.Errorf("%s ran while the state lock was held", call)
-		}
-	}
-	rt := Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
-
-	synced, err := SyncRemote(ctx, rt)
-	if err != nil {
-		t.Fatalf("SyncRemote: %v", err)
-	}
-	if synced != 1 {
-		t.Errorf("synced = %d, want 1", synced)
-	}
-
-	entries, err := st.ReadLog("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
-		t.Fatalf("no round 1 report entry: %+v", entries)
-	}
-	got, err := st.Load("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Round != 2 {
-		t.Errorf("Round = %d, want 2", got.Round)
-	}
-	if n := countCalls(fr, "Ack:"); n != 1 {
-		t.Errorf("Ack calls = %d, want 1", n)
-	}
-	assertNoFetchTemps(t, st, "api", 1)
 }
 
 // bundleFetchFixture is the fetch half's rig for the rewritten-base cases: a

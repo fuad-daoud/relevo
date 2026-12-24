@@ -48,7 +48,7 @@ func TestServerRowsCarrySeatFields(t *testing.T) {
 			Name: "seat", URL: "https://seat:7777", State: "enrolled",
 			QueueAware: true, Builders: &remote.BuildersView{
 				Running: 2, Queued: 1, Cap: 3,
-				ReservedBytes: 3 << 30, BudgetBytes: 12 << 30, K: 2,
+				ReservedBytes: 3 << 30, BudgetBytes: 12 << 30,
 			},
 		},
 		{
@@ -65,7 +65,7 @@ func TestServerRowsCarrySeatFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal seat row: %v", err)
 	}
-	for _, key := range []string{`"reserved_bytes"`, `"budget_bytes"`, `"k"`} {
+	for _, key := range []string{`"reserved_bytes"`, `"budget_bytes"`} {
 		if !strings.Contains(string(seat), key) {
 			t.Errorf("seat row = %s, want it to carry %s", seat, key)
 		}
@@ -74,7 +74,7 @@ func TestServerRowsCarrySeatFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal pre-seat row: %v", err)
 	}
-	for _, key := range []string{`"reserved_bytes"`, `"budget_bytes"`, `"k"`} {
+	for _, key := range []string{`"reserved_bytes"`, `"budget_bytes"`} {
 		if strings.Contains(string(plain), key) {
 			t.Errorf("pre-seat row = %s, want no %s key", plain, key)
 		}

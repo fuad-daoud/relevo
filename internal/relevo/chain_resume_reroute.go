@@ -36,7 +36,8 @@ const (
 // comparison decides it. A stopped resume keeps the arm so it re-sends the
 // stopped round's own staged prompt.
 //
-// Every other resume re-enters what it asked for. An explicit --from wins; a
+// Every other resume re-enters what it asked for, or goes on with the start the chain was
+// broken off in. An explicit --from wins; a
 // gate-changing resume keeps today's repair-arm routing; a chain no red edge
 // reaches resumes as before; and several feeding checks keep the refusal
 // naming --from. The keep reports which visits the caller carries forward.
@@ -46,6 +47,11 @@ func chainResumeReroute(ctx context.Context, rt Runtime, c db.ChainRow, def work
 	}
 	if st.Status != workflow.StatusHalted && st.Status != workflow.StatusStopped {
 		return opts.From, keepFresh, nil
+	}
+	// A chain that was broken off in a start did not halt on the step it is at. The
+	// close that led to the start is fed again, and leads there only with the same counts.
+	if chainBrokenOff(st) && !chainResumeChangesGate(opts) {
+		return "", keepAll, nil
 	}
 	if st.Status == workflow.StatusHalted && !chainResumeChangesGate(opts) {
 		if gate := workflow.GatingRedCheck(def, st); gate != "" {

@@ -1,0 +1,14 @@
+{
+  "entry": {
+    "shape": "writer",
+    "native": {
+      "claude": {
+        "agent": "mine",
+        "requires": null
+      }
+    }
+  },
+  "files": {
+    "claude": "YmUgYnJpZWY="
+  }
+}

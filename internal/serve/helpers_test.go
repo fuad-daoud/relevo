@@ -20,11 +20,13 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/git"
-	"github.com/fuad-daoud/relevo/internal/isolate"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/usage"
@@ -37,7 +39,7 @@ const testAudience = "host:test"
 
 func testServeDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01SERVER"})
 	if err != nil {
 		t.Fatalf("open test machine db: %v", err)
 	}
@@ -45,7 +47,7 @@ func testServeDB(t *testing.T) *db.DB {
 	return d
 }
 
-func signedRequest(t *testing.T, kp remote.Keypair, method, target string, body []byte) *http.Request {
+func signedRequest(t *testing.T, kp keys.Keypair, method, target string, body []byte) *http.Request {
 	t.Helper()
 	var bodyReader io.Reader
 	var sum []byte
@@ -71,7 +73,7 @@ func signedRequest(t *testing.T, kp remote.Keypair, method, target string, body 
 	return req
 }
 
-func doSigned(t *testing.T, ts *httptest.Server, kp remote.Keypair, method, path string, body []byte, contentType string) (*http.Response, []byte) {
+func doSigned(t *testing.T, ts *httptest.Server, kp keys.Keypair, method, path string, body []byte, contentType string) (*http.Response, []byte) {
 	t.Helper()
 	req := signedRequest(t, kp, method, path, body)
 	if contentType != "" {
@@ -134,6 +136,7 @@ func newScriptRunner() *scriptRunner {
 }
 
 func (r *scriptRunner) Start(ctx context.Context, spec spawn.ProcSpec) (spawn.ProcHandle, error) {
+	dbtest.TxLint()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.startErr != nil {
@@ -152,6 +155,7 @@ func (r *scriptRunner) Start(ctx context.Context, spec spawn.ProcSpec) (spawn.Pr
 }
 
 func (r *scriptRunner) Alive(ctx context.Context, h spawn.ProcHandle) (bool, error) {
+	dbtest.TxLint()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.aliveHandles = append(r.aliveHandles, h)
@@ -159,6 +163,7 @@ func (r *scriptRunner) Alive(ctx context.Context, h spawn.ProcHandle) (bool, err
 }
 
 func (r *scriptRunner) ExitCode(ctx context.Context, h spawn.ProcHandle, logPath string) (code int, ok bool) {
+	dbtest.TxLint()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	alive, tracked := r.alive[h.PID]
@@ -172,6 +177,7 @@ func (r *scriptRunner) ExitCode(ctx context.Context, h spawn.ProcHandle, logPath
 }
 
 func (r *scriptRunner) Kill(ctx context.Context, h spawn.ProcHandle, _ string) error {
+	dbtest.TxLint()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.alive[h.PID] = false
@@ -179,6 +185,7 @@ func (r *scriptRunner) Kill(ctx context.Context, h spawn.ProcHandle, _ string) e
 }
 
 func (r *scriptRunner) Rusage(ctx context.Context, h spawn.ProcHandle, streamPath string) (spawn.ProcRusage, bool) {
+	dbtest.TxLint()
 	return spawn.ProcRusage{}, false
 }
 
@@ -198,21 +205,52 @@ func (r *scriptRunner) finish(pid int) {
 	r.alive[pid] = false
 }
 
-func makeRoundForm(t *testing.T, round int, plan string, bundleBytes []byte) ([]byte, string) {
+// formField is one field of a round's form beside its round and plan.
+type formField struct{ name, value string }
+
+// testSettings is what a round sent in these tests runs with: the builder, by
+// the shared env's own candidate, changed by edits.
+func testSettings(edits ...func(*remote.RoundSettings)) remote.RoundSettings {
+	s := remote.RoundSettings{
+		Actor:      "builder",
+		ActorDef:   roles.Actor{Agent: "plan-executor"},
+		Candidates: []candidate.Candidate{{Name: "haiku", Harness: "claude", Provider: "anthropic", Model: "haiku"}},
+	}
+	for _, edit := range edits {
+		edit(&s)
+	}
+	return s
+}
+
+// roundForm is a round's form with settings and fields, in the wire's order.
+func roundForm(t *testing.T, round int, plan string, bundleBytes []byte, settings remote.RoundSettings, fields ...formField) ([]byte, string) {
+	t.Helper()
+	sent, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rawRoundForm(t, round, plan, bundleBytes, append(fields, formField{"settings", string(sent)})...)
+}
+
+func rawRoundForm(t *testing.T, round int, plan string, bundleBytes []byte, fields ...formField) ([]byte, string) {
 	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
+	for _, f := range append([]formField{{"round", strconv.Itoa(round)}, {"plan", plan}}, fields...) {
+		if err := mw.WriteField(f.name, f.value); err != nil {
+			t.Fatal(err)
+		}
 	}
 	writeBundlePart(t, mw, bundleBytes)
 	if err := mw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes(), mw.FormDataContentType()
+}
+
+func makeRoundForm(t *testing.T, round int, plan string, bundleBytes []byte) ([]byte, string) {
+	t.Helper()
+	return roundForm(t, round, plan, bundleBytes, testSettings())
 }
 
 func writeBundlePart(t *testing.T, mw *multipart.Writer, bundleBytes []byte) {
@@ -231,119 +269,25 @@ func writeBundlePart(t *testing.T, mw *multipart.Writer, bundleBytes []byte) {
 
 func makeRoundFormTags(t *testing.T, round int, plan string, bundleBytes []byte, tagsJSON string) ([]byte, string) {
 	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if tagsJSON != "" {
-		if err := mw.WriteField("tags", tagsJSON); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
+	return roundForm(t, round, plan, bundleBytes, testSettings(), optional("tags", tagsJSON)...)
 }
 
-// makeRoundFormWithTier is makeRoundForm plus an optional "tier" field, written
-// after "plan" and before "bundle" per the wire contract.
 func makeRoundFormWithTier(t *testing.T, round int, plan, tier string, bundleBytes []byte) ([]byte, string) {
 	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if tier != "" {
-		if err := mw.WriteField("tier", tier); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
+	return roundForm(t, round, plan, bundleBytes, testSettings(), optional("tier", tier)...)
 }
 
-// makeRoundFormWithVerify is makeRoundForm plus an optional "verify" field,
-// written after "plan" and before "bundle" per the wire contract.
 func makeRoundFormWithVerify(t *testing.T, round int, plan, verify string, bundleBytes []byte) ([]byte, string) {
 	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if verify != "" {
-		if err := mw.WriteField("verify", verify); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
+	return roundForm(t, round, plan, bundleBytes, testSettings(), optional("verify", verify)...)
 }
 
-// makeRoundFormForce is makeRoundForm plus an optional "force" field, written
-// after "plan" and before "bundle" per the wire contract.
-func makeRoundFormForce(t *testing.T, round int, plan string, bundleBytes []byte, force bool) ([]byte, string) {
-	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
+// optional is the field, or none for an empty value.
+func optional(name, value string) []formField {
+	if value == "" {
+		return nil
 	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if force {
-		if err := mw.WriteField("force", "1"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
-}
-
-// roundFormCandidate is makeRoundForm with the optional "candidate" field.
-func roundFormCandidate(t *testing.T, round int, plan string, bundleBytes []byte, candidate string) ([]byte, string) {
-	t.Helper()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("round", strconv.Itoa(round)); err != nil {
-		t.Fatal(err)
-	}
-	if err := mw.WriteField("plan", plan); err != nil {
-		t.Fatal(err)
-	}
-	if candidate != "" {
-		if err := mw.WriteField("candidate", candidate); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeBundlePart(t, mw, bundleBytes)
-	if err := mw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes(), mw.FormDataContentType()
+	return []formField{{name, value}}
 }
 
 // fakeStreamUsage answers a headless source pointed at the round's stream, and
@@ -369,7 +313,7 @@ func (f *fakeStreamUsage) Peek(ctx context.Context, src usage.Source) ([]usage.S
 type testEnv struct {
 	srv       *Server
 	ts        *httptest.Server
-	kp        remote.Keypair
+	kp        keys.Keypair
 	id        remote.ClientID
 	clientDir string
 	rootSHA   string
@@ -421,19 +365,12 @@ func setupTestEnv(t *testing.T, cfgOpts ...func(*Config)) *testEnv {
 		t.Fatal(err)
 	}
 	runner := newScriptRunner()
-	// Slice A's seam: the server's runner is a none boundary over the fake.
-	// TestServedRunnerPassesSpecThrough pins that the base still receives the
-	// identical spec; env.runner stays the base so tests control liveness.
-	wrapped, err := isolate.Wrap(runner, isolate.ModeNone)
-	if err != nil {
-		t.Fatalf("isolate.Wrap: %v", err)
-	}
 	srvCfg := Config{
 		DiskFree:   plentyDisk,
 		DB:         testServeDB(t),
 		Root:       serverRoot,
 		Candidates: cSet,
-		Runner:     wrapped,
+		Runner:     runner,
 		Git:        gitClient,
 		Now:        time.Now,
 		Audiences:  []string{testAudience},
@@ -474,12 +411,12 @@ func setupTestEnv(t *testing.T, cfgOpts ...func(*Config)) *testEnv {
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := srv.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, srv, id)
@@ -588,7 +525,7 @@ func newTestServer(t *testing.T, maxBundleBytes int64) (*Server, string) {
 // ownerEnv is another enrolled client with its own tiny git repo, for tests
 // that need more than setupTestEnv's single owner.
 type ownerEnv struct {
-	kp        remote.Keypair
+	kp        keys.Keypair
 	id        remote.ClientID
 	clientDir string
 	headSHA   string
@@ -599,12 +536,12 @@ func addOwner(t *testing.T, env *testEnv, label string) ownerEnv {
 	t.Helper()
 	clientDir, headSHA, _, repoID := newClientRepo(t, env.gitClient, label)
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := env.srv.clients.Add(label, remote.MarshalPublic(kp.Public, label), "", time.Now()); err != nil {
+	if _, err := env.srv.clients.Add(label, keys.MarshalPublic(kp.Public, label), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, env.srv, id)
@@ -612,13 +549,13 @@ func addOwner(t *testing.T, env *testEnv, label string) ownerEnv {
 	return ownerEnv{kp: kp, id: id, clientDir: clientDir, headSHA: headSHA, repoID: repoID}
 }
 
-func sendRound(t *testing.T, env *testEnv, kp remote.Keypair, clientDir, repoID, headSHA, name, plan string) (*http.Response, []byte) {
+func sendRound(t *testing.T, env *testEnv, kp keys.Keypair, clientDir, repoID, headSHA, name, plan string) (*http.Response, []byte) {
 	t.Helper()
 	return sendRoundAs(t, env, kp, clientDir, repoID, headSHA, name, plan, nil)
 }
 
 // sendRoundAs is sendRound with the client's git identity on the create request.
-func sendRoundAs(t *testing.T, env *testEnv, kp remote.Keypair, clientDir, repoID, headSHA, name, plan string, author *remote.GitIdentity) (*http.Response, []byte) {
+func sendRoundAs(t *testing.T, env *testEnv, kp keys.Keypair, clientDir, repoID, headSHA, name, plan string, author *remote.GitIdentity) (*http.Response, []byte) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -626,7 +563,6 @@ func sendRoundAs(t *testing.T, env *testEnv, kp remote.Keypair, clientDir, repoI
 		Name:       name,
 		RepoID:     repoID,
 		BaseCommit: headSHA,
-		Role:       "builder",
 		Author:     author,
 	})
 	resp, body := doSigned(t, env.ts, kp, "POST", "/v1/bindings", createBody, "application/json")
@@ -688,7 +624,6 @@ func createAndAbsorb(t *testing.T, env *testEnv, name string) []byte {
 		Name:       name,
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	if resp.StatusCode != http.StatusCreated {
@@ -832,3 +767,13 @@ func seedServedBinding(t *testing.T, env *testEnv, name string, facts store.Serv
 // plentyDisk reports far more free space than any minimum, so a round's disk
 // preflight never depends on the host filesystem.
 func plentyDisk(string) (uint64, error) { return 1 << 62, nil }
+
+// ownerRootOf is the bindings/<hex> path for the env's only client.
+func ownerRootOf(t *testing.T, env *testEnv) string {
+	t.Helper()
+	root, err := env.srv.ownerRoot(env.id)
+	if err != nil {
+		t.Fatalf("ownerRoot: %v", err)
+	}
+	return root
+}

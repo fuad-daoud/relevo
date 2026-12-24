@@ -4,7 +4,10 @@ package proc
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/fuad-daoud/relevo/internal/spawn"
 )
 
 // TestSpawnEnvAppliesTmpDirDefaults pins that the runner's directory reaches
@@ -12,7 +15,7 @@ import (
 // an inherited value and a spec entry each keep their own.
 func TestSpawnEnvAppliesTmpDirDefaults(t *testing.T) {
 	got := spawnEnv([]string{"HOME=/root", "TMPDIR=", "KEEP=/user/tmp"}, []string{"GOTMPDIR=/spec/gotmp"},
-		nil, nil, "", "/state/tmp")
+		nil, "", "/state/tmp")
 
 	want := []string{"TMPDIR=/state/tmp", "GOTMPDIR=/spec/gotmp", "KEEP=/user/tmp"}
 	for _, w := range want {
@@ -37,4 +40,15 @@ func countEnvName(env []string, want string) int {
 		}
 	}
 	return n
+}
+
+// TestSpawnEnvDropsAParentsToken: a process started without one of its own would be found
+// for its parent's start. The supervisor drops it for the child, so the child cannot show
+// that it was there.
+func TestSpawnEnvDropsAParentsToken(t *testing.T) {
+	for _, e := range spawnEnv([]string{"A=1", spawn.TokenEnv + "=of-a-parent"}, nil, nil, "", "") {
+		if strings.HasPrefix(e, spawn.TokenEnv) {
+			t.Errorf("the environment has %q", e)
+		}
+	}
 }

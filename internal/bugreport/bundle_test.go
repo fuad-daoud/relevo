@@ -9,7 +9,7 @@ import (
 // TestCollectOmitsFailingSource pins that one dead source costs one line: the
 // failing section becomes an omission and every other section still renders.
 func TestCollectOmitsFailingSource(t *testing.T) {
-	boom := errors.New("read hooks: boom")
+	boom := errors.New("read rounds: boom")
 	ok := func(name string) Source {
 		return Source{Name: name, Build: func() (Section, error) {
 			return Section{Lines: []string{name + " is fine"}}, nil
@@ -17,7 +17,7 @@ func TestCollectOmitsFailingSource(t *testing.T) {
 	}
 	b := Collect("t", "v", fixedNow, []Source{
 		ok(SectionStatus),
-		{Name: SectionHooks, Build: func() (Section, error) { return Section{}, boom }},
+		{Name: SectionRounds, Build: func() (Section, error) { return Section{}, boom }},
 		ok(SectionGates),
 	})
 
@@ -27,11 +27,11 @@ func TestCollectOmitsFailingSource(t *testing.T) {
 	if len(b.Omissions) != 1 {
 		t.Fatalf("Omissions = %v, want one", b.Omissions)
 	}
-	if b.Omissions[0].Section != SectionHooks || b.Omissions[0].Reason != boom.Error() {
-		t.Errorf("Omissions[0] = %+v, want hooks and the reason", b.Omissions[0])
+	if b.Omissions[0].Section != SectionRounds || b.Omissions[0].Reason != boom.Error() {
+		t.Errorf("Omissions[0] = %+v, want rounds and the reason", b.Omissions[0])
 	}
 	md := Markdown(b)
-	if !strings.Contains(md, "hooks: omitted: read hooks: boom") {
+	if !strings.Contains(md, "rounds: omitted: read rounds: boom") {
 		t.Errorf("markdown does not carry the omission line:\n%s", md)
 	}
 	for _, name := range []string{SectionStatus, SectionGates} {

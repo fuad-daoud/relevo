@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
@@ -34,6 +35,7 @@ type fakeExec struct {
 }
 
 func (f *fakeExec) Run(_ context.Context, dir string, argv []string, onLine func(line []byte)) error {
+	dbtest.TxLint()
 	if len(argv) > 0 && argv[0] == "git" {
 		f.dirs = append(f.dirs, dir)
 		f.gitCalls = append(f.gitCalls, argv)

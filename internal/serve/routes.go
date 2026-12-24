@@ -55,8 +55,6 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /v1/whoami", s.handleWhoAmI)
-	mux.HandleFunc("GET /v1/candidates", s.handleCandidates)
-	mux.HandleFunc("GET /v1/actors/{actor}", s.handleGetActor)
 	mux.HandleFunc("POST /v1/bindings", s.handleCreateBinding)
 	mux.HandleFunc("GET /v1/bindings", s.handleListBindings)
 	mux.HandleFunc("GET /v1/bindings/{name}", s.handleGetBinding)
@@ -72,7 +70,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/bindings/{name}/rounds/{n}/artifacts", s.handleRoundArtifacts)
 	mux.HandleFunc("GET /v1/bindings/{name}/rounds/{n}/artifacts/{rel...}", s.handleRoundArtifact)
 	mux.HandleFunc("GET /v1/bindings/{name}/rounds/{n}/bundle", s.handleRoundBundle)
+	mux.HandleFunc("GET /v1/bindings/{name}/rounds/{n}/manifest", s.handleRoundManifest)
+	mux.HandleFunc("GET /v1/bindings/{name}/rounds/{n}/content/{hash}", s.handleRoundContent)
 	mux.HandleFunc("POST /v1/bindings/{name}/rounds/{n}/ack", s.handleAckRound)
+	mux.HandleFunc("GET /v1/unconfirmed", s.handleUnconfirmed)
+	history := (&History{db: s.cfg.DB, now: s.cfg.Now, runtime: s.runtime}).Handler()
+	mux.Handle(remote.HistoryPath, history)
+	mux.Handle(remote.HistoryPath+"/", history)
 	mux.HandleFunc("POST /v1/bindings/{name}/unavailable", s.handleUnavailable)
 	mux.HandleFunc("POST /v1/chains", s.handleCreateChain)
 	mux.HandleFunc("GET /v1/chains/{name}", s.handleGetChain)
@@ -81,6 +85,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/chains/{name}/done", s.handleDoneChain)
 	mux.HandleFunc("POST /v1/unavailable", s.handleUnavailable)
 	mux.HandleFunc("POST /v1/available", s.handleAvailable)
+
+	// An older client asks these before it creates a binding.
+	mux.HandleFunc("GET /v1/candidates", s.handleOlderClient)
+	mux.HandleFunc("GET /v1/actors/{actor}", s.handleOlderClient)
 
 	mux.HandleFunc("/v1/", s.handleNotFound)
 
@@ -129,9 +137,10 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		InstallationLabel: s.cfg.Installation.Label,
 	}
 	if rt, err := s.runtime(caller); err == nil {
-		who.Features = []string{remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop, remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor, remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders, remote.FeatureOrigin, remote.FeatureForce, remote.FeaturePlacement, remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain, remote.FeatureIsolation, remote.FeatureSubdir, remote.FeatureWorkflow, remote.FeatureCheck, remote.FeatureCleanup}
+		who.Features = []string{remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop, remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor, remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders, remote.FeatureOrigin, remote.FeatureForce, remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain, remote.FeatureSubdir, remote.FeatureWorkflow, remote.FeatureCheck, remote.FeatureCleanup, remote.FeatureRoundSettings, remote.FeatureChainSettings}
 		who.BuilderTier = string(relevo.ServedBuilderTier(rt))
 		who.MaxTier = string(rt.Policy.MaxTierOrDefault())
+		who.Harnesses, who.Logins = s.installedHarnesses(), loginNames(rt.Accounts)
 		c, _ := s.census()
 		budget, k, _ := s.admissionInputs(c.RunningRounds)
 		view := s.buildersViewFor(c, budget, k)
@@ -143,6 +152,10 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, who)
+}
+
+func (s *Server) handleOlderClient(w http.ResponseWriter, r *http.Request) {
+	writeErr(w, http.StatusUpgradeRequired, remote.CodeVersion, upgradeSender)
 }
 
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"encoding/json"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -12,7 +14,7 @@ func TestDefaultIsTheSpecDefault(t *testing.T) {
 	if def.Name != "default" || def.Start != "plans" {
 		t.Fatalf("name, start = %q, %q", def.Name, def.Start)
 	}
-	if want := (Inputs{Plans: InputRequired, Task: InputNone}); def.Inputs != want {
+	if want := (Inputs{Plans: InputRequired}); def.Inputs != want {
 		t.Fatalf("inputs = %+v, want %+v", def.Inputs, want)
 	}
 	wantParams := map[string]Param{
@@ -255,5 +257,71 @@ func TestDefaultWithNoGateGoesFromBuildToReview(t *testing.T) {
 	_, actions = Next(def, s, Event{Kind: EventStepClosed, Step: "build", Member: "builder", Status: "done"})
 	if len(actions) != 1 || actions[0].Kind != ActionSend || actions[0].Step != "review" {
 		t.Fatalf("build close actions = %+v, want a send to review with no check run", actions)
+	}
+}
+
+// Every form a relevo posts its workflow in is as shipped: any value of a param, and
+// the empty cleanup steps left in or cut.
+func TestIsAsShippedTakesWhatAClientPosts(t *testing.T) {
+	t.Parallel()
+	for _, name := range ShippedNames() {
+		for _, cleanup := range []map[string]string{{}, {"cleanup_round": "make clean"}, {"cleanup_chain": "make clean"}, {"cleanup_round": "a", "cleanup_chain": "b"}} {
+			for _, scan := range []string{"true", "false"} {
+				values := map[string]string{"scan": scan, "max_corrections": "20", "regate": "0", "gate": "make check", "reviewer": "mine"}
+				maps.Copy(values, cleanup)
+				shipped, _ := Shipped(name)
+				def, err := WithParams(shipped, values)
+				if err != nil {
+					t.Fatal(err)
+				}
+				def.Description = "said otherwise"
+				for form, posted := range map[string]Definition{"whole": def, "cut": PruneEmptyCleanup(def)} {
+					raw, err := json.Marshal(posted)
+					if err != nil {
+						t.Fatal(err)
+					}
+					read, err := Parse(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !IsAsShipped(read) {
+						t.Errorf("%s, %s, scan %s, cleanup %v: not as shipped", name, form, scan, cleanup)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestIsAsShippedRefusesAnyOtherDefinition(t *testing.T) {
+	t.Parallel()
+	step := func(id string, change func(*Step)) func(*Definition) {
+		return func(def *Definition) {
+			s := def.Steps[id]
+			change(&s)
+			def.Steps[id] = s
+		}
+	}
+	for name, change := range map[string]func(*Definition){
+		"another name":                  func(def *Definition) { def.Name = "custom" },
+		"the other's name":              func(def *Definition) { def.Name = "direct-fix" },
+		"a budget in a step":            step("correct", func(s *Step) { s.Budget.Max = Limit{Count: 1000000} }),
+		"a budget in a step as text":    step("correct", func(s *Step) { s.Budget.Max = Limit{Ref: "1000000"} }),
+		"no budget":                     step("correct", func(s *Step) { s.Budget = nil }),
+		"a budget that never ends":      step("correct", func(s *Step) { s.Budget.Per = Per{Steps: []string{"review"}} }),
+		"a budget that does not encode": step("correct", func(s *Step) { s.Budget.Per = Per{} }),
+		"an edge elsewhere":             step("review", func(s *Step) { s.On["verdict=changes"] = StepTarget("build") }),
+		"a command in a step":           step("check", func(s *Step) { s.Check = "make all" }),
+		"a step more":                   func(def *Definition) { def.Steps["again"] = def.Steps["build"] },
+		"a param more":                  func(def *Definition) { def.Params["more"] = Param{Kind: ParamInt, Int: 1} },
+		"a param less":                  func(def *Definition) { delete(def.Params, "regate") },
+		"a param of another kind":       func(def *Definition) { def.Params["regate"] = Param{Kind: ParamString, Str: "1"} },
+		"another start":                 func(def *Definition) { def.Start = "scan-gate" },
+	} {
+		def := Default()
+		change(&def)
+		if IsAsShipped(def) {
+			t.Errorf("%s: as shipped, want it refused", name)
+		}
 	}
 }

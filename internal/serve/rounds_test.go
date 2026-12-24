@@ -4,56 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/fuad-daoud/relevo/internal/candidate"
-	"github.com/fuad-daoud/relevo/internal/hooks"
-	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// plannerCandidateSet is the haiku candidate a served planner binding runs. It
-// lists only roles harness knows -- candidate.Load drops a candidate whose role
-// is unknown -- while the planner row in plannerRegistry assigns it, which is
-// the only place file-mode roles.json assigns candidates.
-func plannerCandidateSet(t *testing.T) *candidate.Set {
-	t.Helper()
-	body := `[{"harness":"claude","provider":"anthropic","model":"haiku","roles":["builder"]}]`
-	path := filepath.Join(t.TempDir(), "candidates.json")
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	set, err := candidate.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return set
-}
-
-// plannerRegistry is the server's own roles.json for the force test: a builder
-// row and a planner reader row whose claude definition agent is the
-// mastermind's architect, which is what turns the seed cap on.
-func plannerRegistry(t *testing.T, set *candidate.Set) *roles.Registry {
-	t.Helper()
-	reader := "reader"
-	reg, err := roles.Build(&roles.File{Rows: map[string]roles.Row{
-		"builder": {Candidates: []string{"claude/anthropic/haiku"}},
-		"planner": {
-			Shape:       &reader,
-			Candidates:  []string{"claude/anthropic/haiku"},
-			Definitions: map[string]roles.DefRow{"claude": {Agent: "architect"}},
-		},
-	}}, set, policy.Policy{})
-	if err != nil {
-		t.Fatalf("roles.Build: %v", err)
-	}
-	return reg
+// asPlanner is a round sent for a planner actor, whose agent is what turns the
+// seed cap on.
+func asPlanner(s *remote.RoundSettings) {
+	s.Actor, s.ActorDef = "planner", roles.Actor{Agent: "architect"}
 }
 
 // TestStartRoundForceSendsAnOverCapPlannerSeed pins the server half: the
@@ -69,17 +31,12 @@ func TestStartRoundForceSendsAnOverCapPlannerSeed(t *testing.T) {
 		{"unforced", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			set := plannerCandidateSet(t)
-			env := setupTestEnv(t, func(cfg *Config) {
-				cfg.Candidates = set
-				cfg.Registry = plannerRegistry(t, set)
-			})
+			env := setupTestEnv(t)
 
 			createBody, _ := json.Marshal(remote.CreateBindingRequest{
 				Name:       "seed",
 				RepoID:     env.repoID,
 				BaseCommit: env.headSHA,
-				Role:       "planner",
 			})
 			resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 			requireStatus(t, resp, body, http.StatusCreated)
@@ -89,7 +46,11 @@ func TestStartRoundForceSendsAnOverCapPlannerSeed(t *testing.T) {
 				t.Fatalf("updateRef out: %v", err)
 			}
 			plan := strings.Repeat("x", 4097)
-			formBytes, ct := makeRoundFormForce(t, 1, plan, snapshotRef(t, env, env.clientDir, outRef), tc.force)
+			var force []formField
+			if tc.force {
+				force = optional("force", "1")
+			}
+			formBytes, ct := roundForm(t, 1, plan, snapshotRef(t, env, env.clientDir, outRef), testSettings(asPlanner), force...)
 			resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/seed/rounds", formBytes, ct)
 
 			if tc.force {
@@ -111,33 +72,6 @@ func TestStartRoundForceSendsAnOverCapPlannerSeed(t *testing.T) {
 			}
 		})
 	}
-}
-
-// countingHooks records every dispatched hook event so a test can assert that a
-// lifecycle event fired once. Dispatch is called from the handler goroutines, so
-// the count is taken under a mutex.
-type countingHooks struct {
-	mu     sync.Mutex
-	events []hooks.Event
-}
-
-func (c *countingHooks) Dispatch(_ context.Context, event hooks.Event) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.events = append(c.events, event)
-}
-
-// count is how many events of type t were dispatched.
-func (c *countingHooks) count(t hooks.EventType) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	n := 0
-	for _, ev := range c.events {
-		if ev.Type == t {
-			n++
-		}
-	}
-	return n
 }
 
 // countLogKind is how many of the binding's log entries carry kind.
@@ -168,15 +102,14 @@ func countAcceptEntries(entries []store.LogEntry) int {
 
 // TestDuplicateRoundStartIsAtomicPerOwner pins the exclusion finishRoundStart
 // takes: two identical concurrent round starts for one binding yield one 201
-// and one 200 retry, exactly one prompt entry, one queue entry and one queued
-// hook, and one builder process.
+// and one 200 retry, exactly one prompt entry, one queue entry and one builder
+// process.
 //
 // Without the re-decision under the section both requests pass handleStartRound's
-// unlocked decision and both reach Send, so each writes its own prompt entry,
-// queue entry and queued hook.
+// unlocked decision and both reach Send, so each writes its own prompt entry
+// and queue entry.
 func TestDuplicateRoundStartIsAtomicPerOwner(t *testing.T) {
-	hookEvents := &countingHooks{}
-	env := setupTestEnv(t, func(cfg *Config) { cfg.Hooks = hookEvents })
+	env := setupTestEnv(t)
 
 	bundleBytes := createAndAbsorb(t, env, "api")
 	formBytes, ct := makeRoundForm(t, 1, "# Plan 1", bundleBytes)
@@ -204,9 +137,6 @@ func TestDuplicateRoundStartIsAtomicPerOwner(t *testing.T) {
 	if n := countAcceptEntries(entries); n != 1 {
 		t.Errorf("accept queue entries = %d, want 1 (a second start would record its own accept)", n)
 	}
-	if n := hookEvents.count(hooks.EventRoundQueued); n != 1 {
-		t.Errorf("round_queued hooks = %d, want 1", n)
-	}
 	if n := len(startedSpecs(env)); n != 1 {
 		t.Errorf("runner starts = %d, want 1 (Admit's ErrNotQueued is the backstop, not the fix)", n)
 	}
@@ -220,7 +150,7 @@ func TestDuplicateRoundStartDoesNotBlockAnotherOwner(t *testing.T) {
 	ownerB := addOwner(t, env, "bob")
 
 	createBody, _ := json.Marshal(remote.CreateBindingRequest{
-		Name: "api", RepoID: env.repoID, BaseCommit: env.headSHA, Role: "builder",
+		Name: "api", RepoID: env.repoID, BaseCommit: env.headSHA,
 	})
 	if resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json"); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("A create binding status = %d; body: %s", resp.StatusCode, string(body))

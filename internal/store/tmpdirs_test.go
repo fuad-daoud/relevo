@@ -70,35 +70,6 @@ func TestEnsureTmpEntryRefusesSymlinkedDir(t *testing.T) {
 	}
 }
 
-// TestEnsureTmpEntryChownsEachCreatedDir pins that the tenant chown callback
-// sees every directory Ensure creates -- the intermediate rounds/ and the
-// leaf -- and nothing else: never the pre-existing parent on a second entry,
-// and never the tmp root itself.
-func TestEnsureTmpEntryChownsEachCreatedDir(t *testing.T) {
-	s := newStore(t)
-	tmpRoot := t.TempDir()
-	var got []string
-	s.SetTenantChown(func(path string) error {
-		got = append(got, path)
-		return nil
-	})
-
-	if _, err := s.EnsureTmpEntry(tmpRoot, "rounds/x-001"); err != nil {
-		t.Fatalf("EnsureTmpEntry: %v", err)
-	}
-	want := []string{filepath.Join(tmpRoot, "rounds"), filepath.Join(tmpRoot, "rounds", "x-001")}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("chown callback got %v, want %v", got, want)
-	}
-
-	if _, err := s.EnsureTmpEntry(tmpRoot, "rounds/x-002"); err != nil {
-		t.Fatalf("second EnsureTmpEntry: %v", err)
-	}
-	if len(got) != 3 || got[2] != filepath.Join(tmpRoot, "rounds", "x-002") {
-		t.Errorf("after the second entry the callback got %v, want only the new leaf", got)
-	}
-}
-
 // TestTmpEntryHelpersRefuseEscapingRels pins that a rel containing .. is
 // refused by all three helpers, before anything is created.
 func TestTmpEntryHelpersRefuseEscapingRels(t *testing.T) {

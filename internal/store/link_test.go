@@ -6,7 +6,7 @@ import (
 )
 
 // TestSaveKeepsRemoteLink pins the link a remote binding carries: the save
-// promotes it into binding_record's link columns and keeps it in the binding
+// promotes it into the row's link columns and keeps it in the binding
 // JSON, so a load returns it. The link is a field recordFormat does not stamp.
 func TestSaveKeepsRemoteLink(t *testing.T) {
 	s := newStore(t)
@@ -25,16 +25,9 @@ func TestSaveKeepsRemoteLink(t *testing.T) {
 		t.Fatalf("reloaded Link = %+v, want the saved link", got.Link)
 	}
 
-	d, err := s.dbForWrite()
-	if err != nil {
-		t.Fatalf("db: %v", err)
-	}
-	rec, ok, err := d.RecordGet(s.owner, "api")
-	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
-	}
-	if rec.LinkOrigin != "01SERVER" || rec.LinkID != "01SRVRECORD" {
-		t.Fatalf("row link = %q/%q, want the promoted columns", rec.LinkOrigin, rec.LinkID)
+	rec := bindingRow(t, s, "api")
+	if rec.LinkMachine != "01SERVER" || rec.LinkID != "01SRVRECORD" {
+		t.Fatalf("row link = %q/%q, want the promoted columns", rec.LinkMachine, rec.LinkID)
 	}
 }
 
@@ -45,16 +38,9 @@ func TestSaveWithoutLinkStoresNone(t *testing.T) {
 	if err := s.Save(newBinding("api", "/repo")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.dbForWrite()
-	if err != nil {
-		t.Fatalf("db: %v", err)
-	}
-	rec, ok, err := d.RecordGet(s.owner, "api")
-	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
-	}
-	if rec.LinkOrigin != "" || rec.LinkID != "" {
-		t.Fatalf("row link = %q/%q, want none", rec.LinkOrigin, rec.LinkID)
+	rec := bindingRow(t, s, "api")
+	if rec.LinkMachine != "" || rec.LinkID != "" {
+		t.Fatalf("row link = %q/%q, want none", rec.LinkMachine, rec.LinkID)
 	}
 	if got, err := s.Load("api"); err != nil || got.Link != nil {
 		t.Fatalf("reloaded binding = %+v (err %v), want no link", got.Link, err)

@@ -7,10 +7,11 @@ prompt, writes the harness's output -- stdout and stderr both -- to
 `~/.local/state/relevo/<name>/NNN-runner.jsonl` beside the round's prompt and
 report, and returns.
 Those are the round's **open-round files**, in the binding's directory under
-the state root. When the round closes, relevo seals them into the database in
-the same transaction that closes the round -- the report text rides in the
-MasterMind's payload -- and removes them, so the directory afterwards holds only
-the files of a round still open.
+the state root. When the round closes, relevo saves them in `.stores/files` and
+names them in the database in the same transaction that closes the round -- the
+report text rides in the MasterMind's payload. The working copies stay in the
+directory until the round after it closes; [The database](database.md) says
+where everything is.
 The daemon renders the stream as it grows -- one line per
 tool call (`● Bash go test ./...`), its result with the first line of what it printed (`  ⎿ ok: ok  github.com/… 0.4s`, `  ⎿ error: …`),
 the builder's text, any denied permission, and the final answer -- so
@@ -69,6 +70,27 @@ What this means in practice:
   restart, a mid-round switch, a repair round and the admit of a queued round.
   Every round and gate process also carries `RELEVO_BASE=<base commit>` when
   the binding has one.
+- **No start is lost in a crash.** relevo records a round, gate, check or
+  consult in `private.db` before it starts the process, with a secret token
+  that only the process's supervisor carries. If relevo dies before it has
+  saved the pid, the next relevo that takes the state lock looks for that token,
+  first in the scope and then among the processes. One that runs is saved, and
+  the round goes on; one that has ended closes the round from what it left; with
+  no trace of one, the round is started again. Where the processes cannot be read
+  (macOS, another user) relevo does not guess, and starts nothing beside it.
+  A binding that is in no chain becomes `NEEDS YOU`, and `relevo unbind`
+  releases it. A chain halts instead, whether it was a check, a cleanup or a
+  round of a member, and its members are left alone: end the process if it runs,
+  then `relevo chain --resume --name <chain>` goes on and makes the start again,
+  or `relevo done <chain>` closes the chain. When relevo finds the process after
+  all, the binding goes on by itself, and a resumed chain waits for that same
+  round or check.
+- **A chain goes on after a crash.** A running chain saves what closed, and what
+  it starts next, before it starts it; a new chain is saved with its first step
+  and its plans. A relevo that comes after one that died
+  in between finds both, and brings the chain to the same next step by itself:
+  it waits for the round or the check that is there, and starts one only when
+  there is none. `relevo stop` and `relevo chain --resume` act on that step too.
 
 **Scopes.** A local headless round runs in its own transient systemd scope
 named `relevo-round-local-<binding>-<round>` (an owned remote binding uses its
@@ -117,10 +139,10 @@ usable systemd user manager relevo logs one warning and runs builders unscoped,
 in `relevo.service`'s cgroup, exactly as before.
 
 A server starts a queued round only when its memory fits. Each running round
-reserves its resting memory, and the server keeps room for K of the rounds'
-peaks at once. Each repo and role learns its resting and peak memory from the
-rounds that close there; until a class has five samples, it reserves a
-default. The budget is `serve.memory_budget`, or the slice's `memory.max`
+reserves its resting memory, and the server keeps room for two of the
+rounds' peaks at once. Each repo and role learns its resting and peak memory
+from the rounds that close there; until a class has five samples, it reserves
+a default. The budget is `serve.memory_budget`, or the slice's `memory.max`
 minus what runs in the slice outside rounds. A brake also holds the queue
 while the slice's memory stalls for a tenth of the time. A stall that comes
 mostly from one round over its own `MemoryHigh` holds nobody else, because
@@ -147,12 +169,10 @@ most once every `progress_interval_ms` (default thirty seconds).
   fifteen minutes) while the round is open and the builder is not blocked. The
   label replaces `working` in `relevo status`; a stalled binding
   is still `ACTIVE` with `relevo wait` still waiting. The label clears when a
-  signal moves again or the process exits, and the daemon fires one
-  `builder_stalled` hook event per episode and none when it clears.
+  signal moves again or the process exits.
 - **`exploring <age>`** -- the output or screen is changing but the tree has
   not for `explore_after_ms` (default twenty minutes), or for ten minutes after
-  relevo resumed the round's session. A label only: some plans are read-heavy,
-  so it fires no hook event and no notification.
+  relevo resumed the round's session. A label only: some plans are read-heavy.
 - **`model silent for <N> min`** -- an opencode builder's stream has shown no
   event for `silent_after_ms` (default eight minutes) while its process tree
   burned almost no CPU, so a long foreground command never reads as silent.
@@ -162,8 +182,7 @@ most once every `progress_interval_ms` (default thirty seconds).
   `stale_after_ms` (default four hours). The age is measured from the halt, or
   from the newest log entry when the binding has none. The word follows the
   state word in `relevo status` and puts the row
-  first inside its attention group; the daemon fires one `binding_stale` hook
-  event per episode.
+  first inside its attention group.
 
 A binding with no readable signal at all -- no git and no stream -- is never
 labelled.
@@ -236,12 +255,8 @@ relevo status --chains
 `--workflow direct-fix` runs the shipped alternative: a reviewer's first
 `changes` on a plan goes straight back to the builder with the findings, with no
 planner round, and a second reaches the planner. It works with `--server` too, on
-a server new enough to know it; `--server` takes no other named workflow beyond
-the shipped ones.
-
-A `--workflow` also runs a saved workflow instead of the shipped
-build-review-correct graph; `relevo config workflow` lists, adds and edits the
-saved ones. `relevo help --json chain` lists every flag.
+a server new enough to know it. `default`, the build-review-correct graph, and
+`direct-fix` are the only workflows. `relevo help --json chain` lists every flag.
 
 Pin one member to a candidate without creating one actor per model, where
 `<token>` is a [candidate](candidates.md#choosing-a-candidate) token:
@@ -256,18 +271,48 @@ relevo chain --name shop --plan plan-a.md --no-feature --candidate builder=<toke
 refused, and a part without a pin takes the policy pick. `relevo chain
 --resume --candidate reviewer=<token>` re-pins that member and keeps every
 other member's stored pin; a pin naming a part the chain has no member for is
-refused, as is a re-pin on a resume halted at a fork join or on a member that
-runs on a server. A served chain (`--server`) resolves every pin against the
-server's own candidates.
+refused, as is a re-pin of a member that runs on a server. A chain placed with
+`--server` resolves its pins on this machine, like any other.
 
-When a member's actor was removed after the chain started, the chain halts
-naming the actor and the resume that swaps in another, e.g. `relevo chain
---resume --name shop --reviewer-actor <other>` (the builder's swap is
-`--param builder=<other>`, since a resume refuses `--builder-actor`).
+Removing an actor does not stop a running chain: it [runs with what it started
+with](#what-a-chain-runs-with). A resume is refused while any step it can reach
+needs an actor that is gone, and the refusal names the flag that gives another,
+e.g. `relevo chain --resume --name shop --reviewer-actor <other>` (the builder's
+is `--param builder=<other>`, since a resume refuses `--builder-actor`). Only a
+chain that an earlier relevo stored without its settings halts at the missing
+actor, with the same way out.
 
 The JSON document (`--json`) carries the candidate each member runs as
 `candidate`: its pin, or the policy pick when it has none. The start and
 resume text prints it as `actor (candidate)` on the member's row.
+
+### What a chain runs with
+
+A chain keeps what it started with: for every actor any of its steps can reach,
+the actor, its agent, its candidates in order, the tier and the account names.
+The correction, planner and security steps have theirs from the start. Editing or
+deleting a candidate, an actor or an agent changes nothing for a running chain,
+also after the daemon or the server restarts, and a usage limit moves a step on
+in the chain's own list. A chain placed with `--server` takes all of it from this
+machine and nothing from the server's config.
+
+An account's login stays on its machine, so removing or renaming an account does
+reach a running chain. A round never falls back to a login the chain did not
+name: while another account the chain named for that provider is left, the round
+goes on there, and one that was running starts over, since a harness keeps a
+session under the account that wrote it. Without one it goes to the next
+candidate of the chain's list, with the reason in the round's log. A pinned
+member, or one with no candidate left, halts the chain with that reason.
+
+`relevo chain --resume` replaces all of it with this machine's current config, or
+refuses and changes nothing. A member keeps its candidate while the actor still
+lists it, and takes the first that can run otherwise; a pin stays. A chain that an
+earlier relevo stored without its settings gets them from its next resume. Until
+then one on this machine reads the current config, and one on a server halts and
+asks for the resume.
+
+What the host itself decides is always its current config: its highest tier, how
+long a check may take, and how many rounds run at once.
 
 ### Cleanup
 
@@ -343,9 +388,11 @@ which stops the round and drops the binding.
 
 A binding's live state is a record in the database, not a directory of files.
 While a round is open that round's files sit in `$XDG_STATE_HOME/relevo/<name>/`
-(defaulting to `~/.local/state/relevo/<name>/`) -- its prompt, report,
-patch (`NNN-diff.patch`), captured dialog and builder stream -- and when the
-round closes relevo seals them into the database and removes them.
+(defaulting to `~/.local/state/relevo/<name>/`) -- its prompt, report, captured
+dialog and builder stream -- and when the round closes relevo saves them in
+`.stores/files`, with the round's patch (`NNN-diff.patch`), which never is in the
+directory. The working copies go when the round after it closes, or when the
+binding is done.
 
 `unread`/`●new` comes from the binding record's `viewed_at` stamp:
 `relevo show` (`--prompt`, `--diff`, `--log`) each stamps it after a successful
@@ -367,17 +414,16 @@ relevo deletes a branch in two places:
 A branch adopted with `--branch` is never deleted; `unbind`, `done` and a kept (dirty) worktree never delete anything.
 
 ```
-relevo unbind ai              # delete the binding and its whole directory
-relevo unbind ai --archive    # keep the binding's record, log and rounds in the database
+relevo unbind ai              # forget the binding and delete its directory
+relevo unbind ai --archive    # the same, and mark it archived
 relevo unbind --done          # archive this MasterMind's DONE bindings
-relevo unbind --done --delete # remove them instead
+relevo unbind --done --delete # forget them without the mark
 ```
 
-Archiving is the default because every other destruction decision in relevo keeps
-by default. An archived binding keeps every row it had -- its rounds, its events,
-its artifacts and its transcripts -- so [`relevo history`](commands.md#relevo-history) and
+Either way a binding keeps every row it had -- its rounds, its events, its
+artifacts and its transcripts -- so [`relevo history`](commands.md#relevo-history) and
 [`relevo show`](commands.md#relevo-show) still read it months later, and the
-name frees for a fresh binding.
+name frees for a fresh binding. An archived one is marked as such there.
 
 `unbind --done` only touches bindings the MasterMind marked `DONE`. A `PAUSED` or a `BROKEN`
 one is left alone: it still needs a
@@ -391,16 +437,15 @@ or the working index, and they are reclaimed automatically by the repository's
 own `git gc`.
 
 **What a binding records.** Beyond its round history and live state, a fresh
-`bind` fills in four more facts about the binding: which
+`bind` fills in three more facts about the binding: which
 repository it works in (the origin URL, normalised, and the git common
 directory — best-effort, so a directory git can't read leaves this blank
 rather than failing the command), the `--feature` label grouping it with
-other bindings (or that it serves none), the `--ticket` issue it serves
+other bindings (or that it serves none), and the `--ticket` issue it serves
 (stored as `#N`, `owner/repo#N`, an issue key like `ABC-123`, or an http(s)
-URL stored whole), and which
-binding and round it was forked from. None of this
-changes what you see day to day; it exists for [`relevo history`](commands.md#relevo-history)
-and [the database](database.md#the-database).
+URL stored whole). None of this changes what you see day to day; it exists for
+[`relevo history`](commands.md#relevo-history) and
+[the database](database.md#the-database).
 
 ## Gate
 
@@ -482,6 +527,11 @@ the round: when it closes, **after the gate** so the reviewer sees the gate's
 own output, relevo runs a read-only **reviewer** over the finished round and
 records its verdict. `--no-verify` overrides the policy default for one send;
 the two flags are exclusive.
+
+A round on a server gets no reviewer: it runs only the actor and the candidates
+[sent with it](remote.md#remote-builders-the-client), and the server's own
+reviewer never reads it. When that server's policy asks for one, the round's log
+says `verify skipped` and why.
 
 The reviewer is a headless, one-shot consult started at round close. Its
 findings are its final message rather than a file, and it runs in a **throwaway

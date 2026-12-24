@@ -23,11 +23,9 @@ import (
 // as the halt itself, or a crash between them leaves a halted binding the log
 // never mentioned, and a MasterMind with no push route would never hear it.
 //
-// entryRound is the round the entry is filed under, which is b.Round at every
-// site but one: queueReport's post-advance halts have already advanced the
-// binding, and file under the round whose artifact size or scope verdict caused
-// the halt. It is threaded rather than inferred for that reason -- see
-// closedRoundHalt.
+// entryRound is the round the entry is filed under. It is b.Round, unless the
+// binding has advanced past the round that the halt is about. A close halts with
+// oweCloseHalt instead, because its halt is saved with the advance.
 //
 // The reason is written inside the notification guard rather than beside it:
 // a halt the guard dedupes queues no entry, so a reason written on that path
@@ -59,9 +57,7 @@ func haltBindingKind(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 		// The fields are written on a copy the entry is queued against, and only
 		// adopted once the queue succeeds: the stamp is what says this halt was
 		// told, so a binding whose append failed has to read as untold or the
-		// next attempt dedupes against an entry that does not exist. The callers
-		// that go on after such a failure stamp it themselves -- closeHaltOrOwe,
-		// which owns the owed entry, is the one.
+		// next attempt dedupes against an entry that does not exist.
 		halted := stampHalt(b, text, kind, rt.Now().UTC())
 
 		slog.Info("binding halted", "binding", b.Name, "round", b.Round, "reason", message)
@@ -94,68 +90,32 @@ func stampHalt(b store.Binding, text, kind string, now time.Time) store.Binding 
 	return b
 }
 
-// ClearHaltFields drops the halt a binding carries, every field of it: the
-// reason a human reads, the time it began, the per-round notification key and
-// the kind naming the episode. Clearing a halt means clearing all four, because
-// each answers a question the binding no longer has. A kind left behind names
-// an episode for a halt that is gone: the next answering view then clears a
-// halt nothing wrote. A key left behind silences the next halt of the round it
-// still names.
-func ClearHaltFields(b store.Binding) store.Binding {
-	b.Halt = ""
-	b.HaltAt = time.Time{}
-	b.HaltNotifiedRound = 0
-	b.RemoteHaltKind = ""
-	return b
-}
-
-// closedRoundHalt is haltBinding for a caller whose b.Round has already moved
-// past the round the halt is about: the entry is filed under closedRound, the
-// round whose artifact size or scope verdict decided it.
+// oweCloseHalt halts the binding for the round that a close is closing, b being on
+// the next one already. The close saves what this returns together with the round's
+// report, so the halt is never in question; its entry is owed, and queueOwedHalt
+// writes it right after that save, or on a later tick when the log refuses it or the
+// process dies first.
 //
-// The round is passed, not read off the binding, because the binding cannot
-// say which round closed once it has advanced. It matters because
-// PullPendingThroughEntries answers `<= round` and DefaultWaitRound waits on
-// the round the builder was sent, so an entry filed under N+1 is one nobody
-// pulls while the wait on N is still running -- and WaitOutcome has already
-// returned Done on N's report by then, so the halt text is never seen. The
-// dedup key stays b.Round: HaltNotifiedRound is the per-round notification
-// stamp, and a halt of the new round is a new notification.
-func closedRoundHalt(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, closedRound int, message string) (store.Binding, error) {
-	return haltBinding(ctx, rt, tx, b, closedRound, message)
-}
-
-// closeHaltOrOwe halts the binding for a round that has already closed, and
-// records the notification as owed when the entry cannot be written.
-//
-// The halt itself is never in question: the binding keeps the text, the stamp
-// and the state word whatever the log says, because the caller saves what it
-// returns and a caller that returned the failure instead would save nothing at
-// all -- the round close that precedes this halt has already appended the
-// round's report, and a log that refuses one append may well have taken the
-// rest. The round would stay closed on disk with the binding still on it, and
-// no later tick would decide to halt it again.
+// The entry is filed under closedRound, the round whose artifact size or scope
+// verdict decided it, which the binding cannot name once it has advanced. It
+// matters because PullPendingThroughEntries answers `<= round` and
+// DefaultWaitRound waits on the round the builder was sent, so an entry filed
+// under N+1 is one nobody pulls while the wait on N is still running -- and
+// WaitOutcome has already returned Done on N's report by then, so the halt text
+// is never seen. The dedup key stays b.Round: HaltNotifiedRound is the per-round
+// notification stamp, and a halt of the new round is a new notification.
 //
 // The owed entry is keyed on its own binding field rather than on
-// HaltNotifiedRound: re-entering haltBinding would queue nothing once the key
-// below is stamped, so the marker is what a later tick reads to know the
-// notification is still outstanding.
-func closeHaltOrOwe(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, closedRound int, message string) store.Binding {
-	next, err := closedRoundHalt(ctx, rt, tx, b, closedRound, message)
-	if err == nil {
-		return next
-	}
-	slog.Warn("halt entry owed to a later tick", "binding", b.Name, "round", closedRound, "err", err)
-	// haltBinding writes nothing when the queue fails, on the understanding that
-	// its caller saves nothing. This caller goes on and saves, so the halt is
-	// finished here: the fields the entry would have carried are stamped, and
-	// with them the key -- which is what keeps the owed entry from being queued
-	// twice by a halt of the same round arriving before the retry.
-	text := strings.TrimPrefix(message, next.Name+": ")
-	next = stampHalt(next, text, "", rt.Now().UTC())
-	next.HaltNotifiedRound = next.Round
-	next.OwedHalt = &store.OwedHalt{Round: closedRound, Text: text}
-	return next
+// HaltNotifiedRound: re-entering haltBinding queues nothing once that key is
+// stamped, so the marker is what a later tick reads to know the notification is
+// still outstanding.
+func oweCloseHalt(rt Runtime, b store.Binding, closedRound int, message string) store.Binding {
+	slog.Info("binding halted", "binding", b.Name, "round", closedRound, "reason", message)
+	text := strings.TrimPrefix(message, b.Name+": ")
+	b = stampHalt(b, text, "", rt.Now().UTC())
+	b.HaltNotifiedRound = b.Round
+	b.OwedHalt = &store.OwedHalt{Round: closedRound, Text: text}
+	return b
 }
 
 // queueOwedHalt writes the entry a close owed and clears the marker, so the
@@ -186,6 +146,16 @@ func queueOwedHalt(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindin
 	}
 	b.OwedHalt = nil
 	return b, nil
+}
+
+// tellCloseHalt is queueOwedHalt for the close that owes it. A failure is not the close's:
+// the round is closed whatever it says, and the halt stays owed to a later tick.
+func tellCloseHalt(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding) store.Binding {
+	next, err := queueOwedHalt(ctx, rt, tx, b)
+	if err != nil {
+		slog.Warn("halt entry owed to a later tick", "binding", b.Name, "round", b.OwedHalt.Round, "err", err)
+	}
+	return next
 }
 
 // haltEntryWritten reports whether the owed halt's entry is already in the log,
@@ -237,7 +207,7 @@ func haltEntryWritten(tx *store.Tx, name string, owed store.OwedHalt) bool {
 // repeating the log line.
 //
 // entryRound is the round the entry is filed under rather than b.Round, for the
-// reason closedRoundHalt gives.
+// reason oweCloseHalt gives.
 func queueHalt(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entryRound int, text string) error {
 	if tx == nil {
 		// A caller with no transaction cannot queue. Refusing loudly would

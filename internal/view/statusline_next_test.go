@@ -72,52 +72,31 @@ func TestStatusLineNextAbsentOffTheMasterMind(t *testing.T) {
 	}
 }
 
-// TestHaltedChainRowNamesBothWaysOut pins the chain row's and the fork child's
-// next move: a halt has two ways out -- resume it once the cause is fixed, or
+// TestHaltedChainRowNamesBothWaysOut pins the chain row's next
+// move: a halt has two ways out -- resume it once the cause is fixed, or
 // close it -- and a row that named only the resume left a reader who has given
 // up with no command to run. The mutation it kills is the resume-only text the
 // row carried before.
 func TestHaltedChainRowNamesBothWaysOut(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range []struct {
-		name string
-		row  func() StatusLineRow
-	}{
-		{"chain row", func() StatusLineRow {
-			row, _ := nextOfFixture(BindingStatus{
-				Name: "shop", Display: "NEEDS YOU", Detail: "reviewer wants changes",
-				Chain: &ChainFacts{Status: "halted"},
-			})
-			return row
-		}},
-		{"fork child", func() StatusLineRow {
-			row, _ := ChainChildRow(BindingStatus{
-				Name: "shop.1", Display: "NEEDS YOU", Detail: "stuck",
-				Chain: &ChainFacts{Parent: "shop", Status: "halted"},
-			})
-			return row
-		}},
+	row, _ := nextOfFixture(BindingStatus{
+		Name: "shop", Display: "NEEDS YOU", Detail: "reviewer wants changes",
+		Chain: &ChainFacts{Status: "halted"},
+	})
+	if row.Next == nil {
+		t.Fatal("Next is nil, want the halt's two ways out")
+	}
+	for _, want := range []string{
+		"relevo chain --resume --name " + row.Name,
+		"`relevo done " + row.Name + "` closes it",
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			row := tt.row()
-			if row.Next == nil {
-				t.Fatal("Next is nil, want the halt's two ways out")
-			}
-			for _, want := range []string{
-				"relevo chain --resume --name " + row.Name,
-				"`relevo done " + row.Name + "` closes it",
-			} {
-				if !strings.Contains(row.Next.Text, want) {
-					t.Errorf("Next text %q does not carry %q", row.Next.Text, want)
-				}
-			}
-			if row.Reason == "" || !strings.Contains(row.Next.Text, row.Reason) {
-				t.Errorf("Next text %q does not carry the halt's own reason %q", row.Next.Text, row.Reason)
-			}
-		})
+		if !strings.Contains(row.Next.Text, want) {
+			t.Errorf("Next text %q does not carry %q", row.Next.Text, want)
+		}
+	}
+	if row.Reason == "" || !strings.Contains(row.Next.Text, row.Reason) {
+		t.Errorf("Next text %q does not carry the halt's own reason %q", row.Next.Text, row.Reason)
 	}
 }
 

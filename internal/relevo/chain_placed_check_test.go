@@ -107,30 +107,34 @@ func chainPulledGate(t *testing.T, rt Runtime, result string) {
 }
 
 // flowGateParamWorkflow is flowPlacedCheckWorkflow with the check command in a
-// gate param, the slot the --gate flag fills. A custom workflow keeps its own
-// param defaults, so the placed writer's binding carries that command as its
+// gate param, the slot the --gate flag fills. The chain starts on that
+// param, so the placed writer's binding carries that command as its
 // gate however empty policy's own default is.
-const flowGateParamWorkflow = `name: gateparam
-inputs: { plans: required }
-params:
-  gate: make check
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: check } }
-  check: { check: "{{params.gate}}", on: { green: done, red: { halt: "red" } } }
+const flowGateParamWorkflow = `{
+  "name": "gateparam",
+  "inputs": {"plans": "required"},
+  "params": {"gate": "make check"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "{{params.gate}}", "on": {"green": "done", "red": {"halt": "red"}}}
+  }
+}
 `
 
 // flowNoGateWorkflow has a gate param a resume may set, but no check step that
 // renders a command, so a placed writer's binding carries no gate of its own.
-const flowNoGateWorkflow = `name: nogate
-inputs: { plans: required }
-params:
-  gate: make check
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: done } }
+const flowNoGateWorkflow = `{
+  "name": "nogate",
+  "inputs": {"plans": "required"},
+  "params": {"gate": "make check"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "done"}}
+  }
+}
 `
 
 // TestPlacedCheckRunsViaRoute pins a placed writer's check on a server that can
@@ -336,11 +340,7 @@ func TestPlacedStartAllowsTwoCommandsWithCheck(t *testing.T) {
 
 	rt, _, _ := chainRemoteRuntime(t, chainCheckFake())
 	stubRemoteSend(&rt)
-	res := startedChain(t, rt, ChainOptions{
-		Name: "shop", Feature: "auth", MasterMindID: testMasterMindName,
-		Plans:    []string{writePlan(t, "build it")},
-		Workflow: writeWorkflowFile(t, flowTwoChecksWorkflow),
-	})
+	res := startFlowChain(t, rt, flowTwoChecksWorkflow)
 	if len(res.Members) == 0 {
 		t.Fatal("the start produced no members")
 	}
@@ -376,6 +376,10 @@ func TestResumeGateOnPlacedWriterCallsSetGate(t *testing.T) {
 	}
 	if fr.setGateReq.Gate == nil || *fr.setGateReq.Gate != "make other" {
 		t.Errorf("gate request = %+v, want the resumed command", fr.setGateReq)
+	}
+	// The next round carries this machine's copy of the check.
+	if b := chainBinding(t, rt, "shop"); b.Gate != "make other" {
+		t.Errorf("this machine's gate = %q, want the resumed command", b.Gate)
 	}
 
 	// The same resume on a writer whose binding carries no gate of its own

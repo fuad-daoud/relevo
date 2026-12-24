@@ -21,26 +21,14 @@ type Deps struct {
 	// Accounts is the configured login pool. Empty on every host with no
 	// accounts, where a gate is a bare group and nothing here changes.
 	Accounts account.Set
-	Gates    db.KV
-	// History is the shared file the availability_event and latency_sample rows
-	// are written into, read from and pruned from. It is the shared file, not
-	// the one Gates binds, because a history row travels through the outbox
-	// while a ledger row travels as a document. Nil means this machine keeps no
-	// shared file, so it records no history rows and reads an empty history.
+	Gates    GateStore
+	// History is where the histories are read and the latency samples written. A
+	// limit writes its own line through Gates. Nil means this machine keeps no
+	// stores, so it records no samples and reads an empty history.
 	History      *db.DB
 	Now          func() time.Time
 	Roles        harness.RoleChecker
 	RoleRegistry func() *roles.Registry
-	// Local is the machine-local file the gates document records its write
-	// stamps and its export signal in. Nil when the ledger is not bound to that
-	// file: the serve-wide ledger is nobody's gates document, so a write there
-	// is stamped nowhere and signals nothing.
-	Local *db.DB
-	// SyncNow asks for an attempt now rather than at the end of the export
-	// debounce, so the other machines see a gate a person just recorded in
-	// seconds. Nil is the normal case for a caller with no daemon behind it:
-	// the gate is written and the next ordinary trigger exports it.
-	SyncNow func()
 	// InFlight counts the rounds live on each candidate token, leaving out the
 	// binding named by except. Nil means no count is available, so every
 	// candidate reads as under its cap.
@@ -48,4 +36,13 @@ type Deps struct {
 	// InFlightExcept names the binding whose own round must not count against
 	// its own candidate: the one being replaced, not started.
 	InFlightExcept string
+	// CannotRun says why this host cannot run a candidate at all, "" when it
+	// can. Nil, as on every runtime that uses its own candidates, gates nothing.
+	CannotRun func(candidate.Candidate) string
+	// NotesTravel says a gate's note is read on another machine, so it must not
+	// name a path of this one.
+	NotesTravel bool
+	// LoginSent reports whether the client that sent the round named this login for
+	// its candidate. Nil names none.
+	LoginSent func(candidate, login string) bool
 }

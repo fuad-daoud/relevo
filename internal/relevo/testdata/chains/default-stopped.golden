@@ -1,0 +1,60 @@
+stopped at review
+status:
+    shop     <tmp>/.worktrees/shop chain  stopped  plans 1/1  pending on shop
+status line:
+    [1;38;5;214m●[0m shop  chain shop · plans 1/1 · pending on shop                                                           [1;38;5;214mNEEDS YOU[0m  --
+
+the MasterMind is told:
+    relevo: round 1 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop stopped: status stopped, at review, plans 1/1, findings 0. Branch relevo/shop. relevo show shop --trace
+
+
+== resumed from nowhere: workflow: unknown step "nowhere"; the workflow has: build, build-fix, check, correct, fix-build, fix-check, fix-correct, fix-plan, fix-rebuild, fix-repair, fix-review, plans, repair, review, scan, scan-gate
+
+== resumed
+shop-rev round 2 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 1: <tmp>/.chains/shop/plan-1.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-001/001-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    No check ran for this round.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 1 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · review r2 · plans 1/1                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+done at scan-gate
+status:
+    shop     <tmp>/.worktrees/shop chain  done  plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · plans 1/1                                                                                  DONE  --
+
+the MasterMind is told:
+    relevo: round 1 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop finished: status done, at scan-gate, plans 1/1, findings 0. Branch relevo/shop. relevo show shop --trace
+
+
+trace:
+    build r1 → review
+    review stopped → stopped
+    review needs you → review
+    review r2  verdict=pass → done
+

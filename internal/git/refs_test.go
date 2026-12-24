@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,35 @@ func TestClientErrorMapping(t *testing.T) {
 				t.Fatalf("with a missing binary: got %v, want ErrGitUnavailable", err)
 			}
 		})
+	}
+}
+
+// TestRevListNamesTheRoundsCommits pins the order, as the last commit is the one whose
+// ref holds the others, and what a range without a start is.
+func TestRevListNamesTheRoundsCommits(t *testing.T) {
+	ctx := context.Background()
+	client := NewClient("git", 5*time.Second, DefaultMaxPatchBytes)
+	repo, base := initRepoWithCommit(t, "a.txt", "one\n")
+	var want []string
+	for i, name := range []string{"b.txt", "c.txt"} {
+		writeGitFile(t, repo, name, "x\n")
+		runGit(t, repo, "add", name)
+		runGit(t, repo, "commit", "-m", fmt.Sprintf("commit %d", i+2))
+		want = append(want, mustHead(t, repo))
+	}
+	head := want[1]
+
+	if got, err := client.RevList(ctx, repo, base, head); err != nil || !slices.Equal(got, want) {
+		t.Errorf("RevList(base..head) = %v, %v; want %v", got, err, want)
+	}
+	if got, err := client.RevList(ctx, repo, head, head); err != nil || len(got) != 0 {
+		t.Errorf("RevList(head..head) = %v, %v; want none", got, err)
+	}
+	if got, err := client.RevList(ctx, repo, "", head); err != nil || !slices.Equal(got, want[1:]) {
+		t.Errorf("RevList without a start = %v, %v; want head alone", got, err)
+	}
+	if _, err := client.RevList(ctx, repo, "0123456789abcdef0123456789abcdef01234567", head); err == nil {
+		t.Error("RevList from an unknown commit returned nil error")
 	}
 }
 

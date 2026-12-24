@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -8,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/config"
+	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -53,14 +56,13 @@ type configServerKeyFlagValues struct {
 
 func configServerKeyFlagSet(fs *flag.FlagSet) *configServerKeyFlagValues {
 	v := &configServerKeyFlagValues{}
-	// The provider parses this line; its format is remote.MarshalPublic's.
+	// The provider parses this line; its format is keys.MarshalPublic's.
 	v.enrollOnly = fs.Bool("enroll-line", false, "print only the enrolment line (ed25519 <pubkey> <comment>)")
 	v.asJSON = fs.Bool("json", false, "print the client id and the enrolment line as a JSON document")
 	return v
 }
 
-// configServerKey prints the client id and the enrolment line, generating the
-// key when absent.
+// configServerKey prints the client id and the enrolment line.
 func configServerKey(args []string) error {
 	fs := flag.NewFlagSet("relevo config server key", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -77,12 +79,12 @@ func configServerKey(args []string) error {
 	if err != nil {
 		return err
 	}
-	pem, _, err := ensureClientKey(rt)
+	pem, err := clientKey(rt)
 	if err != nil {
 		return fail(codeInternal, "%v", err)
 	}
 	if *asJSON {
-		kp, err := remote.ParsePrivate(pem)
+		kp, err := keys.ParsePrivate(pem)
 		if err != nil {
 			return fail(codeInternal, "%v", err)
 		}
@@ -175,13 +177,21 @@ func configSecretSetRun(args []string) error {
 		return err
 	}
 	if err := rt.Config.As("cli", "config secret set "+name).PutSecret(name, []byte(value)); err != nil {
-		return err
+		return secretWriteError(err)
 	}
 	if *asJSON {
 		return printDoc(configSecretDocOf(name))
 	}
 	fmt.Printf("stored secret %s\n", name)
 	return nil
+}
+
+// secretWriteError tells a key that this machine must keep from a write that failed.
+func secretWriteError(err error) error {
+	if errors.Is(err, refusal.ErrRefused) {
+		return fail(codeRefused, "%v", err)
+	}
+	return err
 }
 
 type configSecretRmFlagValues struct {
@@ -222,7 +232,7 @@ func configSecretRmRun(args []string) error {
 		return err
 	}
 	if err := rt.Config.As("cli", "config secret rm "+name).SecretDelete(name); err != nil {
-		return err
+		return secretWriteError(err)
 	}
 	if *asJSON {
 		return printDoc(configSecretDocOf(name))
@@ -273,30 +283,16 @@ func configSecretList(args []string) error {
 	return nil
 }
 
-// ensureClientKey returns the stored client key, generating and storing one
-// when absent.
-func ensureClientKey(rt relevo.Runtime) (pem []byte, generated bool, err error) {
-	if stored, ok, err := rt.Config.Secret(config.SecretClientKey); err != nil {
-		return nil, false, err
-	} else if ok {
-		return stored, false, nil
-	}
-
-	kp, err := remote.Generate()
+// clientKey returns this machine's key, which the stores make when they are opened.
+func clientKey(rt relevo.Runtime) ([]byte, error) {
+	stored, ok, err := rt.Config.Secret(config.SecretClientKey)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	pem, err = remote.MarshalPrivate(kp)
-	if err != nil {
-		return nil, false, err
+	if !ok {
+		return nil, relevo.ErrNoClientKey
 	}
-	// The generated key is unstamped: no person chose it, and stamping it would
-	// make this machine's fresh install the fleet's client key the first time it
-	// synced, silently un-enrolling every machine already holding one.
-	if err := rt.Config.As("cli", "config server key").PutSecretUnstamped(config.SecretClientKey, pem); err != nil {
-		return nil, false, err
-	}
-	return pem, true, nil
+	return stored, nil
 }
 
 // printClientKey prints the client id and the enrolment line to w. The
@@ -305,7 +301,7 @@ func ensureClientKey(rt relevo.Runtime) (pem []byte, generated bool, err error) 
 // read verb and the notice stream for `config server add`, whose document
 // owns stdout.
 func printClientKey(w io.Writer, pem []byte, enrollOnly bool) error {
-	kp, err := remote.ParsePrivate(pem)
+	kp, err := keys.ParsePrivate(pem)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
-// Package availability records why a candidate could not be used, the 30-day
-// history and latency samples kept alongside that ledger, and the gate and
-// window questions renderers ask. It records and answers; it never decides.
+// Package availability records why a candidate could not be used, keeps the
+// history and the latency samples beside that ledger, and answers the gate and
+// window questions renderers ask. The history only grows; what is shown of it is
+// the last 30 days. It records and answers; it never decides.
 package availability
 
 import (
@@ -13,7 +14,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/candidate"
-	"github.com/fuad-daoud/relevo/internal/db"
 )
 
 // Kind classifies why a candidate could not be used.
@@ -29,39 +29,43 @@ const (
 	// due to quota or concurrency limits. Subject is a provider name.
 	RateLimited Kind = "rate_limited"
 
-	// ExitedNoReport is never written to the ledger file: it is synthesised in
-	// memory, per round, by switchBuilder from Binding.RoundExcluded, so Load
-	// never needs to validate it.
+	// ExitedNoReport is never stored: it is synthesised in
+	// memory, per round, by switchBuilder from Binding.RoundExcluded.
 	ExitedNoReport Kind = "exited_no_report"
 
 	// RolesMissing gates a candidate whose harness kind lacks role definitions.
-	// Like ExitedNoReport, it is never written to the ledger file: it is
-	// synthesised in memory by relevo.Gates from an injectable
-	// Runtime.Roles checker, so Load never needs to validate it.
+	// Like ExitedNoReport, it is never stored: it is synthesised in memory by
+	// relevo.Gates from an injectable Runtime.Roles checker.
 	RolesMissing Kind = "roles_missing"
 
 	// SkillMissing gates a candidate whose harness cannot see a skill its actor
-	// needs. Synthesised in memory by relevo, never written to the
-	// ledger file; its Note is the whole reason.
+	// needs. Synthesised in memory by relevo, never stored; its Note is the
+	// whole reason.
 	SkillMissing Kind = "skill_missing"
 
 	// Scheduled gates a candidate its configured window excludes at the moment
-	// of the read (or, with Demote, moves last). It is never written to the
-	// ledger file: windowGates synthesises it from config and the clock, so
-	// Load never needs to validate it. Subject is a candidate token.
+	// of the read (or, with Demote, moves last). It is never stored:
+	// windowGates synthesises it from config and the clock. Subject is a
+	// candidate token.
 	Scheduled Kind = "scheduled"
 
 	// ConcurrencyLimit gates a candidate whose pool is at its configured
-	// max_concurrency. Like Scheduled it is never written to the ledger file:
+	// max_concurrency. Like Scheduled it is never stored:
 	// concurrencyGates synthesises it from the live round count. Subject is a
 	// candidate token, and the provider is not gated.
 	ConcurrencyLimit Kind = "concurrency_limit"
 
 	// AllowanceExhausted gates a muse candidate whose provider account is at or
 	// above the allowance pick threshold. Like ConcurrencyLimit it is never
-	// written to the ledger file: allowanceGates synthesises it from the
+	// stored: allowanceGates synthesises it from the
 	// machine-local allowance document. Subject is a candidate token.
 	AllowanceExhausted Kind = "allowance_exhausted"
+
+	// CannotRun gates a candidate this host has no way to run for a round whose
+	// candidates came from another machine: no such harness here, no login of
+	// the name it asks for, an agent it cannot load. Never stored; its
+	// Note is the whole reason.
+	CannotRun Kind = "cannot_run"
 )
 
 var ErrBadEntry = errors.New("bad ledger entry")
@@ -75,6 +79,11 @@ type Entry struct {
 	Note    string    `json:"note,omitempty"`
 	Source  string    `json:"source"`
 	Binding string    `json:"binding,omitempty"`
+	// Owner is the client of a server whose round ran into it, "" for this machine's own.
+	Owner string `json:"owner,omitempty"`
+	// Unsent marks a login that the client's round did not name: it is one of the
+	// server's, and the client is not told of it.
+	Unsent bool `json:"unsent,omitempty"`
 }
 
 // Expired never expires on a zero Until.
@@ -91,54 +100,36 @@ type Ledger struct {
 	Other   []json.RawMessage `json:"-"`
 }
 
-// knownKind reports whether k is a kind this binary reads from the ledger file.
-// ExitedNoReport, RolesMissing and SkillMissing are synthesised in memory,
-// never written, so they are not known here either.
+// knownKind reports whether k is a kind this binary reads from a ledger.
+// ExitedNoReport, RolesMissing, SkillMissing and CannotRun are synthesised in
+// memory, never written, so they are not known here either.
 func knownKind(k Kind) bool {
 	return k == SpawnFailed || k == RateLimited
 }
 
-// knownSource reports whether s is a source this binary reads from the ledger
-// file.
+// knownSource reports whether s is a source this binary reads from a ledger.
 func knownSource(s string) bool {
 	// why: "planner" is ClearedByMasterMind's value, state already written.
 	return s == "relevo" || s == "planner"
 }
 
-const ledgerKey = "ledger"
-
-// LoadLedger reads the ledger from kv row "ledger". An absent row returns an
-// empty Ledger without error. Entry schema is validated but expired entries
-// are not pruned; callers prune against their own notion of time.
-//
-// An entry whose kind or source is unknown to this binary is preserved raw in
-// Other rather than rejected, so a ledger written by a newer relevo survives a
-// rollback. Malformed JSON is still an error.
-func LoadLedger(kv db.KV) (Ledger, error) {
-	data, ok, err := kv.KVGet(ledgerKey)
-	if err != nil {
-		return Ledger{}, err
-	}
-	if !ok {
+// decode parses and validates one subject's entries. Entries whose kind or source
+// this binary does not know are kept raw in Other rather than rejected, so that a
+// ledger written by a newer relevo survives a rollback.
+func decode(subject string, value json.RawMessage) (Ledger, error) {
+	if value == nil {
 		return Ledger{}, nil
 	}
-	return decode(data)
-}
-
-// decode parses and validates one ledger document from the kv row.
-func decode(data []byte) (Ledger, error) {
-	var doc struct {
-		Entries []json.RawMessage `json:"entries"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return Ledger{}, fmt.Errorf("decode ledger: %w", err)
+	var raws []json.RawMessage
+	if err := json.Unmarshal(value, &raws); err != nil {
+		return Ledger{}, fmt.Errorf("decode the limits of %s: %w", subject, err)
 	}
 
 	var l Ledger
-	for i, raw := range doc.Entries {
+	for i, raw := range raws {
 		var e Entry
 		if err := json.Unmarshal(raw, &e); err != nil {
-			return Ledger{}, fmt.Errorf("decode ledger: entry %d: %w", i, err)
+			return Ledger{}, fmt.Errorf("decode the limits of %s: entry %d: %w", subject, i, err)
 		}
 
 		if !knownKind(e.Kind) || !knownSource(e.Source) {
@@ -150,13 +141,15 @@ func decode(data []byte) (Ledger, error) {
 		switch {
 		case e.Subject == "":
 			why = "subject is empty"
+		case e.Subject != subject:
+			why = fmt.Sprintf("subject is %q", e.Subject)
 		case e.At.IsZero():
 			why = "at is zero"
 		case !e.Until.IsZero() && e.Until.Before(e.At):
 			why = "until precedes at"
 		}
 		if why != "" {
-			return Ledger{}, fmt.Errorf("ledger: entry %d: %s: %w", i, why, ErrBadEntry)
+			return Ledger{}, fmt.Errorf("limits of %s: entry %d: %s: %w", subject, i, why, ErrBadEntry)
 		}
 		l.Entries = append(l.Entries, e)
 	}
@@ -164,29 +157,26 @@ func decode(data []byte) (Ledger, error) {
 	return l, nil
 }
 
-// SaveLedger writes the ledger to kv row "ledger". Other's raw bytes follow
-// verbatim.
-func SaveLedger(kv db.KV, l Ledger) error {
-	var entries []json.RawMessage
+// encode is decode's other way, with Other's raw bytes last. An empty ledger is nil,
+// the value of a cleared subject.
+func encode(l Ledger) (json.RawMessage, error) {
+	var raws []json.RawMessage
 	for _, e := range l.Entries {
 		raw, err := json.Marshal(e)
 		if err != nil {
-			return fmt.Errorf("marshal ledger entry: %w", err)
+			return nil, fmt.Errorf("marshal ledger entry: %w", err)
 		}
-		entries = append(entries, raw)
+		raws = append(raws, raw)
 	}
-	entries = append(entries, l.Other...)
-
-	doc := struct {
-		Entries []json.RawMessage `json:"entries"`
-	}{Entries: entries}
-
-	data, err := json.MarshalIndent(doc, "", "  ")
+	raws = append(raws, l.Other...)
+	if len(raws) == 0 {
+		return nil, nil
+	}
+	value, err := json.Marshal(raws)
 	if err != nil {
-		return fmt.Errorf("marshal ledger: %w", err)
+		return nil, fmt.Errorf("marshal ledger: %w", err)
 	}
-
-	return kv.KVPut(ledgerKey, data)
+	return value, nil
 }
 
 // Prune keeps every non-expired entry, in order. It does not mutate the
@@ -222,6 +212,23 @@ func (l Ledger) Clear(kind Kind, subject string) Ledger {
 	return Ledger{Entries: append([]Entry(nil), kept...), Other: append([]json.RawMessage(nil), l.Other...)}
 }
 
+// LimitedUntil reports whether a live rate limit covers subject, and when the last of
+// them ends: zero is until cleared. A limit of the bare group covers each of its
+// accounts.
+func (l Ledger) LimitedUntil(subject string, now time.Time) (until time.Time, ok bool) {
+	group, _, _ := account.ParseGateKey(subject)
+	for _, e := range l.Prune(now).Entries {
+		if e.Kind != RateLimited || (e.Subject != subject && e.Subject != group) {
+			continue
+		}
+		if !ok || e.Until.IsZero() || (!until.IsZero() && e.Until.After(until)) {
+			until = e.Until
+		}
+		ok = true
+	}
+	return until, ok
+}
+
 // Gate is one candidate's exposure to one live ledger entry: which token it
 // gates, why, and since when. A candidate can carry several gates; the
 // renderer shows them all.
@@ -238,8 +245,8 @@ type Gate struct {
 	Source  string
 	Binding string // Entry.Binding; "" for mastermind entries
 	// Role scopes this gate to one role: non-empty means it applies
-	// only to that role, "" means every role -- which covers every gate read
-	// from the ledger file and every gate Gated produces. Only
+	// only to that role, "" means every role -- which covers every gate Gated
+	// produces. Only
 	// rolesMissingGates sets it.
 	Role string `json:"Role,omitempty"`
 	// Demote marks a Scheduled gate from a demote window: the candidate is

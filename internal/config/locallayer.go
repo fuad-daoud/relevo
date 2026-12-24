@@ -13,7 +13,7 @@ import (
 )
 
 // The machine-local layer of the config doc. A section's shared body is the
-// whole truth for it; a config_local row is a merge-patch over one key of it
+// whole truth for it; a setting_local row is a merge-patch over one key of it
 // holding this machine's overrides. The fields landing there -- an account's
 // config dir and home, the policy's serve block -- name things existing only
 // here, so a merged read is the only view any caller sees.
@@ -25,14 +25,14 @@ import (
 // readLocalPatches returns every override whose key belongs to sec, keyed by
 // doc key. It reads through the transaction so a validated prospective
 // document is one snapshot rather than two.
-func readLocalPatches(t *db.Tx, sec Section) (map[string]json.RawMessage, error) {
-	keys, err := t.ConfigLocalKeys(string(sec))
+func readLocalPatches(t docReader, sec Section) (map[string]json.RawMessage, error) {
+	keys, err := t.SettingLocalKeys(string(sec))
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]json.RawMessage, len(keys))
 	for _, key := range keys {
-		patch, ok, err := t.ConfigLocalGet(key)
+		patch, ok, err := t.SettingLocalGet(key)
 		if err != nil {
 			return nil, err
 		}
@@ -64,21 +64,22 @@ func mergeLocal(sec Section, body json.RawMessage, patches map[string]json.RawMe
 		return nil, err
 	}
 	prefix := string(sec) + keySeparator
-	for key, patch := range patches {
+	for _, key := range slices.Sorted(maps.Keys(patches)) {
+		patch := patches[key]
 		name, ok := strings.CutPrefix(key, prefix)
 		if !ok {
 			continue
 		}
-		if _, held := items[name]; !held {
+		if items.index(name) < 0 {
 			continue
 		}
-		merged, err := mergePatch(items[name], patch)
+		merged, err := mergePatch(items.get(name), patch)
 		if err != nil {
-			return nil, fmt.Errorf("config_local %s: %w", key, err)
+			return nil, fmt.Errorf("setting_local %s: %w", key, err)
 		}
-		items[name] = merged
+		items = items.with(name, merged)
 	}
-	return joins(sec, items)
+	return joins(sec, items), nil
 }
 
 // mergePatch applies an RFC 7386 merge-patch to base: a null member removes,
@@ -124,12 +125,10 @@ func mergePatch(base, patch json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(out)
 }
 
-// writeLocalPatches stores the overrides a shared write implies in the
-// caller's transaction, so the stripped shared half and the resupplying local
-// row commit together: neither is right alone.
+// writeLocalPatches stores overrides in the caller's transaction.
 func writeLocalPatches(t *db.Tx, patches map[string]json.RawMessage, now time.Time) error {
 	for _, key := range slices.Sorted(maps.Keys(patches)) {
-		if err := t.ConfigLocalPut(key, patches[key], now); err != nil {
+		if err := t.SettingLocalPut(key, patches[key], now); err != nil {
 			return err
 		}
 	}
@@ -138,14 +137,36 @@ func writeLocalPatches(t *db.Tx, patches map[string]json.RawMessage, now time.Ti
 
 // mergedDoc overlays every section's overrides on the shared document, the
 // only document any reader or writer validates or decodes.
-func mergedDoc(t *db.Tx, shared Doc) (Doc, error) {
-	out := make(Doc, len(shared))
-	for sec, body := range shared {
+func mergedDoc(t docReader, shared Doc) (Doc, error) {
+	patches, err := readDocPatches(t, shared)
+	if err != nil {
+		return nil, err
+	}
+	return mergeDoc(shared, patches)
+}
+
+// docPatches is the overrides of every section of a document.
+type docPatches map[Section]map[string]json.RawMessage
+
+// readDocPatches is the half of mergedDoc that only a failing store can fail, so a
+// caller can tell that from a body the overrides do not fit over.
+func readDocPatches(t docReader, shared Doc) (docPatches, error) {
+	out := make(docPatches, len(shared))
+	for sec := range shared {
 		patches, err := readLocalPatches(t, sec)
 		if err != nil {
 			return nil, err
 		}
-		merged, err := mergeLocal(sec, body, patches)
+		out[sec] = patches
+	}
+	return out, nil
+}
+
+// mergeDoc lays the overrides over each section's body. It fails only on the bodies.
+func mergeDoc(shared Doc, patches docPatches) (Doc, error) {
+	out := make(Doc, len(shared))
+	for sec, body := range shared {
+		merged, err := mergeLocal(sec, body, patches[sec])
 		if err != nil {
 			return nil, err
 		}
@@ -154,7 +175,7 @@ func mergedDoc(t *db.Tx, shared Doc) (Doc, error) {
 	return out, nil
 }
 
-func mergedBody(t *db.Tx, sec Section, body json.RawMessage) (json.RawMessage, error) {
+func mergedBody(t docReader, sec Section, body json.RawMessage) (json.RawMessage, error) {
 	patches, err := readLocalPatches(t, sec)
 	if err != nil {
 		return nil, err

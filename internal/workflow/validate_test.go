@@ -1,12 +1,13 @@
 package workflow
 
 import (
-	"strings"
+	"maps"
+	"reflect"
 	"testing"
 )
 
 // shippedEnv is the actor environment every test validates against: the actors
-// the shipped default names, with the outputs the spec declares.
+// the shipped workflows name, with the outputs the shipped agents declare.
 func shippedEnv() Env {
 	return Env{
 		Actors: map[string]ActorInfo{
@@ -20,375 +21,140 @@ func shippedEnv() Env {
 	}
 }
 
-func hasProblem(problems []Problem, rule, step string) bool {
+func problemTexts(problems []Problem) []string {
+	out := []string{}
 	for _, p := range problems {
-		if p.Rule == rule && p.Step == step {
-			return true
-		}
+		out = append(out, p.String())
 	}
-	return false
+	return out
 }
 
-func TestValidateDefaultIsClean(t *testing.T) {
-	env := shippedEnv()
-	env.Given = &Given{Plans: true}
-	if problems := Validate(Default(), env); len(problems) != 0 {
-		for _, p := range problems {
-			t.Errorf("default: %s", p)
-		}
-	}
-}
-
-func TestValidateTriageFirstIsClean(t *testing.T) {
-	env := shippedEnv()
-	env.Actors["yes-no"] = ActorInfo{Shape: ShapeReader, Outputs: Outputs{"answer": {Kind: OutputOneOf, Values: []string{"yes", "no"}}}}
-	env.Given = &Given{Task: true}
-	if problems := Validate(mustParse(t, triageFirstYAML), env); len(problems) != 0 {
-		for _, p := range problems {
-			t.Errorf("triage-first: %s", p)
+func TestValidateShippedIsClean(t *testing.T) {
+	for _, name := range ShippedNames() {
+		def, _ := Shipped(name)
+		env := shippedEnv()
+		env.Given = &Given{Plans: true}
+		if problems := Validate(def, env); len(problems) != 0 {
+			t.Errorf("%s: %v", name, problems)
 		}
 	}
 }
 
-// validateCase is one positive test of the rules: a workflow, an environment,
-// and the rule and step one failure must name.
-type validateCase struct {
-	name  string
-	yaml  string
-	env   func(*testing.T, Env) Env
-	given *Given
-	rule  string
-	step  string
-}
-
-// validateCases is the per-rule table TestValidateRules runs. It is a package
-// variable so the table can stay one list without making the test too long.
-var validateCases = []validateCase{
-	{
-		name: "the start is missing",
-		yaml: `name: sample
-start: ghost
-steps:
-  a: { run: builder, on: { done: done } }`,
-		rule: RuleStart, step: "",
-	},
-	{
-		name: "a target is missing",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, on: { done: ghost } }`,
-		rule: RuleStart, step: "a",
-	},
-	{
-		name: "a step is unreachable",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, on: { done: done } }
-  b: { run: builder, on: { done: done } }`,
-		rule: RuleStart, step: "b",
-	},
-	{
-		name: "a step has two kinds",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, check: "make check", on: { done: done } }`,
-		rule: RuleKind, step: "a",
-	},
-	{
-		name: "a step has no kind",
-		yaml: `name: sample
-start: a
-steps:
-  a: { on: { done: done } }`,
-		rule: RuleKind, step: "a",
-	},
-	{
-		name: "a run names an unknown actor",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: nobody, on: { done: done } }`,
-		rule: RuleKind, step: "a",
-	},
-	{
-		name: "a for-each has a bad source",
-		yaml: `name: sample
-inputs: { plans: required }
-start: a
-steps:
-  a: { for-each: nope, on: { next: done, empty: done } }`,
-		rule: RuleKind, step: "a",
-	},
-	{
-		name: "a match is undeclared",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: reviewer, on: { nope=x: done, else: done } }`,
-		rule: RuleMatch, step: "a",
-	},
-	{
-		name: "a match is on an artifact",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: reviewer, on: { findings=1: done, else: done } }`,
-		rule: RuleMatch, step: "a",
-	},
-	{
-		name: "a one-of value is uncovered",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: reviewer, on: { verdict=pass: done } }`,
-		rule: RuleMatch, step: "a",
-	},
-	{
-		name: "a count arm is uncovered",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: security, on: { findings=0: done } }`,
-		rule: RuleMatch, step: "a",
-	},
-	{
-		name: "a reference is not dominated",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, seed: "{{b.report}}", on: { done: done } }
-  b: { run: builder, on: { done: done } }`,
-		rule: RuleRef, step: "a",
-	},
-	{
-		name: "a reference has a bad attribute",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, on: { done: b } }
-  b: { run: builder, seed: "{{a.nope}}", on: { done: done } }`,
-		rule: RuleRef, step: "b",
-	},
-	{
-		name: "a reference names a none input",
-		yaml: `name: sample
-inputs: { task: none }
-start: a
-steps:
-  a: { run: builder, seed: "{{task}}", on: { done: done } }`,
-		rule: RuleRef, step: "a",
-	},
-	{
-		name: "a control-only cycle",
-		yaml: `name: sample
-inputs: { plans: required }
-params: { flag: true }
-start: a
-steps:
-  a: { when: "{{params.flag}}", on: { true: b, false: done } }
-  b: { for-each: plans, on: { next: a, empty: done } }`,
-		rule: RuleBudget, step: "a",
-	},
-	{
-		name: "a cycle with no budget",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, on: { done: b } }
-  b: { run: builder, on: { done: a } }`,
-		rule: RuleBudget, step: "a",
-	},
-	{
-		name: "a budget resets inside its own cycle",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, budget: { max: 1, per: b, then: done }, on: { done: b } }
-  b: { run: builder, on: { done: a } }`,
-		rule: RuleBudget, step: "a",
-	},
-	{
-		name: "a budget per is unknown",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, budget: { max: 1, per: ghost, then: done }, on: { done: done } }`,
-		rule: RuleBudget, step: "a",
-	},
-	{
-		name: "a budget then is unknown",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, budget: { max: 1, per: chain, then: ghost }, on: { done: done } }`,
-		rule: RuleStart, step: "a",
-	},
-	{
-		name: "the inputs disagree with what was given",
-		yaml: `name: sample
-inputs: { plans: required, task: none }
-start: a
-steps:
-  a: { run: builder, on: { done: done } }`,
-		given: &Given{},
-		rule:  RuleInputs, step: "",
-	},
-	{
-		name: "a fork child does not resolve",
-		yaml: `name: sample
-start: f
-steps:
-  f: { fork: { children: [ { workflow: ghost } ] }, on: { joined: done, conflict: done } }`,
-		env: func(_ *testing.T, env Env) Env {
-			env.Workflow = func(string) (Definition, bool) { return Definition{}, false }
-			return env
-		},
-		rule: RuleFork, step: "f",
-	},
-	{
-		name: "a fork child is invalid",
-		yaml: `name: sample
-start: f
-steps:
-  f: { fork: { children: [ { workflow: child } ] }, on: { joined: done, conflict: done } }`,
-		env: func(t *testing.T, env Env) Env {
-			child := mustParse(t, `name: child
-start: a
-steps:
-  a: { run: nobody, on: { done: done } }`)
-			env.Workflow = func(name string) (Definition, bool) {
-				if name == "child" {
-					return child, true
-				}
-				return Definition{}, false
-			}
-			return env
-		},
-		rule: RuleFork, step: "f",
-	},
-	{
-		name: "a fork recurses into itself",
-		yaml: `name: sample
-start: f
-steps:
-  f: { fork: { children: [ { workflow: sample } ] }, on: { joined: done, conflict: done } }`,
-		env: func(t *testing.T, env Env) Env {
-			self := mustParse(t, `name: sample
-start: f
-steps:
-  f: { fork: { children: [ { workflow: sample } ] }, on: { joined: done, conflict: done } }`)
-			env.Workflow = func(name string) (Definition, bool) {
-				if name == "sample" {
-					return self, true
-				}
-				return Definition{}, false
-			}
-			return env
-		},
-		rule: RuleFork, step: "f",
-	},
-	{
-		name: "a when on a non-bool param",
-		yaml: `name: sample
-params: { flag: "yes" }
-start: a
-steps:
-  a: { when: "{{params.flag}}", on: { true: done, false: done } }`,
-		rule: RuleWhen, step: "a",
-	},
-	{
-		name: "a when on a runtime reference",
-		yaml: `name: sample
-params: { flag: true }
-inputs: { task: required }
-start: a
-steps:
-  a: { when: "{{task}}", on: { true: done, false: done } }`,
-		rule: RuleWhen, step: "a",
-	},
-	{
-		name: "a seed from an unknown shipped name",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, seed: shipped:nope, on: { done: done } }`,
-		rule: RuleFormat, step: "a",
-	},
-	{
-		name: "a file seed that escapes the workflow's directory",
-		yaml: `name: sample
-start: a
-steps:
-  a: { run: builder, seed: "file:../x.md", on: { done: done } }`,
-		rule: RuleFormat, step: "a",
-	},
-}
-
-func TestValidateRules(t *testing.T) {
-	for _, tc := range validateCases {
+// TestValidateNamesWhatAPersonGotWrong pins every refusal a shipped workflow
+// can still meet, each from one wrong setting, whole and in order.
+func TestValidateNamesWhatAPersonGotWrong(t *testing.T) {
+	oneOf := func(values ...string) Output { return Output{Kind: OutputOneOf, Values: values} }
+	artifact := Output{Kind: OutputArtifact}
+	count := Output{Kind: OutputCount}
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+		env    func(*Env)
+		want   []string
+	}{
+		{name: "an actor nobody configured", params: map[string]string{"security": "ghost"}, want: []string{
+			`step scan: rule 2: run names unknown actor "ghost"`,
+		}},
+		{name: "a planner with no plan", params: map[string]string{"planner": "reader"}, env: func(e *Env) {
+			e.Actors["reader"] = ActorInfo{Shape: ShapeReader}
+		}, want: []string{
+			"step build-fix: rule 4: seed names correct.plan, which correct does not expose",
+			"step fix-build: rule 4: seed names fix-plan.plan, which fix-plan does not expose",
+			"step fix-rebuild: rule 4: seed names fix-correct.plan, which fix-correct does not expose",
+		}},
+		{name: "a planner whose outcome nothing routes", env: func(e *Env) {
+			e.Actors["lite-planner"] = ActorInfo{Shape: ShapeReader, Outputs: Outputs{"plan": artifact, "size": count}}
+		}, want: []string{
+			"step correct: rule 3: uncovered: size=0",
+			"step correct: rule 3: uncovered: size>0",
+			"step fix-correct: rule 3: uncovered: size=0",
+			"step fix-correct: rule 3: uncovered: size>0",
+			"step fix-plan: rule 3: uncovered: size=0",
+			"step fix-plan: rule 3: uncovered: size>0",
+		}},
+		{name: "a verdict with other words", env: func(e *Env) {
+			e.Actors["reviewer"] = ActorInfo{Shape: ShapeReader, Outputs: Outputs{"verdict": oneOf("pass", "fail")}}
+		}, want: []string{
+			`step fix-review: rule 3: match "verdict=changes" is not a declared value of "verdict"`,
+			"step fix-review: rule 3: uncovered: verdict=fail",
+			`step review: rule 3: match "verdict=changes" is not a declared value of "verdict"`,
+			"step review: rule 3: uncovered: verdict=fail",
+		}},
+		{name: "a verdict that is a count", env: func(e *Env) {
+			e.Actors["reviewer"] = ActorInfo{Shape: ShapeReader, Outputs: Outputs{"verdict": count}}
+		}, want: []string{
+			`step fix-review: rule 3: count match "verdict=changes" is only =0 or >0`,
+			`step fix-review: rule 3: count match "verdict=pass" is only =0 or >0`,
+			"step fix-review: rule 3: uncovered: verdict=0",
+			"step fix-review: rule 3: uncovered: verdict>0",
+			`step review: rule 3: count match "verdict=changes" is only =0 or >0`,
+			`step review: rule 3: count match "verdict=pass" is only =0 or >0`,
+			"step review: rule 3: uncovered: verdict=0",
+			"step review: rule 3: uncovered: verdict>0",
+		}},
+		{name: "findings that are no count", env: func(e *Env) {
+			e.Actors["security"] = ActorInfo{Shape: ShapeReader, Outputs: Outputs{"findings": artifact}}
+		}, want: []string{
+			`step scan: rule 3: match "findings=0" branches on artifact "findings"`,
+			`step scan: rule 3: match "findings>0" names "findings", which is not a count`,
+			"step scan: rule 3: uncovered: done",
+		}},
+		{name: "a seed only a newer release ships", env: func(e *Env) {
+			e.Seeds = []string{"repair", "review", "correct", "fix"}
+		}, want: []string{"step scan: format: seed shipped:scan is not a shipped seed"}},
+		{name: "no plan", env: func(e *Env) { e.Given = &Given{} }, want: []string{
+			"rule 6: plans is required but was not given",
+		}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
+			def, err := WithParams(Default(), tc.params)
+			if err != nil {
+				t.Fatalf("WithParams: %v", err)
+			}
 			env := shippedEnv()
 			if tc.env != nil {
-				env = tc.env(t, env)
+				tc.env(&env)
 			}
-			if tc.given != nil {
-				env.Given = tc.given
-			}
-			problems := Validate(mustParse(t, tc.yaml), env)
-			if !hasProblem(problems, tc.rule, tc.step) {
-				t.Fatalf("Validate = %v, want %s at step %q", problems, tc.rule, tc.step)
+			if got := problemTexts(Validate(def, env)); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("problems = %q\nwant %q", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestValidateReportsEveryFailureNotTheFirst(t *testing.T) {
-	def := mustParse(t, `
-name: sample
-start: a
-steps:
-  a: { run: nobody, on: { done: b } }
-  b: { run: nobody2, on: { done: done } }
-  c: { run: builder, on: { done: done } }
-`)
-	problems := Validate(def, shippedEnv())
-	if len(problems) < 3 {
-		t.Fatalf("Validate returned %d problems, want every failure", len(problems))
+// TestValidateReadsEveryBuiltInArtifact pins rule 4's built-in artifacts by
+// step kind and actor shape, and a reference that does not parse.
+func TestValidateReadsEveryBuiltInArtifact(t *testing.T) {
+	seeded := func(seed string) Definition {
+		def := Default()
+		def.Steps = maps.Clone(def.Steps)
+		step := def.Steps["build"]
+		step.Seed = seed
+		def.Steps["build"] = step
+		return def
 	}
-	if !hasProblem(problems, RuleKind, "a") || !hasProblem(problems, RuleKind, "b") {
-		t.Fatalf("Validate = %v, want problems at a and b", problems)
-	}
-	if !hasProblem(problems, RuleStart, "c") {
-		t.Fatalf("Validate = %v, want c unreachable", problems)
-	}
-}
-
-func TestValidateOrdersProblemsByStepThenRule(t *testing.T) {
-	def := mustParse(t, `
-name: sample
-start: a
-steps:
-  b: { run: nobody, on: { done: done } }
-  a: { run: builder, seed: shipped:nope, on: { done: done } }
-`)
-	problems := Validate(def, shippedEnv())
-	if len(problems) < 2 {
-		t.Fatalf("Validate = %v, want two problems", problems)
-	}
-	if problems[0].Step != "a" || problems[0].Rule != RuleFormat {
-		t.Fatalf("problems[0] = %v, want the format problem at a first", problems[0])
+	for seed, want := range map[string][]string{
+		"{{plans.current}} {{build-fix.report}} {{build-fix.diff}} {{review.output}} {{check.log}} {{cleanup-round.log}} {{params.gate}}": {},
+		"{{plans.all}}":        {"step build: rule 4: seed names plans.all, which plans does not expose"},
+		"{{build-fix.output}}": {"step build: rule 4: seed names build-fix.output, which build-fix does not expose"},
+		"{{review.diff}}":      {"step build: rule 4: seed names review.diff, which review does not expose"},
+		"{{ghost.plan}}":       {"step build: rule 4: seed names ghost.plan, which ghost does not expose"},
+		"{{scan-gate.x}}":      {"step build: rule 4: seed names scan-gate.x, which scan-gate does not expose"},
+		"{{plans.current":      {`step build: format: seed: workflow: unterminated reference at "{{plans.current"`},
+	} {
+		if got := problemTexts(Validate(seeded(seed), shippedEnv())); !reflect.DeepEqual(got, want) {
+			t.Errorf("seed %q: problems = %q, want %q", seed, got, want)
+		}
 	}
 }
 
 func TestProblemStringNamesTheStep(t *testing.T) {
-	got := Problem{Step: "build", Rule: RuleKind, Detail: "bad"}.String()
-	if got != "step build: rule 2: bad" {
-		t.Fatalf("String = %q", got)
-	}
-	if got := (Problem{Rule: RuleInputs, Detail: "bad"}).String(); strings.Contains(got, "step ") {
-		t.Fatalf("workflow-level String = %q, want no step prefix", got)
+	for want, p := range map[string]Problem{
+		"step build: rule 2: bad": {Step: "build", Rule: RuleKind, Detail: "bad"},
+		"rule 6: bad":             {Rule: RuleInputs, Detail: "bad"},
+	} {
+		if got := p.String(); got != want {
+			t.Errorf("String = %q, want %q", got, want)
+		}
 	}
 }

@@ -3,9 +3,15 @@ package db
 import (
 	"errors"
 	"testing"
-
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 )
+
+// TestMapBusyReadsTheExtendedCode pins that the code alone decides: the text need
+// not say the database is locked.
+func TestMapBusyReadsTheExtendedCode(t *testing.T) {
+	if err := mapBusy(codedError(517)); !errors.Is(err, ErrBusy) {
+		t.Errorf("mapBusy of an extended busy code = %v, want ErrBusy", err)
+	}
+}
 
 func TestIsTransient(t *testing.T) {
 	cases := []struct {
@@ -24,13 +30,23 @@ func TestIsTransient(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "wire-busy-code-5",
-			err:  wire.NewError(1, 5, 5, "busy"),
+			name: "busy-code-5",
+			err:  codedError(5),
 			want: true,
 		},
 		{
-			name: "wire-io-code-10",
-			err:  wire.NewError(1, 10, 10, "turso: error: I/O error (pwrite): quota exceeded"),
+			name: "io-code-10",
+			err:  codedError(10),
+			want: true,
+		},
+		{
+			name: "extended-io-write-code-778",
+			err:  codedError(778),
+			want: true,
+		},
+		{
+			name: "extended-busy-snapshot-code-517",
+			err:  codedError(517),
 			want: true,
 		},
 		{
@@ -39,23 +55,18 @@ func TestIsTransient(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "err-newer-schema",
-			err:  ErrNewerSchema,
+			name: "err-newer-format",
+			err:  ErrNewerFormat,
 			want: false,
 		},
 		{
-			name: "wire-constraint-code-19",
-			err:  wire.NewError(1, 19, 19, "constraint failed"),
+			name: "constraint-code-19",
+			err:  codedError(19),
 			want: false,
 		},
 		{
 			name: "plain-generic",
 			err:  errors.New("something went wrong"),
-			want: false,
-		},
-		{
-			name: "refusal",
-			err:  &wire.Refusal{Code: wire.RefuseRestarting},
 			want: false,
 		},
 	}

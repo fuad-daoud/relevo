@@ -1,17 +1,13 @@
 package relevo
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/resolve"
-	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
 func TestPickRefusalFromWireRebuildsTheTypedRefusal(t *testing.T) {
@@ -62,66 +58,6 @@ func TestPickRefusalFromWireRebuildsTheTypedRefusal(t *testing.T) {
 		// errors.Is would pass while the passthrough is broken.
 		if got := pickRefusalFromWire(other); !errors.Is(got, other) || !errors.Is(other, got) {
 			t.Errorf("pickRefusalFromWire(%v) = %v, want it unchanged", other, got)
-		}
-	}
-}
-
-func TestAddRemoteAllGatedIsARefusal(t *testing.T) {
-	// No t.Parallel: addRemoteMasterMind sets env, like TestAddRemoteTierUnsupportedWraps.
-	fg := &fakeGit{
-		headCommitID:  "1111111111111111111111111111111111111111",
-		rootCommitSHA: "2222222222222222222222222222222222222222",
-	}
-	fr := &fakeRemote{createBindingErr: &client.HTTPError{Status: 422, Body: remote.ErrorBody{
-		Code:    remote.CodeInvalid,
-		Message: `every candidate serving "builder" is gated: x (rate-limited until cleared): every candidate serving the actor is gated`,
-	}}}
-	rt := Runtime{
-		Store:       storetest.New(t),
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
-	}
-	_, err := Add(context.Background(), rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
-	if !errors.Is(err, resolve.ErrAllGated) {
-		t.Fatalf("err = %v, want errors.Is(err, resolve.ErrAllGated)", err)
-	}
-	if len(fg.createBranchCalls) != 0 {
-		t.Fatalf("createBranch called %d times, want 0", len(fg.createBranchCalls))
-	}
-}
-
-func TestAddRemoteUnconfiguredCandidateIsRefused(t *testing.T) {
-	fg := &fakeGit{
-		headCommitID:  "1111111111111111111111111111111111111111",
-		rootCommitSHA: "2222222222222222222222222222222222222222",
-	}
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{
-			{Token: "claude/anthropic/haiku", Name: "haiku", Kind: "claude"},
-		}},
-	}
-	rt := Runtime{
-		Store:       storetest.New(t),
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
-	}
-	_, err := Add(context.Background(), rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Candidate: "nope"})
-	if !errors.Is(err, refusal.ErrRefused) {
-		t.Fatalf("err = %v, want errors.Is(err, refusal.ErrRefused)", err)
-	}
-	if !strings.Contains(err.Error(), "zen") {
-		t.Errorf("err = %q, want it naming the server", err)
-	}
-	if len(fg.createBranchCalls) != 0 {
-		t.Fatalf("createBranch called %d times, want 0", len(fg.createBranchCalls))
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "CreateBinding") {
-			t.Fatalf("calls = %v, want no CreateBinding before the refusal", fr.calls)
 		}
 	}
 }

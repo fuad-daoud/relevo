@@ -25,11 +25,11 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/git"
-	"github.com/fuad-daoud/relevo/internal/harness"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
-	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/usage"
@@ -46,18 +46,18 @@ func TestClientsAddRevokeLookup(t *testing.T) {
 		t.Fatalf("LoadClients: %v", err)
 	}
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	pubLine := remote.MarshalPublic(kp.Public, "test client")
+	pubLine := keys.MarshalPublic(kp.Public, "test client")
 
 	if _, status := c.Lookup(id); status != remote.KeyUnknown {
 		t.Fatalf("Lookup unknown: got %v, want KeyUnknown", status)
 	}
 
-	cl, err := c.Add("client1", pubLine, "", time.Now())
+	cl, err := c.Add("client1", pubLine, time.Now())
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestClientsAddRevokeLookup(t *testing.T) {
 		t.Fatalf("Lookup after add = (%v, %v), want the active key", status, pub)
 	}
 
-	if _, err := c.Add("client1", pubLine, "", time.Now()); !errors.Is(err, ErrAlreadyEnrolled) {
+	if _, err := c.Add("client1", pubLine, time.Now()); !errors.Is(err, ErrAlreadyEnrolled) {
 		t.Fatalf("Add duplicate: got %v, want ErrAlreadyEnrolled", err)
 	}
 
@@ -83,7 +83,7 @@ func TestClientsAddRevokeLookup(t *testing.T) {
 		t.Fatalf("Revoke unknown: got %v, want ErrNoSuchClient", err)
 	}
 
-	cl2, err := c.Add("client1-renewed", pubLine, "", time.Now())
+	cl2, err := c.Add("client1-renewed", pubLine, time.Now())
 	if err != nil {
 		t.Fatalf("Re-add: %v", err)
 	}
@@ -118,17 +118,17 @@ func TestClientsLookupSeesEnrollFromAnotherInstance(t *testing.T) {
 		t.Fatalf("LoadClients 2: %v", err)
 	}
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	pubLine := remote.MarshalPublic(kp.Public, "client 1")
+	pubLine := keys.MarshalPublic(kp.Public, "client 1")
 
 	if _, status := c2.Lookup(id); status != remote.KeyUnknown {
 		t.Fatalf("Lookup before add: got %v, want KeyUnknown", status)
 	}
-	if _, err := c1.Add("client1", pubLine, "", time.Now()); err != nil {
+	if _, err := c1.Add("client1", pubLine, time.Now()); err != nil {
 		t.Fatalf("Add on c1: %v", err)
 	}
 
@@ -145,12 +145,12 @@ func TestClientsRefreshKeepsListOnParseError(t *testing.T) {
 		t.Fatalf("LoadClients: %v", err)
 	}
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := c.Add("client1", remote.MarshalPublic(kp.Public, "client 1"), "", time.Now()); err != nil {
+	if _, err := c.Add("client1", keys.MarshalPublic(kp.Public, "client 1"), time.Now()); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 
@@ -173,12 +173,12 @@ func TestClientsRefreshOnDelete(t *testing.T) {
 		t.Fatalf("LoadClients: %v", err)
 	}
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := c.Add("client1", remote.MarshalPublic(kp.Public, "client 1"), "", time.Now()); err != nil {
+	if _, err := c.Add("client1", keys.MarshalPublic(kp.Public, "client 1"), time.Now()); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	if _, status := c.Lookup(id); status != remote.KeyActive {
@@ -198,12 +198,12 @@ func TestOwnerLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadClients: %v", err)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := c.Add("laptop", remote.MarshalPublic(kp.Public, "test client"), "", time.Now()); err != nil {
+	if _, err := c.Add("laptop", keys.MarshalPublic(kp.Public, "test client"), time.Now()); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 
@@ -235,17 +235,17 @@ func TestAuthRejects(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	handler := s.Handler()
 
-	kpEnrolled, err := remote.Generate()
+	kpEnrolled, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubLine := remote.MarshalPublic(kpEnrolled.Public, "enrolled")
-	if _, err := s.clients.Add("enrolled", pubLine, "", time.Now()); err != nil {
+	pubLine := keys.MarshalPublic(kpEnrolled.Public, "enrolled")
+	if _, err := s.clients.Add("enrolled", pubLine, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Run("not_enrolled", func(t *testing.T) {
-		kpUnknown, err := remote.Generate()
+		kpUnknown, err := keys.Generate()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,12 +253,12 @@ func TestAuthRejects(t *testing.T) {
 	})
 
 	t.Run("revoked", func(t *testing.T) {
-		kpRevoked, err := remote.Generate()
+		kpRevoked, err := keys.Generate()
 		if err != nil {
 			t.Fatal(err)
 		}
-		line := remote.MarshalPublic(kpRevoked.Public, "revoked")
-		if _, err := s.clients.Add("revoked", line, "", time.Now()); err != nil {
+		line := keys.MarshalPublic(kpRevoked.Public, "revoked")
+		if _, err := s.clients.Add("revoked", line, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.clients.Revoke(remote.IDOf(kpRevoked.Public), time.Now()); err != nil {
@@ -297,11 +297,11 @@ func TestAuthBodyCap(t *testing.T) {
 	s, _ := newTestServer(t, 1024)
 	handler := s.Handler()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("cap-tester", remote.MarshalPublic(kp.Public, "cap-tester"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("cap-tester", keys.MarshalPublic(kp.Public, "cap-tester"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -326,13 +326,13 @@ func TestWhoAmI(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	handler := s.Handler()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	pubLine := remote.MarshalPublic(kp.Public, "alice")
-	if _, err := s.clients.Add("alice", pubLine, "", time.Now()); err != nil {
+	pubLine := keys.MarshalPublic(kp.Public, "alice")
+	if _, err := s.clients.Add("alice", pubLine, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, id)
@@ -355,7 +355,7 @@ func TestWhoAmI(t *testing.T) {
 	if len(who.Transports) != 1 || who.Transports[0] != "git-bundle" {
 		t.Fatalf("Transports = %v, want [git-bundle]", who.Transports)
 	}
-	wantFeatures := []string{remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop, remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor, remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders, remote.FeatureOrigin, remote.FeatureForce, remote.FeaturePlacement, remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain, remote.FeatureIsolation, remote.FeatureSubdir, remote.FeatureWorkflow, remote.FeatureCheck, remote.FeatureCleanup}
+	wantFeatures := []string{remote.FeatureTier, remote.FeatureQueue, remote.FeatureStop, remote.FeatureBuilder, remote.FeatureIdempotentSend, remote.FeatureAuthor, remote.FeatureRoles, remote.FeatureLabels, remote.FeatureReaders, remote.FeatureOrigin, remote.FeatureForce, remote.FeatureAccounts, remote.FeatureChainMember, remote.FeatureChain, remote.FeatureSubdir, remote.FeatureWorkflow, remote.FeatureCheck, remote.FeatureCleanup, remote.FeatureRoundSettings, remote.FeatureChainSettings}
 	if !slices.Equal(who.Features, wantFeatures) {
 		t.Fatalf("Features = %v, want %v", who.Features, wantFeatures)
 	}
@@ -371,7 +371,7 @@ func TestWhoAmI(t *testing.T) {
 }
 
 // TestWhoAmICarriesSeatBudget pins the whoami path's seat facts: the server
-// list renders reserved/budget/K from this view, so a whoami that dropped the
+// list renders reserved/budget from this view, so a whoami that dropped the
 // admission inputs would show a seat server as a pre-seat one.
 func TestWhoAmICarriesSeatBudget(t *testing.T) {
 	s, _ := newTestServer(t, 0)
@@ -382,11 +382,11 @@ func TestWhoAmICarriesSeatBudget(t *testing.T) {
 	s.reloaded.Policy.Serve.MemoryBudget = "64G"
 	s.mu.Unlock()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -400,36 +400,13 @@ func TestWhoAmICarriesSeatBudget(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&who); err != nil {
 		t.Fatalf("decode body: %v", err)
 	}
-	if who.Builders == nil || who.Builders.BudgetBytes != 64<<30 || who.Builders.K != 2 {
-		t.Fatalf("Builders = %+v, want budget 64GiB and the cold-start K 2", who.Builders)
+	if who.Builders == nil || who.Builders.BudgetBytes != 64<<30 {
+		t.Fatalf("Builders = %+v, want budget 64GiB", who.Builders)
 	}
 }
 
-// TestWhoAmIIsolation pins slice A's wire fact: a server always reports its
-// isolation mode, "none" for a server that configured nothing, and advertises
-// the matching feature token.
-func TestWhoAmIIsolation(t *testing.T) {
-	env := setupTestEnv(t)
-	resp, body := doSigned(t, env.ts, env.kp, "GET", "/v1/whoami", nil, "")
-	requireStatus(t, resp, body, http.StatusOK)
-	var who remote.WhoAmI
-	if err := json.Unmarshal(body, &who); err != nil {
-		t.Fatalf("decode whoami: %v", err)
-	}
-	if !slices.Contains(who.Features, remote.FeatureIsolation) {
-		t.Errorf("Features = %v, want %q", who.Features, remote.FeatureIsolation)
-	}
-	if who.Builders == nil || who.Builders.Isolation != "none" {
-		t.Fatalf("Builders = %+v, want Isolation none", who.Builders)
-	}
-	if who.Builders.Image != "" {
-		t.Fatalf("Builders.Image = %q, want empty in none mode", who.Builders.Image)
-	}
-}
-
-// TestServedRunnerPassesSpecThrough pins slice A's inert seam through the
-// server's own config: setupTestEnv wraps the fake base in a none boundary, so
-// a spec handed to the server's runner reaches the base identical.
+// TestServedRunnerPassesSpecThrough pins that an owner's runtime starts rounds
+// on the server's own runner: the spec reaches it identical.
 func TestServedRunnerPassesSpecThrough(t *testing.T) {
 	env := setupTestEnv(t)
 	spec := spawn.ProcSpec{
@@ -440,7 +417,8 @@ func TestServedRunnerPassesSpecThrough(t *testing.T) {
 		StreamPath: "/round/stream",
 		Scope:      &spawn.ScopeSpec{Unit: "relevo-round-alice-1", CPUWeight: 100},
 	}
-	if _, err := env.srv.cfg.Runner.Start(context.Background(), spec); err != nil {
+	rt := env.srv.runtimeAt(ownerRootOf(t, env))
+	if _, err := rt.Runner.Start(context.Background(), spec); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	got := startedSpecs(env)
@@ -474,12 +452,11 @@ func TestWhoAmIAndCandidatesDoNotRaceWithCreate(t *testing.T) {
 				Name:       fmt.Sprintf("api-%d", i),
 				RepoID:     o.repoID,
 				BaseCommit: o.headSHA,
-				Role:       "builder",
 			})
 			reqs = append(reqs,
 				signedRequest(t, o.kp, "POST", "/v1/bindings", body),
 				signedRequest(t, o.kp, "GET", "/v1/whoami", nil),
-				signedRequest(t, o.kp, "GET", "/v1/candidates", nil),
+				signedRequest(t, o.kp, "GET", "/v1/bindings", nil),
 			)
 		}
 	}
@@ -498,50 +475,16 @@ func TestWhoAmIAndCandidatesDoNotRaceWithCreate(t *testing.T) {
 	wg.Wait()
 }
 
-// TestServerRefusesACreateWithoutAnActor pins A4: a client of this release
-// always names the actor, so an empty one is a 400 naming the field and stores
-// nothing.
-func TestServerRefusesACreateWithoutAnActor(t *testing.T) {
-	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("creator", remote.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-
-	rec := createBindingRequest(t, s, kp, remote.CreateBindingRequest{
-		Name:       "api",
-		RepoID:     testRepoID,
-		BaseCommit: strings.Repeat("a", 40),
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body: %s", rec.Code, rec.Body.String())
-	}
-	var errBody remote.ErrorBody
-	if err := json.NewDecoder(rec.Body).Decode(&errBody); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	if !strings.Contains(errBody.Message, "actor") {
-		t.Fatalf("message = %q, want it to name actor", errBody.Message)
-	}
-	if _, err := testRuntime(t, s, id).Store.Load("api"); err == nil {
-		t.Fatal("binding was stored despite the missing actor")
-	}
-}
-
 // TestWhoAmIAdvertisesCandidateAndActors pins the A4 feature token values: the
 // per-round candidate token is "candidate" and the actor token is "actors", and
 // the old "builder"/"roles" tokens are gone.
 func TestWhoAmIAdvertisesCandidateAndActors(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -573,11 +516,11 @@ func TestWhoAmIAdvertisesCandidateAndActors(t *testing.T) {
 // Mutation: omit the token from handleWhoAmI and this fails.
 func TestWhoAmIAdvertisesChainMember(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -607,11 +550,11 @@ func TestWhoAmIScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New scoped server: %v", err)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := scoped.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := scoped.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, scoped, remote.IDOf(kp.Public))
@@ -668,12 +611,12 @@ func TestCreateBinding(t *testing.T) {
 	s, root := newTestServer(t, 0)
 	handler := s.Handler()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("creator", remote.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -681,7 +624,6 @@ func TestCreateBinding(t *testing.T) {
 		Name:       "api",
 		RepoID:     testRepoID,
 		BaseCommit: strings.Repeat("a", 40),
-		Role:       "builder",
 	})
 	req := signedRequest(t, kp, "POST", "/v1/bindings", createBody)
 	rec := httptest.NewRecorder()
@@ -715,115 +657,15 @@ func TestCreateBinding(t *testing.T) {
 	}
 }
 
-// TestCreateBindingStoresGate pins the create's gate verbatim on the server
-// binding, and the reader refusal: a reader round has no check.
-//
-// Mutation: drop `Gate: req.Gate` from buildServedBinding and the writer arm
-// stores "".
-func TestCreateBindingStoresGate(t *testing.T) {
-	set, err := builderCandidateSet(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv, kp := newRoleTestServer(t, policy.Policy{}, roleTestRegistry(t, set, policy.Policy{}))
-
-	rec := createBindingRequest(t, srv, kp, remote.CreateBindingRequest{
-		Name:       "api",
-		RepoID:     testRepoID,
-		BaseCommit: strings.Repeat("a", 40),
-		Role:       "builder",
-		Gate:       "make check",
-	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201; body: %s", rec.Code, rec.Body.String())
-	}
-	b, err := testRuntime(t, srv, remote.IDOf(kp.Public)).Store.Load("api")
-	if err != nil {
-		t.Fatalf("Load binding: %v", err)
-	}
-	if b.Gate != "make check" {
-		t.Fatalf("stored Gate = %q, want %q", b.Gate, "make check")
-	}
-
-	readerRec := createBindingRequest(t, srv, kp, remote.CreateBindingRequest{
-		Name:       "reader",
-		RepoID:     testRepoID,
-		BaseCommit: strings.Repeat("a", 40),
-		Role:       "reviewer",
-		Gate:       "make check",
-	})
-	if readerRec.Code != http.StatusBadRequest {
-		t.Fatalf("reader+gate status = %d, want 400; body: %s", readerRec.Code, readerRec.Body.String())
-	}
-	var errBody remote.ErrorBody
-	if err := json.NewDecoder(readerRec.Body).Decode(&errBody); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	if errBody.Message != "--gate: a reader round has no check" {
-		t.Fatalf("reader+gate message = %q, want the local wording", errBody.Message)
-	}
-	if _, err := testRuntime(t, srv, remote.IDOf(kp.Public)).Store.Load("reader"); err == nil {
-		t.Fatal("reader binding with a gate was stored despite the refusal")
-	}
-}
-
-// TestCreateBindingStoresRegate pins the repair budget on the served binding:
-// the client's resolved value is stored verbatim, and a create request that
-// carries none -- an old client -- takes the server's own policy default.
-func TestCreateBindingStoresRegate(t *testing.T) {
-	set, err := builderCandidateSet(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ip := func(v int) *int { return &v }
-	pol := policy.Policy{Gate: &policy.GatePolicy{Regate: ip(2)}}
-	srv, kp := newRoleTestServer(t, pol, roleTestRegistry(t, set, policy.Policy{}))
-
-	rec := createBindingRequest(t, srv, kp, remote.CreateBindingRequest{
-		Name:       "api",
-		RepoID:     testRepoID,
-		BaseCommit: strings.Repeat("a", 40),
-		Role:       "builder",
-		Regate:     ip(3),
-	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201; body: %s", rec.Code, rec.Body.String())
-	}
-	b, err := testRuntime(t, srv, remote.IDOf(kp.Public)).Store.Load("api")
-	if err != nil {
-		t.Fatalf("Load binding: %v", err)
-	}
-	if b.Regate != 3 {
-		t.Fatalf("stored Regate = %d, want 3", b.Regate)
-	}
-
-	oldRec := createBindingRequest(t, srv, kp, remote.CreateBindingRequest{
-		Name:       "old",
-		RepoID:     testRepoID,
-		BaseCommit: strings.Repeat("a", 40),
-		Role:       "builder",
-	})
-	if oldRec.Code != http.StatusCreated {
-		t.Fatalf("old-client status = %d, want 201; body: %s", oldRec.Code, oldRec.Body.String())
-	}
-	old, err := testRuntime(t, srv, remote.IDOf(kp.Public)).Store.Load("old")
-	if err != nil {
-		t.Fatalf("Load old binding: %v", err)
-	}
-	if old.Regate != 2 {
-		t.Fatalf("old client's stored Regate = %d, want the server policy default 2", old.Regate)
-	}
-}
-
 func TestOwnerDirIsFlatHex(t *testing.T) {
 	s, root := newTestServer(t, 0)
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("creator", remote.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, id)
@@ -832,7 +674,6 @@ func TestOwnerDirIsFlatHex(t *testing.T) {
 		Name:       "api",
 		RepoID:     testRepoID,
 		BaseCommit: strings.Repeat("a", 40),
-		Role:       "builder",
 	})
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, signedRequest(t, kp, "POST", "/v1/bindings", createBody))
@@ -868,7 +709,7 @@ func TestOwnerDirIsFlatHex(t *testing.T) {
 	}
 }
 
-func newTierTestServer(t *testing.T, pol policy.Policy) (*Server, remote.Keypair) {
+func newTierTestServer(t *testing.T, pol policy.Policy) (*Server, keys.Keypair) {
 	t.Helper()
 	cSet, err := builderCandidateSet(t)
 	if err != nil {
@@ -885,70 +726,23 @@ func newTierTestServer(t *testing.T, pol policy.Policy) (*Server, remote.Keypair
 	if err != nil {
 		t.Fatal(err)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.clients.Add("creator", remote.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := srv.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))
 	return srv, kp
 }
 
-func createBindingRequest(t *testing.T, srv *Server, kp remote.Keypair, req remote.CreateBindingRequest) *httptest.ResponseRecorder {
+func createBindingRequest(t *testing.T, srv *Server, kp keys.Keypair, req remote.CreateBindingRequest) *httptest.ResponseRecorder {
 	t.Helper()
 	body, _ := json.Marshal(req)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, signedRequest(t, kp, "POST", "/v1/bindings", body))
 	return rec
-}
-
-// roleTestRegistry builds the server's own roles.json for the role tests.
-func roleTestRegistry(t *testing.T, set *candidate.Set, pol policy.Policy) *roles.Registry {
-	t.Helper()
-	writer := "writer"
-	reg, err := roles.Build(&roles.File{Rows: map[string]roles.Row{
-		"builder": {Candidates: []string{"claude/anthropic/haiku"}},
-		"ui-builder": {
-			Shape:       &writer,
-			Candidates:  []string{"claude/anthropic/haiku"},
-			Definitions: map[string]roles.DefRow{"claude": {Agent: "srv-ui"}},
-		},
-	}}, set, pol)
-	if err != nil {
-		t.Fatalf("roles.Build: %v", err)
-	}
-	return reg
-}
-
-func newRoleTestServer(t *testing.T, pol policy.Policy, reg *roles.Registry) (*Server, remote.Keypair) {
-	t.Helper()
-	cSet, err := builderCandidateSet(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv, err := New(Config{
-		DB:         testServeDB(t),
-		Root:       t.TempDir(),
-		Candidates: cSet,
-		Policy:     pol,
-		Registry:   reg,
-		Now:        time.Now,
-		Audiences:  []string{testAudience},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	kp, err := remote.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := srv.clients.Add("creator", remote.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))
-	return srv, kp
 }
 
 func TestCreateBindingTier(t *testing.T) {
@@ -958,12 +752,12 @@ func TestCreateBindingTier(t *testing.T) {
 		tier       string
 		wantStatus int
 		wantTier   string
+		wantStored string
 	}{
-		{"policy tier", policy.Policy{Tier: map[string]string{"builder": "read"}}, "", http.StatusCreated, "read"},
-		{"policy tier the harness cannot run", policy.Policy{Tier: map[string]string{"builder": "edit"}}, "", http.StatusUnprocessableEntity, ""},
-		{"no policy defaults to harness", policy.Policy{}, "", http.StatusCreated, "harness"},
-		{"above max", policy.Policy{}, "yolo", http.StatusUnprocessableEntity, ""},
-		{"bogus tier", policy.Policy{}, "bogus", http.StatusBadRequest, ""},
+		{"none until the first round", policy.Policy{Tier: map[string]string{"builder": "read"}}, "", http.StatusCreated, "harness", ""},
+		{"asked", policy.Policy{}, "read", http.StatusCreated, "read", "read"},
+		{"above max is lowered", policy.Policy{}, "yolo", http.StatusCreated, "edit", "edit"},
+		{"bogus tier", policy.Policy{}, "bogus", http.StatusBadRequest, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -972,7 +766,6 @@ func TestCreateBindingTier(t *testing.T) {
 				Name:       "api",
 				RepoID:     testRepoID,
 				BaseCommit: strings.Repeat("a", 40),
-				Role:       "builder",
 				Tier:       tc.tier,
 			})
 			if rec.Code != tc.wantStatus {
@@ -996,8 +789,8 @@ func TestCreateBindingTier(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load binding: %v", err)
 			}
-			if b.Tier != tc.wantTier {
-				t.Fatalf("stored binding Tier = %q, want %q", b.Tier, tc.wantTier)
+			if b.Tier != tc.wantStored {
+				t.Fatalf("stored binding Tier = %q, want %q", b.Tier, tc.wantStored)
 			}
 		})
 	}
@@ -1024,7 +817,6 @@ func TestCreateBindingLabels(t *testing.T) {
 				Name:       "api",
 				RepoID:     testRepoID,
 				BaseCommit: strings.Repeat("a", 40),
-				Role:       "builder",
 				Feature:    tc.feature,
 				Ticket:     tc.ticket,
 			})
@@ -1056,225 +848,13 @@ func TestCreateBindingLabels(t *testing.T) {
 	}
 }
 
-func TestCreateBindingRole(t *testing.T) {
-	cases := []struct {
-		name       string
-		role       string
-		wantStatus int
-		wantMsg    string
-		wantCand   string
-		wantShape  string
-		wantNoRepo bool
-	}{
-		{"server role", "ui-builder", http.StatusCreated, "", "claude/anthropic/haiku", store.ShapeWriter, false},
-		{"unknown role", "nope", http.StatusBadRequest, `unknown actor "nope"`, "", "", true},
-		// A role the registry gives no candidate answers with the refusal a
-		// local send answers with -- this release refuses the create instead
-		// of storing a binding with an empty candidate.
-		{"reader role", "reviewer", http.StatusUnprocessableEntity, "can run it", "", "", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			set, err := builderCandidateSet(t)
-			if err != nil {
-				t.Fatal(err)
-			}
-			srv, kp := newRoleTestServer(t, policy.Policy{}, roleTestRegistry(t, set, policy.Policy{}))
-			rec := createBindingRequest(t, srv, kp, remote.CreateBindingRequest{
-				Name:       "api",
-				RepoID:     testRepoID,
-				BaseCommit: strings.Repeat("a", 40),
-				Role:       tc.role,
-			})
-			if rec.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d; body: %s", rec.Code, tc.wantStatus, rec.Body.String())
-			}
-			if tc.wantStatus != http.StatusCreated {
-				if tc.name == "unknown role" {
-					var errBody remote.ErrorBody
-					if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
-						t.Fatalf("decode error body: %v", err)
-					}
-					if errBody.Code != remote.CodeUnknownActor {
-						t.Errorf("code = %q, want %q", errBody.Code, remote.CodeUnknownActor)
-					}
-				}
-				requireCreateRefused(t, srv, kp, rec, tc.wantMsg, tc.wantNoRepo)
-				return
-			}
-			var view remote.BindingView
-			if err := json.NewDecoder(rec.Body).Decode(&view); err != nil {
-				t.Fatalf("decode view: %v", err)
-			}
-			if view.Shape != tc.wantShape {
-				t.Fatalf("view.Shape = %q, want %q", view.Shape, tc.wantShape)
-			}
-			requireRoleStored(t, srv, kp, tc.role, tc.wantCand, tc.wantShape)
-		})
-	}
-}
-
-// requireCreateRefused checks the refusal's message and that nothing was stored.
-func requireCreateRefused(t *testing.T, srv *Server, kp remote.Keypair, rec *httptest.ResponseRecorder, wantMsg string, wantNoRepo bool) {
-	t.Helper()
-	var errBody remote.ErrorBody
-	if err := json.NewDecoder(rec.Body).Decode(&errBody); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	if !strings.Contains(errBody.Message, wantMsg) {
-		t.Errorf("message = %q, want it to contain %q", errBody.Message, wantMsg)
-	}
-	id := remote.IDOf(kp.Public)
-	if _, err := testRuntime(t, srv, id).Store.Load("api"); err == nil {
-		t.Fatal("binding was stored despite the refusal")
-	}
-	if !wantNoRepo {
-		return
-	}
-	repoRoot, err := srv.repoRoot(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bare := filepath.Join(repoRoot, testRepoID+".git")
-	if _, err := os.Stat(bare); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bare repo %s exists after the refusal (stat err = %v)", bare, err)
-	}
-}
-
-func requireRoleStored(t *testing.T, srv *Server, kp remote.Keypair, role, wantCand, wantShape string) {
-	t.Helper()
-	b, err := testRuntime(t, srv, remote.IDOf(kp.Public)).Store.Load("api")
-	if err != nil {
-		t.Fatalf("Load binding: %v", err)
-	}
-	if b.Role != role {
-		t.Fatalf("stored binding Role = %q, want %q", b.Role, role)
-	}
-	if b.BuilderCandidate != wantCand {
-		t.Fatalf("BuilderCandidate = %q, want %q", b.BuilderCandidate, wantCand)
-	}
-	if b.Shape != wantShape {
-		t.Fatalf("stored binding Shape = %q, want %q", b.Shape, wantShape)
-	}
-}
-
-// twoBuilderCandidatesJSON is the two-candidate set the explicit-refusal create
-// test needs: both can serve builder, so one of them can be named while the
-// requested role's own list omits it.
-const twoBuilderCandidatesJSON = `[
-	{"harness":"claude","provider":"anthropic","model":"haiku","roles":["builder"]},
-	{"harness":"claude","provider":"anthropic","model":"sonnet","roles":["builder"]}
-]`
-
-// allDefinitionsMissing is a stub harness.RoleChecker that reports every
-// definition it is asked about as missing, so a candidate that serves the role
-// still carries a roles_missing gate.
-type allDefinitionsMissing struct{}
-
-func (allDefinitionsMissing) Missing(_ string, definitions []string) []string {
-	return definitions
-}
-
-// roleRefusalServer builds a server whose ui-builder role lists only haiku, so
-// naming sonnet is a candidate that exists but the role does not serve.
-func roleRefusalServer(t *testing.T, checker harness.RoleChecker) (*Server, remote.Keypair) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "candidates.json")
-	if err := os.WriteFile(path, []byte(twoBuilderCandidatesJSON), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	set, err := candidate.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer := "writer"
-	reg, err := roles.Build(&roles.File{Rows: map[string]roles.Row{
-		"ui-builder": {
-			Shape:       &writer,
-			Candidates:  []string{"claude/anthropic/haiku"},
-			Definitions: map[string]roles.DefRow{"claude": {Agent: "srv-ui"}},
-		},
-	}}, set, policy.Policy{})
-	if err != nil {
-		t.Fatalf("roles.Build: %v", err)
-	}
-	srv, err := New(Config{
-		DB:         testServeDB(t),
-		Root:       t.TempDir(),
-		Candidates: set,
-		Registry:   reg,
-		Roles:      checker,
-		Now:        time.Now,
-		Audiences:  []string{testAudience},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	kp, err := remote.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := srv.clients.Add("creator", remote.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))
-	return srv, kp
-}
-
-// TestCreateRefusesACandidateTheRoleDoesNotServe pins the explicit pick's
-// refusal at the create: naming a candidate the requested role refuses answers
-// 422 invalid with the refusal's own message and stores nothing, rather than
-// falling back to the actor's ranked pick. Two refusals are covered: a token
-// the role's list does not contain, and a candidate a roles_missing gate
-// refuses.
-func TestCreateRefusesACandidateTheRoleDoesNotServe(t *testing.T) {
-	cases := []struct {
-		name      string
-		checker   harness.RoleChecker
-		candidate string
-		wantMsg   string
-	}{
-		{"not in the role's list", nil, "claude/anthropic/sonnet", "sonnet"},
-		{"roles_missing gate", allDefinitionsMissing{}, "claude/anthropic/haiku", "haiku"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, kp := roleRefusalServer(t, tc.checker)
-			rec := createBindingRequest(t, srv, kp, remote.CreateBindingRequest{
-				Name:       "api",
-				RepoID:     testRepoID,
-				BaseCommit: strings.Repeat("a", 40),
-				Role:       "ui-builder",
-				Candidate:  tc.candidate,
-			})
-			if rec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("status = %d, want 422; body: %s", rec.Code, rec.Body.String())
-			}
-			var errBody remote.ErrorBody
-			if err := json.NewDecoder(rec.Body).Decode(&errBody); err != nil {
-				t.Fatalf("decode error body: %v", err)
-			}
-			if errBody.Code != remote.CodeInvalid {
-				t.Errorf("code = %q, want %q", errBody.Code, remote.CodeInvalid)
-			}
-			if !strings.Contains(errBody.Message, tc.wantMsg) {
-				t.Errorf("message = %q, want it to name %q", errBody.Message, tc.wantMsg)
-			}
-			id := remote.IDOf(kp.Public)
-			if _, err := testRuntime(t, srv, id).Store.Load("api"); err == nil {
-				t.Fatal("binding was stored despite the refusal")
-			}
-		})
-	}
-}
-
 func TestCreateInvalid(t *testing.T) {
 	s, _ := newTestServer(t, 0)
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("user", remote.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1306,7 +886,6 @@ func TestCreateInvalid(t *testing.T) {
 			Name:       name,
 			RepoID:     testRepoID,
 			BaseCommit: strings.Repeat("a", 40),
-			Role:       "builder",
 			Subdir:     subdir,
 		})
 		rec := httptest.NewRecorder()
@@ -1333,12 +912,12 @@ func TestCreateBindingStoresSubdir(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	handler := s.Handler()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("creator", remote.MarshalPublic(kp.Public, "creator"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("creator", keys.MarshalPublic(kp.Public, "creator"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1346,7 +925,6 @@ func TestCreateBindingStoresSubdir(t *testing.T) {
 		Name:       "api",
 		RepoID:     testRepoID,
 		BaseCommit: strings.Repeat("a", 40),
-		Role:       "builder",
 		Subdir:     "src/api",
 	})
 	rec := httptest.NewRecorder()
@@ -1368,11 +946,11 @@ func TestCreateBindingStoresSubdir(t *testing.T) {
 func TestCreateDuplicate(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	handler := s.Handler()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("user", remote.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -1381,7 +959,6 @@ func TestCreateDuplicate(t *testing.T) {
 		Name:       "api",
 		RepoID:     testRepoID,
 		BaseCommit: strings.Repeat("b", 40),
-		Role:       "builder",
 	})
 	rec1 := httptest.NewRecorder()
 	handler.ServeHTTP(rec1, signedRequest(t, kp, "POST", "/v1/bindings", body))
@@ -1399,19 +976,19 @@ func TestListIsOwnerScoped(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	handler := s.Handler()
 
-	kpA, err := remote.Generate()
+	kpA, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kpA.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kpA.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kpA.Public))
-	kpB, err := remote.Generate()
+	kpB, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("bob", remote.MarshalPublic(kpB.Public, "bob"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("bob", keys.MarshalPublic(kpB.Public, "bob"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kpB.Public))
@@ -1420,7 +997,6 @@ func TestListIsOwnerScoped(t *testing.T) {
 		Name:       "api",
 		RepoID:     testRepoID,
 		BaseCommit: strings.Repeat("1", 40),
-		Role:       "builder",
 	})
 	recCreate := httptest.NewRecorder()
 	handler.ServeHTTP(recCreate, signedRequest(t, kpA, "POST", "/v1/bindings", bodyA))
@@ -1450,16 +1026,16 @@ func TestListIsOwnerScoped(t *testing.T) {
 
 // TestGetRecordsLastSeenAtMostEveryWindow pins that a poll saves the binding
 // only once its recorded contact is lastSeenEvery old: a client polls every
-// tick, and each save is a synced row rewrite.
+// tick, and each save rewrites the whole record.
 func TestGetRecordsLastSeenAtMostEveryWindow(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	handler := s.Handler()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1467,7 +1043,6 @@ func TestGetRecordsLastSeenAtMostEveryWindow(t *testing.T) {
 		Name:       "api",
 		RepoID:     testRepoID,
 		BaseCommit: strings.Repeat("2", 40),
-		Role:       "builder",
 	})
 	recCreate := httptest.NewRecorder()
 	handler.ServeHTTP(recCreate, signedRequest(t, kp, "POST", "/v1/bindings", createBody))
@@ -1517,18 +1092,18 @@ func TestGetRecordsLastSeenAtMostEveryWindow(t *testing.T) {
 	}
 }
 
-// TestIdlePollsQueueNoSyncedWrite pins that polls inside the contact window
-// queue no synced row: a client polls every tick, and each save is a
-// binding_record row every other machine pulls.
-func TestIdlePollsQueueNoSyncedWrite(t *testing.T) {
+// TestIdlePollsWriteNothing pins that polls inside the contact window write no
+// row: a client polls every tick, and a row each poll writes costs the disk for
+// nothing.
+func TestIdlePollsWriteNothing(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	handler := s.Handler()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1536,15 +1111,13 @@ func TestIdlePollsQueueNoSyncedWrite(t *testing.T) {
 		Name:       "api",
 		RepoID:     testRepoID,
 		BaseCommit: strings.Repeat("2", 40),
-		Role:       "builder",
 	})
 	recCreate := httptest.NewRecorder()
 	handler.ServeHTTP(recCreate, signedRequest(t, kp, "POST", "/v1/bindings", createBody))
 	if recCreate.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201", recCreate.Code)
 	}
-	st := testRuntime(t, s, id).Store
-	mdb, err := st.DB()
+	mdb, err := testRuntime(t, s, id).Store.DB()
 	if err != nil {
 		t.Fatalf("store db: %v", err)
 	}
@@ -1558,22 +1131,12 @@ func TestIdlePollsQueueNoSyncedWrite(t *testing.T) {
 		}
 	}
 	poll()
-	if err := mdb.TruncateOutbox(); err != nil {
-		t.Fatalf("truncate outbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, mdb.Dir())
 	for i := 0; i < 20; i++ {
 		poll()
 	}
-	entries, err := mdb.DrainOutbox(100000)
-	if err != nil {
-		t.Fatalf("drain outbox: %v", err)
-	}
-	if len(entries) != 0 {
-		rows := make([]string, 0, len(entries))
-		for _, e := range entries {
-			rows = append(rows, e.Table+":"+e.PK)
-		}
-		t.Errorf("20 idle polls queued %d outbox rows, want 0: %v", len(entries), rows)
+	if rows := writes.Rows(t); len(rows) != 0 {
+		t.Errorf("20 idle polls wrote %d rows, want 0: %v", len(rows), rows)
 	}
 }
 
@@ -1583,11 +1146,11 @@ func TestIdlePollsQueueNoSyncedWrite(t *testing.T) {
 func TestGetBindingRefusesAnInvalidName(t *testing.T) {
 	s, _ := newTestServer(t, 0)
 	handler := s.Handler()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("user", remote.MarshalPublic(kp.Public, "user"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("user", keys.MarshalPublic(kp.Public, "user"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1619,12 +1182,12 @@ func TestUnavailableGatesServerWide(t *testing.T) {
 	}
 	handler := s.Handler()
 
-	kpA, err := remote.Generate()
+	kpA, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	idA := remote.IDOf(kpA.Public)
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kpA.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kpA.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, idA)
@@ -1639,62 +1202,22 @@ func TestUnavailableGatesServerWide(t *testing.T) {
 		t.Fatalf("unavailable status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
 
-	// The server-wide gate lives under the serve. prefix, not this machine's own
-	// ledger key, and there is no per-owner database at all.
-	if _, ok, err := s.cfg.DB.KVGet("serve.ledger"); err != nil || !ok {
-		t.Fatalf("serve.ledger row = (_, %v, %v), want it present", ok, err)
+	// The gate is the server's, not this machine's own, and there is no per-owner
+	// database at all.
+	if l, err := availability.LoadLedger(availability.ServeGates(s.cfg.DB)); err != nil || len(l.Entries) != 1 {
+		t.Fatalf("server ledger = %+v, %v, want the gate", l, err)
 	}
-	if _, ok, err := s.cfg.DB.KVGet("ledger"); err != nil || ok {
-		t.Fatalf("local ledger row = (_, %v, %v), want none", ok, err)
+	if l, err := availability.LoadLedger(availability.MachineGates(s.cfg.DB)); err != nil || len(l.Entries) != 0 {
+		t.Fatalf("local ledger = %+v, %v, want none", l, err)
 	}
 	idADir, ok := idA.Dir()
 	if !ok {
 		t.Fatalf("idA.Dir() failed for %s", idA)
 	}
-	ownerDB := filepath.Join(s.cfg.Root, "bindings", idADir, "relevo.db")
+	ownerDB := db.StoresDir(filepath.Join(s.cfg.Root, "bindings", idADir))
 	if _, err := os.Stat(ownerDB); !os.IsNotExist(err) {
 		t.Fatalf("owner database at %s (err %v), want none", ownerDB, err)
 	}
-}
-
-// TestCreateRefusesAnAllGatedServedPick pins case 1 at the HTTP surface: a
-// served create whose every candidate is gated answers with the ErrAllGated
-// refusal -- the one a local bind answers with -- and stores no binding,
-// where the swallowed refusal fell through to a binding with an empty
-// candidate. The gate is recorded in the machine's own ledger row (what
-// `relevo gate <token>` writes on the server host), so the test also pins
-// case 4's visibility at the create.
-func TestCreateRefusesAnAllGatedServedPick(t *testing.T) {
-	// The control: an ungated served create answers 201 with the pick.
-	{
-		srv, kp := newTierTestServer(t, policy.Policy{})
-		rec := createBindingRequest(t, srv, kp, remote.CreateBindingRequest{
-			Name:       "api",
-			RepoID:     testRepoID,
-			BaseCommit: strings.Repeat("a", 40),
-			Role:       "builder",
-		})
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("ungated control: status = %d, want 201; body: %s", rec.Code, rec.Body.String())
-		}
-	}
-
-	srv, kp := newTierTestServer(t, policy.Policy{})
-	if err := availability.SaveLedger(srv.cfg.DB.LocalOrSelf(), availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "anthropic", At: time.Now(), Source: "relevo"},
-	}}); err != nil {
-		t.Fatalf("gate the host row: %v", err)
-	}
-	rec := createBindingRequest(t, srv, kp, remote.CreateBindingRequest{
-		Name:       "api",
-		RepoID:     testRepoID,
-		BaseCommit: strings.Repeat("a", 40),
-		Role:       "builder",
-	})
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want 422; body: %s", rec.Code, rec.Body.String())
-	}
-	requireCreateRefused(t, srv, kp, rec, `every candidate serving "builder" is gated`, true)
 }
 
 // TestUnavailableAcceptsBareProvider: the subject a laptop forwards for
@@ -1710,11 +1233,11 @@ func TestUnavailableAcceptsBareProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := s.Handler()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -1732,16 +1255,12 @@ func TestUnavailableAcceptsBareProvider(t *testing.T) {
 	if rec := post("anthropic"); rec.Code != http.StatusOK {
 		t.Fatalf("bare provider status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
-	raw, ok, err := s.cfg.DB.KVGet("serve.ledger")
-	if err != nil || !ok {
-		t.Fatalf("serve.ledger row = (_, %v, %v), want it present", ok, err)
-	}
-	if !strings.Contains(string(raw), `"anthropic"`) {
-		t.Fatalf("serve.ledger = %s, want a provider-wide anthropic gate", raw)
+	if got := rateLimitedEntries(t, s); len(got) != 1 || got[0].Subject != "anthropic" {
+		t.Fatalf("server ledger = %+v, want a provider-wide anthropic gate", got)
 	}
 }
 
-func newAvailableServer(t *testing.T) (*Server, remote.Keypair) {
+func newAvailableServer(t *testing.T) (*Server, keys.Keypair) {
 	t.Helper()
 	cSet, err := builderCandidateSet(t)
 	if err != nil {
@@ -1751,11 +1270,11 @@ func newAvailableServer(t *testing.T) (*Server, remote.Keypair) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -1787,14 +1306,8 @@ func TestAvailableClearsServerWideGate(t *testing.T) {
 		t.Errorf("available = %+v, want provider anthropic removed 1", resp)
 	}
 
-	l, err := availability.LoadLedger(s.cfg.DB)
-	if err != nil {
-		t.Fatalf("ledger.LoadLedger: %v", err)
-	}
-	for _, e := range l.Entries {
-		if e.Kind == availability.RateLimited {
-			t.Errorf("ledger still holds %+v, want the rate-limit gate gone", e)
-		}
+	if got := rateLimitedEntries(t, s); len(got) != 0 {
+		t.Errorf("ledger still holds %+v, want the rate-limit gate gone", got)
 	}
 
 	rec = httptest.NewRecorder()
@@ -1840,7 +1353,7 @@ func TestUnavailableAcceptsAccountGateKey(t *testing.T) {
 		t.Fatalf("unavailable status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
 
-	l, err := availability.LoadLedger(db.PrefixKV{KV: s.cfg.DB, Prefix: "serve."})
+	l, err := availability.LoadLedger(s.gates)
 	if err != nil {
 		t.Fatalf("LoadLedger: %v", err)
 	}
@@ -1999,14 +1512,6 @@ func TestRoundStartHonoursTierField(t *testing.T) {
 
 	bundleBytes := createAndAbsorb(t, env, "api")
 	rt := env.runtime(t)
-	before, err := rt.Store.Load("api")
-	if err != nil {
-		t.Fatalf("load binding: %v", err)
-	}
-	if before.Tier != "harness" {
-		t.Fatalf("binding stored at Tier = %q, want harness", before.Tier)
-	}
-
 	formBytes, ct := makeRoundFormWithTier(t, 1, "# Round 1 Plan\nDo stuff", "read", bundleBytes)
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds", formBytes, ct)
 	requireStatus(t, resp, body, http.StatusCreated)
@@ -2081,37 +1586,6 @@ func TestRoundRequestVerifyOff(t *testing.T) {
 	form, ct = makeRoundFormWithVerify(t, 1, "# Plan 1", "maybe", bundle)
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/bad/rounds", form, ct)
 	requireStatus(t, resp, body, http.StatusBadRequest)
-}
-
-func TestRoundStartTierAboveMaxIs422(t *testing.T) {
-	env := setupTestEnv(t)
-
-	bundleBytes := createAndAbsorb(t, env, "api")
-	formBytes, ct := makeRoundFormWithTier(t, 1, "# Round 1 Plan\nDo stuff", "yolo", bundleBytes)
-	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds", formBytes, ct)
-	requireStatus(t, resp, body, http.StatusUnprocessableEntity)
-
-	var errBody remote.ErrorBody
-	_ = json.Unmarshal(body, &errBody)
-	if errBody.Code != remote.CodeTierAboveMax {
-		t.Fatalf("error code = %q, want %q", errBody.Code, remote.CodeTierAboveMax)
-	}
-
-	rt := env.runtime(t)
-	b, err := rt.Store.Load("api")
-	if err != nil {
-		t.Fatalf("load binding: %v", err)
-	}
-	entries, err := rt.Store.ReadLog("api")
-	if err != nil {
-		t.Fatalf("read log: %v", err)
-	}
-	if remote.RoundStateOf(b, entries) != remote.RoundIdle {
-		t.Fatalf("round state = %v, want idle", remote.RoundStateOf(b, entries))
-	}
-	if n := len(startedSpecs(env)); n != 0 {
-		t.Fatalf("runner specs count = %d, want 0", n)
-	}
 }
 
 func TestRoundStartWhileRunningIs409(t *testing.T) {
@@ -2475,8 +1949,6 @@ func TestRoundFileServesTheGateLog(t *testing.T) {
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
-		Gate:       "true",
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	requireStatus(t, resp, body, http.StatusCreated)
@@ -2484,7 +1956,7 @@ func TestRoundFileServesTheGateLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundleBytes := snapshotRef(t, env, env.clientDir, "refs/relevo/api/out")
-	formBytes, ct := makeRoundForm(t, 1, "# Plan 1", bundleBytes)
+	formBytes, ct := roundForm(t, 1, "# Plan 1", bundleBytes, testSettings(func(s *remote.RoundSettings) { s.Check = "true" }))
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds", formBytes, ct)
 	requireStatus(t, resp, body, http.StatusCreated)
 
@@ -2552,9 +2024,10 @@ func TestRoundBundleAndAck(t *testing.T) {
 
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds/1/ack", nil, "")
 	requireStatus(t, resp, body, http.StatusOK)
-	if ackView := decodeView(t, body); ackView.AckedRound != 1 {
-		t.Fatalf("acked_round = %d, want 1", ackView.AckedRound)
+	if ackView := decodeView(t, body); ackView.RoundState != remote.RoundClosed {
+		t.Fatalf("round_state after an ack that names no manifest = %q, want closed", ackView.RoundState)
 	}
+	confirmBinding(t, env, "api")
 
 	resp, body = doSigned(t, env.ts, env.kp, "GET", "/v1/bindings/api", nil, "")
 	requireStatus(t, resp, body, http.StatusOK)
@@ -2794,16 +2267,8 @@ func TestStopOnHaltedBindingPerformsStop(t *testing.T) {
 		t.Errorf("second stop code = %q, want %q", errBody.Code, remote.CodeNothingToStop)
 	}
 
-	// The stop closed round 1 but the close is un-acked, so the view still
-	// owes the client that close (RoundStateOf reports closed while
-	// ClosedRound > AckedRound). A real client collects it before resending;
-	// model the ack here, then the resend sees a clean slate.
-	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds/1/ack", nil, "")
-	requireStatus(t, resp, body, http.StatusOK)
-	if ackView := decodeView(t, body); ackView.AckedRound != 1 {
-		t.Fatalf("acked_round = %d, want 1", ackView.AckedRound)
-	}
-
+	// The client need not have confirmed round 1 to go on, nor does the next round
+	// hide that it is still to be collected.
 	outRef := "refs/relevo/api/out"
 	bundleBytes := snapshotRef(t, env, env.clientDir, outRef)
 	formBytes, ct := makeRoundForm(t, 2, "# Plan B", bundleBytes)
@@ -2987,12 +2452,12 @@ func seedRunningOwner(t *testing.T, srv *Server, ts *httptest.Server, gitClient 
 	head, _, _ := gitClient.RefSHA(ctx, clientDir, "HEAD")
 	root, _ := gitClient.RootCommit(ctx, clientDir)
 	repoID, _ := remote.RepoID(root)
-	kp, _ := remote.Generate()
+	kp, _ := keys.Generate()
 	id := remote.IDOf(kp.Public)
-	_, _ = srv.clients.Add(label, remote.MarshalPublic(kp.Public, label), "", time.Now())
+	_, _ = srv.clients.Add(label, keys.MarshalPublic(kp.Public, label), time.Now())
 
 	name := "binding-" + label
-	createBody, _ := json.Marshal(remote.CreateBindingRequest{Name: name, RepoID: repoID, BaseCommit: head, Role: "builder"})
+	createBody, _ := json.Marshal(remote.CreateBindingRequest{Name: name, RepoID: repoID, BaseCommit: head})
 	doSigned(t, ts, kp, "POST", "/v1/bindings", createBody, "application/json")
 	_ = gitClient.UpdateRef(ctx, clientDir, "refs/relevo/"+name+"/out", head, "")
 	trans := remote.NewBundleTransport(gitClient, t.TempDir())
@@ -3037,8 +2502,8 @@ func TestTickWalksEveryOwner(t *testing.T) {
 
 	idA := seedRunningOwner(t, srv, ts, gitClient, "alice")
 	idB := seedRunningOwner(t, srv, ts, gitClient, "bob")
-	kpC, _ := remote.Generate()
-	_, _ = srv.clients.Add("charlie", remote.MarshalPublic(kpC.Public, "charlie"), "", time.Now())
+	kpC, _ := keys.Generate()
+	_, _ = srv.clients.Add("charlie", keys.MarshalPublic(kpC.Public, "charlie"), time.Now())
 
 	runner.mu.Lock()
 	initialAliveCount := len(runner.aliveHandles)
@@ -3079,7 +2544,7 @@ func TestTickWalksEveryOwner(t *testing.T) {
 
 func requireNoOwnerDatabases(t *testing.T, root string, ids ...remote.ClientID) {
 	t.Helper()
-	if _, err := os.Stat(filepath.Join(root, "relevo.db")); !os.IsNotExist(err) {
+	if _, err := os.Stat(db.StoresDir(root)); !os.IsNotExist(err) {
 		t.Errorf("serve-root database exists (err %v), want none", err)
 	}
 	for _, id := range ids {
@@ -3087,7 +2552,7 @@ func requireNoOwnerDatabases(t *testing.T, root string, ids ...remote.ClientID) 
 		if !ok {
 			t.Fatalf("id.Dir() failed for %s", id)
 		}
-		ownerDB := filepath.Join(root, "bindings", dir, "relevo.db")
+		ownerDB := db.StoresDir(filepath.Join(root, "bindings", dir))
 		if _, err := os.Stat(ownerDB); !os.IsNotExist(err) {
 			t.Errorf("per-owner database at %s (err %v), want none", ownerDB, err)
 		}
@@ -3104,127 +2569,26 @@ func TestTickSkipsMissingBindingsDir(t *testing.T) {
 	}
 }
 
-// candidatesViewServer builds a server with two builder candidates and a
-// spawn-failed gate on haiku, so the view has a gated and a picked row.
-func candidatesViewServer(t *testing.T) (*Server, remote.Keypair) {
-	t.Helper()
-	root := t.TempDir()
-	candPath := filepath.Join(root, "candidates.json")
-	candJSON := `[
-		{"harness": "claude", "provider": "anthropic", "model": "haiku", "roles": ["builder"]},
-		{"harness": "claude", "provider": "anthropic", "model": "sonnet", "roles": ["builder"]}
-	]`
-	if err := os.WriteFile(candPath, []byte(candJSON), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cSet, err := candidate.Load(candPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol := policy.Policy{Order: map[string][]string{
-		"builder": {"claude/anthropic/haiku", "claude/anthropic/sonnet"},
-	}}
-	now := time.Now()
-	l := availability.Ledger{Entries: []availability.Entry{{
-		Kind:    availability.SpawnFailed,
-		Subject: "claude/anthropic/haiku",
-		Source:  "relevo",
-		At:      now,
-		Until:   now.Add(time.Hour),
-		Note:    "test failure",
-	}}}
-	seedDB := testServeDB(t)
-	if err := availability.SaveLedger(db.PrefixKV{KV: seedDB, Prefix: "serve."}, l); err != nil {
-		t.Fatal(err)
-	}
-
-	srv, err := New(Config{
-		DB:         seedDB,
-		Root:       root,
-		Candidates: cSet,
-		Policy:     pol,
-		Now:        func() time.Time { return now },
-		Audiences:  []string{testAudience},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	kp, err := remote.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := srv.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", now); err != nil {
-		t.Fatal(err)
-	}
-	trackOwnerTmp(t, srv, remote.IDOf(kp.Public))
-	return srv, kp
+// bothCandidates is a round sent with the shared candidate and an opencode one
+// after it.
+func bothCandidates(s *remote.RoundSettings) {
+	s.Candidates = append(s.Candidates, candidate.Candidate{Name: "haiku-oc", Harness: "opencode", Provider: "anthropic", Model: "haiku"})
 }
 
-func TestCandidatesView(t *testing.T) {
-	srv, kp := candidatesViewServer(t)
-
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, signedRequest(t, kp, "GET", "/v1/candidates", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
-	}
-
-	var resp remote.CandidatesResponse
-	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(resp.Candidates) != 2 {
-		t.Fatalf("got %d candidates, want 2", len(resp.Candidates))
-	}
-
-	haiku, sonnet := resp.Candidates[0], resp.Candidates[1]
-	if haiku.Token != "claude/anthropic/haiku" || !haiku.Gated || haiku.Pick {
-		t.Errorf("haiku = %+v, want Token=claude/anthropic/haiku, Gated=true, Pick=false", haiku)
-	}
-	if sonnet.Token != "claude/anthropic/sonnet" || sonnet.Gated || !sonnet.Pick {
-		t.Errorf("sonnet = %+v, want Token=claude/anthropic/sonnet, Gated=false, Pick=true", sonnet)
-	}
-
-	pickCount := 0
-	for _, c := range resp.Candidates {
-		if c.Pick {
-			pickCount++
-		}
-	}
-	if pickCount != 1 {
-		t.Errorf("pickCount = %d, want exactly 1", pickCount)
-	}
-}
-
-// setupBuilderEnv is setupTestEnv with two builder candidates.
-func setupBuilderEnv(t *testing.T) *testEnv {
+// roundFormCandidate is a round sent with both candidates and the optional
+// "candidate" field.
+func roundFormCandidate(t *testing.T, round int, plan string, bundleBytes []byte, named string) ([]byte, string) {
 	t.Helper()
-	return setupTestEnv(t, func(c *Config) {
-		body := `[
-			{"harness":"claude","provider":"anthropic","model":"haiku","roles":["builder"]},
-			{"harness":"opencode","provider":"anthropic","model":"haiku","roles":["builder"]}
-		]`
-		path := filepath.Join(t.TempDir(), "candidates.json")
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		set, err := candidate.Load(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.Candidates = set
-	})
+	return roundForm(t, round, plan, bundleBytes, testSettings(bothCandidates), optional("candidate", named)...)
 }
 
 func TestRoundStartWithCandidateChangesTheBuilder(t *testing.T) {
-	env := setupBuilderEnv(t)
+	env := setupTestEnv(t)
 
 	createBody, _ := json.Marshal(remote.CreateBindingRequest{
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
-		Candidate:  "claude/anthropic/haiku",
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	requireStatus(t, resp, body, http.StatusCreated)
@@ -3274,8 +2638,6 @@ func startBuilderRound1(t *testing.T, env *testEnv) []byte {
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
-		Candidate:  "claude/anthropic/haiku",
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	requireStatus(t, resp, body, http.StatusCreated)
@@ -3296,7 +2658,7 @@ func startBuilderRound1(t *testing.T, env *testEnv) []byte {
 // re-point: a halted served round accepts a candidate, starts exactly that one,
 // and keeps its round and its plan history -- no switch, no advance.
 func TestRoundStartWithCandidateRepointsAHaltedRound(t *testing.T) {
-	env := setupBuilderEnv(t)
+	env := setupTestEnv(t)
 	ctx := context.Background()
 	bundleBytes := startBuilderRound1(t, env)
 
@@ -3361,7 +2723,7 @@ func TestRoundStartWithCandidateRepointsAHaltedRound(t *testing.T) {
 // re-point does not cross: a live round with a different plan and a candidate
 // is still 409 round_open.
 func TestRoundStartWithCandidateLeavesARunningRoundRefused(t *testing.T) {
-	env := setupBuilderEnv(t)
+	env := setupTestEnv(t)
 	bundleBytes := startBuilderRound1(t, env)
 
 	changedBytes, changedCT := roundFormCandidate(t, 1, "# Round 1 Plan (changed)", bundleBytes, "opencode/anthropic/haiku")
@@ -3377,15 +2739,13 @@ func TestRoundStartWithCandidateLeavesARunningRoundRefused(t *testing.T) {
 // TestRoundStartUnknownCandidateRefusesBeforeAbsorb: validation runs before the
 // absorb, so a bad token leaves the outbound ref unmoved.
 func TestRoundStartUnknownCandidateRefusesBeforeAbsorb(t *testing.T) {
-	env := setupBuilderEnv(t)
+	env := setupTestEnv(t)
 	ctx := context.Background()
 
 	createBody, _ := json.Marshal(remote.CreateBindingRequest{
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
-		Candidate:  "claude/anthropic/haiku",
 	})
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings", createBody, "application/json")
 	requireStatus(t, resp, body, http.StatusCreated)
@@ -3886,11 +3246,11 @@ func TestUnavailableRejectsAnOverlongReason(t *testing.T) {
 	}
 	handler := s.Handler()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clients.Add("alice", remote.MarshalPublic(kp.Public, "alice"), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("alice", keys.MarshalPublic(kp.Public, "alice"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, remote.IDOf(kp.Public))
@@ -3907,7 +3267,7 @@ func TestUnavailableRejectsAnOverlongReason(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("overlong reason status = %d, want 400; body: %s", rec.Code, rec.Body.String())
 	}
-	if _, ok, err := s.cfg.DB.KVGet("serve.ledger"); err != nil || ok {
-		t.Errorf("serve.ledger = (_, %v, %v), want no gate stored", ok, err)
+	if got := rateLimitedEntries(t, s); len(got) != 0 {
+		t.Errorf("server ledger = %+v, want no gate stored", got)
 	}
 }

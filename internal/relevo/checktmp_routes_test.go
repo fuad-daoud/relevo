@@ -45,7 +45,7 @@ func gateProcFixture(t *testing.T, fr *fakeRunner) (Runtime, gateProcSpec) {
 func startedCheckRun(t *testing.T, fr *fakeRunner) (Runtime, gateProcSpec, store.GateRun) {
 	t.Helper()
 	rt, spec := gateProcFixture(t, fr)
-	run, rec, err := startGateProc(context.Background(), rt, spec, 0)
+	run, rec, err := startCheckProc(t, rt, spec)
 	if rec != nil || err != nil {
 		t.Fatalf("startGateProc: rec = %+v, err = %v, want a clean start", rec, err)
 	}
@@ -59,7 +59,7 @@ func TestStartGateProcSetsCheckTmpDir(t *testing.T) {
 	fr := newFakeRunner()
 	rt, spec := gateProcFixture(t, fr)
 
-	run, rec, err := startGateProc(context.Background(), rt, spec, 0)
+	run, rec, err := startCheckProc(t, rt, spec)
 	if rec != nil || err != nil {
 		t.Fatalf("startGateProc: rec = %+v, err = %v, want a clean start", rec, err)
 	}
@@ -86,7 +86,7 @@ func TestStartGateProcFailedStartRemovesTmp(t *testing.T) {
 	rt, spec := gateProcFixture(t, fr)
 	fr.startErr = errors.New("injected start failure")
 
-	_, rec, err := startGateProc(context.Background(), rt, spec, 0)
+	_, rec, err := startCheckProc(t, rt, spec)
 	if err != nil {
 		t.Errorf("err = %v, want nil: the record carries the failure", err)
 	}
@@ -107,7 +107,7 @@ func TestAdvanceGateProcRemovesTmpOnPass(t *testing.T) {
 	fr.script(run.PID, false)
 	fr.exit(run.PID, 0)
 
-	next, done, rec, err := advanceGateProc(context.Background(), rt, run, spec)
+	next, done, rec, err := advanceCheckProc(t, rt, run, spec)
 	if err != nil {
 		t.Fatalf("advanceGateProc: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestAdvanceGateProcRemovesTmpOnFail(t *testing.T) {
 	fr.script(run.PID, false)
 	fr.exit(run.PID, 1)
 
-	next, done, rec, err := advanceGateProc(context.Background(), rt, run, spec)
+	next, done, rec, err := advanceCheckProc(t, rt, run, spec)
 	if err != nil {
 		t.Fatalf("advanceGateProc: %v", err)
 	}
@@ -150,13 +150,13 @@ func TestAdvanceGateProcRemovesTmpOnTimeout(t *testing.T) {
 
 	fr := newFakeRunner()
 	rt, spec := gateProcFixture(t, fr)
-	run, rec, err := startGateProc(context.Background(), rt, spec, 0)
+	run, rec, err := startCheckProc(t, rt, spec)
 	if rec != nil || err != nil {
 		t.Fatalf("startGateProc: rec = %+v, err = %v, want a clean start", rec, err)
 	}
 	rt.Now = func() time.Time { return time.Unix(run.StartedAt, 0).Add(spec.Timeout) }
 
-	next, done, rec, err := advanceGateProc(context.Background(), rt, run, spec)
+	next, done, rec, err := advanceCheckProc(t, rt, run, spec)
 	if err != nil {
 		t.Fatalf("advanceGateProc: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestAdvanceGateProcRemovesTmpOnError(t *testing.T) {
 	rt, spec, run := startedCheckRun(t, fr)
 	fr.script(run.PID, false) // exited with no trailer; exit() unset: !ok
 
-	next, done, rec, err := advanceGateProc(context.Background(), rt, run, spec)
+	next, done, rec, err := advanceCheckProc(t, rt, run, spec)
 	if err != nil {
 		t.Fatalf("advanceGateProc: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestAdvanceGateProcKeepsTmpAcrossRestartRerun(t *testing.T) {
 	}
 	fr.script(9001, false) // exited with no trailer
 
-	next, done, rec, err := advanceGateProc(context.Background(), rt, lost, spec)
+	next, done, rec, err := advanceCheckProc(t, rt, lost, spec)
 	if err != nil {
 		t.Fatalf("advanceGateProc: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestServedCheckTmpDirReachesSpec(t *testing.T) {
 	rt.Runner = fr
 	rt.TmpRoot = t.TempDir()
 
-	run, err := startServedCheck(context.Background(), rt, b, remote.CreateCheckRequest{ID: "c1", Command: "make check"})
+	run, err := startSavedCheck(rt, b, remote.CreateCheckRequest{ID: "c1", Command: "make check"})
 	if err != nil {
 		t.Fatalf("startServedCheck: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestChainCheckTmpDirReachesSpec(t *testing.T) {
 	c := db.ChainRow{Name: "shop", Worktree: t.TempDir()}
 	spec := chainCheckSpec(rt, c, 1, "make check", filepath.Join(t.TempDir(), "check-001.log"))
 
-	if _, rec, err := startGateProc(context.Background(), rt, spec, 0); rec != nil || err != nil {
+	if _, rec, err := startCheckProc(t, rt, spec); rec != nil || err != nil {
 		t.Fatalf("startGateProc: rec = %+v, err = %v, want a clean start", rec, err)
 	}
 

@@ -14,12 +14,15 @@ import (
 
 // exhaustedPlansWorkflow is a chain whose plans walk has run out: the engine
 // sits at scan, past every plan, with the walk reset to {Index: -1, Done: true}.
-const exhaustedPlansWorkflow = `name: exhausted
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: scan, empty: done } }
-  scan: { run: lite-planner, seed: "scan it", on: { done: done } }
+const exhaustedPlansWorkflow = `{
+  "name": "exhausted",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "scan", "empty": "done"}},
+    "scan": {"run": "lite-planner", "seed": "scan it", "on": {"done": "done"}}
+  }
+}
 `
 
 // setChainFlowState rewrites the fixture's workflow state and legacy columns in

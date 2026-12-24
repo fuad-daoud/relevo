@@ -27,6 +27,13 @@ func (e *chainTimeoutError) Error() string {
 	return fmt.Sprintf("%s timed out %d times in a row", e.Step, e.Holds)
 }
 
+// chainRetryError is a retry that was not started. It is typed so that the sweep halts the
+// chain for it, as for a first start: it would make the retry again on every tick.
+type chainRetryError struct{ err error }
+
+func (e *chainRetryError) Error() string { return e.err.Error() }
+func (e *chainRetryError) Unwrap() error { return e.err }
+
 // timeoutCheckHolds counts the step's consecutive settled timeouts, walking
 // from newest to oldest: a could-not-start neither counts nor ends the walk,
 // because a freeze between two timeouts changes nothing about them, while any
@@ -82,7 +89,7 @@ func advanceHoldAwaitingRun(rt Runtime, tx *store.Tx, c db.ChainRow, run int) er
 		return err
 	}
 	next := cloneFlowState(before)
-	next.Awaiting.Run = run
+	next.Awaiting.Run, next.Closed, next.Starting = run, nil, nil
 	return chainSaveFlow(rt, tx, c, def, before, next, workflow.Event{}, workflow.Action{}, "")
 }
 
@@ -102,25 +109,59 @@ func advanceTimeoutCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.Cha
 	if err := tx.ChainCheckPut(c.Name, row); err != nil {
 		return "", row.Log, err
 	}
-	holds, err := timeoutCheckHolds(tx, c.Name, row.Step)
-	if err != nil {
+	return chainHoldCheck(ctx, rt, tx, c, row)
+}
+
+// chainHoldCheck starts the step of a run again that ended without a verdict, and has
+// the chain await the new run. A step that was held too often gives the typed error the
+// tick halts on.
+func chainHoldCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, row db.ChainCheckRow) (string, string, error) {
+	if err := chainHoldSpent(rt, tx, c, row); err != nil {
 		return "", row.Log, err
 	}
-	if holds >= timeoutCheckHoldMax {
-		return "", row.Log, &chainTimeoutError{Step: row.Step, Holds: holds}
+	next, err := chainStartHeldRun(ctx, rt, tx, c, row)
+	if err != nil {
+		return "", row.Log, &chainRetryError{err}
 	}
-	next, serr := chainStartCheck(ctx, rt, tx, c, row.Step, row.Command)
-	if serr != nil {
-		return "", row.Log, serr
-	}
-	retry, rerr := tx.ChainCheck(c.Name, next)
-	if rerr != nil {
-		return "", row.Log, rerr
+	retry, err := tx.ChainCheck(c.Name, next)
+	if err != nil {
+		return "", row.Log, err
 	}
 	if err := advanceHoldAwaitingRun(rt, tx, c, next); err != nil {
 		return "", row.Log, err
 	}
 	return "", retry.Log, nil
+}
+
+func chainHoldSpent(rt Runtime, tx *store.Tx, c db.ChainRow, row db.ChainCheckRow) error {
+	if row.Result == chainCheckCouldNotStart {
+		holds, err := freezeCheckHolds(tx, c.Name, row.Step)
+		if err == nil && holds >= freezeCheckHoldMax {
+			err = &EnvironmentError{Reason: frozenCheckReason(rt)}
+		}
+		return err
+	}
+	holds, err := timeoutCheckHolds(tx, c.Name, row.Step)
+	if err == nil && holds >= timeoutCheckHoldMax {
+		err = &chainTimeoutError{Step: row.Step, Holds: holds}
+	}
+	return err
+}
+
+// chainStartHeldRun starts the run that follows row, or returns the one that a relevo
+// started before it died. A chain with no engine state has no row to mark it on.
+func chainStartHeldRun(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, row db.ChainCheckRow) (int, error) {
+	if len(c.StateJSON) == 0 {
+		return chainStartCheck(ctx, rt, tx, c, row.Step, row.Command)
+	}
+	st, err := chain.WorkflowState(c)
+	if err != nil {
+		return 0, err
+	}
+	act := workflow.Action{Kind: workflow.ActionRunCheck, Step: row.Step, Command: row.Command}
+	return chainTakeOrStartRun(tx, c, st, workflow.Event{}, act, func() (int, error) {
+		return chainStartCheck(ctx, rt, tx, c, row.Step, row.Command)
+	})
 }
 
 // chainHaltOnTimeout halts the chain when a check advance reports a second

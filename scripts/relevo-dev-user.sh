@@ -5,7 +5,7 @@
 # A sandbox is a real Unix user, not a directory under the developer's own
 # home. That is what makes it isolated: the clone, the state root, the config,
 # the systemd user unit and every credential belong to that account, so two
-# sandboxes cannot collide on a branch, a socket, a port or a login.
+# sandboxes cannot collide on a branch, a port or a login.
 #
 # The script never touches the invoking user's state and never touches a user
 # it did not create: destroy refuses anything but an rv- account, and it stops
@@ -17,12 +17,6 @@
 #   relevo-dev-user.sh list
 #   any subcommand with --dry-run: print the commands, run nothing, need no root
 set -eu
-
-# The sun_path limit is what caps the sandbox name's length: the socket path is
-# <home>/.local/state/relevo/relevo.sock, and a path over the limit can never
-# bind, so a name whose path would be too long is refused at create rather than
-# after the account exists.
-sun_path_limit=104
 
 # The default `relevo serve` port. A sandbox may never take it: the production
 # serve on this host already owns it, and the doctor port row warns when a
@@ -75,8 +69,7 @@ stop_user_unit() {
 }
 
 # valid_name enforces the name rule: a short lowercase token, so the user is
-# rv-<name>, the home is /home/rv-<name>, and the socket path stays inside the
-# sun_path limit. The range match runs under LC_ALL=C: ranges follow the
+# rv-<name> and the home is /home/rv-<name>. The range match runs under LC_ALL=C: ranges follow the
 # locale's collating order, where a-z can also match uppercase (seen on macOS
 # runners), and byte semantics is what the rule means. No `local` in POSIX sh,
 # so the temporaries carry a _vn_ prefix nothing else in this script uses.
@@ -100,21 +93,6 @@ valid_name() {
 	[ "$_vn_rc" -eq 0 ] || return 1
 	[ "${#1}" -ge 1 ] && [ "${#1}" -le 12 ] || return 1
 	return 0
-}
-
-# socket_path is the owner socket the sandbox's daemon would bind. create
-# refuses a name whose path does not fit, naming the path and the limit, for
-# the same reason owner.SocketPath refuses it: the daemon could never start.
-socket_path() {
-	printf '%s' "/home/rv-$1/.local/state/relevo/relevo.sock"
-}
-
-# check_socket_length refuses a name whose socket path would not fit sun_path.
-check_socket_length() {
-	_path=$(socket_path "$1")
-	if [ "${#_path}" -ge "$sun_path_limit" ]; then
-		die "the socket path for $1 would be ${#_path} bytes, over the $sun_path_limit-byte sun_path limit; pick a shorter name"
-	fi
 }
 
 # check_port_free refuses the default port and any port another sandbox's marker
@@ -167,9 +145,6 @@ cmd_create() {
 		esac
 	done
 
-	# The socket length is checked first: it is the more specific refusal, and a
-	# name too long for it never reaches the pattern below.
-	check_socket_length "$_name"
 	valid_name "$_name" || die "invalid sandbox name '$_name': use ^[a-z][a-z0-9-]{0,11}\$ (a short lowercase token, no leading digit or dash)"
 
 	# The account-exists check reads the live account database, which --dry-run

@@ -37,8 +37,8 @@ func settleServed(tx *store.Tx, name string, upTo int) (int, error) {
 	return n, nil
 }
 
-// settleAllServed backfills the missing ack: for every owner it settles each
-// served binding's mastermind-bound entries up to the round the owner acked --
+// settleAllServed settles what no ack did: for every owner it settles each
+// served binding's mastermind-bound entries up to the round the owner confirmed --
 // or, for a DONE binding, the daemon's last closed round, whichever is
 // further. A per-owner failure is logged and the walk continues; a missing
 // bindings dir is nil.
@@ -71,7 +71,7 @@ func (s *Server) settleAllServed() error {
 				if b.Serve == nil {
 					continue
 				}
-				upTo := b.Serve.AckedRound
+				upTo := b.Serve.ConfirmedRound
 				if b.State == store.StateDone && b.Serve.ClosedRound > upTo {
 					upTo = b.Serve.ClosedRound
 				}

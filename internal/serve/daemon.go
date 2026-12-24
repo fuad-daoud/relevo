@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -64,21 +63,6 @@ func (s *Server) Tick(ctx context.Context) error {
 		slog.Warn("collect settled failed", "err", err)
 	}
 	s.pruneUnusedRepos(ctx)
-	// The bursting sample rides one fresh census under the same hold, so the
-	// count matches the running set admission decides against. An idle tick
-	// records nothing: with no round running, a zero says nothing about how
-	// many rounds burst together, and idle hours of zeros would drag K to one.
-	// A history write failure only warns: admission must not fail because
-	// history did.
-	c, cerr := s.census()
-	if cerr != nil {
-		slog.Warn("bursting census failed", "err", cerr)
-	}
-	if len(c.RunningRounds) > 0 {
-		if err := appendKSample(s.cfg.Root, s.sampleBursting(c), s.cfg.Now()); err != nil {
-			slog.Warn("k-history append failed", "err", err)
-		}
-	}
 	if err := s.admitLocked(ctx); err != nil {
 		slog.Warn("admit failed", "err", err)
 	}
@@ -136,14 +120,6 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.settleAllServed(); err != nil {
 		slog.Warn("settle served reports failed", "err", err)
 	}
-
-	var mirror sync.WaitGroup
-	mirror.Add(1)
-	go func() {
-		defer mirror.Done()
-		s.mirrorLoop(ctx)
-	}()
-	defer mirror.Wait()
 
 	ticks := 0
 	for {

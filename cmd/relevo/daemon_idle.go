@@ -7,33 +7,37 @@ import (
 	"os"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/db/wire/owner"
+	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/store"
-	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
-const idlePoll = 30 * time.Second
+// idlePoll is how often an idle daemon is sampled; a test shortens it.
+var idlePoll = 30 * time.Second
 
-// daemonActivity is one sample of what the daemon has to do: live owner
-// connections, a locally running builder or gate, a queued round, whether sync
-// is turned on, and whether the state root is still the one this daemon locked.
+// daemonIdleMessage is logged between the last sample and the exit it decides; a
+// test stores work at that moment.
+const daemonIdleMessage = "relevo daemon: idle, exiting"
+
+// daemonActivity is one sample of what the daemon has to do, and whether the
+// state root is still the one it locked.
 type daemonActivity struct {
-	Conns   int
+	// Running is a builder or a gate running here.
 	Running bool
 	Queued  bool
-	// SyncOn keeps the daemon alive: a machine whose sync is on needs a process
-	// to export and pull, and an idle exit would stop both until the next
-	// command happened to start one.
-	SyncOn bool
-	// Joining is an enable's join running in this process. The mark goes on
-	// only when the join ends, and a first join that uploads every large body
-	// can outlast the idle period with no client connected.
-	Joining  bool
+	// Open is a round or a chain in progress with no process here: one on a
+	// server, or between two steps. Only the daemon moves it on, and a verb that
+	// waits for it says nothing to the daemon.
+	Open bool
+	// Owed is a report that has not reached its MasterMind. Some sessions are
+	// told by the daemon, when their turn ends.
+	Owed bool
+	// Machines is another machine that is paired with this one, or invited to be.
+	Machines bool
 	RootHeld bool
 }
 
 func (a daemonActivity) busy() bool {
-	return a.Conns > 0 || a.Running || a.Queued || a.SyncOn || a.Joining
+	return a.Running || a.Queued || a.Open || a.Owed || a.Machines
 }
 
 // idleExit decides whether an idle daemon exits: the root is gone or
@@ -55,10 +59,9 @@ func idleExit(a daemonActivity, idleFor, after time.Duration) bool {
 // daemonActivityNow samples the daemon's activity, stat'ing the root first: a
 // missing root must exit at once, and so must a displaced lock -- touching a
 // deleted root re-creates it with an empty database whose every read fails,
-// and those failures would keep the daemon busy forever. A nil owner server
-// counts as no connections and is never dereferenced, and an unreadable root
-// must never read as idle, so a failed read counts as busy.
-func daemonActivityNow(root string, lock *store.DaemonLock, srv *owner.Server, st *store.Store) daemonActivity {
+// and those failures would keep the daemon busy forever. An unreadable root must
+// never read as idle, so a failed read counts as busy.
+func daemonActivityNow(root string, lock *store.DaemonLock, st *store.Store) daemonActivity {
 	var a daemonActivity
 	if _, err := os.Stat(root); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -74,9 +77,6 @@ func daemonActivityNow(root string, lock *store.DaemonLock, srv *owner.Server, s
 	}
 	a.RootHeld = true
 
-	if srv != nil {
-		a.Conns = srv.ConnCount()
-	}
 	if st != nil {
 		bindings, err := st.List()
 		if err != nil {
@@ -84,43 +84,72 @@ func daemonActivityNow(root string, lock *store.DaemonLock, srv *owner.Server, s
 			a.Running = true
 			return a
 		}
-		for _, b := range bindings {
-			if b.Builder.Headless() && b.Builder.PID != 0 {
-				a.Running = true
-			}
-			if b.GateRun != nil {
-				a.Running = true
-			}
-			if !b.QueuedAt.IsZero() || b.Builder.RemoteQueue != nil {
-				a.Queued = true
+		chains, err := st.Chains()
+		if err != nil {
+			slog.Warn("relevo daemon: idle read chains", "err", err)
+			a.Running = true
+			return a
+		}
+		for _, c := range chains {
+			if chain.Status(c.Status) == chain.StatusRunning {
+				a.Open = true
 			}
 		}
-		a.SyncOn = syncSampledOn(st)
+		for _, b := range bindings {
+			a.addBinding(st, b, time.Now())
+		}
+		a.Machines = machinesWait(root, st)
 	}
 	return a
 }
 
-// syncSampledOn reads the machine-local enabled marker; a failed read counts
-// as busy, so the daemon never exits on a sample it could not take.
-func syncSampledOn(st *store.Store) bool {
-	mdb, err := st.DBIfExists()
+// owedFor is how long a report that did not reach its MasterMind keeps a daemon
+// alive. A session that ended never takes it, and one that comes back later
+// starts a daemon with its first verb.
+const owedFor = 24 * time.Hour
+
+// addBinding adds what one binding gives the daemon to do.
+func (a *daemonActivity) addBinding(st *store.Store, b store.Binding, now time.Time) {
+	if b.Builder.Headless() && b.Builder.PID != 0 || b.GateRun != nil {
+		a.Running = true
+	}
+	if !b.QueuedAt.IsZero() || b.Builder.RemoteQueue != nil {
+		a.Queued = true
+	}
+	if b.State == store.StateDone {
+		return
+	}
+	entries, err := st.ReadLog(b.Name)
 	if err != nil {
-		slog.Warn("relevo daemon: idle open database", "err", err)
-		return true
+		slog.Warn("relevo daemon: idle read log", "binding", b.Name, "err", err)
+		a.Running = true
+		return
 	}
-	if mdb == nil {
-		return false
+	if b.State == store.StateActive && store.RoundInFlight(b, entries) {
+		a.Open = true
 	}
-	local, err := relevosync.LocalHandle(mdb)
-	if err != nil {
-		return false
+	for _, e := range entries {
+		if e.Direction == store.DirToMasterMind && !e.Confirmed && now.Sub(e.TS) < owedFor {
+			a.Owed = true
+		}
 	}
-	state, err := relevosync.ReadState(local)
-	if err != nil {
-		slog.Warn("relevo daemon: idle read sync marker", "err", err)
-		return true
+}
+
+// relieveIdleDaemon starts another daemon when work arrived while this one was
+// leaving. A verb that stored it in that moment saw the lock still held and
+// started none, so the daemon looks again after its lock is free.
+func relieveIdleDaemon(root string) {
+	if _, err := os.Stat(root); err != nil {
+		return
 	}
-	return state.Enabled
+	st := store.New(root)
+	defer func() { _ = st.Close() }()
+	if a := daemonActivityNow(root, nil, st); !a.RootHeld || !a.busy() {
+		return
+	}
+	if err := daemonStarter(root); err != nil {
+		slog.Warn("relevo daemon: work arrived while leaving and no daemon could be started", "err", err)
+	}
 }
 
 // watchDaemonIdle cancels the daemon's context once it has been idle for
@@ -148,7 +177,7 @@ func watchDaemonIdle(ctx context.Context, cancel context.CancelFunc, after, poll
 				idleSince = now()
 			}
 			if idleExit(a, now().Sub(idleSince), after) {
-				slog.Info("relevo daemon: idle, exiting", "after", after)
+				slog.Info(daemonIdleMessage, "after", after)
 				cancel()
 				return
 			}

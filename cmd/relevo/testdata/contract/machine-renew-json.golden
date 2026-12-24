@@ -1,0 +1,28 @@
+{
+  "id": "m_new",
+  "name": "laptop",
+  "old_id": "m_laptop",
+  "folder": "/state/relevo/.stores.renewed-20260929T121000.000Z",
+  "bindings": 3,
+  "rounds": 41,
+  "uncollected": 2,
+  "enroll": [
+    {
+      "server": "contabo",
+      "command": "relevo serve enroll --label laptop --key \"ed25519 AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\""
+    }
+  ],
+  "if_old_is_gone": {
+    "remove": "relevo machine remove m_laptop",
+    "servers": [
+      {
+        "server": "contabo",
+        "command": "relevo serve revoke SHA256:dYd7tB05O1+4RVzmDs2N2gAdBjFklrFN+n+JVlbuyko"
+      },
+      {
+        "server": "contabo",
+        "command": "relevo serve reassign SHA256:dYd7tB05O1+4RVzmDs2N2gAdBjFklrFN+n+JVlbuyko SHA256:cs1uhCLEB/ttCYaQ8RMLfe1+wvf14dML2dUh8BU2N5M"
+      }
+    ]
+  }
+}

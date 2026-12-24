@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,7 +14,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/doctor"
-	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/serve"
 )
@@ -130,16 +133,27 @@ func TestContractDocsPickRule(t *testing.T) {
 	}
 }
 
-// TestContractDocsServerListJSON pins `config server list --json`. The fixture
-// carries no client key, so every server probes "no key" and the verb dials
-// nothing at all.
+// configureLocalServer sets one server, alpha, that answers on this machine, and returns
+// its URL. A configured server is asked as soon as it is listed, and a test may reach no
+// network.
+func configureLocalServer(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"label":"laptop","server_version":1}`))
+	}))
+	t.Cleanup(srv.Close)
+	runDocs(t, "config", "set", "servers", fmt.Sprintf(`{"alpha":{"url":%q,"fingerprint":%q}}`,
+		srv.URL, keys.Fingerprint(srv.Certificate().Raw)))
+	return srv.URL
+}
+
+// TestContractDocsServerListJSON pins `config server list --json`.
 func TestContractDocsServerListJSON(t *testing.T) {
 	docsEnv(t)
-
-	runDocs(t, "config", "set", "servers", `{"alpha":{"url":"https://alpha.example.test","ca":"system"}}`)
+	url := configureLocalServer(t)
 
 	stdout := runDocs(t, "config", "server", "list", "--json")
-	assertGolden(t, "config-server-list-json", normalize(stdout))
+	assertGolden(t, "config-server-list-json", normalize(stdout, url))
 
 	var rows []ServerRow
 	if err := json.Unmarshal(stdout, &rows); err != nil {
@@ -148,8 +162,8 @@ func TestContractDocsServerListJSON(t *testing.T) {
 	if len(rows) != 1 || rows[0].Name != "alpha" {
 		t.Fatalf("rows = %+v, want the one configured server", rows)
 	}
-	if rows[0].State != "no key" {
-		t.Errorf("state = %q, want %q (the fixture carries no client key, so nothing dials)", rows[0].State, "no key")
+	if rows[0].State != "enrolled" || rows[0].Label != "laptop" {
+		t.Errorf("row = %+v, want it enrolled as laptop", rows[0])
 	}
 }
 
@@ -158,11 +172,11 @@ func TestContractDocsServerListJSON(t *testing.T) {
 func TestContractDocsSecretListJSON(t *testing.T) {
 	docsEnv(t)
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	pem, err := remote.MarshalPrivate(kp)
+	pem, err := keys.MarshalPrivate(kp)
 	if err != nil {
 		t.Fatalf("MarshalPrivate: %v", err)
 	}
@@ -220,11 +234,11 @@ func TestContractDocsServeClientsJSON(t *testing.T) {
 		t.Fatalf("serve init: %v", err)
 	}
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	line := remote.MarshalPublic(kp.Public, "alice")
+	line := keys.MarshalPublic(kp.Public, "alice")
 	if _, _, err := captureOutput(t, func() error {
 		return run([]string{"serve", "enroll", "--label", "alice", "--key", line})
 	}); err != nil {
@@ -579,22 +593,19 @@ func TestContractDocsErrorFrame(t *testing.T) {
 	}
 }
 
-// TestContractDocsNoHarnessOrNetwork makes the round's CI rule explicit: the
-// server-list fixture carries no client key, so ProbeServers takes its "no key"
-// arm and never builds a RemoteClient -- the only dial path these documents
-// have. A fixture that somehow stored a key would fail here.
+// TestContractDocsNoHarnessOrNetwork makes the round's CI rule explicit: ProbeServers is
+// the only dial path these documents have, and the server of its fixture is on this
+// machine. The key it asks with is there from the first command on.
 func TestContractDocsNoHarnessOrNetwork(t *testing.T) {
 	docsEnv(t)
+	configureLocalServer(t)
 
-	runDocs(t, "config", "set", "servers", `{"alpha":{"url":"https://alpha.example.test","ca":"system"}}`)
 	stdout := runDocs(t, "config", "server", "list", "--json")
-	if !strings.Contains(string(stdout), `"state": "no key"`) {
-		t.Errorf("server list = %s, want the no-key probe", stdout)
+	if !strings.Contains(string(stdout), `"state": "enrolled"`) {
+		t.Errorf("server list = %s, want the answer of the local server", stdout)
 	}
-
-	// And the secret really is absent: config secret list names nothing.
-	names := strings.TrimSpace(string(runDocs(t, "config", "secret", "list", "--json")))
-	if names != "[]" {
-		t.Errorf("secret list = %s, want an empty list (no client key was written)", names)
+	var names []string
+	if err := json.Unmarshal(runDocs(t, "config", "secret", "list", "--json"), &names); err != nil || len(names) != 1 || names[0] != "client.key" {
+		t.Errorf("secret list = %v, %v, want client.key alone", names, err)
 	}
 }

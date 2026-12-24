@@ -14,14 +14,14 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/account"
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/harness"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/installation"
-	"github.com/fuad-daoud/relevo/internal/isolate"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -62,8 +62,9 @@ type Config struct {
 	// once per tick, so a config edit takes effect on the next tick or
 	// admission. Nil keeps the copy loaded at startup for the process's life.
 	Reloader *ConfigRefresher
-	// Hooks dispatches lifecycle events; nil means none.
-	Hooks hooks.Dispatcher
+	// HarnessInstalled reports whether a harness kind's program is on this host;
+	// nil takes every kind as installed.
+	HarnessInstalled func(kind string) bool
 	// DiskFree reads free bytes under a path for the disk preflight; nil means
 	// the real filesystem.
 	DiskFree func(string) (uint64, error)
@@ -72,27 +73,9 @@ type Config struct {
 	// CPUTopology is handed to every owner runtime for the round CPU picker;
 	// nil reads the host's sysfs.
 	CPUTopology func(pool []int) spawn.CPUTopology
-	// Isolation is the tenant-isolation mode this server runs under. The zero
-	// value is normalized to isolate.ModeNone by New, so every server emits
-	// "isolation":"none". A configured user or container never reaches New:
-	// cmdServeRun refuses it first.
-	Isolation isolate.Mode
-	// IsolationImage names the container image, set only in container mode.
-	IsolationImage string
 	// SessionReaper deletes harness sessions a served round abandoned; nil
 	// means the deletes are skipped and the entries stay on the binding.
 	SessionReaper relevo.SessionDeleter
-	// LookupUser resolves an owner's declared unix_user to a tenant. It is
-	// required in user mode; os/user.Lookup is the production value.
-	LookupUser func(string) (isolate.Tenant, error)
-	// SharedLogins keeps the server's account-home entries in a user-mode
-	// round's environment instead of stripping them, from
-	// serve.isolation_shared_logins.
-	SharedLogins bool
-	// ReaperFor builds the session reaper for one tenant, so a user-mode
-	// server's deletes run as the tenant. Nil keeps SessionReaper for every
-	// owner.
-	ReaperFor func(isolate.Tenant) relevo.SessionDeleter
 	// Installation is this server's own identity: its id is the origin of
 	// every row the server writes and the id WhoAmI advertises, and its label
 	// names the machine to clients. The zero value advertises no installation.
@@ -125,15 +108,14 @@ type Server struct {
 	// builder cap is admitMu -- so a slow owner's reconcile cannot block
 	// another owner's poll.
 	mu sync.RWMutex
-	// gates is a `serve.`-prefixed view of the machine database, so a server-wide
-	// gate never collides with this machine's own rows.
-	gates db.KV
-	// gatesLocal is that machine's own ledger surface -- the unprefixed row
-	// `relevo gate <token>` records on this host, which the synced gates document
-	// applies. Served runtimes read the union of the two (relevo.GatesLocal,
-	// gateunion.go), so a host gate steers served picks and switches; served
-	// writes still land in the prefixed row alone.
-	gatesLocal db.KV
+	// gates is the server-wide store in the machine database, so a gate of it never
+	// collides with this machine's own.
+	gates availability.GateStore
+	// gatesLocal is that machine's own -- what `relevo gate <token>` records on this
+	// host. Served runtimes read the union of the two (relevo.GatesLocal,
+	// gateunion.go), so a host gate steers served picks and switches; served writes
+	// still land in the server's alone.
+	gatesLocal availability.GateStore
 	// stores is one Store per owner root, guarded by s.mu. The map only ever
 	// grows; the *Store values are immutable after creation and are safe to
 	// use once read out from under s.mu.
@@ -145,13 +127,17 @@ type Server struct {
 	// the bare-repo pin mutex inside that hold, and the bind paths take that
 	// mutex alone, so the order is admitMu -> pin mutex and never the reverse.
 	admitMu sync.Mutex
+	// unusedFiles says that files may be saved which no row names any more. It starts
+	// true, as a process that stopped between a purge and the collection told nobody.
+	// Guarded by admitMu.
+	unusedFiles bool
 	// tmpSweptAt maps an owner root to its last tmp sweep. The Daemon that
 	// sweeps lives for one tick, so the pace has to outlive it here.
 	tmpSweptAt sync.Map
 	liveCache  *liveCache
-	// tickFn and mirrorEvery, when set, replace Tick and ownerMirrorInterval.
-	tickFn      func(context.Context) error
-	mirrorEvery time.Duration
+	settings   settingsCache
+	// tickFn, when set, replaces Tick.
+	tickFn func(context.Context) error
 }
 
 // EnsureStateRoot creates the state root's bindings directory, the directory
@@ -160,29 +146,6 @@ type Server struct {
 // binding's files, and MkdirAll never chmods an existing one.
 func EnsureStateRoot(root string) error {
 	return os.MkdirAll(filepath.Join(root, "bindings"), tmpdir.StateRootMode)
-}
-
-// UserModeRoot is where a user-mode server keeps its state when --state is
-// unset: a fixed, root-owned directory outside any tenant's home, so the
-// daemon and its tenants agree on one location.
-const UserModeRoot = "/var/lib/relevo"
-
-// EnsureUserModeRoot creates the user-mode serve root and its bindings/, repos/
-// and tmp/ children with the 0711 modes a tenant needs to traverse them. It is
-// idempotent, and refuses a symlink or a non-directory where one of them should
-// be.
-func EnsureUserModeRoot(root string) error {
-	for _, d := range []string{
-		root,
-		filepath.Join(root, "bindings"),
-		filepath.Join(root, "repos"),
-		filepath.Join(root, "tmp"),
-	} {
-		if err := ensureRootDir(d, serveRootMode); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func New(cfg Config) (*Server, error) {
@@ -195,11 +158,6 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Git == nil {
 		cfg.Git = git.NewClient("git", 0, 0)
 	}
-	// Normalize the unset isolation mode, so every server emits
-	// "isolation":"none".
-	if cfg.Isolation == "" {
-		cfg.Isolation = isolate.ModeNone
-	}
 	tmpDir := filepath.Join(cfg.Root, "tmp")
 	if err := os.MkdirAll(tmpDir, tmpdir.StateRootMode); err != nil {
 		return nil, err
@@ -209,8 +167,7 @@ func New(cfg Config) (*Server, error) {
 	if removed, err := sweepTmp(tmpDir, time.Hour, cfg.Now()); err != nil {
 		slog.Warn("temp sweep failed", "dir", tmpDir, "removed", removed, "err", err)
 	}
-	local := cfg.DB.LocalOrSelf()
-	clients, err := LoadClients(local)
+	clients, err := LoadClients(cfg.DB)
 	if err != nil {
 		return nil, err
 	}
@@ -218,16 +175,17 @@ func New(cfg Config) (*Server, error) {
 	transport := remote.NewBundleTransport(cfg.Git, tmpDir)
 
 	return &Server{
-		cfg:        cfg,
-		reloaded:   cfg,
-		clients:    clients,
-		nonces:     nonces,
-		transport:  transport,
-		audiences:  append([]string(nil), cfg.Audiences...),
-		gates:      db.PrefixKV{KV: local, Prefix: "serve."},
-		gatesLocal: local,
-		stores:     map[string]*store.Store{},
-		liveCache:  newLiveCache(),
+		cfg:         cfg,
+		reloaded:    cfg,
+		clients:     clients,
+		nonces:      nonces,
+		transport:   transport,
+		audiences:   append([]string(nil), cfg.Audiences...),
+		gates:       availability.ServeGates(cfg.DB),
+		gatesLocal:  availability.MachineGates(cfg.DB),
+		stores:      map[string]*store.Store{},
+		liveCache:   newLiveCache(),
+		unusedFiles: true,
 	}, nil
 }
 
@@ -275,6 +233,7 @@ func (s *Server) ownerStore(root string) *store.Store {
 		return st
 	}
 	st := store.NewShared(root, string(ownerIDOf(root)), s.cfg.DB)
+	launch.SettleWith(st, s.cfg.Runner, s.cfg.Now)
 	s.stores[root] = st
 	return st
 }

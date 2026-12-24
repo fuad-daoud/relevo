@@ -35,7 +35,7 @@ func writeSandboxMarker(t *testing.T, stateRoot, name string, port int) {
 // serve pointer a test writes never touches the package's real one.
 func sandboxTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}

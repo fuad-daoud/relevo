@@ -1,7 +1,6 @@
 package relevo
 
 import (
-	"context"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -57,11 +56,7 @@ func TestChainCheckRunsOnTheMembersLastSet(t *testing.T) {
 			return err
 		}
 		b.RoundCPUs = []int{0, 1}
-		advanced, err := advanceToNextRound(context.Background(), rt, tx, b, nil, pathscope.Verdict{}, &queueReportState{})
-		if err != nil {
-			return err
-		}
-		return tx.Save(advanced)
+		return tx.Save(advanceToNextRound(rt, b, nil, pathscope.Verdict{}, &queueReportState{}))
 	}); err != nil {
 		t.Fatalf("close the member: %v", err)
 	}

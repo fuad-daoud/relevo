@@ -85,7 +85,7 @@ func RequeueOOM(ctx context.Context, deps Deps, tx *store.Tx, b store.Binding, p
 	b.RoundOOMKills++
 	b = deps.Abandon(b)
 	b.Builder.PID, b.Builder.StartedAt = 0, 0
-	b.Builder = deps.ClearProcess(b.Builder)
+	b.Builder = b.Builder.WithoutProcess()
 	b.StalledSince = time.Time{}
 
 	if b.RoundOOMKills >= oomMaxKills {

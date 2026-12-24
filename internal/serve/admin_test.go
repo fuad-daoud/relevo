@@ -11,31 +11,44 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/view"
+	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
 type aliveRunner struct{}
 
 func (aliveRunner) Start(context.Context, spawn.ProcSpec) (spawn.ProcHandle, error) {
+	dbtest.TxLint()
 	return spawn.ProcHandle{}, nil
 }
 
-func (aliveRunner) Alive(context.Context, spawn.ProcHandle) (bool, error) { return true, nil }
+func (aliveRunner) Alive(context.Context, spawn.ProcHandle) (bool, error) {
+	dbtest.TxLint()
+	return true, nil
+}
 
 func (aliveRunner) ExitCode(context.Context, spawn.ProcHandle, string) (int, bool) {
+	dbtest.TxLint()
 	return 0, false
 }
 
-func (aliveRunner) Kill(context.Context, spawn.ProcHandle, string) error { return nil }
+func (aliveRunner) Kill(context.Context, spawn.ProcHandle, string) error {
+	dbtest.TxLint()
+	return nil
+}
 
 func (aliveRunner) Rusage(context.Context, spawn.ProcHandle, string) (spawn.ProcRusage, bool) {
+	dbtest.TxLint()
 	return spawn.ProcRusage{}, false
 }
 
@@ -54,12 +67,12 @@ func newAdminServer(t *testing.T, now time.Time, opts ...func(*Config)) *Server 
 
 func enrol(t *testing.T, s *Server, label string) remote.ClientID {
 	t.Helper()
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := remote.IDOf(kp.Public)
-	if _, err := s.clients.Add(label, remote.MarshalPublic(kp.Public, label), "", time.Now()); err != nil {
+	if _, err := s.clients.Add(label, keys.MarshalPublic(kp.Public, label), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	trackOwnerTmp(t, s, id)
@@ -567,8 +580,8 @@ func TestAdminAvailableRecordsServerClear(t *testing.T) {
 		t.Errorf("removed = %d, want 1", removed)
 	}
 
-	// The rows are the history now, and they live in the server's shared file
-	// rather than the serve-prefixed kv the ledger is a row of.
+	// The history is in a table of its own beside the limits, so it still holds the
+	// gate that the clear removed from them.
 	h, err := availability.LoadHistory(relevo.AvailabilityDeps(ledgerRuntime(s)))
 	if err != nil {
 		t.Fatalf("history.LoadHistory: %v", err)
@@ -585,6 +598,47 @@ func TestAdminAvailableRecordsServerClear(t *testing.T) {
 	}
 	if ev.Provider != "t" {
 		t.Errorf("provider = %q, want t", ev.Provider)
+	}
+}
+
+// TestAdminGateKnowsTheAccounts: a gate set on the server host keeps an account's
+// directory out of the file other machines read, and the gates list shows a candidate
+// whose every login is gated and not one that has a login left.
+func TestAdminGateKnowsTheAccounts(t *testing.T) {
+	root := t.TempDir()
+	s := newAdminServer(t, time.Now(), func(c *Config) {
+		c.Root = root
+		c.Candidates = gateCandidateSet(t, root)
+		c.Accounts = account.Set{
+			{Name: "work", Harness: account.Claude, Groups: []string{"t"}, ConfigDir: "/srv/logins/work"},
+			{Name: "spare", Harness: account.Claude, Groups: []string{"t"}, ConfigDir: "/srv/logins/spare"},
+		}
+	})
+	if _, err := AdminUnavailable(s, "t@work", time.Time{}, "429 in /srv/logins/work/projects"); err != nil {
+		t.Fatalf("AdminUnavailable: %v", err)
+	}
+	if gates := AdminGates(s); len(gates) != 0 {
+		t.Errorf("AdminGates = %+v, want none: the other login is free", gates)
+	}
+	if _, err := AdminUnavailable(s, "t@spare", time.Time{}, "quota"); err != nil {
+		t.Fatalf("AdminUnavailable: %v", err)
+	}
+	if gates := AdminGates(s); len(gates) != 2 || gates[0].Token != "claude/t/m" {
+		t.Errorf("AdminGates = %+v, want the candidate with both logins' gates", gates)
+	}
+
+	raw := dbtest.RawOpen(t, db.SharedPath(s.cfg.DB.Dir()))
+	for _, stored := range []string{
+		`SELECT json_extract(value, '$[0].note') FROM usage_limit WHERE subject = 't@work'`,
+		`SELECT note FROM usage_limit_event WHERE account = 'work'`,
+	} {
+		var note string
+		if err := raw.QueryRow(stored).Scan(&note); err != nil {
+			t.Fatalf("%s: %v", stored, err)
+		}
+		if want := "429 in <account work>/projects"; note != want {
+			t.Errorf("%s = %q, want %q", stored, note, want)
+		}
 	}
 }
 
@@ -914,24 +968,6 @@ func TestServeStatusJSONKeys(t *testing.T) {
 	}
 }
 
-// TestStatusDocumentCarriesIsolation pins slice A's status fact: the builder
-// view `relevo serve status` prints carries the server's isolation mode, none
-// when the server configured nothing.
-func TestStatusDocumentCarriesIsolation(t *testing.T) {
-	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	s := newAdminServer(t, now)
-	_, builders, err := AdminStatus(context.Background(), s)
-	if err != nil {
-		t.Fatalf("AdminStatus: %v", err)
-	}
-	if builders.Isolation != "none" {
-		t.Fatalf("builders.Isolation = %q, want none", builders.Isolation)
-	}
-	if builders.Image != "" {
-		t.Fatalf("builders.Image = %q, want empty in none mode", builders.Image)
-	}
-}
-
 // requireKeys fails unless obj is a JSON object holding every key.
 func requireKeys(t *testing.T, obj any, keys ...string) {
 	t.Helper()
@@ -961,5 +997,51 @@ func TestRenderGatesSanitizesNote(t *testing.T) {
 	}
 	if !strings.Contains(out, "\uFFFD") {
 		t.Errorf("RenderGates = %q, want a replacement rune", out)
+	}
+}
+
+// TestGoneStepOfAChainNamesAVerbItAccepts pins the step of a chain whose
+// members are all gone: the resume, or the close when the resume is always
+// refused, and that the chain takes that close.
+func TestGoneStepOfAChainNamesAVerbItAccepts(t *testing.T) {
+	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	s := newAdminServer(t, now)
+	rt := ownerRuntime(t, s, enrol(t, s, "alice"))
+	saveMemberlessChain(t, rt, "shop")
+	saveMemberlessChain(t, rt, "triage")
+	def := workflow.Default()
+	def.Name = "my-own"
+	if err := rt.Store.WithLock(func(tx *store.Tx) error {
+		row, err := tx.Chain("triage")
+		if err != nil {
+			return err
+		}
+		if row.WorkflowJSON, err = json.Marshal(def); err != nil {
+			return err
+		}
+		if row.StateJSON, err = json.Marshal(workflow.State{Status: workflow.StatusHalted, At: "build"}); err != nil {
+			return err
+		}
+		return tx.ChainPut(row)
+	}); err != nil {
+		t.Fatalf("give triage a custom workflow: %v", err)
+	}
+
+	owners, _, err := AdminStatus(context.Background(), s)
+	if err != nil || len(owners) != 1 {
+		t.Fatalf("AdminStatus = %d owners, %v; want one", len(owners), err)
+	}
+	steps := map[string]string{}
+	for _, r := range owners[0].Report.Bindings {
+		steps[r.Name] = r.GoneStep
+	}
+	if want := "relevo chain --resume --name shop"; steps["shop"] != want {
+		t.Errorf("shop's step = %q, want %q", steps["shop"], want)
+	}
+	if want := "relevo done triage"; steps["triage"] != want {
+		t.Errorf("triage's step = %q, want %q", steps["triage"], want)
+	}
+	if _, err := relevo.ChainDone(context.Background(), rt, "triage"); err != nil {
+		t.Errorf("ChainDone = %v, want the named close to work", err)
 	}
 }

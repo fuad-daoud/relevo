@@ -13,9 +13,8 @@ import (
 // OutRoot opens the binding's out/ directory as an os.Root. Every name handed
 // to the returned root resolves inside out/, so a nested NNN-<actor> entry
 // swapped for a symlink out of out/ is refused before any read, unlink or
-// rename. out/ itself is an entry of the root-owned binding directory and is
-// not tenant-swappable; only its contents are, and those are what the root
-// confines. The caller closes the root.
+// rename. Only out/'s contents are confined, not out/ itself. The caller closes
+// the root.
 func (s *Store) OutRoot(name string) (*os.Root, error) {
 	return os.OpenRoot(s.OutDir(name))
 }
@@ -30,8 +29,8 @@ func (s *Store) WorktreeRoot() (*os.Root, error) {
 
 // outRelOf resolves path into the name an OutRoot root takes, when path lies
 // under the binding's out/ directory. ok is false for the binding directory's
-// own home -- the flat layout, which stays raw because that directory is
-// root-owned -- and for any path outside the binding.
+// own home -- the flat layout, read raw because only out/, where a runner
+// writes its output, is confined -- and for any path outside the binding.
 func (s *Store) outRelOf(name, path string) (string, bool) {
 	return RelWithin(s.OutDir(name), path)
 }

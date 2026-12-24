@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/keys"
 )
 
 const (
@@ -96,7 +98,7 @@ func NewNonce() (string, error) {
 	return base64.StdEncoding.EncodeToString(buf[:]), nil
 }
 
-func Sign(k Keypair, audience, method, target string, bodySHA256 []byte, now time.Time, nonce string) http.Header {
+func Sign(k keys.Keypair, audience, method, target string, bodySHA256 []byte, now time.Time, nonce string) http.Header {
 	ts := strconv.FormatInt(now.Unix(), 10)
 	canon := Canonical(audience, method, target, ts, nonce, bodySHA256)
 	sig := ed25519.Sign(k.Private, canon)

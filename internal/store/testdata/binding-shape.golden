@@ -4,6 +4,7 @@ abandoned_sessions[].id
 abandoned_sessions[].kind
 account
 actor
+archived
 base
 base_ref
 branch
@@ -132,8 +133,17 @@ name
 oom_requeue.at
 oom_requeue.peak_bytes
 oom_requeue.running
+owed_chain.body[]
+owed_chain.dirty_commit
+owed_chain.note
+owed_chain.outcome
+owed_chain.path
+owed_chain.round
+owed_chain.stopped
 owed_halt.round
 owed_halt.text
+owed_repair
+owed_verify
 owner
 planner.agent_name
 planner.kind
@@ -207,6 +217,7 @@ queued_at
 regate
 remote_absorb_failures
 remote_bundle_failures
+remote_file_failures
 remote_halt_kind
 remote_unreachable_since
 repair_count

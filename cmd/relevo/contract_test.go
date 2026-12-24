@@ -387,7 +387,7 @@ func TestContractShow(t *testing.T) {
 func strPtr(s string) *string { return &s }
 func intPtr(i int) *int       { return &i }
 
-// seedHistoryFixture opens relevo.db directly (the way
+// seedHistoryFixture opens the stores directly (the way
 // cmd/relevo/history_test.go's TestHistoryPlainListsRounds does) and writes
 // two bindings' rounds with fixed timestamps, so ordering ("newest first",
 // "--limit 1") is deterministic before normalize erases the actual clock
@@ -398,11 +398,11 @@ func seedHistoryFixture(t *testing.T) {
 	stateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
 
-	dbPath := filepath.Join(stateHome, "relevo", "relevo.db")
+	dbPath := db.StoresDir(filepath.Join(stateHome, "relevo"))
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	d, err := db.Open(dbPath)
+	d, err := db.Open(dbPath, db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -410,67 +410,39 @@ func seedHistoryFixture(t *testing.T) {
 
 	t0 := time.Date(2026, 9, 20, 9, 0, 0, 0, time.UTC)
 
-	// UpsertBinding's mastermind_id column references mastermind(id), so the
-	// mastermind row must exist first.
-	if _, err := d.UpsertMasterMind(db.MasterMind{
-		ID: "pl_fixturehistory", HarnessKind: "claude", SessionID: "sess-fixturehistory",
-		FirstSeen: t0, LastSeen: t0,
-	}); err != nil {
-		t.Fatalf("UpsertMasterMind: %v", err)
+	session := db.Session{ID: "pl_fixturehistory", HarnessKind: "claude", SessionID: "sess-fixturehistory", FirstSeen: t0, LastSeen: t0}
+	if err := d.Tx(func(tx *db.Tx) error { return tx.SessionSeen(session) }); err != nil {
+		t.Fatalf("SessionSeen: %v", err)
 	}
 
-	alphaID, err := d.UpsertBinding(db.Binding{
-		Name: "hist-alpha", CWD: "/repo/hist-alpha", BuilderMode: "headless",
-		MasterMindID: strPtr("pl_fixturehistory"), CreatedAt: t0, IngestSource: db.IngestLive,
-		Ticket: strPtr("o/r#607"),
-	})
-	if err != nil {
-		t.Fatalf("UpsertBinding hist-alpha: %v", err)
-	}
 	closedAlpha := t0.Add(30 * time.Minute)
-	if _, err := d.UpsertRound(db.Round{
-		BindingID: alphaID, Number: 1, StartedAt: t0, ClosedAt: &closedAlpha,
+	saveHistory(t, d, db.Binding{Name: "hist-alpha", MasterMindID: session.ID, CreatedAt: t0, Ticket: "o/r#607"}, db.Round{
+		Number: 1, StartedAt: t0, ClosedAt: &closedAlpha,
 		Outcome: db.OutcomeReported, ReportOutcome: strPtr("done"), Commits: intPtr(2),
-	}); err != nil {
-		t.Fatalf("UpsertRound hist-alpha/1: %v", err)
-	}
-
-	betaID, err := d.UpsertBinding(db.Binding{
-		Name: "hist-beta", CWD: "/repo/hist-beta", BuilderMode: "headless",
-		CreatedAt: t0.Add(5 * time.Minute), IngestSource: db.IngestLive,
-		Ticket: strPtr("#607"),
 	})
-	if err != nil {
-		t.Fatalf("UpsertBinding hist-beta: %v", err)
-	}
-	if _, err := d.UpsertRound(db.Round{
-		BindingID: betaID, Number: 1, StartedAt: t0.Add(5 * time.Minute), Outcome: db.OutcomeOpen,
-	}); err != nil {
-		t.Fatalf("UpsertRound hist-beta/1: %v", err)
-	}
+
 	closedBeta2 := t0.Add(20 * time.Minute)
-	if _, err := d.UpsertRound(db.Round{
-		BindingID: betaID, Number: 2, StartedAt: t0.Add(10 * time.Minute), ClosedAt: &closedBeta2,
+	saveHistory(t, d, db.Binding{Name: "hist-beta", CreatedAt: t0.Add(5 * time.Minute), Ticket: "#607"}, db.Round{
+		Number: 1, StartedAt: t0.Add(5 * time.Minute), Outcome: db.OutcomeOpen,
+	}, db.Round{
+		Number: 2, StartedAt: t0.Add(10 * time.Minute), ClosedAt: &closedBeta2,
 		Outcome: db.OutcomeReported, ReportOutcome: strPtr("halted"), Commits: intPtr(1),
-	}); err != nil {
-		t.Fatalf("UpsertRound hist-beta/2: %v", err)
-	}
+	})
 
 	// hist-gamma carries the one round with an account, so `--by account`
 	// regroups it apart from the rounds that drew none. Its outcome and its
 	// missing mastermind and ticket keep it out of every filtered golden.
-	gammaID, err := d.UpsertBinding(db.Binding{
-		Name: "hist-gamma", CWD: "/repo/hist-gamma", BuilderMode: "headless",
-		CreatedAt: t0, IngestSource: db.IngestLive,
+	saveHistory(t, d, db.Binding{Name: "hist-gamma", CreatedAt: t0}, db.Round{
+		Number: 1, StartedAt: t0, Outcome: db.OutcomeExited, Account: strPtr("cp1"),
 	})
-	if err != nil {
-		t.Fatalf("UpsertBinding hist-gamma: %v", err)
-	}
-	if _, err := d.UpsertRound(db.Round{
-		BindingID: gammaID, Number: 1, StartedAt: t0, Outcome: db.OutcomeExited,
-		Account: strPtr("cp1"),
-	}); err != nil {
-		t.Fatalf("UpsertRound hist-gamma/1: %v", err)
+}
+
+// saveHistory saves b and its rounds under a new id.
+func saveHistory(t *testing.T, d *db.DB, b db.Binding, rounds ...db.Round) {
+	t.Helper()
+	b.ID, b.State, b.Round, b.CWD, b.Doc = db.NewID(), "active", len(rounds), "/repo/"+b.Name, "{}"
+	if err := d.Tx(func(tx *db.Tx) error { return tx.BindingSave(db.BindingWrite{Binding: b, Rounds: rounds}) }); err != nil {
+		t.Fatalf("save %s: %v", b.Name, err)
 	}
 }
 
@@ -482,9 +454,8 @@ func TestContractHistory(t *testing.T) {
 		args   []string
 	}{
 		{"history-binding", []string{"history", "--json", "--binding", "hist-alpha"}},
-		// --mastermind matches db's mastermind.session_id, not the mastermind's own
-		// id (internal/db/read.go: "mastermind_id IN (SELECT id FROM mastermind
-		// WHERE session_id = ?)"), hence the session id here rather than
+		// --mastermind matches db's session.session_id, not the mastermind's own
+		// id, hence the session id here rather than
 		// "pl_fixturehistory".
 		{"history-mastermind", []string{"history", "--json", "--mastermind", "sess-fixturehistory"}},
 		{"history-limit", []string{"history", "--json", "--limit", "1"}},
@@ -666,7 +637,7 @@ func TestContractWaitExitCodes(t *testing.T) {
 // TestContractConfigExport seeds candidates, policy and actors -- the three
 // sections cmd/relevo/config_test.go's own fixtures already exercise
 // together (TestConfigBareShowsThreeHeadings, TestConfigExportImportRoundTrip).
-// The other five config.Sections (agents, roles, prices, servers, hooks) are
+// The other config.Sections (agents, roles, prices, servers) are
 // left at their zero value: this round did not track down a valid schema for
 // each of them, and a wrong one would fail config's own validation rather
 // than pin anything. See the round's report.

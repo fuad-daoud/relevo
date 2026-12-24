@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +18,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/reporttail"
 	"github.com/fuad-daoud/relevo/internal/resolve"
+	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -330,13 +331,8 @@ func TestChainResumeOnAServerChainSendsTheResolvedGate(t *testing.T) {
 			if res.Chain.Name != "shop" {
 				t.Errorf("result chain = %q, want the mirror", res.Chain.Name)
 			}
-			got := fr.chainResumeReq.Gate
-			if arm.wantOK {
-				if got == nil || *got != arm.want {
-					t.Errorf("gate = %v, want %q", got, arm.want)
-				}
-			} else if got != nil {
-				t.Errorf("gate = %q, want the field left off the wire", *got)
+			if got, ok := fr.chainResumeReq.Params["gate"]; ok != arm.wantOK || got != arm.want {
+				t.Errorf("param gate = %q, %t; want %q, %t", got, ok, arm.want, arm.wantOK)
 			}
 		})
 	}
@@ -518,7 +514,7 @@ func TestChainServerResumeRetypesAnUnknownActor(t *testing.T) {
 	rt := chainPullRuntime(t, fr)
 	seedServerChain(t, rt, "shop")
 
-	_, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop", Params: map[string]string{"builder": "builder-qwen"}})
+	_, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop"})
 	if !errors.Is(err, resolve.ErrUnknownRole) {
 		t.Fatalf("err = %v, want errors.Is(err, resolve.ErrUnknownRole)", err)
 	}
@@ -666,48 +662,34 @@ func exactCalls(calls []string, want string) int {
 	return n
 }
 
-// TestChainResumeOnAServerChainCarriesPins pins that --candidate reaches the
-// server that drives the chain: pins ride along verbatim under the CLI's part
-// keys for the server to resolve against its own registry, and a resume
-// without pins leaves the field off the wire.
-func TestChainResumeOnAServerChainCarriesPins(t *testing.T) {
+// TestChainResumeOnAServerChainNamesThePins pins that --candidate reaches the
+// server that drives the chain: the named candidate is the first its actor is
+// sent with and the actor is named beside it, and a resume without pins names
+// none.
+func TestChainResumeOnAServerChainNamesThePins(t *testing.T) {
 	t.Parallel()
 
-	t.Run("pins ride along", func(t *testing.T) {
-		t.Parallel()
-
+	for _, pins := range []map[string]string{{"reviewer": "claude/test/alt"}, nil} {
 		fr := chainPullFake(chainPullView("shop", string(chain.StatusRunning), 0, 0, 0))
 		rt := chainPullRuntime(t, fr)
+		rt.Candidates = candidateSet(t, chainPinCandidatesJSON)
+		rows := chainRows()
+		rows["reviewer"] = roles.Row{Candidates: []string{"claude/test/m", "claude/test/alt"}}
+		rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
 		seedServerChain(t, rt, "shop")
-
-		pins := map[string]string{"reviewer": "claude/test/alt"}
 		if _, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop", Candidates: pins}); err != nil {
 			t.Fatalf("ChainResume: %v", err)
 		}
-		if !reflect.DeepEqual(fr.chainResumeReq.Candidates, pins) {
-			t.Errorf("candidates = %v, want the part-keyed pins %v", fr.chainResumeReq.Candidates, pins)
+		want := []string{"claude/test/m", "claude/test/alt"}
+		if pins != nil {
+			want = []string{"claude/test/alt", "claude/test/m"}
 		}
-	})
-
-	t.Run("absent without pins", func(t *testing.T) {
-		t.Parallel()
-
-		fr := chainPullFake(chainPullView("shop", string(chain.StatusRunning), 0, 0, 0))
-		rt := chainPullRuntime(t, fr)
-		seedServerChain(t, rt, "shop")
-
-		if _, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop"}); err != nil {
-			t.Fatalf("ChainResume: %v", err)
+		req := fr.chainResumeReq
+		if got := settingsRefs(req.Settings["reviewer"]); !slices.Equal(got, want) {
+			t.Errorf("pins %v: reviewer candidates = %v, want %v", pins, got, want)
 		}
-		if fr.chainResumeReq.Candidates != nil {
-			t.Errorf("candidates = %v, want nil for a resume without pins", fr.chainResumeReq.Candidates)
+		if got := len(req.Named); got != len(pins) {
+			t.Errorf("pins %v: named = %v", pins, req.Named)
 		}
-		raw, err := json.Marshal(fr.chainResumeReq)
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
-		}
-		if bytes.Contains(raw, []byte(`"candidates"`)) {
-			t.Errorf("wire body = %s, want no candidates key for a resume without pins", raw)
-		}
-	})
+	}
 }

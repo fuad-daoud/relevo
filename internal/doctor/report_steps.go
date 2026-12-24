@@ -10,10 +10,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire/owner"
-	"github.com/fuad-daoud/relevo/internal/hooks"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
-	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
@@ -27,13 +25,12 @@ func serverProbeChecks(rt relevo.Runtime, L config.Loaded) (checks []Check, hasS
 		return nil, false
 	}
 	enrollLine := ""
-	if key, kerr := remote.ParsePrivate(L.ClientKey); kerr == nil {
+	if key, kerr := keys.ParsePrivate(L.ClientKey); kerr == nil {
 		enrollLine = client.EnrollLine(key)
 	}
 	ctx := context.Background()
 	probes := relevo.ProbeServers(ctx, rt, L.Servers, enrollLine)
-	checks = serverChecks(probes)
-	return append(checks, serverGateChecks(ctx, rt, probes)...), true
+	return serverChecks(probes), true
 }
 
 // appendInfraRows adds the machine-local global rows.
@@ -42,37 +39,23 @@ func appendInfraRows(rep *Report, rt relevo.Runtime, env Env, deps Deps, stateRo
 	// every local process sits in; one call, placed directly after the
 	// daemon row.
 	rep.Checks = deps.InsertRestartRow(rep.Checks, deps.RestartCheck(rt))
-	// One `database` row carries the migrated state: every open migrates.
+	// One `database` row covers both files: they are made and opened together.
 	rep.Checks = InsertGlobalCheck(rep.Checks, databaseCheck(rt.Store))
-	// The sync quota row, read from the local file; no reading, no row.
-	if check, ok := syncQuotaRow(rt, deps.SyncMeter); ok {
-		rep.Checks = InsertGlobalCheck(rep.Checks, check)
-	}
 	if machineDB := serveMachineDB(rt); machineDB != nil {
 		if rounds, bindings, err := machineDB.OpenRoundsOnFinishedBindings(); err == nil {
 			rep.Checks = InsertGlobalCheck(rep.Checks, openRoundsCheck(rounds, bindings))
 		}
+		rep.Checks = InsertGlobalCheck(rep.Checks, savedFilesCheck(machineDB))
+		for _, c := range exchangeChecks(machineDB) {
+			rep.Checks = InsertGlobalCheck(rep.Checks, c)
+		}
 	}
-	// The engine row sits next to the database row, so an unloadable
-	// library is visible beside the database it would open.
+	// The engine row sits next to the database row, so a report names what
+	// reads the file beside the file.
 	rep.Checks = InsertGlobalCheck(rep.Checks, engineCheck(db.EngineStatus(stateRoot)))
-	// The client-id row: a fleet's stamped key replacing this machine's own
-	// means the enrolled servers cease to recognise it. Read from the
-	// machine's own file, so it answers with the network blackholed.
-	if check, ok := ClientKeyCheck(clientKeyReplaced(rt.Config)); ok {
-		rep.Checks = InsertGlobalCheck(rep.Checks, check)
-	}
 	// The sandbox rows: the xdg one for every user, the linger and port ones
 	// only where the state root carries a dev-sandbox marker.
 	rep.Checks = sandboxChecks(env, serveMachineDB(rt), stateRoot, deps.ConfigRoot, rep.Checks)
-	// The owner row dials the socket the daemon serves the way the database
-	// row reads the file: a missing socket warns with the fix.
-	if sock, sockErr := owner.SocketPath(stateRoot); sockErr != nil {
-		rep.Checks = InsertGlobalCheck(rep.Checks, ownerCheck(db.OwnerStatus{}, sockErr))
-	} else {
-		status, probeErr := db.ProbeOwner(sock)
-		rep.Checks = InsertGlobalCheck(rep.Checks, ownerCheck(status, probeErr))
-	}
 	if storeErr != nil {
 		rep.Checks = InsertGlobalCheck(rep.Checks, Check{
 			Name:        "bindings",
@@ -112,7 +95,7 @@ func appendServeScopeRows(rep *Report, rt relevo.Runtime, env Env) {
 	if stateRoot, err := tmpdir.DefaultRoot(); err == nil {
 		serveRoot := filepath.Join(stateRoot, "serve")
 		serveDB := serveMachineDB(rt)
-		rep.Checks = append(rep.Checks, ServeChecks(env, serveDB, serveRoot, time.Now(), rt.Policy.ServeIsolation(), rt.Policy.ServeIsolationImage(), rt.Policy.ServeIsolationSharedLogins())...)
+		rep.Checks = append(rep.Checks, ServeChecks(env, serveDB, serveRoot, time.Now(), rt.Policy.RefuseIsolation())...)
 	}
 
 	// When a scope block asks for cpu pinning, doctor confirms cpuset is
@@ -134,12 +117,15 @@ func appendServeScopeRows(rep *Report, rt relevo.Runtime, env Env) {
 	rep.Checks = append(rep.Checks, SwapCheck(env.ReadFile("/proc/swaps")))
 }
 
-// appendPolicyRows adds the ledger, policy, role-source, skill,
+// appendPolicyRows adds the ledger, retired-settings, policy, role-source, skill,
 // binding-role and refusal rows, and records the builder refusal
 // on the report. A binding whose role is missing from roles.json fails at
 // round start, so doctor names it. A store error skips the rows silently.
 func appendPolicyRows(rep *Report, rt relevo.Runtime, env Env, L config.Loaded) {
 	rep.Checks = append(rep.Checks, ledgerChecks(availability.Gates(relevo.AvailabilityDeps(rt)))...)
+	if row, ok := retiredHooksCheck(rt.Config); ok {
+		rep.Checks = append(rep.Checks, row)
+	}
 	rep.Checks = append(rep.Checks, policyChecks(resolve.PolicyWarningsFor(rt.RoleRegistry(), rt.Candidates, rt.Policy))...)
 	rep.Checks = append(rep.Checks, roleSourceChecks(rt.RoleRegistry(), rt.Candidates, rt.Policy)...)
 	rep.Checks = append(rep.Checks, skillChecks(env, rt.RoleRegistry(), rt.Candidates)...)
@@ -175,20 +161,13 @@ func appendSessionRows(rep *Report, rt relevo.Runtime, env Env, kinds []string, 
 	rep.Checks = append(rep.Checks, LoginChecks(env, kinds, WithHomeEnv(accountHomes(rt.Accounts), os.Getenv))...)
 }
 
-// appendHookRows adds the hooks, hook-files and agent-files rows. A
+// appendFileRows adds the agent-files row. A
 // database relevo cannot read leaves the row off.
-func appendHookRows(rep *Report, rt relevo.Runtime) {
-	d, derr := rt.Store.DB()
-	if derr != nil {
+func appendFileRows(rep *Report, rt relevo.Runtime) {
+	if _, err := rt.Store.DB(); err != nil {
 		return
 	}
-	if runs, rerr := hooks.NewKVLog(db.TxKV{DB: d}).Runs(); rerr == nil {
-		rep.Checks = append(rep.Checks, HooksCheck(HooksCheckInput{Runs: runs, Now: rt.Now()}))
-	}
-	// The hook-files row: the scripts this machine's config carries and the
-	// ones a person edited on disk and the applier kept.
-	rep.Checks = append(rep.Checks, hookFileCheck(relevo.MachineConfig))
-	// The agent-files row: the harness files this machine's config carries
+	// The harness files this machine's config carries
 	// and the ones a person edited, which neither the applier nor the
 	// re-render overwrites.
 	rep.Checks = append(rep.Checks, agentFileCheck(relevo.MachineConfig))

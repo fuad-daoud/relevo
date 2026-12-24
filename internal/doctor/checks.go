@@ -13,21 +13,19 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
+	"github.com/fuad-daoud/relevo/internal/convert"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
-	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/spawn"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// databaseCheck is doctor's `database` row. There is no migrate row because
-// every open migrates.
+// databaseCheck is doctor's `database` row, about both databases at once.
 func databaseCheck(st *store.Store) Check {
-	path := st.DBPath()
+	path := st.StoresDir()
 	c := Check{Name: "database", Severity: SevOK}
 
 	d, err := st.DB()
@@ -37,13 +35,7 @@ func databaseCheck(st *store.Store) Check {
 		c.Fix = "fix the state root, or move the database aside"
 		return c
 	}
-	version, err := d.Version()
-	if err != nil {
-		c.Severity = SevFail
-		c.Detail = fmt.Sprintf("%s · %v", path, err)
-		return c
-	}
-	live, archived, err := d.RecordCounts()
+	live, archived, err := d.BindingCounts()
 	if err != nil {
 		c.Severity = SevFail
 		c.Detail = fmt.Sprintf("%s · %v", path, err)
@@ -51,53 +43,32 @@ func databaseCheck(st *store.Store) Check {
 	}
 
 	size := int64(0)
-	if info, serr := os.Stat(path); serr == nil {
-		size = info.Size()
+	for _, file := range []string{db.SharedPath(path), db.PrivatePath(path)} {
+		if info, serr := os.Stat(file); serr == nil {
+			size += info.Size()
+		}
 	}
-	c.Detail = fmt.Sprintf("%s · %s · schema v%d · %d live, %d archived · via %s",
-		path, view.HumanBytes(size), version, live, archived, d.Route())
+	c.Detail = fmt.Sprintf("%s · %s · format %d · %d live, %d archived",
+		path, view.HumanBytes(size), db.Format, live, archived)
+	if change, err := convert.OldChange(st.Root()); err != nil || change != "" {
+		c.Severity = SevWarn
+		c.Detail += " · " + oldChangeText(change, err)
+		c.Fix = "to take the older relevo's data instead: relevo convert --set-aside, and then relevo convert; the rounds that only the stores have are listed then"
+	}
 	return c
 }
 
-// engineCheck is doctor's `engine` row. A missing library warns -- a fresh
-// root has none until something opens a database there -- and a library the
-// loader refuses fails because nothing can open until it is removed.
+func oldChangeText(change string, err error) string {
+	if err != nil {
+		return fmt.Sprintf("the old databases could not be looked at: %v", err)
+	}
+	return "an older relevo ran after the conversion, and nothing it did since is here: " + change
+}
+
+// engineCheck is doctor's `engine` row. It cannot fail: the engine is compiled
+// into the binary.
 func engineCheck(status db.EngineState) Check {
-	c := Check{Name: "engine", Severity: SevOK}
-	switch {
-	case status.Err != nil:
-		c.Severity = SevFail
-		c.Detail = fmt.Sprintf("%s · %s · %v", status.Name, status.Library, status.Err)
-		c.Fix = fmt.Sprintf("remove %s and restart the daemon", status.CacheDir)
-	case status.Missing:
-		c.Severity = SevWarn
-		c.Detail = fmt.Sprintf("%s · no library under %s yet", status.Name, status.CacheDir)
-	default:
-		c.Detail = status.Name
-		if status.Library != "" {
-			c.Detail = status.Name + " · " + status.Library
-		}
-	}
-	return c
-}
-
-// ownerCheck is doctor's `owner` row. A refused dial or an absent socket
-// warns, since a daemon that predates the socket still runs.
-func ownerCheck(status db.OwnerStatus, probeErr error) Check {
-	c := Check{Name: "owner", Severity: SevOK}
-	if probeErr != nil {
-		c.Severity = SevWarn
-		detail := probeErr.Error()
-		if status.Socket != "" {
-			detail = status.Socket + " · " + detail
-		}
-		c.Detail = detail
-		c.Fix = "run any relevo command: it starts the daemon when the socket is missing"
-		return c
-	}
-	c.Detail = fmt.Sprintf("socket %s · pid %d · protocol %s v%d · %d connections (%d pinned)",
-		status.Socket, status.PID, wire.Proto, status.Version, status.Conns, status.Pinned)
-	return c
+	return Check{Name: "engine", Severity: SevOK, Detail: status.Name}
 }
 
 // ledgerChecks turns live gates into doctor rows under the candidate's
@@ -167,6 +138,14 @@ func serverChecks(probes []relevo.ServerProbe) []Check {
 					ProbeFailed: true,
 				})
 			}
+			if !p.TakesSettings {
+				checks = append(checks, Check{
+					Name:     "servers",
+					Severity: SevWarn,
+					Detail:   relevo.NoRoundSettingsError(p.Name).Error(),
+					Fix:      "upgrade relevo on " + p.Name,
+				})
+			}
 			if p.QueueAware && p.Builders != nil && !p.Builders.Scopes {
 				checks = append(checks, Check{
 					Group:    "",
@@ -202,70 +181,6 @@ func serverChecks(probes []relevo.ServerProbe) []Check {
 	return checks
 }
 
-// serverGateChecks dials the candidates list of every enrolled server and
-// reports its gated candidates, one row per server. A server whose list
-// cannot be read degrades to the probe's unreachable line instead of
-// blocking the report; a server with nothing gated reports nothing. It
-// stays out of status, whose contract is store-only.
-func serverGateChecks(ctx context.Context, rt relevo.Runtime, probes []relevo.ServerProbe) []Check {
-	if rt.Remote == nil {
-		return nil
-	}
-	var checks []Check
-	for _, p := range probes {
-		if p.State != "enrolled" {
-			continue
-		}
-		resp, err := rt.Remote.Candidates(ctx, p.Name)
-		if c, ok := serverGateCheck(p.Name, resp, err); ok {
-			checks = append(checks, c)
-		}
-	}
-	return checks
-}
-
-// serverGateCheck is one enrolled server's gated-candidates row over a
-// literal candidates response: the gated tokens, with the names the server
-// knows them by when there are any. A read failure degrades to the
-// unreachable line, never blocks. ok is false when there is nothing to
-// report. Pure, so tests use literal responses and no network.
-func serverGateCheck(name string, resp remote.CandidatesResponse, err error) (Check, bool) {
-	if err != nil {
-		return Check{
-			Name:        "servers",
-			Severity:    SevWarn,
-			Detail:      fmt.Sprintf("%s: unreachable: %v", name, err),
-			ProbeFailed: true,
-		}, true
-	}
-	var gated []string
-	for _, c := range resp.Candidates {
-		if !c.Gated {
-			continue
-		}
-		gated = append(gated, serverCandidateLabel(c))
-	}
-	if len(gated) == 0 {
-		return Check{}, false
-	}
-	// A gated provider warns, never fails: it is a fact about right now,
-	// not a broken install, the way the ledger rows read.
-	return Check{
-		Name:     "servers",
-		Severity: SevWarn,
-		Detail:   fmt.Sprintf("%s: gated: %s", name, strings.Join(gated, ", ")),
-	}, true
-}
-
-// serverCandidateLabel names a gated server candidate: its token, with the
-// name the server knows it by when there is one.
-func serverCandidateLabel(c remote.CandidateView) string {
-	if c.Name == "" {
-		return c.Token
-	}
-	return c.Token + " (" + c.Name + ")"
-}
-
 // buildersText is a queue-aware, enrolled probe's runner census, the same
 // words RenderServers appends to its row.
 func buildersText(p relevo.ServerProbe) string {
@@ -281,9 +196,9 @@ func buildersText(p relevo.ServerProbe) string {
 		scopes = "on"
 	}
 	if p.Builders.BudgetBytes > 0 {
-		return fmt.Sprintf("runners %d (ceiling %d), %d queued, scopes %s, %s/%s reserved, K=%d",
+		return fmt.Sprintf("runners %d (ceiling %d), %d queued, scopes %s, %s/%s reserved",
 			p.Builders.Running, p.Builders.Cap, p.Builders.Queued, scopes,
-			view.HumanBytes(p.Builders.ReservedBytes), view.HumanBytes(p.Builders.BudgetBytes), p.Builders.K)
+			view.HumanBytes(p.Builders.ReservedBytes), view.HumanBytes(p.Builders.BudgetBytes))
 	}
 	return fmt.Sprintf("runners %d/%d, %d queued, scopes %s",
 		p.Builders.Running, p.Builders.Cap, p.Builders.Queued, scopes)

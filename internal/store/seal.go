@@ -2,6 +2,8 @@ package store
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -43,17 +45,17 @@ func (s *Store) RoundFiles(name string) ([]string, error) {
 		return nil, err
 	}
 	if d != nil {
-		rec, ok, err := d.RecordGet(s.owner, name)
+		id, err := s.liveID(d, name)
 		if err != nil {
 			return nil, err
 		}
-		if ok {
-			names, err := d.RoundFileList(rec.ID)
+		if id != "" {
+			rows, err := d.RoundFileList(id)
 			if err != nil {
 				return nil, err
 			}
-			for _, n := range names {
-				seen[n] = true
+			for _, f := range rows {
+				seen[f.Name] = true
 			}
 		}
 	}
@@ -90,7 +92,7 @@ func (s *Store) RoundsOnDisk(name string) ([]int, error) {
 	return out, nil
 }
 
-// Sealable reports whether round's files of b can become database rows: the
+// Sealable reports whether the working copies of round's files can go: the
 // round must be closed (round < b.Round) and nothing that still reads its
 // files may be in flight. The blockers are the stream drain still owning the
 // round, an unfinished consult of it, a gate run for it, an unsettled check
@@ -230,120 +232,113 @@ func ConsultActive(c Consult) bool {
 	return true
 }
 
-// SealRound writes every round file of name's round into the database in one
-// transaction, and, only after it commits, removes them from the directory.
+// SealRound saves every settled file of name's round and then removes the working
+// copies, each only once the index holds the same hash. A name without a binding has
+// nothing to seal.
+func (t *Tx) SealRound(name string, round int) (int, error) {
+	b, err := t.Load(name)
+	if errors.Is(err, ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	files, err := t.settledFiles(b, round)
+	if err != nil {
+		return 0, err
+	}
+	return t.sealFiles(name, round, files, false)
+}
+
+// sealFiles seals files, which are all of one round. With all, a file that cannot be
+// opened fails the seal; without, it stays where it is and the others are sealed.
 //
 // A file's round_file name is its flat base, or "NNN-<actor>/<rel>" for a file
-// under a round's artifact directory. Those rows go in round_file, the
-// record, not in the `artifact` table.
+// under a round's artifact directory.
 //
-// A read or write error leaves every file in place and is returned, so the
-// next pass retries; RoundFilePut is an upsert, so a removal that failed after
-// the commit re-puts the same bytes. A removal error is logged, never
-// returned: the seal itself succeeded. Non-NNN files are never sealed, and
-// neither is a reserved round-file name: relevo authors those keys only as
-// rows, so a file with one of those names is skipped by the walk and left
-// where it is.
-func (t *Tx) SealRound(name string, round int) (int, error) {
-	files, err := t.s.roundFilesOfDir(name, round)
-	if err != nil || len(files) == 0 {
-		return 0, err
+// A read or write error leaves every file in place and is returned, so the next
+// pass retries, and saving the same contents again changes nothing. A removal error
+// is logged, never returned: the seal itself succeeded. Non-NNN files are never
+// sealed, and neither is a reserved round-file name: relevo authors those keys only
+// as rows, so a file with one of those names is skipped by the walk and left where
+// it is.
+func (t *Tx) sealFiles(name string, round int, files []diskRoundFile, all bool) (int, error) {
+	if len(files) == 0 {
+		return 0, nil
 	}
 
 	d, err := t.s.dbForWrite()
 	if err != nil {
 		return 0, err
 	}
-	rec, ok, err := d.RecordGet(t.s.owner, name)
-	if err != nil {
+	cur, err := t.s.live(d, name)
+	if err != nil || cur == nil {
 		return 0, err
 	}
-	if !ok {
-		return 0, nil
-	}
 
-	root, rerr := t.s.OutRoot(name)
-	if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		return 0, rerr
+	t.stripAgain(d, cur, round)
+	rows, err := t.putDisk(name, files, all)
+	if err != nil {
+		return 0, fmt.Errorf("seal %q: %w", name, err)
+	}
+	if err := t.saveFiles(d, cur, rows, true); err != nil {
+		return 0, err
+	}
+	t.removeSaved(d, cur.row.ID, name, files)
+
+	// The directories the removed files leave empty go bottom up. Remove never
+	// removes a non-empty directory, so anything still in one stays.
+	t.s.removeEmptyRoundDirs(name, round)
+	if root, err := t.s.outRootIfAny(name); err == nil && root != nil {
+		removePromptCopy(root, round)
+		_ = root.Close()
+	}
+	return len(rows), nil
+}
+
+// removeSaved removes the working copies of files that were just saved and indexed.
+// Each is read once more: one that was written to since it was saved is not what the
+// index names, so it stays for the next pass.
+func (t *Tx) removeSaved(d *db.DB, recordID, name string, files []diskRoundFile) {
+	root, err := t.s.outRootIfAny(name)
+	if err != nil {
+		slog.Warn("seal: could not open the out dir", "binding", name, "err", err)
+		return
 	}
 	if root != nil {
 		defer func() { _ = root.Close() }()
 	}
-
-	now := time.Now().UTC()
-	sealed := make([]diskRoundFile, 0, len(files))
-	err = d.Tx(func(dtx *db.Tx) error {
-		sealed = sealed[:0]
-		for _, f := range files {
-			body, info, skip, rerr := t.s.sealRead(root, name, f.path)
-			if rerr != nil {
-				return fmt.Errorf("seal %s: %w", f.name, rerr)
-			}
-			if skip {
-				slog.Warn("seal: skipping non-regular round file", "binding", name, "file", f.name)
-				continue
-			}
-			if perr := dtx.RoundFilePut(rec.ID, f.name, round, body, info.ModTime(), now); perr != nil {
-				return perr
-			}
-			sealed = append(sealed, f)
+	for _, f := range files {
+		same, err := t.s.isIndexed(d, recordID, root, name, f)
+		if err == nil && same {
+			err = t.s.sealRemove(root, name, f.path)
 		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
-
-	// The seal committed: remove the sealed files, then the directories they
-	// leave empty, bottom up. Remove never removes a non-empty directory, so
-	// anything still in one stays. A removal error is logged, never returned.
-	for _, f := range sealed {
-		if rerr := t.s.sealRemove(root, name, f.path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-			slog.Warn("seal: could not remove sealed round file", "binding", name, "file", f.name, "err", rerr)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errNotRegular) {
+			slog.Warn("seal: could not remove sealed round file", "binding", name, "file", f.name, "err", err)
 		}
 	}
-	t.s.removeEmptyRoundDirs(name, round)
-	removePromptCopy(root, round)
-	return len(sealed), nil
 }
 
-// sealRead reads a round file for sealing: through the out/ root when it lives
-// under out/, raw from the binding directory (root-owned) otherwise. A plant
-// the root refuses -- a symlink swapped in after the walk, a fifo -- is
-// reported as skip, so an escaping link is neither sealed into a row nor
-// removed. skip is false and err nil for a regular file.
-func (s *Store) sealRead(root *os.Root, binding, path string) ([]byte, fs.FileInfo, bool, error) {
-	if rel, ok := s.outRelOf(binding, path); ok && root != nil {
-		f, info, ok, err := rootRegularFile(root, rel)
-		if err != nil {
-			if errors.Is(err, errNotRegular) {
-				return nil, nil, true, nil
-			}
-			return nil, nil, false, err
-		}
-		if !ok {
-			return nil, nil, false, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
-		}
-		defer func() { _ = f.Close() }()
-		body, rerr := io.ReadAll(f)
-		if rerr != nil {
-			return nil, nil, false, rerr
-		}
-		return body, info, false, nil
+// isIndexed reports whether f's row names exactly what is on the disk now.
+func (s *Store) isIndexed(d *db.DB, recordID string, root *os.Root, name string, f diskRoundFile) (bool, error) {
+	row, ok, err := d.RoundFileGet(recordID, f.name)
+	if err != nil || !ok {
+		return false, err
 	}
-	body, rerr := os.ReadFile(path)
-	if rerr != nil {
-		return nil, nil, false, rerr
+	disk, _, err := s.openDisk(root, name, f.path)
+	if err != nil {
+		return false, err
 	}
-	info, serr := os.Stat(path)
-	if serr != nil {
-		return nil, nil, false, serr
+	defer func() { _ = disk.Close() }()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, disk); err != nil {
+		return false, err
 	}
-	return body, info, false, nil
+	return hex.EncodeToString(sum.Sum(nil)) == row.Hash, nil
 }
 
 // sealRemove removes a sealed round file, through the out/ root or raw like
-// sealRead.
+// openDisk.
 func (s *Store) sealRemove(root *os.Root, binding, path string) error {
 	if rel, ok := s.outRelOf(binding, path); ok && root != nil {
 		return root.Remove(rel)

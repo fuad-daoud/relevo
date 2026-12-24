@@ -17,13 +17,8 @@ import (
 // a repair halt awaits the check itself, so no member close is ever picked up.
 func startGatedBuildHaltedChain(t *testing.T, rt Runtime) {
 	t.Helper()
-	body, err := json.Marshal(workflow.Default())
-	if err != nil {
-		t.Fatalf("encode the shipped workflow: %v", err)
-	}
 	startedChain(t, rt, ChainOptions{
-		Workflow: writeWorkflowFile(t, string(body)),
-		Params:   map[string]string{"gate": "make check", "scan": "false"},
+		Params: map[string]string{"gate": "make check", "scan": "false"},
 	})
 	chainBuilderClose(t, rt, "shop", chainHaltedBody("stuck"))
 	if row := flowChainRow(t, rt); row.Status != string(workflow.StatusHalted) {

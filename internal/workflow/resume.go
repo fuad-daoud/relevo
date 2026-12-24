@@ -12,9 +12,9 @@ import (
 type ResumeOpts struct {
 	From   string
 	Closed *Event
-	// SameRound makes Closed the close of the round the chain already awaits
-	// instead of a newer one; it is for a recovery that re-evaluates a halted
-	// round whose cause is gone.
+	// SameRound makes Closed the close of the round or the check the chain already
+	// awaits instead of a newer round; it is for a recovery that re-evaluates a
+	// halt whose cause is gone.
 	SameRound bool
 }
 
@@ -58,6 +58,9 @@ func resumeClosed(def Definition, s State, opts ResumeOpts, e Event) (State, []A
 	if opts.From != "" {
 		return State{}, nil, fmt.Errorf("workflow: cannot resume from %q when a close is given", opts.From)
 	}
+	if e.Kind == EventCheckClosed && opts.SameRound {
+		return resumeCheckClosed(def, s, e)
+	}
 	if e.Kind != EventStepClosed {
 		return State{}, nil, fmt.Errorf("workflow: resume close is a %s, not a step close", string(e.Kind))
 	}
@@ -83,6 +86,18 @@ func resumeClosed(def Definition, s State, opts ResumeOpts, e Event) (State, []A
 	s.Status = StatusRunning
 	s.Reason = ""
 	s.Awaiting = Awaiting{Step: s.At, Member: actor, Round: e.Round}
+	state, actions := Next(def, s, e)
+	return state, actions, nil
+}
+
+// resumeCheckClosed applies the close of the check run the chain awaits.
+func resumeCheckClosed(def Definition, s State, e Event) (State, []Action, error) {
+	if !s.awaits(e) {
+		return State{}, nil, fmt.Errorf("workflow: close of %q run %d is not the awaited %q run %d", e.Step, e.Run, s.Awaiting.Step, s.Awaiting.Run)
+	}
+	s = ensureMaps(s)
+	s.Status = StatusRunning
+	s.Reason = ""
 	state, actions := Next(def, s, e)
 	return state, actions, nil
 }

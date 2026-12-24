@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/installation"
-	"github.com/fuad-daoud/relevo/internal/isolate"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/proc"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -101,13 +101,13 @@ func pidAlive(pid int) bool {
 
 // openMachineDB opens the machine database every serve verb reads clients, TLS,
 // the daemon pointer and config from. The caller closes it; the state root comes
-// back too because the hook run log is keyed on it.
+// back too, for what a running server keeps beside the database.
 func openMachineDB() (*db.DB, string, error) {
 	root, err := tmpdir.DefaultRoot()
 	if err != nil {
 		return nil, "", err
 	}
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		return nil, "", err
 	}
@@ -160,9 +160,10 @@ func adminRootFor(state string) (string, *db.DB, error) {
 func cmdServe(args []string) error {
 	const usage = `usage: relevo serve [--listen :7777] [--state <dir>] [--interval 2s] [--insecure-http] [--max-bundle-bytes N] [--max-builders N]
        relevo serve init [--host <name>]... [--state <dir>]
-       relevo serve enroll --label <label> --key "<ed25519 line>" [--user <unix user>] [--state <dir>]
+       relevo serve enroll --label <label> --key "<ed25519 line>" [--state <dir>]
        relevo serve clients [--state <dir>]
        relevo serve revoke <id> [--state <dir>]
+       relevo serve reassign <lost> <other> [--state <dir>] [--json]
        relevo serve fingerprint [--state <dir>]
        relevo serve status [--json] [--state <dir>]
        relevo gate --serve [--state <dir>]        (gates, available and unavailable moved to relevo gate)
@@ -184,6 +185,8 @@ func cmdServe(args []string) error {
 		return cmdServeClients(args[1:])
 	case "revoke":
 		return cmdServeRevoke(args[1:])
+	case "reassign":
+		return cmdServeReassign(args[1:])
 	case "fingerprint":
 		return cmdServeFingerprint(args[1:])
 	case "status":
@@ -215,11 +218,11 @@ func cmdServe(args []string) error {
 
 // serveTierRuntime is the Runtime cmdServeRun logs the builder tier with at
 // startup. reg is passed so the logged tier is the tier served rounds get, and
-// Gates is the server-wide `serve.`-prefixed view.
+// Gates is the server-wide store.
 func serveTierRuntime(candidates *candidate.Set, pol policy.Policy, reg *roles.Registry, root string, d *db.DB) relevo.Runtime {
-	var gates db.KV
+	var gates availability.GateStore
 	if d != nil {
-		gates = db.PrefixKV{KV: d.LocalOrSelf(), Prefix: "serve."}
+		gates = availability.ServeGates(d)
 	}
 	return relevo.Runtime{
 		Candidates:    candidates,
@@ -275,25 +278,14 @@ func loadConfig(d *db.DB) (config.Loaded, error) {
 	if err != nil {
 		return config.Loaded{}, err
 	}
-	if !d.Newer() {
-		dir := filepath.Join(configDir, "relevo")
-		if _, err := cs.As("import", "imported "+dir).ImportFiles(dir, time.Now().UTC()); err != nil {
-			return config.Loaded{}, err
-		}
-		// Names are derived in memory by candidate.Parse either way, so a failure
-		// here warns, never refuses.
-		if _, err := cs.EnsureCandidateNames(); err != nil {
-			slog.Warn("candidate names not written to config", "err", err)
-		}
-		// A pre-actors config becomes actors plus agents; the old config keeps
-		// working, so an error warns.
-		if migrated, err := cs.MigrateToActors(); err != nil {
-			slog.Warn("config: roles not migrated to actors", "err", err)
-		} else if migrated {
-			slog.Info("config: roles migrated to actors (relevo config log)")
-		}
-	} else {
-		slog.Warn("relevo.db schema is newer; config import skipped")
+	dir := filepath.Join(configDir, "relevo")
+	if _, err := cs.As("import", "imported "+dir).ImportFiles(dir, time.Now().UTC()); err != nil {
+		return config.Loaded{}, err
+	}
+	// Names are derived in memory by candidate.Parse either way, so a failure
+	// here warns, never refuses.
+	if _, err := cs.EnsureCandidateNames(); err != nil {
+		slog.Warn("candidate names not written to config", "err", err)
 	}
 	return cs.Load()
 }
@@ -333,11 +325,7 @@ func serveAdminConfigWithPolicy(root string, d *db.DB) (serve.Config, error) {
 	if err != nil {
 		return serve.Config{}, err
 	}
-	return serveStatusConfigFrom(root, d, L), nil
-}
-
-func serveStatusConfigFrom(root string, d *db.DB, L config.Loaded) serve.Config {
-	return withIsolation(serveAdminConfigFrom(root, d, L), L.Policy.ServeIsolation())
+	return serveAdminConfigFrom(root, d, L), nil
 }
 
 // serveAdminConfigWithCandidates is serveAdminConfigFrom plus the configured
@@ -375,12 +363,13 @@ func cmdServeRun(args []string) error {
 	root, stateRoot, L, d, reloader := st.root, st.stateRoot, st.loaded, st.d, st.reloader
 	defer func() { _ = d.Close() }()
 
-	runner, isoMode, root, err := resolveServeRunIsolation(fs, L.Policy.ServeIsolation(), os.Geteuid(), stateRoot, root)
+	if err := L.Policy.RefuseIsolation(); err != nil {
+		return failNext(codeNotAvailable, "relevo config unset policy.serve.isolation", "%v", err)
+	}
+	runner, err := serveProcRunner(stateRoot)
 	if err != nil {
 		return err
 	}
-	userMode := isoMode == isolate.ModeUser
-	containerMode := isoMode == isolate.ModeContainer
 
 	// The server's own installation: its rows carry its id as their origin, which
 	// WhoAmI advertises so a client can link its row to this server's copy.
@@ -396,12 +385,7 @@ func cmdServeRun(args []string) error {
 
 	reader, prices := newUsageReader(L.Prices)
 
-	dispatcher, err := serveHooksDispatcher(L, pol, d)
-	if err != nil {
-		return err
-	}
-
-	scope, scopesStatus := resolveServeRunScope(userMode, containerMode, pol)
+	scope, scopesStatus := resolveServeRunScope(pol)
 
 	audiences, err := serve.Audiences(serve.SecretStore{DB: d}, sf.publicHosts)
 	if err != nil {
@@ -410,7 +394,7 @@ func cmdServeRun(args []string) error {
 
 	srv, err := serve.New(buildServeConfig(serveRunWiring{
 		root: root, d: d, loaded: L, runner: runner, reloader: reloader,
-		dispatcher: dispatcher, scope: scope, isoMode: isoMode, sf: sf,
+		scope: scope, sf: sf,
 		audiences: audiences, inst: inst, reader: reader, prices: prices,
 		roles: roles,
 	}))
@@ -419,7 +403,7 @@ func cmdServeRun(args []string) error {
 	}
 
 	maxBuilders := serveBuilderCap(sf.maxBuilders, pol)
-	slog.Info(fmt.Sprintf("builders cap=%d scopes=%s isolation=%s", maxBuilders, scopesStatus, isoMode))
+	slog.Info(fmt.Sprintf("builders cap=%d scopes=%s", maxBuilders, scopesStatus))
 	slog.Info("accepted audiences", "audiences", strings.Join(audiences, ", "))
 
 	if err := recordServeDaemonPointer(d, root, sf.listen); err != nil {

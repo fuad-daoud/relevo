@@ -17,8 +17,9 @@
 # sandboxed shell finds.
 #
 # Usage:
-#   relevo-sandbox.sh create <name> [--no-build] [--dry-run]
+#   relevo-sandbox.sh create <name> [--no-build] [--old-data <dir>] [--dry-run]
 #   relevo-sandbox.sh shell <name>
+#   relevo-sandbox.sh pair <a> <b>
 #   relevo-sandbox.sh destroy <name> [--force] [--dry-run]
 #   relevo-sandbox.sh list [--dry-run]
 #   any subcommand with --dry-run: print the actions, write nothing
@@ -130,7 +131,7 @@ daemon_running() {
 # sb_daemon_stop asks the sandbox's own daemon to exit: the sandbox binary's
 # `daemon stop` under the sandbox exports (sb_relevo), so its store default
 # root resolves to <sb>/state/relevo and only this sandbox's daemon is
-# signalled, via the pid its record carries over the daemon's own socket. The
+# signalled, via the pid its record in the sandbox's database carries. The
 # binary waits bounded for the lock to clear (5s bound, 50ms poll,
 # cmd/relevo/startdaemon_unix.go:124-130,181-192) and a SIGTERM it delivers
 # itself (:168), so the wait is capped and cannot hang destroy; with no daemon
@@ -142,7 +143,7 @@ daemon_running() {
 # that auto-start a daemon, are skipped with --no-build too (see cmd_create),
 # and a foreign daemon holding the sandbox state lock is refused by the
 # daemon_running probe in cmd_destroy. No ss/fuser/kill fallback: the pid
-# comes from the daemon record over the socket, so the binary needs none of
+# comes from the daemon record, so the binary needs none of
 # them, and a from-sh pid lookup without the binary is impossible in POSIX sh.
 # Under --dry-run sb_relevo plans the stop instead of running it, so the plan
 # names the full exported command.
@@ -151,76 +152,68 @@ sb_daemon_stop() {
 	sb_relevo daemon stop
 }
 
-cmd_create() {
-	_name=$1
-	shift
-	while [ $# -gt 0 ]; do
-		case $1 in
-		--no-build)
-			no_build=1
-			shift
-			;;
-		*)
-			die "create: unknown option $1"
-			;;
-		esac
-	done
-
-	_sb=$(sandbox_dir "$_name")
-	# create reads the host config to seed the sandbox, so it must run from a
-	# normal shell: inside a sandbox shell XDG_STATE_HOME already points at a
-	# sandbox, and the seed would copy the sandbox into itself.
-	case "${XDG_STATE_HOME:-}:${XDG_CONFIG_HOME:-}" in
-	*relevo-sandboxes/*)
-		die "XDG_STATE_HOME or XDG_CONFIG_HOME points inside a sandbox; run create from a normal shell, not a sandbox shell"
-		;;
-	esac
-	if [ "$dry_run" -eq 1 ]; then
-		plan test -e "$_sb"
-	elif [ -e "$_sb" ]; then
-		die "$_sb already exists; destroy it first or pick another name"
-	fi
-
-	# The checkout is resolved before anything is written, so a create run from
-	# the wrong directory fails without leaving a half-made sandbox behind.
-	_src=
-	if [ "$no_build" -eq 0 ]; then
-		_src=$(repo_root)
-		[ -d "$_src/cmd/relevo" ] || die "$_src has no cmd/relevo, so it is not a relevo checkout; pass --no-build to skip the build"
-	fi
-
-	note "creating sandbox $_name at $_sb"
-
-	for _d in bin state config data cache claude codex home home/.local; do
-		plan mkdir -p "$_sb/$_d"
-	done
-	# 0700 on every directory: the sandbox holds harness credentials and a
-	# database, and nothing under it needs to be readable by another uid.
-	if [ "$dry_run" -eq 1 ]; then
-		note "chmod 0700 $_sb $_sb/bin $_sb/state $_sb/config $_sb/data $_sb/cache $_sb/claude $_sb/codex $_sb/home $_sb/home/.local"
+# check_old_data refuses a folder that --old-data cannot copy whole. A process that has a
+# file in it open may write while it is copied, and a lock would tell that only to one who
+# takes it, which can keep the owner's relevo from starting.
+check_old_data() {
+	[ -f "$1/relevo.db" ] || die "$1 holds no relevo.db, so it is not the state folder of an older relevo"
+	[ ! -L "$1/relevo.db" ] && [ ! -L "$1/relevo-local.db" ] || die "a database in $1 is a link, so whether it is in use cannot be seen"
+	command -v sqlite3 >/dev/null 2>&1 || die "--old-data needs sqlite3, to take the logins out of the copy"
+	if [ -d /proc/self/fd ]; then
+		# shellcheck disable=SC2010,SC2012 # what the links point at is read, not their names
+		_open=$(ls -l /proc/[0-9]*/fd 2>/dev/null | grep -F -- "-> $1/" | head -n 1) || :
+	elif command -v lsof >/dev/null 2>&1; then
+		_open=$(lsof +D "$1" 2>/dev/null | head -n 2) || :
 	else
-		for _d in '' bin state config data cache claude codex home home/.local; do
-			chmod 0700 "$_sb/$_d"
-		done
+		die "whether a relevo runs on $1 cannot be seen here: there is no /proc and no lsof"
 	fi
+	[ -z "$_open" ] || die "$1 is in use: a process has a file in it open, so stop it or copy the folder first"
+}
 
-	# The sandbox's HOME: harness install paths, git and agy resolve from HOME,
-	# not from the exports above, so a daemon that create's own seed steps start
-	# would otherwise refresh the developer's installed definitions. Its dot
-	# directories are links onto the sandbox's own roots, so a path built as
-	# $HOME/.config/opencode and one built as $XDG_CONFIG_HOME/opencode name the
-	# same file, as they do outside a sandbox.
-	plan ln -s ../config "$_sb/home/.config"
-	plan ln -s ../cache "$_sb/home/.cache"
-	plan ln -s ../claude "$_sb/home/.claude"
-	plan ln -s ../codex "$_sb/home/.codex"
-	plan ln -s ../../state "$_sb/home/.local/state"
-	plan ln -s ../../data "$_sb/home/.local/share"
-	# A builder commits, and git reads its identity from $HOME/.gitconfig.
-	if [ -f "$HOME/.gitconfig" ]; then
-		plan cp "$HOME/.gitconfig" "$_sb/home/.gitconfig"
-	fi
+# copy_old_data copies what a conversion reads: the databases, the installation file and the
+# folders of bindings, chains and a server. Everything else stays behind, and with it what
+# reaches further than the sandbox: worktrees and links, which belong to real repositories, the
+# newer stores, the copy that cloud sync kept, and the logins beside the databases.
+copy_old_data() {
+	plan mkdir -p "$2"
+	for _f in relevo.db relevo.db-wal relevo-local.db relevo-local.db-wal installation.json; do
+		if [ -f "$1/$_f" ]; then plan cp -p "$1/$_f" "$2/$_f"; fi
+	done
+	for _d in "$1"/* "$1/.chains"; do
+		[ -d "$_d" ] && [ ! -L "$_d" ] && [ "${_d##*/}" != planners ] || continue
+		note "copy $_d"
+		[ "$dry_run" -eq 0 ] || continue
+		{ tar -C "$1" --exclude=.worktrees -cf - "./${_d##*/}" || : >"$2/.failed"; } | tar -C "$2" -xpf -
+		[ ! -e "$2/.failed" ] || die "$_d could not be copied whole"
+	done
+	plan find "$2" -type l -exec rm -f '{}' +
+	check_old_data "$1"
+	for _f in relevo.db relevo-local.db; do
+		[ -f "$1/$_f" ] || continue
+		note "take the secrets, the servers, the accounts, cloud sync, and the earlier versions and imported files that hold them out of $2/$_f"
+		[ "$dry_run" -eq 1 ] || clean_old_db "$2/$_f" || die "$2/$_f could not be cleaned; is it the data of v0.27.3?"
+	done
+}
 
+# clean_old_db takes out of a copied database what opens a server, the cloud or a login. The
+# triggers are off because they would note it as an edit that the other machines still have to
+# get, which a conversion refuses.
+clean_old_db() {
+	sqlite3 -batch -bail "$1" >/dev/null <<-'SQL'
+		.dbconfig enable_trigger off
+		PRAGMA secure_delete = ON;
+		BEGIN;
+		DELETE FROM secret;
+		DELETE FROM config_doc WHERE name IN ('sync', 'servers', 'accounts');
+		DELETE FROM config_local WHERE key IN ('sync', 'servers', 'accounts') OR key LIKE 'servers/%' OR key LIKE 'accounts/%';
+		DELETE FROM config_revision;
+		DELETE FROM config_import;
+		COMMIT;
+		PRAGMA wal_checkpoint(TRUNCATE);
+	SQL
+}
+
+copy_logins() {
 	# Login, config and definition files, copied when present and never
 	# installed: installing would write the caller's own home, while a copy
 	# reads it and writes only the sandbox. Session data (projects/,
@@ -291,6 +284,150 @@ cmd_create() {
 	if [ "$_login" -eq 0 ]; then
 		note "no harness login found to copy; log the claude harness in inside the sandbox before using it"
 	fi
+}
+
+seed_config() {
+	# Seed and check run through the sandbox binary under the sandbox
+	# exports, addressed by absolute path so no PATH lookup can reach the
+	# developer's installed relevo. --no-agents keeps the seed in the
+	# sandbox database: definitions arrived above by copy, and installing
+	# them would write the caller's home. Both steps tolerate failure: a
+	# sandbox without seeded candidates or with a failing doctor is still
+	# a working sandbox, and the warning names the manual repair.
+	# Seed the sandbox config from the host's, section by section: the host
+	# may run another release, whose whole export can hold what this import
+	# refuses, so every set section travels by get/set and anything unset is
+	# skipped. The host side runs through PATH, the sandbox side
+	# through the absolute binary path, so neither lookup can reach the
+	# wrong relevo. Secrets never travel this way -- export omits them --
+	# so remote placements need `config secret set` inside afterwards, and
+	# gates start clean.
+	#
+	# The database check comes first so a host with no database never runs
+	# a get: even a read-only get mints a state tree (database, locks) as a
+	# side effect, which would put fresh files outside the sandbox on a
+	# machine that never configured relevo. The path rule mirrors
+	# store.DefaultRoot.
+	#
+	# The seed order matters: an actor is cross-checked when it is written,
+	# its placement against the servers section and its agent against the
+	# agents section, so both must be set before actors or the actors write
+	# is refused and the sandbox silently starts without one.
+	# relevo.db is where an older host relevo keeps it.
+	_hostroot="${XDG_STATE_HOME:-$HOME/.local/state}/relevo"
+	_seeded=0
+	if [ ! -f "$_hostroot/.stores/shared.db" ] && [ ! -f "$_hostroot/relevo.db" ]; then
+		note "no host database in $_hostroot, so no config to copy; the sandbox starts unseeded"
+	else
+		for _s in candidates policy servers agents actors; do
+			if _val=$(relevo config get "$_s" 2>/dev/null); then
+				if sb_relevo config set "$_s" "$_val"; then
+					_seeded=1
+				else
+					note "seeding $_s failed; set it by hand inside the sandbox"
+				fi
+			else
+				note "no host $_s to copy; skipping"
+			fi
+		done
+		if [ "$_seeded" -eq 0 ]; then
+			sb_relevo config init --no-agents ||
+				note "the config seed failed; run 'relevo config init --no-agents' inside the sandbox"
+		fi
+	fi
+	sb_relevo doctor ||
+		note "doctor reported failures above; a fresh sandbox starts every harness logged out"
+}
+
+cmd_create() {
+	_name=$1
+	shift
+	_old=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--no-build)
+			no_build=1
+			shift
+			;;
+		--old-data)
+			[ $# -ge 2 ] || die "--old-data takes the state folder of an older relevo"
+			_old=$(cd "$2" 2>/dev/null && pwd -P) || die "$2 is not a folder"
+			shift 2
+			;;
+		*)
+			die "create: unknown option $1"
+			;;
+		esac
+	done
+
+	_sb=$(sandbox_dir "$_name")
+	# create reads the host config to seed the sandbox, so it must run from a
+	# normal shell: inside a sandbox shell XDG_STATE_HOME already points at a
+	# sandbox, and the seed would copy the sandbox into itself.
+	case "${XDG_STATE_HOME:-}:${XDG_CONFIG_HOME:-}" in
+	*relevo-sandboxes/*)
+		die "XDG_STATE_HOME or XDG_CONFIG_HOME points inside a sandbox; run create from a normal shell, not a sandbox shell"
+		;;
+	esac
+	if [ "$dry_run" -eq 1 ]; then
+		plan test -e "$_sb"
+	elif [ -e "$_sb" ]; then
+		die "$_sb already exists; destroy it first or pick another name"
+	fi
+
+	[ -z "$_old" ] || check_old_data "$_old"
+
+	# The checkout is resolved before anything is written, so a create run from
+	# the wrong directory fails without leaving a half-made sandbox behind.
+	_src=
+	if [ "$no_build" -eq 0 ]; then
+		_src=$(repo_root)
+		[ -d "$_src/cmd/relevo" ] || die "$_src has no cmd/relevo, so it is not a relevo checkout; pass --no-build to skip the build"
+	fi
+
+	note "creating sandbox $_name at $_sb"
+
+	for _d in bin state config data cache claude codex home home/.local; do
+		plan mkdir -p "$_sb/$_d"
+	done
+	# 0700 on every directory: the sandbox holds harness credentials and a
+	# database, and nothing under it needs to be readable by another uid.
+	if [ "$dry_run" -eq 1 ]; then
+		note "chmod 0700 $_sb $_sb/bin $_sb/state $_sb/config $_sb/data $_sb/cache $_sb/claude $_sb/codex $_sb/home $_sb/home/.local"
+	else
+		for _d in '' bin state config data cache claude codex home home/.local; do
+			chmod 0700 "$_sb/$_d"
+		done
+	fi
+
+	# The sandbox's HOME: harness install paths, git and agy resolve from HOME,
+	# not from the exports above, so a daemon that create's own seed steps start
+	# would otherwise refresh the developer's installed definitions. Its dot
+	# directories are links onto the sandbox's own roots, so a path built as
+	# $HOME/.config/opencode and one built as $XDG_CONFIG_HOME/opencode name the
+	# same file, as they do outside a sandbox.
+	plan ln -s ../config "$_sb/home/.config"
+	plan ln -s ../cache "$_sb/home/.cache"
+	plan ln -s ../claude "$_sb/home/.claude"
+	plan ln -s ../codex "$_sb/home/.codex"
+	plan ln -s ../../state "$_sb/home/.local/state"
+	plan ln -s ../../data "$_sb/home/.local/share"
+	# A builder commits, and git reads its identity from $HOME/.gitconfig.
+	if [ -f "$HOME/.gitconfig" ]; then
+		plan cp "$HOME/.gitconfig" "$_sb/home/.gitconfig"
+	fi
+
+	if [ -n "$_old" ]; then
+		# Its rounds name real repositories, so no harness here may do any work.
+		note "no harness login and no agent definition is copied beside old data"
+		# What is copied is cleaned here, so a copy that was cut off must not stay.
+		[ "$dry_run" -eq 1 ] || trap 'rm -rf "$_sb"' EXIT
+		trap 'exit 1' HUP INT TERM
+		copy_old_data "$_old" "$_sb/state/relevo"
+		trap - EXIT HUP INT TERM
+	else
+		copy_logins
+	fi
 
 	if [ "$no_build" -eq 1 ]; then
 		note "skipping the build (--no-build): $_sb/bin stays empty, so no config seed and no doctor run"
@@ -302,55 +439,11 @@ cmd_create() {
 				die "the build failed; nothing is usable in $_sb yet"
 			chmod 0700 "$_sb/bin/relevo"
 		fi
-		# Seed and check run through the sandbox binary under the sandbox
-		# exports, addressed by absolute path so no PATH lookup can reach the
-		# developer's installed relevo. --no-agents keeps the seed in the
-		# sandbox database: definitions arrived above by copy, and installing
-		# them would write the caller's home. Both steps tolerate failure: a
-		# sandbox without seeded candidates or with a failing doctor is still
-		# a working sandbox, and the warning names the manual repair.
-		# Seed the sandbox config from the host's, section by section: a whole
-		# export cannot be imported as-is (export carries a "sync" section
-		# import refuses), so every set section travels by get/set and anything
-		# unset is skipped. The host side runs through PATH, the sandbox side
-		# through the absolute binary path, so neither lookup can reach the
-		# wrong relevo. Secrets never travel this way -- export omits them --
-		# so remote placements need `config secret set` inside afterwards, and
-		# gates start clean.
-		#
-		# The database check comes first so a host with no database never runs
-		# a get: even a read-only get mints a state tree (database, locks, the
-		# turso library) as a side effect, which would put fresh files outside
-		# the sandbox on a machine that never configured relevo. The path rule
-		# mirrors store.DefaultRoot.
-		#
-		# The seed order matters: an actor is cross-checked when it is written,
-		# its placement against the servers section and its agent against the
-		# agents section, so both must be set before actors or the actors write
-		# is refused and the sandbox silently starts without one.
-		_hostdb="${XDG_STATE_HOME:-$HOME/.local/state}/relevo/relevo.db"
-		_seeded=0
-		if [ ! -f "$_hostdb" ]; then
-			note "no host database at $_hostdb, so no config to copy; the sandbox starts unseeded"
+		if [ -n "$_old" ]; then
+			note "no config seed and no doctor run: the first command in the sandbox converts the old data"
 		else
-			for _s in candidates policy servers agents actors; do
-				if _val=$(relevo config get "$_s" 2>/dev/null); then
-					if sb_relevo config set "$_s" "$_val"; then
-						_seeded=1
-					else
-						note "seeding $_s failed; set it by hand inside the sandbox"
-					fi
-				else
-					note "no host $_s to copy; skipping"
-				fi
-			done
-			if [ "$_seeded" -eq 0 ]; then
-				sb_relevo config init --no-agents ||
-					note "the config seed failed; run 'relevo config init --no-agents' inside the sandbox"
-			fi
+			seed_config
 		fi
-		sb_relevo doctor ||
-			note "doctor reported failures above; a fresh sandbox starts every harness logged out"
 	fi
 
 	# The marker is what makes this directory a sandbox. destroy refuses any
@@ -367,7 +460,7 @@ cmd_create() {
 	note ""
 	note "sandbox $_name is ready. Enter it with:"
 	note "  $prog shell $_name"
-	note "claude and codex arrive logged in when your home had their logins; opencode does not: log it in inside before using an opencode candidate."
+	[ -n "$_old" ] || note "claude and codex arrive logged in when your home had their logins; opencode does not: log it in inside before using an opencode candidate."
 }
 
 # sb_relevo runs the sandbox binary under exactly the exports env.sh writes.
@@ -456,6 +549,53 @@ cmd_shell() {
 	exec "$_shell"
 }
 
+# in_sandbox runs the sandbox binary of the sandbox $1.
+in_sandbox() {
+	_name=$1
+	_sb=$(sandbox_dir "$_name")
+	shift
+	sb_relevo "$@"
+}
+
+# cmd_pair does what a person does on two machines. The commands start the daemon of each, and
+# a daemon stays for as long as its machine is paired.
+cmd_pair() {
+	[ "$1" != "$2" ] || die "pair needs two different sandboxes"
+	for _name in "$1" "$2"; do
+		_sb=$(sandbox_dir "$_name")
+		[ -f "$_sb/sandbox" ] || die "$_sb has no sandbox marker, so it is not a sandbox; create it first"
+		[ -x "$_sb/bin/relevo" ] || die "$_sb has no relevo to run; create it without --no-build"
+	done
+	# Both are named after this host otherwise, and a machine refuses one of its own name.
+	in_sandbox "$1" machine rename "$1"
+	in_sandbox "$2" machine rename "$2"
+	if [ "$dry_run" -eq 1 ]; then
+		in_sandbox "$1" machine invite --address '127.0.0.1:<a free port>' --json
+		in_sandbox "$2" machine join '<as the invite says>' --yes
+		return 0
+	fi
+	_try=0
+	while :; do
+		# Another program can have the port, and then the invite says that nothing listens.
+		_invite=$(in_sandbox "$1" machine invite --address "127.0.0.1:$((20000 + ($$ + 977 * _try) % 20000))" --json) || die "$1 cannot invite"
+		case $_invite in *'"reachable": true'* | *'"reachable":true'*) break ;; esac
+		_try=$((_try + 1))
+		[ "$_try" -lt 5 ] || die "the daemon of $1 does not listen; its log is under $(sandbox_dir "$1")/state/relevo"
+	done
+	# shellcheck disable=SC2046 # the words of the command are its arguments
+	in_sandbox "$2" $(printf '%s\n' "$_invite" | sed -n 's/.*"command": *"relevo \(machine join [^"]*\)".*/\1/p') --yes ||
+		die "$2 cannot join $1"
+	_try=0
+	# A machine that still has something to send says so behind the time.
+	until in_sandbox "$2" machine list | grep -q "^$1 .*synced .* ago\$" &&
+		in_sandbox "$1" machine list | grep -q "^$2 .*synced .* ago\$"; do
+		[ "$_try" -lt 240 ] || die "$1 and $2 are paired but do not exchange; relevo machine list in either says why"
+		sleep 0.5
+		_try=$((_try + 1))
+	done
+	note "$1 and $2 are paired and have the same data"
+}
+
 cmd_destroy() {
 	_name=$1
 	shift
@@ -485,14 +625,14 @@ cmd_destroy() {
 
 	# Stop the sandbox's daemon before removing the directory it writes into:
 	# a CLI-spawned daemon outlives the shell that started it, and rm -rf alone
-	# would leave it listening on a deleted socket. Q3's ordering: the
+	# would leave it writing into a deleted directory. Q3's ordering: the
 	# stop attempt comes first, and a stop that times out is refused without
 	# --force and warned past with it. With no sandbox binary, or no daemon,
 	# sb_daemon_stop is a no-op that exits 0 and destroy lands exactly on
 	# today's path: past the free lock, to the rm -rf.
 	if ! sb_daemon_stop; then
 		if [ "$force" -eq 0 ]; then
-			die "$_sb's daemon did not stop; destroying around a live daemon would leave it listening on a removed socket; pass --force to destroy anyway"
+			die "$_sb's daemon did not stop; destroying around a live daemon would leave it writing into a removed directory; pass --force to destroy anyway"
 		fi
 		note "warning: $_sb's daemon did not stop; continuing with --force"
 	fi
@@ -547,7 +687,7 @@ cmd_list() {
 
 usage() {
 	cat <<EOF
-usage: $prog {create <name> [--no-build] | shell <name> | destroy <name> [--force] | list} [--dry-run]
+usage: $prog {create <name> [--no-build] [--old-data <dir>] | shell <name> | pair <a> <b> | destroy <name> [--force] | list} [--dry-run]
 
 A no-root dev sandbox: a directory under ${RELEVO_SANDBOX_ROOT:-$HOME/.local/share/relevo-sandboxes}
 whose HOME, XDG_STATE_HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_CACHE_HOME,
@@ -560,8 +700,14 @@ exports; this script wraps them into one command.
                   codex logins, and a seeded config. Copies
                   ~/.claude/.credentials.json when present.
                   --no-build skips the build (no toolchain needed).
+                  --old-data <dir> puts a copy of an older relevo's state
+                  folder into the sandbox instead of a config and logins,
+                  without its secrets, servers and accounts. The folder is
+                  only read, and refused while a process has it open.
   shell <name>    exec \$SHELL with env.sh sourced, so the session, its daemon
                   and its harness children all resolve under the sandbox.
+  pair <a> <b>    pair the machines of two sandboxes over loopback, each with
+                  its own daemon, and name them after their sandboxes.
   destroy <name>  stop the sandbox's daemon (the sandbox binary's daemon
                   stop, under the sandbox exports), then rm -rf the sandbox
                   directory. Refuses a directory with no marker, and refuses
@@ -585,22 +731,13 @@ prog=relevo-sandbox.sh
 
 # Pull --dry-run out of the argument list before the subcommand reads it, so it
 # can appear before or after the subcommand and after its arguments.
-_dry=0
-_args=""
-# A hand-rolled pass keeps the remaining arguments in order without depending
-# on "$@" word splitting rules that differ between shells.
 for _a in "$@"; do
+	shift
 	case $_a in
-	--dry-run) _dry=1 ;;
-	*) _args="$_args $_a" ;;
+	--dry-run) dry_run=1 ;;
+	*) set -- "$@" "$_a" ;;
 	esac
 done
-dry_run=$_dry
-# shellcheck disable=SC2086 # the split is the point: _args is a list to become
-# the script's positional parameters again, so the subcommand reads them with
-# shift. A quoted "set -- $_args" would make the whole list one argument.
-# shellcheck disable=SC2086
-set -- $_args
 
 if [ $# -eq 0 ]; then
 	usage >&2
@@ -617,6 +754,10 @@ create)
 shell)
 	[ $# -ge 1 ] || die "shell needs a name"
 	cmd_shell "$@"
+	;;
+pair)
+	[ $# -eq 2 ] || die "pair needs the names of two sandboxes"
+	cmd_pair "$@"
 	;;
 destroy)
 	[ $# -ge 1 ] || die "destroy needs a name"

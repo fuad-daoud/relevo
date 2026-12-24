@@ -79,9 +79,19 @@ func runPush(ctx context.Context, d Deps, mastermindID string, out io.Writer, cl
 		return err
 	}
 
+	// The refresh ends before the claim is removed and RunPush returns: one
+	// still writing would put the removed claim back, and write after its caller
+	// believed the holder gone.
 	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go refreshPushClaim(runCtx, d, claim)
+	refreshed := make(chan struct{})
+	go func() {
+		defer close(refreshed)
+		refreshPushClaim(runCtx, d, claim)
+	}()
+	defer func() {
+		cancel()
+		<-refreshed
+	}()
 
 	p := &pushRun{
 		d:            d,

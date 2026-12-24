@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
@@ -26,47 +25,31 @@ var ErrNotQueued = errors.New("round is not queued")
 // could not be resolved leaves the binding broken with nothing running, and
 // recording that as a started round hides the fault.
 func Admit(ctx context.Context, rt Runtime, name string) error {
-	var b store.Binding
-	admitted := false
-
-	err := rt.Store.WithLock(func(tx *store.Tx) error {
-		loaded, switched, reason, startErr, lerr := loadAndPickAdmitStart(ctx, rt, tx, name)
+	return rt.Store.WithLock(func(tx *store.Tx) error {
+		b, started, startErr, lerr := loadAndPickAdmitStart(ctx, rt, tx, name)
 		if lerr != nil {
 			return lerr
 		}
-		b = loaded
 		if startErr != nil {
 			return haltFailedAdmit(ctx, rt, tx, b, startErr)
 		}
-		ok, serr := stampQueueStart(rt, tx, name, b, switched, reason)
-		admitted = ok
-		return serr
+		return saveQueueStart(tx, b, started)
 	})
-	if err != nil {
-		return err
-	}
-
-	if admitted && rt.Hooks != nil {
-		rt.Hooks.Dispatch(ctx, hooks.Event{
-			Type:      hooks.EventRoundAdmitted,
-			BindingID: name,
-			State:     string(b.State),
-			Round:     b.Round,
-			Timestamp: rt.Now().UTC(),
-		})
-	}
-	return nil
 }
 
-func loadAndPickAdmitStart(ctx context.Context, rt Runtime, tx *store.Tx, name string) (store.Binding, bool, string, error, error) {
+func loadAndPickAdmitStart(ctx context.Context, rt Runtime, tx *store.Tx, name string) (store.Binding, store.LogEntry, error, error) {
 	loaded, err := tx.Load(name)
 	if err != nil {
-		return store.Binding{}, false, "", nil, err
+		return store.Binding{}, store.LogEntry{}, nil, err
 	}
 	if loaded.QueuedAt.IsZero() || loaded.State != store.StateActive {
-		return store.Binding{}, false, "", nil, ErrNotQueued
+		return store.Binding{}, store.LogEntry{}, nil, ErrNotQueued
+	}
+	if err := refuseUnsettled(tx, name); err != nil {
+		return store.Binding{}, store.LogEntry{}, nil, err
 	}
 	b := loaded
+	rt = rt.forRound(b)
 
 	prompt := roundPrompt(rt, tx, b, rt.Store.PromptPath(name, b.Round), rt.Store.ReportPath(name, b.Round), rt.Store.DonePath(name, b.Round))
 
@@ -79,11 +62,11 @@ func loadAndPickAdmitStart(ctx context.Context, rt Runtime, tx *store.Tx, name s
 	reason := ""
 	if _, gated := gatedBuilder(rt, b); gated {
 		reason = "gated while queued"
-	} else if staleBuilder(rt, b) {
-		reason = "candidate " + b.BuilderCandidate + " is no longer configured"
+	} else {
+		reason = builderGone(rt, b)
 	}
 
-	var switched bool
+	started := queueStartEntry(rt, b, reason)
 	var startErr error
 	// A queued reader round runs in its scratch worktree: create it
 	// before the admit spawns anything, from the baseline the deferred Send
@@ -95,14 +78,36 @@ func loadAndPickAdmitStart(ctx context.Context, rt Runtime, tx *store.Tx, name s
 		}
 	}
 	if startErr == nil {
+		// The process must never run beside a record that still says "queued": the
+		// next admit would start a second one.
+		open := b
+		open.QueuedAt = time.Time{}
+		var next store.Binding
 		if reason != "" {
-			switched = true
-			b, startErr = switchBuilder(ctx, rt, tx, b, reason, false /*closeOld*/, false /*counted*/)
+			next, startErr = switchBuilder(ctx, rt, tx, open, reason, false /*closeOld*/, false /*counted*/, started)
 		} else {
-			b, startErr = startRound(ctx, rt, tx, b, prompt, false)
+			open.RoundStartedAt = rt.Now()
+			next, startErr = startRound(ctx, rt, tx, open, prompt, false, started)
 		}
+		if startErr != nil {
+			next.RoundStartedAt = b.RoundStartedAt
+		}
+		b = next
 	}
-	return b, switched, reason, startErr, nil
+	return b, started, startErr, nil
+}
+
+// queueStartEntry is the note of how long the round waited. reason is why another
+// candidate than the queued one starts it, empty when none does.
+func queueStartEntry(rt Runtime, b store.Binding, reason string) store.LogEntry {
+	note := fmt.Sprintf("started after %s queued", rt.Now().Sub(b.QueuedAt).Round(time.Second))
+	if reason != "" {
+		note += fmt.Sprintf(" (switched: %s)", reason)
+	}
+	return store.LogEntry{
+		TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
+		Note: note,
+	}
 }
 
 func haltFailedAdmit(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, startErr error) error {
@@ -150,37 +155,16 @@ func haltFailedAdmit(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 	return startErr
 }
 
-func stampQueueStart(rt Runtime, tx *store.Tx, name string, b store.Binding, switched bool, reason string) (bool, error) {
-	age := rt.Now().Sub(b.QueuedAt).Round(time.Second)
-	b.QueuedAt = time.Time{}
-
-	// A start that did not happen is not stamped and not announced.
-	// switchBuilder can come back from the switch branch with no error and
-	// no process: when the replacement's own resolve failed it queued this
-	// binding's halt entry, delivered it and returned. RoundStartedAt is
-	// what both view.WaitingOn and queueBrokenHalt read to mean "the daemon
-	// will fix this itself", so stamping it here would flip a broken
-	// binding with no process back to switchable -- and the KindQueue note
-	// would tell the MasterMind a round began when none did.
-	//
-	// QueuedAt is zeroed either way: the round was admitted and did not
-	// run, and leaving it queued would retry the same failed switch on
-	// every tick. The queued halt entry stands on its own, and wait pulls
-	// it.
+// saveQueueStart saves an admitted round. A switch can come back with no error and no
+// process: when the replacement's own resolve failed it queued this binding's halt
+// entry, delivered it and returned. Such a start gets no note, which would tell the
+// MasterMind that a round began when none did, and no RoundStartedAt, which both
+// view.WaitingOn and queueBrokenHalt read to mean "the daemon will fix this itself".
+// The round leaves the queue either way, or the same failed switch would be tried on
+// every tick.
+func saveQueueStart(tx *store.Tx, b store.Binding, started store.LogEntry) error {
 	if b.Builder.PID == 0 {
-		return false, tx.Save(b)
+		return tx.Save(b)
 	}
-
-	note := fmt.Sprintf("started after %s queued", age)
-	if switched {
-		note = fmt.Sprintf("started after %s queued (switched: %s)", age, reason)
-	}
-	b.RoundStartedAt = rt.Now()
-	if err := tx.AppendLog(name, store.LogEntry{
-		TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
-		Note: note,
-	}); err != nil {
-		return false, err
-	}
-	return true, tx.Save(b)
+	return tx.SaveWithLog(b, started)
 }

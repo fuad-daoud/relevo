@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -18,8 +17,7 @@ import (
 // chainTerminalWF ends a workflow chain: the status and the trace row, then
 // exactly one end delivery on the first member whose record still exists, in
 // chain_member order. A later tick's close is ignored by the engine, so the
-// payload exists once. A fork child delivers nothing: its end is the parent's
-// child_ended instead.
+// payload exists once.
 func chainTerminalWF(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, before, next workflow.State, ev workflow.Event, act workflow.Action) error {
 	carrier, found, err := chainTerminalCarrier(tx, c)
 	if err != nil {
@@ -31,9 +29,6 @@ func chainTerminalWF(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRo
 		return err
 	}
 	chainInputsSweep(rt, c.Name, string(next.Status))
-	if c.Parent != "" {
-		return chainForkChildEnded(ctx, rt, tx, c, next)
-	}
 	if !found {
 		slog.Warn("chain ended with no member record to deliver on", "chain", c.Name, "status", string(next.Status))
 		return nil
@@ -68,19 +63,15 @@ func chainTerminalRound(tx *store.Tx, b store.Binding) int {
 }
 
 // chainTerminalCarrier names the member a chain's end is recorded against:
-// the first member whose record still exists, in chain_member order. A fork
-// child names none: it carries no delivery, only the handoff to its parent.
+// the first member this machine still has, in chain_member order.
 func chainTerminalCarrier(tx *store.Tx, c db.ChainRow) (store.Binding, bool, error) {
-	if c.Parent != "" {
-		return store.Binding{}, false, nil
-	}
 	rows, err := chainFlowMembers(tx, c)
 	if err != nil {
 		return store.Binding{}, false, err
 	}
 	for _, m := range rows {
 		b, lerr := tx.Load(m.Binding)
-		if errors.Is(lerr, store.ErrNotFound) {
+		if memberGone(lerr) {
 			continue
 		}
 		if lerr != nil {
@@ -98,7 +89,8 @@ func chainTerminalCarrier(tx *store.Tx, c db.ChainRow) (store.Binding, bool, err
 // a repair arm with one feeding check names both resumes: --from the check
 // re-runs it, and --from the arm sends the repair round again. A halt on a
 // pass a red check gated names only the gate's --from, with the override the
-// halt reason asks for.
+// halt reason asks for. A chain that cannot run again names only the close,
+// since its resume is always refused.
 func chainTerminalWFPayload(c db.ChainRow, def workflow.Definition, s workflow.State) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "chain %s %s: status %s, at %s, plans %d/%d, findings %d.",
@@ -107,7 +99,9 @@ func chainTerminalWFPayload(c db.ChainRow, def workflow.Definition, s workflow.S
 		fmt.Fprintf(&b, " Reason: %s", reasonSentence(s.Reason))
 	}
 	if s.Status == workflow.StatusHalted {
-		if gate := workflow.GatingRedCheck(def, s); gate != "" {
+		if chain.CannotResume(c) {
+			fmt.Fprintf(&b, " `relevo done %s` closes it.", c.Name)
+		} else if gate := workflow.GatingRedCheck(def, s); gate != "" {
 			fmt.Fprintf(&b, " relevo chain --resume --name %s --from %s re-runs the check, or record the override on the close; `relevo done %s` closes it instead.", c.Name, gate, c.Name)
 		} else if check := terminalRepairCheck(def, s.At); check != "" {
 			fmt.Fprintf(&b, " relevo chain --resume --name %s --from %s re-runs the check, or --from %s sends the repair round again; `relevo done %s` closes it instead.", c.Name, check, s.At, c.Name)

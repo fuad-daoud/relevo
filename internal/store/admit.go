@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -52,136 +51,69 @@ func (s *Store) claimableForMasterMindThrough(name string, round int) ([]Pending
 	return pending, nil
 }
 
-// admitIndex marks the idx'th event in Seq order as admitted by a push route.
+// entryAt returns the idx'th event in Seq order.
 //
-// It patches the entry's JSON through a map[string]json.RawMessage exactly as
-// confirmIndex does, so a key a newer relevo wrote survives. It writes no
-// column: the JSON is authoritative for the admit, and the scans that read it
-// already decode it. It is idempotent, so the route that retries a tick cannot
-// move the stamp.
-func (s *Store) admitIndex(name string, idx int) error {
+// It takes an index rather than re-deriving "the entry we must have meant", so a
+// caller that holds the lock across pendingForMasterMind and this call changes exactly
+// the entry it read. doing names the change in an error.
+func (s *Store) entryAt(doing, name string, idx int) (*db.DB, db.Event, error) {
 	// This write does not pass through read, and the name still becomes a path
 	// in the sibling helpers, so it takes the same first-line refusal.
-	if err := ValidName(name); err != nil {
-		return err
+	if err := s.ownName(name); err != nil {
+		return nil, db.Event{}, err
 	}
 	d, err := s.dbForWrite()
 	if err != nil {
-		return err
+		return nil, db.Event{}, err
 	}
-	rec, ok, err := d.RecordGet(s.owner, name)
+	id, err := s.liveID(d, name)
 	if err != nil {
-		return fmt.Errorf("read log for %q: %w", name, err)
+		return nil, db.Event{}, err
 	}
-	var events []db.RecordEvent
-	if ok {
-		if events, err = d.EventsOf(rec.ID, 0); err != nil {
-			return fmt.Errorf("read log for %q: %w", name, err)
+	var events []db.Event
+	if id != "" {
+		if events, err = d.EventsAfter(id, 0); err != nil {
+			return nil, db.Event{}, fmt.Errorf("read log for %q: %w", name, err)
 		}
 	}
 	if idx < 0 || idx >= len(events) {
-		return fmt.Errorf("admit entry %d for %q: log has %d entries", idx, name, len(events))
+		return nil, db.Event{}, fmt.Errorf("%s entry %d for %q: log has %d entries", doing, idx, name, len(events))
 	}
-	ev := events[idx]
-	// A confirmed entry has already been read back, and an admitted one has no
-	// stamp left to write: both are no-ops.
-	if ev.Confirmed {
-		return nil
-	}
-
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(ev.JSON), &m); err != nil {
-		return fmt.Errorf("decode log entry %d for %q: %w", idx, name, err)
-	}
-	if _, admitted := m["admitted_at"]; admitted {
-		return nil
-	}
-
-	now := time.Now().UTC()
-	admitted, err := json.Marshal(now)
-	if err != nil {
-		return fmt.Errorf("encode admitted_at: %w", err)
-	}
-	m["admitted_at"] = admitted
-
-	// Seq is written through so a reader of the JSON alone still sees it.
-	encodedSeq, err := json.Marshal(ev.Seq)
-	if err != nil {
-		return fmt.Errorf("encode seq: %w", err)
-	}
-	m["seq"] = encodedSeq
-
-	patched, err := json.Marshal(m)
-	if err != nil {
-		return fmt.Errorf("encode log entry: %w", err)
-	}
-
-	return d.EventAdmit(rec.ID, ev.Seq, string(patched))
+	return d, events[idx], nil
 }
 
-// clearAdmitIndex removes the admit stamp from the idx'th event in Seq order,
-// putting a payload no read-back ever found back into the pending and claimable
-// scans.
-//
-// It is admitIndex's exact mirror with the key deleted instead of written: the
-// same JSON map patch, so a key a newer relevo wrote survives, the same
-// first-line name refusal and the same no-op on a confirmed entry. The
-// admit lives only in the entry JSON, so clearing it needs no column and no
-// migration. It is idempotent, so a tick that retries the clear cannot stamp
-// anything.
+// confirmIndex marks the idx'th event in Seq order as delivered by route. A confirmed
+// one stays as it was confirmed first.
+func (s *Store) confirmIndex(name string, idx int, route string) error {
+	d, ev, err := s.entryAt("confirm", name, idx)
+	if err != nil || ev.Confirmed {
+		return err
+	}
+	return d.Tx(func(tx *db.Tx) error { return tx.EventConfirm(ev.BindingID, ev.Seq, time.Now().UTC(), route) })
+}
+
+// admitIndex marks the idx'th event in Seq order as admitted by a push route.
+// It is idempotent, so the route that retries a tick cannot move the stamp, and
+// whoever confirmed an entry has read it already.
+func (s *Store) admitIndex(name string, idx int) error {
+	d, ev, err := s.entryAt("admit", name, idx)
+	if err != nil || ev.Confirmed || ev.AdmittedAt != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	return d.Tx(func(tx *db.Tx) error { return tx.EventAdmit(ev.BindingID, ev.Seq, &now) })
+}
+
+// clearAdmitIndex takes the admit stamp off the idx'th event in Seq order. It is
+// idempotent too, and leaves a confirmed entry alone.
 //
 // Clearing is how a bounded admit ends: the entry stops being invisible to every
 // reader, which is what lets the push path offer it again and lets the
 // background wait claim it.
 func (s *Store) clearAdmitIndex(name string, idx int) error {
-	// This write does not pass through read, and the name still becomes a path
-	// in the sibling helpers, so it takes the same first-line refusal.
-	if err := ValidName(name); err != nil {
+	d, ev, err := s.entryAt("clear admit on", name, idx)
+	if err != nil || ev.Confirmed || ev.AdmittedAt == nil {
 		return err
 	}
-	d, err := s.dbForWrite()
-	if err != nil {
-		return err
-	}
-	rec, ok, err := d.RecordGet(s.owner, name)
-	if err != nil {
-		return fmt.Errorf("read log for %q: %w", name, err)
-	}
-	var events []db.RecordEvent
-	if ok {
-		if events, err = d.EventsOf(rec.ID, 0); err != nil {
-			return fmt.Errorf("read log for %q: %w", name, err)
-		}
-	}
-	if idx < 0 || idx >= len(events) {
-		return fmt.Errorf("clear admit on entry %d for %q: log has %d entries", idx, name, len(events))
-	}
-	ev := events[idx]
-	// A confirmed entry was already read back and has nothing left to un-admit.
-	if ev.Confirmed {
-		return nil
-	}
-
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(ev.JSON), &m); err != nil {
-		return fmt.Errorf("decode log entry %d for %q: %w", idx, name, err)
-	}
-	if _, admitted := m["admitted_at"]; !admitted {
-		return nil
-	}
-	delete(m, "admitted_at")
-
-	// Seq is written through so a reader of the JSON alone still sees it.
-	encodedSeq, err := json.Marshal(ev.Seq)
-	if err != nil {
-		return fmt.Errorf("encode seq: %w", err)
-	}
-	m["seq"] = encodedSeq
-
-	patched, err := json.Marshal(m)
-	if err != nil {
-		return fmt.Errorf("encode log entry: %w", err)
-	}
-
-	return d.EventAdmit(rec.ID, ev.Seq, string(patched))
+	return d.Tx(func(tx *db.Tx) error { return tx.EventAdmit(ev.BindingID, ev.Seq, nil) })
 }

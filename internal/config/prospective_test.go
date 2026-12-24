@@ -105,16 +105,20 @@ func TestStoreAcceptsAWriteThatRepairsTheDocument(t *testing.T) {
 	s := openStore(t)
 	// A dangling reference is seeded under the store: Put would refuse it.
 	if err := s.db.Tx(func(tx *db.Tx) error {
-		if err := tx.ConfigPut(string(Candidates), []byte(prospectiveCandidates), s.now().UTC()); err != nil {
+		if err := putRaw(tx, Candidates, []byte(prospectiveCandidates)); err != nil {
 			return err
 		}
-		return tx.ConfigPut(string(Actors), []byte(prospectiveActor), s.now().UTC())
+		return putRaw(tx, Actors, []byte(prospectiveActor))
 	}); err != nil {
 		t.Fatalf("seed dangling reference: %v", err)
 	}
 
-	if _, err := s.Load(); err == nil {
-		t.Fatal("Load with a dangling actor reference: want error, got nil")
+	loaded, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load with a dangling actor reference: %v", err)
+	}
+	if len(loaded.Actors) != 0 || len(loaded.Warnings) == 0 || !strings.Contains(loaded.Warnings[0], "actors/security is not used") {
+		t.Errorf("Load = actors %v, warnings %v; want the actor left out and told", loaded.Actors, loaded.Warnings)
 	}
 
 	// The repair names a shipped agent, so the document resolves again.

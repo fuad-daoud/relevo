@@ -241,9 +241,8 @@ func TestPushJSONFlagIsOnTheSurface(t *testing.T) {
 var jsonExemptByDesign = map[string]string{
 	"config secret":     "parent verb; `config secret set`/`rm`/`list` take --json",
 	"config server":     "parent verb; `config server add`/`rm`/`list`/`key` take --json",
-	"config workflow":   "parent verb; its children take --json",
 	"daemon":            "is the long-running reconciler",
-	"db sync":           "parent verb; its children take --json",
+	"machine":           "parent verb; its children take --json",
 	"mastermind":        "parent verb; its children take --json",
 	"mastermind notice": "prints the notice text itself",
 	"mcp":               "is an MCP server speaking JSON-RPC over stdio",
@@ -329,12 +328,12 @@ func TestJSONExemptionNamesAreRegistryVerbs(t *testing.T) {
 
 // TestJSONExemptionCount pins the size of both maps, so a verb leaving one of
 // them has to be a deliberate edit rather than a silent deletion: today
-// jsonExemptByDesign holds 10 and jsonNotYet 0, which is every verb the
+// jsonExemptByDesign holds 9 and jsonNotYet 0, which is every verb the
 // registry lists without --json. A count that moves is a verb converted or a
 // verb added, and either belongs in the change that moved it.
 func TestJSONExemptionCount(t *testing.T) {
-	if len(jsonExemptByDesign) != 10 {
-		t.Errorf("jsonExemptByDesign holds %d verbs, want 10", len(jsonExemptByDesign))
+	if len(jsonExemptByDesign) != 9 {
+		t.Errorf("jsonExemptByDesign holds %d verbs, want 9", len(jsonExemptByDesign))
 	}
 	if len(jsonNotYet) != 0 {
 		t.Errorf("jsonNotYet holds %d verbs, want 0", len(jsonNotYet))
@@ -349,9 +348,6 @@ func TestConfigJSONFlagIsOnTheSurface(t *testing.T) {
 	for _, c := range []struct{ verb, doc string }{
 		{"config edit", "json:ConfigEditDoc"},
 		{"config rollback", "json:ConfigRollbackDoc"},
-		{"config workflow add", "json:ConfigWorkflowAddDoc"},
-		{"config workflow edit", "json:ConfigWorkflowEditDoc"},
-		{"config workflow rm", "json:ConfigWorkflowRmDoc"},
 	} {
 		e, ok := registryEntry(c.verb)
 		if !ok {

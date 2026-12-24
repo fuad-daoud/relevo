@@ -142,3 +142,37 @@ func TestRemoteBundleFailuresAccumulateThroughNeedsYou(t *testing.T) {
 		t.Errorf("halt entries = %d, want exactly 1 across ten ticks", n)
 	}
 }
+
+// TestAHaltWaitsForACloseTheFetchMissed applies a view that names a close and a halt
+// after it, from a fetch that could not tell that the close was still to collect: a halt
+// taken now would strand the closed round, and the next fetch brings it.
+func TestAHaltWaitsForACloseTheFetchMissed(t *testing.T) {
+	t.Parallel()
+	for _, state := range []remote.RoundState{remote.RoundNeedsYou, remote.RoundBroken} {
+		for closed, halted := range []bool{true, false} {
+			st := storetest.New(t)
+			if err := st.Save(remoteBinding("zen")); err != nil {
+				t.Fatal(err)
+			}
+			rt := Runtime{Store: st, Remote: &fakeRemote{}, Now: func() time.Time { return baseTime }}
+			f := remoteFetch{Name: "api", Server: "zen", Round: 1, View: remote.BindingView{
+				Name: "api", RoundState: state, ClosedRound: closed, Halt: "stuck at a dialog",
+			}}
+			var got store.Binding
+			err := st.WithLock(func(tx *store.Tx) error {
+				b, err := tx.Load("api")
+				if err != nil {
+					return err
+				}
+				got, _, err = applyRemote(context.Background(), rt, tx, b, &f)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := remoteNeedsYouCatchUpCountsHaltEntries(t, st, "api"); (got.Halt != "") != halted || (n != 0) != halted {
+				t.Errorf("%s with round %d closed: halt %q and %d entries, want halted = %v", state, closed, got.Halt, n, halted)
+			}
+		}
+	}
+}

@@ -54,7 +54,7 @@ func dbRelabelRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	d, err := openDB(machineDBPath())
+	d, err := openDB(machineRoot())
 	if err != nil {
 		return err
 	}

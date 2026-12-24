@@ -332,7 +332,7 @@ func TestStartGateProcPassesTrimpathToTheCheck(t *testing.T) {
 	spec.Dir = goTree(t)
 	spec.Env = []string{"RELEVO_CHECK=1"}
 
-	if _, rec, err := startGateProc(context.Background(), rt, spec, 0); rec != nil || err != nil {
+	if _, rec, err := startCheckProc(t, rt, spec); rec != nil || err != nil {
 		t.Fatalf("startGateProc: rec = %+v, err = %v, want a clean start", rec, err)
 	}
 	if len(fr.specs) != 1 {

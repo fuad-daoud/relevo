@@ -36,7 +36,7 @@ func exitScopeAndCode(ctx context.Context, rt Runtime, b store.Binding) string {
 	return codeText
 }
 
-func exitLateMarker(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, wantVerify bool) (store.Binding, bool, error) {
+func exitLateMarker(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry) (store.Binding, bool, error) {
 	// The marker can be written between the closeOnMarker read above and this
 	// observation: a builder that writes its marker and exits inside one tick
 	// must close as marked. Re-check the marker now.
@@ -46,7 +46,7 @@ func exitLateMarker(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 		if escapeCheck(ctx, rt, b, true) == git.EscapeNote {
 			markerNote = git.EscapedNote
 		}
-		next, _, _, err := markerClose(ctx, rt, tx, b, entries, markerNote, wantVerify)
+		next, _, _, err := markerClose(ctx, rt, tx, b, entries, markerNote)
 		if err != nil {
 			return b, true, err
 		}
@@ -75,9 +75,7 @@ func exitUnmarkedReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 			payload := fmt.Sprintf(
 				"Builder exited (code %s) after writing its %s but never confirmed completion (no %s). %s.",
 				codeText, artifactNoun(rt, b), filepath.Base(rt.Store.DonePath(b.Name, b.Round)), closeClause(rt, b, b.Round))
-			if m.Line != "" {
-				payload += fmt.Sprintf(" Provider rate-limited: %s; gated until %s.", m.Line, availability.GateTimeText(m.Until))
-			}
+			payload += limitSentence(rt, b, m)
 			note := "unmarked"
 			if fellBack {
 				note = joinNotes(note, view.ReaderFallbackNote)
@@ -95,7 +93,6 @@ func exitUnmarkedReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 				// never fetches the report.
 				next = rt.CloseServedRound(ctx, rt, next)
 			}
-			next.Builder = clearProcess(next.Builder)
 			next.StalledSince = time.Time{}
 			delivered, derr := deliverAndSettle(ctx, rt, tx, next)
 			return delivered, true, derr
@@ -169,7 +166,7 @@ func exitLostHead(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 		b.QueuedAt = b.RoundStartedAt
 		b.RoundStartedAt = time.Time{}
 		b = abandonSession(b)
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 		if err := tx.AppendLog(b.Name, store.LogEntry{
 			TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
 			Note: "re-queued (builder lost to a restart)",
@@ -180,12 +177,11 @@ func exitLostHead(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 		return b, true, nil
 	}
 
-	// A candidate the configured set no longer holds cannot be resumed or
-	// relaunched: pick again the way a switch does, at the accepted cost
-	// that switchBuilder restarts RoundStartedAt.
-	if staleBuilder(rt, b) {
-		next, err := switchBuilder(ctx, rt, tx, b,
-			"lost to a daemon restart; candidate "+b.BuilderCandidate+" is no longer configured", false, false)
+	// A candidate the configured set no longer holds, or this host can no
+	// longer run, cannot be resumed or relaunched: pick again the way a switch
+	// does, at the accepted cost that switchBuilder restarts RoundStartedAt.
+	if reason := builderGone(rt, b); reason != "" {
+		next, err := switchBuilder(ctx, rt, tx, b, "lost to a daemon restart; "+reason, false, false)
 		return next, true, err
 	}
 	return b, false, nil
@@ -194,64 +190,68 @@ func exitLostHead(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 func exitLostResume(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, now time.Time) (store.Binding, error) {
 	text := roundPrompt(rt, tx, b, rt.Store.PromptPath(b.Name, b.Round), rt.Store.ReportPath(b.Name, b.Round), rt.Store.DonePath(b.Name, b.Round)) +
 		"\n\n" + interruptedNote(rt.StartedAt)
-	keep := b.RoundStartedAt
 	// Read the round's session before anything clears it: startProcess
 	// clears StreamSessionID, because a new process begins a new session.
 	sess := b.Builder.StreamSessionID
 	oldKind := b.Builder.Kind
 	prior := peekUsage(ctx, rt, b, now)
+	// What the round will be once its new process runs. It is running again, so a halt
+	// the attempt lost to the daemon restart left goes with it, every field: the
+	// notification key it still carries dedups the next halt of this same round.
+	// OwedHalt is left alone -- a pending notification for an already closed round,
+	// still owed -- as the other revive paths leave it (bind.go). RoundStartedAt stays:
+	// the interruption is relevo's, so it must not buy the round more time than it had.
+	//
+	// The old session is abandoned at once. reapable waits until the new process
+	// announces its own, because the fork reads the old one.
+	open := abandonSessionID(b, oldKind, sess)
+	open.State = store.StateActive
+	open = open.WithoutHalt()
+	entry := func(how string) store.LogEntry {
+		return store.LogEntry{
+			TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Confirmed: true,
+			Usage: prior,
+			Note: fmt.Sprintf("%s builder (lost to a daemon restart at %s): picked %s for builder: same candidate, not counted",
+				how, rt.StartedAt.UTC().Format(time.RFC3339), b.BuilderCandidate),
+		}
+	}
 	var (
 		next store.Binding
 		err  error
-		how  = "relaunched"
+		how  = entry("relaunched")
 	)
 	if sess != "" {
-		next, err = resumeRound(ctx, rt, tx, b, sess, text, false)
+		resumed := entry("resumed session " + sess)
+		next, err = resumeRound(ctx, rt, tx, open, sess, text, false, resumed)
 		switch {
 		case err == nil:
-			how = "resumed session " + sess
+			how = resumed
+		case errors.Is(err, errLoginMoved):
+			next, err = startOnMovedLogin(ctx, rt, tx, open, text, how)
 		case errors.Is(err, harness.ErrResumeUnsupported):
 			// An unresumable kind falls back to a fresh relaunch, which is round
 			// 1's behaviour and needs no note.
-			next, err = startRound(ctx, rt, tx, b, text, false)
+			next, err = startRound(ctx, rt, tx, open, text, false, how)
 		default:
 			var sf spawnFailure
 			if errors.As(err, &sf) {
 				// The harness would not start with the resume selector:
 				// one fresh attempt, then the halt below if that fails too.
 				slog.Warn("resume failed; relaunching fresh", "binding", b.Name, "round", b.Round, "session", sess, "err", err)
-				next, err = startRound(ctx, rt, tx, b, text, false)
+				next, err = startRound(ctx, rt, tx, open, text, false, how)
 			}
 		}
 	} else {
-		next, err = startRound(ctx, rt, tx, b, text, false)
+		next, err = startRound(ctx, rt, tx, open, text, false, how)
 	}
 	if err != nil {
 		b = abandonSessionID(b, oldKind, sess)
 		return haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: builder lost to a daemon restart and could not be relaunched: %v", b.Name, err))
 	}
 	b = next
-	// The new process has StreamSessionID "": reapable waits until it
-	// announces its own session, because the fork reads the old one.
-	b = abandonSessionID(b, oldKind, sess)
-	// The round's budget clock survives the restart: the interruption is
-	// relevo's, so it must not buy the round more time than it had.
-	b.RoundStartedAt = keep
-	if err := tx.AppendLog(b.Name, store.LogEntry{
-		TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Confirmed: true,
-		Usage: prior,
-		Note: fmt.Sprintf("%s builder (lost to a daemon restart at %s): picked %s for builder: same candidate, not counted",
-			how, rt.StartedAt.UTC().Format(time.RFC3339), b.BuilderCandidate),
-	}); err != nil {
+	if err := tx.SaveWithLog(b, how); err != nil {
 		return b, err
 	}
-	b.State = store.StateActive
-	// The round is running again, so a halt the attempt lost to the daemon
-	// restart left goes with it, every field: the notification key it still
-	// carries dedups the next halt of this same round. OwedHalt is left
-	// alone -- a pending notification for an already closed round, still
-	// owed -- as the other revive paths leave it (bind.go).
-	b = ClearHaltFields(b)
 	slog.Info("headless builder relaunched after daemon restart", "binding", b.Name, "round", b.Round, "candidate", b.BuilderCandidate)
 	return b, nil
 }
@@ -338,7 +338,12 @@ func exitFreezeHold(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 	}
 	b = abandonSession(b)
 	text := roundPrompt(rt, tx, b, rt.Store.PromptPath(b.Name, b.Round), rt.Store.ReportPath(b.Name, b.Round), rt.Store.DonePath(b.Name, b.Round))
-	next, err := startRound(ctx, rt, tx, b, text, false)
+	held := store.LogEntry{
+		TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
+		Note: fmt.Sprintf("%s (%d/%d): relaunched %s on the same round: same candidate, not counted",
+			freezeNotePrefix, freezesSincePlan(entries, b.Round)+1, freezeHoldMax, b.BuilderCandidate),
+	}
+	next, err := startRound(ctx, rt, tx, b.WithoutHalt(), text, false, held)
 	if err != nil {
 		if spawn.IsFrozenUnitError(err.Error()) {
 			slice := frozenSliceName(rt)
@@ -349,19 +354,34 @@ func exitFreezeHold(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 		}
 		return b, true, err
 	}
-	next = ClearHaltFields(next)
-	if err := tx.AppendLog(b.Name, store.LogEntry{
-		TS: now, Round: b.Round, Direction: store.DirToMasterMind, Kind: store.KindQueue, Confirmed: true,
-		Note: fmt.Sprintf("%s (%d/%d): relaunched %s on the same round: same candidate, not counted",
-			freezeNotePrefix, freezesSincePlan(entries, b.Round)+1, freezeHoldMax, b.BuilderCandidate),
-	}); err != nil {
+	if err := tx.SaveWithLog(next, held); err != nil {
 		return next, true, err
 	}
 	slog.Info("headless builder held on a frozen slice", "binding", b.Name, "round", b.Round, "candidate", b.BuilderCandidate)
 	return next, true, nil
 }
 
+// exitCannotRun ends the recovery of an exited builder this host can no longer
+// run: a nudge, a resume and a relaunch would each start the same candidate again.
+// The switch is not counted, because the builder did not fail.
+func exitCannotRun(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, codeText string) (store.Binding, bool, error) {
+	why := builderCannotRun(rt, b)
+	if why == "" {
+		return b, false, nil
+	}
+	exited := fmt.Sprintf("exited (code %s) %s", codeText, text.WithoutArtifact(b.Shape == store.ShapeReader))
+	if reason := builderGone(rt, b); reason != "" {
+		next, err := switchBuilder(ctx, rt, tx, b, exited+"; "+reason, false, false)
+		return next, true, err
+	}
+	next, err := haltAndSettle(ctx, rt, tx, b, fmt.Sprintf("%s: builder %s and cannot be started again: %v", b.Name, exited, cannotRunRefusal(b.BuilderCandidate, why)))
+	return next, true, err
+}
+
 func exitTailSwitch(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, codeText string, now time.Time, switchable bool) (store.Binding, error) {
+	if next, handled, err := exitCannotRun(ctx, rt, tx, b, codeText); handled {
+		return next, err
+	}
 	// A builder that ended its turn cleanly without a report has left a session
 	// nothing will wake: resume it once with a nudge rather than spend a
 	// switch on work that is nearly done. Only a clean end earns it, under

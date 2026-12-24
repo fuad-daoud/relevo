@@ -92,6 +92,18 @@ func configRollbackDocOf(target, rev, version int64) ConfigRollbackDoc {
 	return ConfigRollbackDoc{Target: target, Rev: rev, Version: version}
 }
 
+// ConfigRestoreDoc is `config restore --json`: the setting, the revision its value is from,
+// and the config version it left.
+type ConfigRestoreDoc struct {
+	Setting string `json:"setting"`
+	Rev     int64  `json:"rev"`
+	Version int64  `json:"version"`
+}
+
+func configRestoreDocOf(setting string, rev, version int64) ConfigRestoreDoc {
+	return ConfigRestoreDoc{Setting: setting, Rev: rev, Version: version}
+}
+
 // ConfigEditDoc is `config edit --json` on the saved path: the config version
 // the write left and the revision it created. A path that wrote nothing
 // (abort, no-change, editor failure, invalid-document retry) prints no
@@ -185,38 +197,6 @@ func configServerRmDocOf(name string, archived []string, dryRun bool) ConfigServ
 		archived = []string{}
 	}
 	return ConfigServerRmDoc{Name: name, Removed: !dryRun, DryRun: dryRun, Archived: archived, ArchivedCount: len(archived)}
-}
-
-// ConfigWorkflowAddDoc is `config workflow add --json`: the stored name.
-type ConfigWorkflowAddDoc struct {
-	Name string `json:"name"`
-}
-
-func configWorkflowAddDocOf(name string) ConfigWorkflowAddDoc {
-	return ConfigWorkflowAddDoc{Name: name}
-}
-
-// ConfigWorkflowRmDoc is `config workflow rm --json`: the name and that it
-// was removed.
-type ConfigWorkflowRmDoc struct {
-	Name    string `json:"name"`
-	Removed bool   `json:"removed"`
-}
-
-func configWorkflowRmDocOf(name string) ConfigWorkflowRmDoc {
-	return ConfigWorkflowRmDoc{Name: name, Removed: true}
-}
-
-// ConfigWorkflowEditDoc is `config workflow edit --json` on the saved path:
-// the workflow name and the config version the write left. A path that wrote
-// nothing keeps its human line, so there is nothing for a script to read.
-type ConfigWorkflowEditDoc struct {
-	Name    string `json:"name"`
-	Version int64  `json:"version"`
-}
-
-func configWorkflowEditDocOf(name string, version int64) ConfigWorkflowEditDoc {
-	return ConfigWorkflowEditDoc{Name: name, Version: version}
 }
 
 // ConfigSecretDoc is `config secret set`/`config secret rm --json`: the name
@@ -406,6 +386,7 @@ func outcomeDocFixtures() []struct {
 	}{
 		{"config-set-json", configWriteDocOf("policy.order.builder", "policy", 7)},
 		{"config-unset-json", configWriteDocOf("actors", "actors", 8)},
+		{"config-restore-json", configRestoreDocOf("servers/zen", 4, 11)},
 		{"config-rollback-json", configRollbackDocOf(1, 4, 11)},
 		{"config-edit-json", configEditDocOf(12, 5)},
 		{"config-import-json", configImportDocOf(
@@ -418,9 +399,6 @@ func outcomeDocFixtures() []struct {
 		})},
 		{"config-server-add-json", configServerAddDocOf("zen", "https://zen.example.test:7777")},
 		{"config-server-rm-json", configServerRmDocOf("zen", []string{"api", "web"}, false)},
-		{"config-workflow-add-json", configWorkflowAddDocOf("custom")},
-		{"config-workflow-rm-json", configWorkflowRmDocOf("custom")},
-		{"config-workflow-edit-json", configWorkflowEditDocOf("custom", 11)},
 		{"config-secret-set-json", configSecretDocOf("client.key")},
 		{"config-secret-rm-json", configSecretDocOf("client.key")},
 		{"mastermind-init-json", mastermindDocOf("pl_aaaaaaaabbbb", "architect-1", "created", "https://github.com/acme/webshop")},

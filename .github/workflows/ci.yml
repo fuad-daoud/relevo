@@ -264,53 +264,6 @@ jobs:
           RELEVO_REQUIRE_COVERAGE: '1'
         run: sh scripts/check-coverage.sh
 
-  # The transparency proof: the same internal/db and internal/store suites with
-  # every database reached through an in-process owner. The shards above run the
-  # default direct mode, so every PR exercises both. It is deliberately not a
-  # macOS leg: the free-plan macOS job cap, and this switch's owner-per-path fd
-  # cost, while the short-socket-path rule is pinned by a test that runs
-  # everywhere. It uploads no artifact, so the coverage job is unaffected.
-  owner-mode:
-    name: owner-mode
-    runs-on: ubuntu-latest
-    env:
-      RELEVO_DBTEST_OWNER: '1'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-
-      - name: test through an in-process owner
-        run: go test -race -count=1 ./internal/db/... ./internal/store/...
-
-  # The way back: the same internal/db and internal/store suites under the
-  # modernc engine. The default binary links modernc too, for the one-time
-  # conversion, so this leg is what keeps -tags modernc from rotting.
-  # On a pull request this leg only keeps -tags modernc compiling and passing;
-  # main adds the race detector on top, which roughly doubles its wall time.
-  modernc:
-    name: modernc
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-
-      - name: vet under modernc
-        run: go vet -tags modernc ./internal/db/...
-
-      - name: test under modernc
-        run: |
-          race=
-          if [ "${{ github.event_name }}" = push ]; then
-            race=-race
-          fi
-          go test $race -count=1 -tags modernc ./internal/db/... ./internal/store/...
-
   portability:
     name: cross-compile (${{ matrix.target }})
     runs-on: ubuntu-latest
@@ -336,18 +289,30 @@ jobs:
         with:
           go-version: stable
 
-      # CGO_ENABLED=0 because purego loads the embedded Turso library without a
-      # C toolchain: without it a same-GOOS cross-compile (linux/arm64 from
-      # linux/amd64) keeps cgo on and reaches for the host's gcc, which cannot
-      # target arm64. The default binary is dynamically linked at run time, but
-      # that linkage is purego's own dlopen, not cgo.
+      # CGO_ENABLED=0 because a same-GOOS cross-compile (linux/arm64 from
+      # linux/amd64) otherwise keeps cgo on and reaches for the host's gcc, which
+      # cannot target arm64. Nothing here needs cgo: the database engine is Go.
       - name: build for ${{ matrix.target }}
         env:
           CGO_ENABLED: '0'
           TARGET: ${{ matrix.target }}
         run: |
           GOOS=${TARGET%/*} GOARCH=${TARGET#*/} go build ./...
-          GOOS=${TARGET%/*} GOARCH=${TARGET#*/} go build -tags modernc ./...
+
+  # The random runs of machines that exchange their changes: many more than go test makes, and
+  # without -race, which the test job has on the few.
+  converge:
+    name: converge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: make converge
+        run: make converge
 
   # The one check the main branch ruleset requires. A required check that is
   # skipped counts as passed, and a skipped matrix job reports under its
@@ -356,7 +321,7 @@ jobs:
   # fails when any job failed or was cancelled.
   ci-ok:
     name: ci-ok
-    needs: [lint, test, test-macos, coverage, owner-mode, modernc, portability]
+    needs: [lint, test, test-macos, coverage, portability, converge]
     if: always()
     runs-on: ubuntu-latest
     steps:

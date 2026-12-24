@@ -46,9 +46,12 @@ func AgeText(d time.Duration) string {
 // for Claude Code's statusLine setting. The status column is padded to the
 // widest status and the clock is right-aligned last, so neither moves when
 // another row's text changes length.
+//
+// Conflicts of the settings and data that is an old copy get a line below the rows, also without
+// one: they are the machine's, and wait for its owner whatever runs.
 func RenderStatusLine(r Report, now time.Time, columns int) string {
 	if len(r.Bindings) == 0 {
-		return ""
+		return MachineLines(r)
 	}
 	if columns <= 0 {
 		columns = 80
@@ -61,7 +64,13 @@ func RenderStatusLine(r Report, now time.Time, columns int) string {
 	for _, row := range rows {
 		sb.WriteString(renderedStatusLineRow(row, nameW, statusW, clockW, columns))
 	}
+	sb.WriteString(MachineLines(r))
 	return sb.String()
+}
+
+// MachineLines is what a status line says of the machine's data, below its rows.
+func MachineLines(r Report) string {
+	return settingConflictsLine(len(r.SettingConflicts)) + OldCopyLine(r.OldCopy)
 }
 
 // statusLineColumns is the shared name, status and clock column widths of a row
@@ -470,29 +479,20 @@ type StatusLineDoc struct {
 	Rows       []StatusLineRow       `json:"rows"`
 	PushLive   bool                  `json:"push_live"`
 	Gates      []StatusLineGate      `json:"gates,omitempty"`
+	// SettingConflicts is how many the owner has not been shown.
+	SettingConflicts int `json:"setting_conflicts,omitempty"`
+	// OldCopy is as Report's.
+	OldCopy bool `json:"old_copy,omitempty"`
 }
 
 // StatusLineRows produces one StatusLineRow per r.Bindings entry, in order.
 //
 // This is the one projection both the Go statusline and the status --line --json
-// document read, so a fork's children are collapsed here rather than by either
-// consumer: a parent row carries "split 1/2" and gains a row only for a child
-// that needs a human. Finished rows rank last, stably, so a finished chain
-// never pushes a running one past the host's visible rows; a fork's children
-// stay with their parent. A report with no fork produces exactly the rows it
-// produced before.
+// document read. Finished rows rank last, stably, so a finished chain never
+// pushes a running one past the host's visible rows.
 func StatusLineRows(r Report, now time.Time) []StatusLineRow {
 	rows := make([]StatusLineRow, 0, len(r.Bindings))
 	for _, b := range orderStatusLineBindings(r.Bindings) {
-		// A fork child contributes a row only when a human must act on it; a
-		// running or done child is counted inside its parent's split and adds
-		// no row of its own.
-		if b.Chain != nil && b.Chain.Parent != "" {
-			if child, ok := ChainChildRow(b); ok {
-				rows = append(rows, child)
-			}
-			continue
-		}
 		rows = append(rows, statusLineRowOf(b, now))
 	}
 	return rows

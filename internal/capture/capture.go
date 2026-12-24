@@ -293,7 +293,7 @@ func CommitFacts(ctx context.Context, d Deps, b store.Binding) CommitResult {
 
 // showCommand renders the mastermind-facing command that prints one round's
 // artifact, so a line names the durable command instead of the patch's path:
-// a closed round's files may be sealed into the database.
+// a closed round's files leave the binding's directory.
 func showCommand(name string, round int, section string) string {
 	return fmt.Sprintf("relevo show %s --round %d --%s", name, round, section)
 }

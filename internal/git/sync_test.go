@@ -157,10 +157,10 @@ func conflictingClone(t *testing.T) (work, featHead string) {
 	return work, featHead
 }
 
-// TestFetchRebasePush drives the git primitives the land flow uses against real
-// repositories: fetch and rebase onto a moved origin/main, push, then rebase
-// again and push with --force-with-lease, which a rewritten branch needs.
-func TestFetchRebasePush(t *testing.T) {
+// TestFetchRebaseAndFindTheRemoteBranch drives fetch, rebase and the remote branch
+// check against real repositories: origin/main moves twice, the second time under a
+// branch origin already has.
+func TestFetchRebaseAndFindTheRemoteBranch(t *testing.T) {
 	requireGit(t)
 	ctx := context.Background()
 	client := NewClient("git", 10*time.Second, DefaultMaxPatchBytes)
@@ -203,19 +203,17 @@ func TestFetchRebasePush(t *testing.T) {
 	// runGit fails the test when origin/main is not an ancestor of HEAD.
 	runGit(t, work, "merge-base", "--is-ancestor", "origin/main", "HEAD")
 
-	if err := client.Push(ctx, work, "origin", "feat", false); err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	exists, err := client.RemoteBranchExists(ctx, work, "origin", "feat")
-	if err != nil {
-		t.Fatalf("RemoteBranchExists: %v", err)
-	}
-	if !exists {
-		t.Fatal("RemoteBranchExists = false after Push, want true")
+	for _, want := range []bool{false, true} {
+		if want {
+			runGit(t, work, "push", "-u", "origin", "feat")
+		}
+		exists, err := client.RemoteBranchExists(ctx, work, "origin", "feat")
+		if err != nil || exists != want {
+			t.Fatalf("RemoteBranchExists = (%v, %v), want %v", exists, err, want)
+		}
 	}
 
-	// origin/main moves again, so the rebase rewrites feat and the push needs
-	// the lease.
+	// origin/main moves again, so the rebase rewrites a branch that was pushed.
 	writeGitFile(t, seed, "main3.txt", "v3\n")
 	runGit(t, seed, "add", "main3.txt")
 	runGit(t, seed, "commit", "-m", "main 3")
@@ -227,9 +225,7 @@ func TestFetchRebasePush(t *testing.T) {
 	if paths, err := client.Rebase(ctx, work, "origin/main"); err != nil || len(paths) != 0 {
 		t.Fatalf("Rebase (2) = (%v, %v), want no conflicts", paths, err)
 	}
-	if err := client.Push(ctx, work, "origin", "feat", true); err != nil {
-		t.Fatalf("Push --force-with-lease: %v", err)
-	}
+	runGit(t, work, "merge-base", "--is-ancestor", "origin/main", "HEAD")
 }
 
 // TestClientSetsNoOptionalLocks pins GIT_OPTIONAL_LOCKS=0 on both command paths:
@@ -276,31 +272,5 @@ esac
 	}
 	if got := strings.TrimSpace(string(d.Patch)); got != "GIT_OPTIONAL_LOCKS=0" {
 		t.Errorf("diff path reported %q, want GIT_OPTIONAL_LOCKS=0", got)
-	}
-}
-
-func TestRemoteURLReturnsTheConfiguredURLOfANamedRemote(t *testing.T) {
-	ctx := context.Background()
-	client := NewClient("git", 5*time.Second, DefaultMaxPatchBytes)
-	repoDir, _ := initRepoWithCommit(t, "f1.txt", "1\n")
-	runGit(t, repoDir, "remote", "add", "origin", "https://example.com/o/one.git")
-	runGit(t, repoDir, "remote", "add", "fork", "git@example.com:me/two.git")
-
-	for remote, want := range map[string]string{
-		"origin": "https://example.com/o/one.git",
-		"fork":   "git@example.com:me/two.git",
-	} {
-		got, err := client.RemoteURL(ctx, repoDir, remote)
-		if err != nil || got != want {
-			t.Fatalf("RemoteURL(%q) = %q, %v; want %q", remote, got, err, want)
-		}
-	}
-}
-
-func TestRemoteURLFailsForAnUnknownRemote(t *testing.T) {
-	client := NewClient("git", 5*time.Second, DefaultMaxPatchBytes)
-	repoDir, _ := initRepoWithCommit(t, "f1.txt", "1\n")
-	if got, err := client.RemoteURL(context.Background(), repoDir, "nope"); err == nil {
-		t.Fatalf("RemoteURL for unknown remote = %q, nil; want an error", got)
 	}
 }

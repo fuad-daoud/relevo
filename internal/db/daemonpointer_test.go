@@ -7,7 +7,7 @@ import (
 )
 
 func TestDaemonPointerKVRoundTrip(t *testing.T) {
-	d, err := Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := Open(filepath.Join(t.TempDir(), "stores"), Options{})
 	if err != nil {
 		t.Fatalf("open test machine db: %v", err)
 	}

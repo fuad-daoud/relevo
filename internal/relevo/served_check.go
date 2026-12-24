@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/fuad-daoud/relevo/internal/housekeep"
+	"github.com/fuad-daoud/relevo/internal/launch"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
@@ -82,12 +83,15 @@ func ServedCheckStart(ctx context.Context, rt Runtime, name string, req remote.C
 				return ErrCheckRunning
 			}
 		}
+		if err := refuseUnsettled(tx, name); err != nil {
+			return err
+		}
 		// A binding with no set gets one before the check starts, so the
 		// check runs pinned and the census keeps counting it after.
 		if len(b.RoundCPUs) == 0 {
 			b = housekeep.AssignRoundCPU(HousekeepDeps(rt), tx, b)
 		}
-		run, err := startServedCheck(ctx, rt, b, req)
+		run, err := startServedCheck(ctx, rt, tx, b, req)
 		if err != nil {
 			return err
 		}
@@ -195,7 +199,7 @@ func servedCheckRunnable(b store.Binding) error {
 // command that cannot be started is recorded as an errored run rather than
 // refused, so the client reads the failure from the same run it asked for
 // instead of seeing an error and no record of what was tried.
-func startServedCheck(ctx context.Context, rt Runtime, b store.Binding, req remote.CreateCheckRequest) (*store.CheckRun, error) {
+func startServedCheck(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, req remote.CreateCheckRequest) (*store.CheckRun, error) {
 	run := store.CheckRun{
 		ID:      req.ID,
 		Command: req.Command,
@@ -203,7 +207,7 @@ func startServedCheck(ctx context.Context, rt Runtime, b store.Binding, req remo
 		Round:   b.Round,
 		LogPath: rt.Store.ServedCheckLogPath(b.Name, b.Round),
 	}
-	spec := servedCheckSpec(rt, b, run)
+	spec := recordedCheckSpec(rt, tx, b, run)
 	started, rec, err := startGateProc(ctx, rt, spec, 0)
 	if rec != nil {
 		applyServedCheckRecord(&run, rec)
@@ -221,9 +225,7 @@ func startServedCheck(ctx context.Context, rt Runtime, b store.Binding, req remo
 	if err != nil {
 		return nil, err
 	}
-	run.PID = started.PID
-	run.StartedAt = started.StartedAt
-	run.Attempt = started.Attempt
+	run = runningCheck(run, started)
 	return &run, nil
 }
 
@@ -235,12 +237,12 @@ func startServedCheck(ctx context.Context, rt Runtime, b store.Binding, req remo
 // A run lost to a daemon restart is started once more as Attempt 1, the
 // allowance the gate's own runner makes; a second loss settles as an error
 // rather than a third process.
-func servedCheckStep(ctx context.Context, rt Runtime, b store.Binding) (store.Binding, bool) {
+func servedCheckStep(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding) (store.Binding, bool) {
 	if b.CheckRun == nil || b.CheckRun.Settled() {
 		return b, false
 	}
 	run := *b.CheckRun
-	spec := servedCheckSpec(rt, b, run)
+	spec := recordedCheckSpec(rt, tx, b, run)
 
 	next, done, rec, err := advanceGateProc(ctx, rt, servedCheckGateRun(run), spec)
 	switch {
@@ -260,7 +262,7 @@ func servedCheckStep(ctx context.Context, rt Runtime, b store.Binding) (store.Bi
 		b.CheckRun = &run
 		return b, true
 	case next != nil:
-		run.PID, run.StartedAt, run.Attempt = next.PID, next.StartedAt, next.Attempt
+		run = runningCheck(run, *next)
 		b.CheckRun = &run
 		return b, true
 	case !done:
@@ -300,6 +302,24 @@ func servedCheckSpec(rt Runtime, b store.Binding, run store.CheckRun) gateProcSp
 		Timeout:  rt.Policy.GateTimeout(),
 		Env:      baseEnvEntry(b),
 	}
+}
+
+// recordedCheckSpec is servedCheckSpec for a caller that may start the run.
+func recordedCheckSpec(rt Runtime, tx *store.Tx, b store.Binding, run store.CheckRun) gateProcSpec {
+	spec := servedCheckSpec(rt, b, run)
+	spec.Tx = tx
+	spec.Intent = func(started store.GateRun) launch.Intent {
+		open, run := b, runningCheck(run, started)
+		open.CheckRun = &run
+		return launch.Intent{Part: store.PartCheck, Binding: open}
+	}
+	return spec
+}
+
+// runningCheck is run with the process that started carries it out.
+func runningCheck(run store.CheckRun, started store.GateRun) store.CheckRun {
+	run.PID, run.StartedAt, run.Attempt = started.PID, started.StartedAt, started.Attempt
+	return run
 }
 
 // servedCheckGateRun is the stored run as the gate runner's own advance sees
@@ -383,10 +403,10 @@ func tickServedCheck(ctx context.Context, rt Runtime, tx *store.Tx, name string)
 		slog.Warn("served check tick", "binding", name, "err", err)
 		return
 	}
-	if b.Serve == nil || b.CheckRun == nil {
+	if b.Serve == nil || b.CheckRun == nil || tx.Unsettled(name) != nil {
 		return
 	}
-	next, changed := servedCheckStep(ctx, rt, b)
+	next, changed := servedCheckStep(ctx, rt, tx, b)
 	if !changed {
 		return
 	}

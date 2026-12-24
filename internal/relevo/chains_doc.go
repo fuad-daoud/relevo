@@ -3,6 +3,7 @@ package relevo
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,10 +22,11 @@ type ChainsDoc struct {
 	Chains []ChainEntry `json:"chains"`
 }
 
-// ChainEntry is one chain's status, steps, placement and hierarchy position.
+// ChainEntry is one chain's status, steps and placement.
 type ChainEntry struct {
-	Name      string        `json:"name"`
-	Parent    string        `json:"parent,omitempty"`
+	Name string `json:"name"`
+	// Depth is always 0, since no chain runs under another. A script that reads
+	// the listing finds the key it was given.
 	Depth     int           `json:"depth"`
 	Status    string        `json:"status"`
 	Reason    string        `json:"reason,omitempty"`
@@ -36,7 +38,6 @@ type ChainEntry struct {
 	Where     string        `json:"where"`
 	Stale     string        `json:"stale,omitempty"`
 	Steps     []ChainStep   `json:"steps,omitempty"`
-	Children  []string      `json:"children,omitempty"`
 }
 
 // ChainStep is one workflow step in the read model.
@@ -52,9 +53,9 @@ type ChainStep struct {
 }
 
 // ReadChainsScope reads the stored chains sc covers into the read model: one
-// mastermind's chains and the children under them, under the binding listing's
-// scope rule. A reachable server's chain is read live. A chain is a builder's
-// row, so it belongs to the owning mastermind.
+// mastermind's chains, under the binding listing's scope rule. A reachable
+// server's chain is read live. A chain is a builder's row, so it belongs to the
+// owning mastermind.
 func ReadChainsScope(ctx context.Context, rt Runtime, sc Scope) (ChainsDoc, error) {
 	chains, err := rt.Store.Chains()
 	if err != nil {
@@ -149,7 +150,6 @@ func chainDocEntry(ctx context.Context, rt Runtime, c db.ChainRow, now time.Time
 
 	return ChainEntry{
 		Name:      c.Name,
-		Parent:    c.Parent,
 		Status:    c.Status,
 		Reason:    c.Reason,
 		Step:      currentStep,
@@ -505,67 +505,15 @@ func chainStatusRank(status string) int {
 	}
 }
 
-// assembleChainsDoc groups chains by parent, sorted, nested to depth 8.
+// assembleChainsDoc lists the chains by status rank, then by name.
 func assembleChainsDoc(entries []ChainEntry) ChainsDoc {
-	byName := make(map[string]ChainEntry, len(entries))
-	for _, e := range entries {
-		byName[e.Name] = e
-	}
-
-	childrenOf := make(map[string][]string)
-	var roots []string
-	for _, e := range entries {
-		if e.Parent != "" {
-			if _, ok := byName[e.Parent]; ok {
-				childrenOf[e.Parent] = append(childrenOf[e.Parent], e.Name)
-				continue
-			}
+	ordered := slices.Clone(entries)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		ri, rj := chainStatusRank(ordered[i].Status), chainStatusRank(ordered[j].Status)
+		if ri != rj {
+			return ri < rj
 		}
-		roots = append(roots, e.Name)
-	}
-
-	sortEntries := func(names []string) {
-		sort.SliceStable(names, func(i, j int) bool {
-			ei, ej := byName[names[i]], byName[names[j]]
-			ri, rj := chainStatusRank(ei.Status), chainStatusRank(ej.Status)
-			if ri != rj {
-				return ri < rj
-			}
-			return ei.Name < ej.Name
-		})
-	}
-
-	sortEntries(roots)
-	for p := range childrenOf {
-		sortEntries(childrenOf[p])
-	}
-
-	var ordered []ChainEntry
-	visited := make(map[string]bool, len(entries))
-
-	var walk func(name string, depth int)
-	walk = func(name string, depth int) {
-		if visited[name] {
-			return
-		}
-		visited[name] = true
-
-		if depth > 8 {
-			depth = 8
-		}
-		e := byName[name]
-		e.Depth = depth
-		e.Children = childrenOf[name]
-		ordered = append(ordered, e)
-
-		for _, ch := range childrenOf[name] {
-			walk(ch, depth+1)
-		}
-	}
-
-	for _, r := range roots {
-		walk(r, 0)
-	}
-
+		return ordered[i].Name < ordered[j].Name
+	})
 	return ChainsDoc{Chains: ordered}
 }

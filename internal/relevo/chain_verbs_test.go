@@ -369,7 +369,7 @@ func TestRefuseRunningMemberReadsState(t *testing.T) {
 
 	row := chainStoredRow(t, rt, "shop")
 	if row.Reviewer != "" || row.Planner != "" || row.Security != "" {
-		t.Fatalf("member columns = %q/%q/%q, want none for a custom workflow",
+		t.Fatalf("member columns = %q/%q/%q, want none with no such param",
 			row.Reviewer, row.Planner, row.Security)
 	}
 

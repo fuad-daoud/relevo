@@ -61,12 +61,12 @@ func dbRenameRepoRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	d, err := openDB(machineDBPath())
+	d, err := openDB(machineRoot())
 	if err != nil {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	counts, err := d.RenameRepo(params)
+	counts, err := d.ProjectRename(params)
 	if errors.Is(err, db.ErrNothingToRename) {
 		return failWrap(codeConflict, err, "nothing to rename: no repo row holds %s or %s", params.FromURL, params.ToURL)
 	}
@@ -80,22 +80,22 @@ func dbRenameRepoRun(args []string) error {
 	return nil
 }
 
-func renameRepoParams(from, to string, adopt []string, dryRun bool) (db.RenameRepoParams, error) {
+func renameRepoParams(from, to string, adopt []string, dryRun bool) (db.ProjectRenameParams, error) {
 	if from == "" || to == "" {
-		return db.RenameRepoParams{}, fail(codeUsage, "relevo db rename-repo wants --from <url> and --to <url>")
+		return db.ProjectRenameParams{}, fail(codeUsage, "relevo db rename-repo wants --from <url> and --to <url>")
 	}
-	p := db.RenameRepoParams{
+	p := db.ProjectRenameParams{
 		FromURL: git.NormalizeOriginURL(from), ToURL: git.NormalizeOriginURL(to),
 		AdoptCWD: adopt, DryRun: dryRun,
 	}
 	if p.FromURL == p.ToURL {
-		return db.RenameRepoParams{}, fail(codeUsage, "relevo db rename-repo: --from and --to are the same URL after normalisation")
+		return db.ProjectRenameParams{}, fail(codeUsage, "relevo db rename-repo: --from and --to are the same URL after normalisation")
 	}
 	p.FromOwnerRepo, p.ToOwnerRepo = git.OwnerRepo(p.FromURL), git.OwnerRepo(p.ToURL)
 	return p, nil
 }
 
-func printRenameCounts(c db.RenameRepoCounts) {
+func printRenameCounts(c db.ProjectRenameCounts) {
 	fmt.Printf("dry_run: %t\nfrom: %s\nto: %s\nrepos_merged: %d\nrepos_renamed: %d\nbindings_repointed: %d\n"+
 		"tickets_rewritten: %d\nbindings_adopted: %d\nrecords_rewritten: %d\n",
 		c.DryRun, c.From, c.To, c.ReposMerged, c.ReposRenamed, c.BindingsRepointed,

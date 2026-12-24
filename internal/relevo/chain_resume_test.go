@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/refusal"
 	"github.com/fuad-daoud/relevo/internal/reporttail"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -333,6 +334,10 @@ func TestChainResumeKeepsStoredActorsDespiteTheRepoEntry(t *testing.T) {
 	st := auditStore(t)
 	seedOneRepos(t, st, fmt.Sprintf(`{%q:{"name":"shop","builder_actor":"repo-builder","reviewer_actor":"repo-reviewer","planner_actor":"repo-planner"}}`, reposKeyOf(t)))
 	rt.Config = st
+	// A resume reads the machine's current settings from the same config.
+	putConfig(t, rt, config.Candidates, chainConfigCandidates)
+	putConfig(t, rt, config.Agents, chainConfigAgent("Build it."))
+	putConfig(t, rt, config.Actors, chainConfigActors(chainConfigList))
 
 	if _, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop"}); err != nil {
 		t.Fatalf("ChainResume: %v", err)
@@ -961,7 +966,7 @@ func TestChainResumeClosesADeadMemberRound(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		rev.Builder = clearProcess(rev.Builder)
+		rev.Builder = rev.Builder.WithoutProcess()
 		return tx.Save(rev)
 	}); err != nil {
 		t.Fatalf("halt the reviewer: %v", err)

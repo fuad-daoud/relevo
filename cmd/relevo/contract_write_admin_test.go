@@ -13,6 +13,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/release"
 	"github.com/fuad-daoud/relevo/internal/remote"
@@ -224,7 +225,11 @@ func TestContractWriteAdminJSON(t *testing.T) {
 			t.Errorf("doc = %+v, want the zen entry", doc)
 		}
 		if !strings.Contains(string(stderr), "client id") {
-			t.Errorf("stderr = %q, want the generated key's client-id notice", stderr)
+			t.Errorf("stderr = %q, want the key's client-id notice with the first server", stderr)
+		}
+		if _, stderr := assertWriteJSONNotices(t,
+			"config", "server", "add", "far", "https://far.example.test:7777", "--ca", "system", "--json"); strings.Contains(string(stderr), "client id") {
+			t.Errorf("stderr = %q, want the notice once", stderr)
 		}
 	})
 
@@ -373,11 +378,11 @@ func TestContractWriteAdminJSON(t *testing.T) {
 			t.Fatalf("serve init: %v", err)
 		}
 
-		kp, err := remote.Generate()
+		kp, err := keys.Generate()
 		if err != nil {
-			t.Fatalf("remote.Generate: %v", err)
+			t.Fatalf("keys.Generate: %v", err)
 		}
-		line := remote.MarshalPublic(kp.Public, "alice")
+		line := keys.MarshalPublic(kp.Public, "alice")
 		stdout := assertWriteJSON(t, "serve", "enroll", "--label", "alice", "--key", line, "--json")
 		enrolled := decodeAdminDoc[ServeEnrollDoc](t, stdout, "serve enroll")
 		if enrolled.Label != "alice" || enrolled.ID == "" {
@@ -389,6 +394,44 @@ func TestContractWriteAdminJSON(t *testing.T) {
 		if revoked.ID != enrolled.ID {
 			t.Errorf("revoked = %+v, want id %s", revoked, enrolled.ID)
 		}
+	})
+
+	t.Run("serve reassign", func(t *testing.T) {
+		docsEnv(t)
+		if _, err := runServeInit(t); err != nil {
+			t.Fatalf("serve init: %v", err)
+		}
+		ids := map[string]string{}
+		for _, label := range []string{"laptop", "zen"} {
+			kp, err := keys.Generate()
+			if err != nil {
+				t.Fatalf("keys.Generate: %v", err)
+			}
+			ids[label] = decodeAdminDoc[ServeEnrollDoc](t, assertWriteJSON(t, "serve", "enroll", "--label", label,
+				"--key", keys.MarshalPublic(kp.Public, label), "--json"), "serve enroll").ID
+		}
+		refused := func(next string) {
+			t.Helper()
+			_, _, err := captureOutput(t, func() error { return run([]string{"serve", "reassign", "laptop", "zen"}) })
+			_ = requireCLIError(t, err, codeRefused, next)
+		}
+		refused("relevo serve revoke " + ids["laptop"])
+		heldRound(t, remote.ClientID(ids["laptop"]))
+		_ = assertWriteJSON(t, "serve", "revoke", ids["laptop"], "--json")
+		out, _, err := captureOutput(t, func() error { return run([]string{"serve", "reassign", "laptop", "zen"}) })
+		if err != nil || !strings.Contains(string(out), "api is now zen's\nrounds for zen to collect: 1\n") {
+			t.Errorf("serve reassign = %q, %v", out, err)
+		}
+		doc := decodeAdminDoc[ServeReassignDoc](t, assertWriteJSON(t, "serve", "reassign", ids["laptop"], "zen", "--json"), "serve reassign")
+		if doc.Lost != ids["laptop"] || doc.Other != ids["zen"] || doc.Bindings == nil || len(doc.Bindings) != 0 {
+			t.Errorf("doc = %+v, want both ids and nothing left", doc)
+		}
+		out, _, err = captureOutput(t, func() error { return run([]string{"serve", "reassign", "laptop", "zen"}) })
+		if err != nil || !strings.Contains(string(out), "nothing of laptop waits") {
+			t.Errorf("serve reassign again = %q, %v", out, err)
+		}
+		_ = assertWriteJSON(t, "serve", "revoke", ids["zen"], "--json")
+		refused("relevo serve clients")
 	})
 
 	t.Run("serve gc", func(t *testing.T) {
@@ -779,6 +822,7 @@ func TestContractWriteAdminForcedFailures(t *testing.T) {
 		{"mastermind forget unknown", []string{"mastermind", "forget", "pl_nosuchrecord"}, codeMastermindNotFound, "relevo mastermind list"},
 		{"serve enroll bad args", []string{"serve", "enroll", "--key", "ed25519 AAAA alice"}, codeUsage, "relevo help"},
 		{"serve revoke bad args", []string{"serve", "revoke"}, codeUsage, "relevo help"},
+		{"serve reassign bad args", []string{"serve", "reassign", "only-one"}, codeUsage, "relevo help"},
 		{"serve gc bad args", []string{"serve", "gc"}, codeUsage, "relevo help"},
 		{"serve unbind bad args", []string{"serve", "unbind", "some-binding"}, codeUsage, "relevo help"},
 		{"serve remove-stray bad args", []string{"serve", "remove-stray"}, codeUsage, "relevo help"},
@@ -885,6 +929,7 @@ func TestContractWriteAdminStateFailures(t *testing.T) {
 		args []string
 	}{
 		{"serve revoke uninitialised", []string{"serve", "revoke", "SHA256:x"}},
+		{"serve reassign uninitialised", []string{"serve", "reassign", "laptop", "zen"}},
 		{"serve gc uninitialised", []string{"serve", "gc", "--abandoned", "1h"}},
 		{"serve unbind uninitialised", []string{"serve", "unbind", "--owner", "nosuch", "webshelf"}},
 		{"serve remove-stray uninitialised", []string{"serve", "remove-stray", "--owner", "nosuch", "leftover"}},
@@ -910,7 +955,7 @@ func TestContractWriteAdminOffline(t *testing.T) {
 	docsEnv(t)
 
 	// --ca: no fingerprint to pin the transport to, so the verb records the
-	// entry and returns before any WhoAmI. The generated client key's line is
+	// entry and returns before any WhoAmI. The client key's line is
 	// a notice on stderr under --json.
 	stdout, stderr := assertWriteJSONNotices(t, "config", "server", "add", "offline", "https://offline.example.test:7777", "--ca", "system", "--json")
 	doc := decodeAdminDoc[ConfigServerAddDoc](t, stdout, "config server add --ca")
@@ -918,7 +963,7 @@ func TestContractWriteAdminOffline(t *testing.T) {
 		t.Errorf("doc = %+v, want the recorded entry", doc)
 	}
 	if !strings.Contains(string(stderr), "client id") {
-		t.Errorf("stderr = %q, want the generated key's client-id notice", stderr)
+		t.Errorf("stderr = %q, want the key's client-id notice", stderr)
 	}
 
 	// --check: the fetch is skipped for every kind, so this is a no-network
@@ -927,5 +972,27 @@ func TestContractWriteAdminOffline(t *testing.T) {
 	check := decodeAdminDoc[updateDoc](t, stdout, "update --check")
 	if check.Action == "" {
 		t.Errorf("check = %+v, want an action word", check)
+	}
+}
+
+// heldRound saves a binding of a client whose round 1 the server holds.
+func heldRound(t *testing.T, owner remote.ClientID) {
+	t.Helper()
+	root, d, err := adminRootFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	dir, ok := owner.Dir()
+	if !ok {
+		t.Fatalf("no directory for %s", owner)
+	}
+	st := store.NewShared(filepath.Join(root, "bindings", dir), string(owner), d)
+	b := store.Binding{
+		Name: "api", Owner: string(owner), CWD: "/srv/tree", Round: 2, State: store.StateActive,
+		Builder: store.Endpoint{Mode: store.ModeHeadless, Kind: "claude"}, Serve: &store.ServeFacts{ClosedRound: 1},
+	}
+	if err := st.Save(b); err != nil {
+		t.Fatal(err)
 	}
 }

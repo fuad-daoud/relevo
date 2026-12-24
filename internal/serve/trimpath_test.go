@@ -17,7 +17,6 @@ func TestCreateBindingStoresTrimpath(t *testing.T) {
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
 		Trimpath:   "off",
 	})
 	if err != nil {
@@ -49,7 +48,6 @@ func TestCreateBindingWithoutTrimpathReadsTrimmed(t *testing.T) {
 		Name:       "api",
 		RepoID:     env.repoID,
 		BaseCommit: env.headSHA,
-		Role:       "builder",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +74,7 @@ func TestCreateBindingWithoutTrimpathReadsTrimmed(t *testing.T) {
 func TestCreateChainMembersStoreTrimpath(t *testing.T) {
 	env := setupTestEnv(t)
 
-	req := chainWireRequest("shop", env.repoID, env.headSHA)
+	req := chainWireRequest(t, "shop", env.repoID, env.headSHA)
 	req.Trimpath = "off"
 	bundle := chainBundle(t, env, env.clientDir, env.headSHA, "shop")
 	form, ct := makeChainForm(t, req, bundle)

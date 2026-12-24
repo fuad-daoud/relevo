@@ -3,30 +3,32 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/store"
 
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
 // swapDaemonStopSeams saves the stop seams and restores them when the test
-// ends, so no test ever signals a process or opens a real daemon lock. The
-// record is read straight from the test's database: no test has a daemon
-// socket to read it through.
+// ends, so no test ever signals a process or opens a real daemon lock. Every pid
+// reads as a process older than any record.
 func swapDaemonStopSeams(t *testing.T) {
 	t.Helper()
-	signal, running, sleep, info := daemonStopSignal, daemonStopRunning, daemonStopSleep, daemonStopInfo
+	signal, running, sleep, info, started := daemonStopSignal, daemonStopRunning, daemonStopSleep, daemonStopInfo, daemonStopStarted
 	t.Cleanup(func() {
-		daemonStopSignal, daemonStopRunning, daemonStopSleep, daemonStopInfo = signal, running, sleep, info
+		daemonStopSignal, daemonStopRunning, daemonStopSleep, daemonStopInfo, daemonStopStarted = signal, running, sleep, info, started
 	})
-	daemonStopInfo = func(root string) (store.DaemonInfo, bool, error) { return store.New(root).ReadDaemonInfo() }
+	daemonStopStarted = func(int) (int64, error) { return 0, nil }
 }
 
 // stopEnv points the state, config and home roots at fresh temporary
@@ -120,6 +122,7 @@ func TestDaemonStopReportsNotRunning(t *testing.T) {
 		var signals int32
 		daemonStopSignal = func(int) error { atomic.AddInt32(&signals, 1); return nil }
 		daemonStopRunning = func(string) (bool, error) { return true, nil }
+		daemonStopSleep = func(time.Duration) {}
 
 		_, _, err := captureOutput(t, daemonStop)
 		if err == nil || !strings.Contains(err.Error(), "recorded no pid") {
@@ -203,43 +206,107 @@ func TestDaemonStopRefusesWhenTheServiceOwnsIt(t *testing.T) {
 	}
 }
 
-// TestDaemonStopReadsTheRecordWhileTheDaemonHoldsTheDatabase pins that a stop
-// reads the pid through the daemon rather than opening relevo.db, which a
-// running daemon holds: the direct open would be refused as locked.
-func TestDaemonStopReadsTheRecordWhileTheDaemonHoldsTheDatabase(t *testing.T) {
+// TestDaemonStopReadsTheRecordBesideAWriter pins that a stop neither waits for a
+// process that is writing nor takes a turn of its own.
+func TestDaemonStopReadsTheRecordBesideAWriter(t *testing.T) {
 	root := stopEnv(t)
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		t.Fatalf("create state root: %v", err)
+	st := store.New(root)
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.WriteDaemonInfo(store.DaemonInfo{PID: 4242}); err != nil {
+		t.Fatalf("WriteDaemonInfo: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "relevo.db"), nil, 0o600); err != nil {
-		t.Fatalf("seed relevo.db: %v", err)
-	}
-	holder, err := os.OpenFile(filepath.Join(root, "relevo.db.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	d, err := st.DB()
 	if err != nil {
-		t.Fatalf("open lock: %v", err)
+		t.Fatalf("store db: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Close() })
-	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatalf("hold the database lock: %v", err)
+	release, err := d.HoldWrites(time.Second)
+	if err != nil {
+		t.Fatalf("HoldWrites: %v", err)
 	}
+	defer release()
 
 	swapDaemonStopSeams(t)
-	daemonStopInfo = func(string) (store.DaemonInfo, bool, error) { return store.DaemonInfo{PID: 4242}, true, nil }
-	signalled := make(chan int, 1)
-	daemonStopSignal = func(pid int) error { signalled <- pid; return nil }
+	signalled := 0
+	daemonStopSignal = func(pid int) error { signalled = pid; return nil }
 	var probes int32
 	daemonStopRunning = func(string) (bool, error) { return atomic.AddInt32(&probes, 1) < 2, nil }
 	daemonStopSleep = func(time.Duration) {}
 
+	start := time.Now()
 	if _, _, err := captureOutput(t, daemonStop); err != nil {
-		t.Fatalf("daemonStop with the database held: %v", err)
+		t.Fatalf("daemonStop beside a writer: %v", err)
 	}
-	select {
-	case pid := <-signalled:
-		if pid != 4242 {
-			t.Errorf("signalled pid = %d, want 4242", pid)
-		}
-	default:
-		t.Error("the signal seam was never called")
+	if signalled != 4242 {
+		t.Errorf("signalled pid = %d, want 4242", signalled)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the stop took %s, as if it waited for the writer", took)
+	}
+}
+
+// TestDaemonStopNeverSignalsAReusedPID covers the record a killed daemon left:
+// its pid may belong to any process by now, so the stop waits for the running
+// daemon's own record and gives up without a signal when none comes.
+func TestDaemonStopNeverSignalsAReusedPID(t *testing.T) {
+	wrote := time.Now().Add(-time.Hour)
+	left := store.DaemonInfo{PID: 4242, StartedAt: wrote}
+	for _, tc := range []struct {
+		name    string
+		started func(pid int) (int64, error)
+		next    *store.DaemonInfo
+		want    int
+	}{
+		{"a younger process has the pid", func(int) (int64, error) { return time.Now().Unix(), nil }, nil, 0},
+		{"no process has the pid", func(int) (int64, error) { return 0, errors.New("no such process") }, nil, 0},
+		{"the daemon followed an upgrade", func(int) (int64, error) { return wrote.Add(-time.Hour).Unix(), nil }, nil, 4242},
+		{"no ps on the host", func(int) (int64, error) { return 0, fmt.Errorf("ps: %w", exec.ErrNotFound) }, nil, 4242},
+		{"the new daemon records itself late", func(pid int) (int64, error) {
+			if pid == 4242 {
+				return 0, errors.New("no such process")
+			}
+			return time.Now().Unix(), nil
+		}, &store.DaemonInfo{PID: 5151, StartedAt: time.Now()}, 5151},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stopEnv(t)
+			swapDaemonStopSeams(t)
+			signalled := 0
+			daemonStopSignal = func(pid int) error { signalled = pid; return nil }
+			daemonStopRunning = func(string) (bool, error) { return signalled == 0, nil }
+			daemonStopStarted = tc.started
+			info := left
+			daemonStopInfo = func(string) (store.DaemonInfo, bool, error) { return info, true, nil }
+			daemonStopSleep = func(time.Duration) {
+				if tc.next != nil {
+					info = *tc.next
+				}
+			}
+			_, _, err := captureOutput(t, daemonStop)
+			if signalled != tc.want {
+				t.Errorf("signalled %d, want %d", signalled, tc.want)
+			}
+			if tc.want == 0 {
+				_ = requireCLIError(t, err, codeNotAvailable, catalog[codeNotAvailable].next)
+			} else if err != nil {
+				t.Errorf("daemonStop: %v", err)
+			}
+		})
+	}
+}
+
+func TestDaemonStopReportsAnUnreadableRecord(t *testing.T) {
+	root := stopEnv(t)
+	swapDaemonStopSeams(t)
+	daemonStopRunning = func(string) (bool, error) { return true, nil }
+	if err := os.MkdirAll(db.SharedPath(db.StoresDir(root)), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.MkdirAll(db.PrivatePath(db.StoresDir(root)), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	_, _, err := captureOutput(t, daemonStop)
+	ce := requireCLIError(t, err, codeNotAvailable, catalog[codeNotAvailable].next)
+	if !strings.Contains(ce.message, "could not be read") {
+		t.Errorf("message = %q, want it to say the record could not be read", ce.message)
 	}
 }

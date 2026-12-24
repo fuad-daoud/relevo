@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
@@ -33,28 +31,19 @@ func addRemote(ctx context.Context, rt Runtime, opts AddOptions, rec mastermind.
 	if err != nil {
 		return AddResult{}, err
 	}
-	feat, err := resolveRemoteCandidateFeatures(ctx, rt, opts, input.subdir)
+	feat, err := resolveRemoteCandidateFeatures(ctx, rt, opts, input.subdir, base.first)
 	if err != nil {
 		return AddResult{}, err
 	}
 	mastermindEP := recordEndpoint(rec)
 
-	// The gate resolves exactly as the local path does: with the client's
-	// policy, the actor's role and the repository's own settings, read on the
-	// client for the tree the branch is cut from. The resolved value rides on
-	// the wire -- the field chains already use -- and is stored on the client
-	// mirror, so both sides read the same acceptance check.
 	createReq := remote.CreateBindingRequest{
 		Name:               opts.Name,
 		RepoID:             base.repoID,
 		BaseCommit:         input.base,
-		Candidate:          base.candidate,
-		Tier:               feat.wireTier,
-		Role:               feat.actor,
+		Tier:               feat.tier,
 		Feature:            opts.Feature,
 		Ticket:             opts.Ticket,
-		Gate:               feat.gate,
-		Regate:             &feat.regate,
 		Author:             &remote.GitIdentity{Name: base.authorName, Email: base.authorEmail},
 		ClientInstallation: feat.clientInstallation,
 		ClientBindingID:    feat.clientBindingID,
@@ -67,13 +56,7 @@ func addRemote(ctx context.Context, rt Runtime, opts AddOptions, rec mastermind.
 		if errors.As(err, &httpErr) && httpErr.Status == 409 {
 			return AddResult{}, fmt.Errorf("binding %s already exists on %s for this client but not here; relevo serve unbind --owner <your label> %s on the server, or choose another name", opts.Name, opts.Server, opts.Name)
 		}
-		if errors.As(err, &httpErr) && httpErr.Status == 422 && httpErr.Body.Code == remote.CodeTierAboveMax {
-			return AddResult{}, fmt.Errorf("%w: %s", resolve.ErrTierAboveMax, httpErr.Body.Message)
-		}
-		if errors.As(err, &httpErr) && httpErr.Status == 422 && httpErr.Body.Code == remote.CodeInvalid && resolve.TierUnsupportedMessage(httpErr.Body.Message) {
-			return AddResult{}, resolve.TierUnsupportedFromWire(httpErr.Body.Message)
-		}
-		return AddResult{}, pickRefusalFromWire(err)
+		return AddResult{}, err
 	}
 	// From here on the server will hold a binding this client does not yet.
 	// Every later failure unbinds it on the server best-effort before
@@ -128,20 +111,21 @@ func localBranchTaken(branch string) error {
 }
 
 // remoteAddBase is the base identity a remote add was resolved to: the repo,
-// the author the remote builder commits as, and the candidate token.
+// the author the remote builder commits as, and the candidate this machine
+// expects to run first.
 type remoteAddBase struct {
 	repoID      string
 	authorName  string
 	authorEmail string
-	candidate   string
+	first       candidate.Candidate
 }
 
-// remoteAddFeatures is what the server probe admitted: the tier and actor to
-// send, the resolved gate and repair budget, and the link ids.
+// remoteAddFeatures is what the rounds will run with, which the mirror keeps
+// until each round sends it, and the link ids the create sends.
 type remoteAddFeatures struct {
-	wireTier           string
-	wireRole           string
-	actor              string
+	tier               string
+	role               string
+	shape              string
 	gate               string
 	gateRes            resolve.GateResolution
 	regate             int
@@ -178,7 +162,7 @@ func validateRemoteAddInput(ctx context.Context, rt Runtime, opts *AddOptions, r
 	// server's own paths join it in.
 	input.subdir = housekeep.ResolveSubdir(ctx, rt.Git, opts.Repo)
 
-	if err := store.ValidName(opts.Name); err != nil {
+	if err := store.NewName(opts.Name); err != nil {
 		return remoteAddInput{}, err
 	}
 	if opts.Feature != "" {
@@ -260,41 +244,29 @@ func resolveRemoteBaseIdentity(ctx context.Context, rt Runtime, opts AddOptions)
 		return remoteAddBase{}, fmt.Errorf("%w for %s: a remote builder commits as you; set git config user.name and git config user.email (in the repo or --global)", remote.ErrNoGitIdentity, opts.Repo)
 	}
 
-	// A non-empty candidate must be listed by the server, by canonical token
-	// or by name; if empty the server picks. The canonical token is what travels.
-	base.candidate = opts.Candidate
-	if base.candidate != "" {
-		candResp, err := rt.Remote.Candidates(ctx, opts.Server)
-		if err != nil {
-			return remoteAddBase{}, fmt.Errorf("list remote candidates: %w", err)
-		}
-		found := false
-		if view, ok := matchCandidateView(candResp.Candidates, base.candidate); ok {
-			base.candidate, found = view.Token, true
-		} else if !strings.Contains(base.candidate, "/") {
-			// A name this client knows resolves to its canonical token,
-			// which the server may list under that token.
-			if c, rerr := rt.Candidates.Resolve(base.candidate); rerr == nil {
-				if view, ok := matchCandidateView(candResp.Candidates, c.Ref().String()); ok {
-					base.candidate, found = view.Token, true
-				}
-			}
-		}
-		if !found {
-			available := make([]string, len(candResp.Candidates))
-			for i, c := range candResp.Candidates {
-				available[i] = c.Token
-				if c.Name != "" {
-					available[i] = fmt.Sprintf("%s (%s)", c.Name, c.Token)
-				}
-			}
-			return remoteAddBase{}, refusal.New("candidate %q not available on %s (available: %s); a served bind takes only a candidate configured on that server and listed for the actor", opts.Candidate, opts.Server, strings.Join(available, ", "))
-		}
+	base.first, err = firstSent(rt, opts)
+	if err != nil {
+		return remoteAddBase{}, err
 	}
 	return base, nil
 }
 
-func resolveRemoteCandidateFeatures(ctx context.Context, rt Runtime, opts AddOptions, subdir string) (remoteAddFeatures, error) {
+// firstSent is the candidate a round of opts' actor sends first: the named one,
+// else the first of the actor's list that is on. Which one runs is decided on the
+// server at each round, so a gate on this machine does not matter here.
+func firstSent(rt Runtime, opts AddOptions) (candidate.Candidate, error) {
+	role := store.Binding{Role: resolve.NormRole(opts.Role)}.WriterRole()
+	res, err := resolve.ResolveRole(rt.RoleRegistry(), rt.Candidates, nil, opts.Candidate, role)
+	if err == nil {
+		return res.Candidate, nil
+	}
+	if opts.Candidate != "" {
+		return candidate.Candidate{}, fmt.Errorf("%w %s: %w", ErrBadBuilder, opts.Candidate, err)
+	}
+	return candidate.Candidate{}, err
+}
+
+func resolveRemoteCandidateFeatures(ctx context.Context, rt Runtime, opts AddOptions, subdir string, first candidate.Candidate) (remoteAddFeatures, error) {
 	var feat remoteAddFeatures
 	// 4.5. feature probe: a requested --tier, label or custom --actor requires
 	// the server to advertise the matching feature before any binding is
@@ -308,13 +280,16 @@ func resolveRemoteCandidateFeatures(ctx context.Context, rt Runtime, opts AddOpt
 		if err := resolve.CheckTierCap(t, rt.Policy, opts.AllowYolo); err != nil {
 			return remoteAddFeatures{}, err
 		}
-		feat.wireTier = string(t)
+		feat.tier = string(t)
 	}
-	feat.wireRole = resolve.NormRole(opts.Role)
-	// The wire always names the actor; a default binding sends "builder".
-	feat.actor = feat.wireRole
-	if feat.actor == "" {
-		feat.actor = "builder"
+	feat.role = resolve.NormRole(opts.Role)
+	writer := store.Binding{Role: feat.role}.WriterRole()
+	var err error
+	if feat.shape, err = resolve.ActorShape(rt.RoleRegistry(), feat.role); err != nil {
+		return remoteAddFeatures{}, err
+	}
+	if feat.tier == "" {
+		feat.tier = string(resolve.ResolveTier("", first, rt.RoleRegistry(), writer))
 	}
 	who, err := rt.Remote.WhoAmI(ctx, opts.Server)
 	if err != nil {
@@ -336,12 +311,8 @@ func resolveRemoteCandidateFeatures(ctx context.Context, rt Runtime, opts AddOpt
 	if subdir != "" && !slices.Contains(who.Features, remote.FeatureSubdir) {
 		return remoteAddFeatures{}, fmt.Errorf("%w: server %s does not carry binding subdirectories (pre-subdir server); upgrade it or bind at the repository root", ErrServerPreTier, opts.Server)
 	}
-	// The client's actors never travel: the server resolves the
-	// actor against its own. A server too old to do that would ignore the
-	// field and run the default actor, so it is refused here -- before any
-	// branch, worktree or create call.
-	if feat.wireRole != "" && !slices.Contains(who.Features, remote.FeatureRoles) {
-		return remoteAddFeatures{}, fmt.Errorf("server %s does not run custom actors (actor %q); upgrade it", opts.Server, opts.Role)
+	if !slices.Contains(who.Features, remote.FeatureRoundSettings) {
+		return remoteAddFeatures{}, NoRoundSettingsError(opts.Server)
 	}
 
 	// A 409 means the server already has this binding for this client with no
@@ -353,7 +324,7 @@ func resolveRemoteCandidateFeatures(ctx context.Context, rt Runtime, opts AddOpt
 	// as its row's link; the fields are empty otherwise and the wire omits
 	// them, so a server without the feature sees a request it understands.
 	if slices.Contains(who.Features, remote.FeatureOrigin) {
-		inst, err := installation.Load(filepath.Dir(rt.Store.DBPath()))
+		inst, err := installation.Load(rt.Store.Root())
 		if err != nil {
 			return remoteAddFeatures{}, err
 		}
@@ -363,18 +334,23 @@ func resolveRemoteCandidateFeatures(ctx context.Context, rt Runtime, opts AddOpt
 
 	// The gate resolves exactly as the local path does: with the client's
 	// policy, the actor's role and the repository's own settings, read on the
-	// client for the tree the branch is cut from. The resolved value rides on
-	// the wire -- the field chains already use -- and is stored on the client
-	// mirror, so both sides read the same acceptance check.
+	// client for the tree the branch is cut from. It is stored on the mirror and
+	// sent with every round.
 	repoSet, err := RepoSettingsFor(ctx, rt, opts.Repo)
 	if err != nil {
 		return remoteAddFeatures{}, err
 	}
-	feat.gateRes = resolveGateFor(opts.Gate, opts.NoGate, rt.Policy, resolve.RoleChecks(rt.RoleRegistry(), store.Binding{Role: resolve.NormRole(opts.Role)}.WriterRole()), repoSet)
+	feat.gateRes = resolveGateFor(opts.Gate, opts.NoGate, rt.Policy, resolve.RoleChecks(rt.RoleRegistry(), writer), repoSet)
 	feat.gate = feat.gateRes.Command
-	// The regate resolves the same way, and for the same reason: the mirror
-	// and the served binding must agree on the repair budget.
-	feat.regate = ResolveRegate(opts.Regate, rt.Policy)
+	if feat.shape == store.ShapeReader {
+		// A reader round has no check and nothing to repair.
+		if opts.Gate != "" {
+			return remoteAddFeatures{}, refusal.BadInputf("--gate: a reader round has no check")
+		}
+		feat.gate = ""
+	} else {
+		feat.regate = ResolveRegate(opts.Regate, rt.Policy)
+	}
 	feat.trimpath = repoSet.Trimpath
 	return feat, nil
 }
@@ -394,17 +370,6 @@ func createAndMirrorBinding(ctx context.Context, rt Runtime, opts AddOptions, in
 		*branchCreated = true
 	}
 
-	// Saved under lock with the same pick log entry Add writes, carrying the
-	// candidate the server reported.
-	builderKind := ""
-	var cand candidate.Candidate
-	if view.Candidate != "" {
-		if ref, err := candidate.ParseRef(view.Candidate); err == nil {
-			builderKind = ref.Harness
-			cand = candidate.Candidate{Harness: ref.Harness, Provider: ref.Provider, Model: ref.Model}
-		}
-	}
-
 	b := store.Binding{
 		Name:   opts.Name,
 		CWD:    opts.Repo,
@@ -419,27 +384,20 @@ func createAndMirrorBinding(ctx context.Context, rt Runtime, opts AddOptions, in
 		Builder: store.Endpoint{
 			Mode:      store.ModeRemote,
 			Server:    opts.Server,
-			Kind:      builderKind,
+			Kind:      base.first.Harness,
 			AgentName: opts.Name,
 		},
-		BuilderCandidate: view.Candidate,
+		BuilderCandidate: base.first.Ref().String(),
+		BuilderPinned:    opts.Candidate != "",
 		Round:            1,
 		State:            store.StateActive,
-		Tier:             view.Tier,
-		// The gate the create request carried: the client's resolved check,
-		// recorded on the mirror so `relevo status` shows what the server runs.
-		Gate: feat.gate,
-		// The regate the create request carried, resolved the same way, so
-		// the mirror's repair budget matches the served binding's.
+		// What every round of this binding sends, so a later round runs with
+		// the tier, check, repairs and actor it was bound with.
+		Tier:   feat.tier,
+		Gate:   feat.gate,
 		Regate: feat.regate,
-		// The actor travels as the client asked it: the server resolved it
-		// against its own actors, and the mirror records it so
-		// `relevo status` shows it.
-		Role: feat.wireRole,
-		// The server's Shape decides how the round runs: "reader" for a
-		// reader binding, and "" from a server that predates the field, i.e.
-		// a writer.
-		Shape: view.Shape,
+		Role:   feat.role,
+		Shape:  feat.shape,
 		// rt.Git is guaranteed non-nil here (checked at the top of
 		// addRemote), and opts.Repo is the client's local checkout the
 		// branch and bundle are cut from -- the same "parent repo" concept
@@ -455,16 +413,13 @@ func createAndMirrorBinding(ctx context.Context, rt Runtime, opts AddOptions, in
 		// the client copy the server recorded is this row.
 		RecordID: feat.clientBindingID,
 	}
-	res := resolve.Resolution{Candidate: cand, How: resolve.HowExplicit, Placement: opts.Placement, Gate: feat.gateRes}
+	res := resolve.Resolution{Candidate: base.first, How: resolve.HowExplicit, Placement: opts.Placement, Gate: feat.gateRes}
 
 	if err := rt.Store.WithLock(func(tx *store.Tx) error {
 		if err := tx.Save(b); err != nil {
 			return err
 		}
-		if view.Candidate != "" {
-			return tx.AppendLog(b.Name, RemotePickEntry(rt.Now(), opts.Server, view.Candidate, opts.Candidate != "", 1, opts.Placement))
-		}
-		return nil
+		return tx.AppendLog(b.Name, RemotePickEntry(rt.Now(), opts.Server, b.BuilderCandidate, opts.Candidate != "", 1, opts.Placement))
 	}); err != nil {
 		return AddResult{}, fmt.Errorf("save remote binding: %w", err)
 	}
@@ -478,15 +433,14 @@ func createAndMirrorBinding(ctx context.Context, rt Runtime, opts AddOptions, in
 
 // RemotePickEntry is addRemote's and sendRemote's pick log entry: the same
 // shape pickEntry writes (DirToMasterMind, KindPick, Confirmed) but naming the
-// server and whether the token was named by the mastermind or picked by the
-// server's own policy -- ExplainResolution's "explicit, policy bypassed"
-// wording assumes a local resolveCandidate call that never ran here, so it
-// would misdescribe a token the server picked on its own. round is the round
-// the pick is filed under: 1 for a fresh binding, the sent round for a
-// `relevo send --candidate`. A placement appends its own clause; a zero
-// one leaves the sentence byte-identical.
+// server and whether the mastermind named the token or the server took it in
+// the order it was sent -- ExplainResolution's "explicit, policy bypassed"
+// wording assumes a local resolveCandidate call, so it would misdescribe that
+// pick. round is the round the pick is filed under: 1 for a fresh binding, the
+// sent round for a `relevo send --candidate`. A placement appends its own
+// clause; a zero one leaves the sentence byte-identical.
 func RemotePickEntry(now time.Time, server, token string, explicit bool, round int, placement resolve.PlacementResolution) store.LogEntry {
-	how := "server's pick"
+	how := "in the actor's order"
 	if explicit {
 		how = "explicit"
 	}

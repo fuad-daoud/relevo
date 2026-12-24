@@ -9,13 +9,11 @@ import (
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
-// Remote is the server surface a placement probe reads: identity and one
-// actor's answer. It mirrors the two methods the engine's client carries, so
-// the engine's client satisfies it structurally and resolution never names
-// the engine's client type.
+// Remote is the server surface a placement probe reads: what the server says of
+// itself. The engine's client satisfies it structurally, so resolution never
+// names the engine's client type.
 type Remote interface {
 	WhoAmI(ctx context.Context, server string) (remote.WhoAmI, error)
-	Actor(ctx context.Context, server, actor, candidate string) (remote.ActorView, error)
 }
 
 // Deps is what the resolution code reads from its caller, beyond what
@@ -33,6 +31,6 @@ type Deps struct {
 	// GitDirAt reports whether ref names a directory at path; nil means judge
 	// the disk alone, matching the current nil-Git branch.
 	GitDirAt func(ctx context.Context, dir, ref, path string) (bool, error)
-	// Config is the database-backed config store; nil means no saved workflows.
+	// Config is the database-backed config store; nil means none was opened.
 	Config *config.Store
 }

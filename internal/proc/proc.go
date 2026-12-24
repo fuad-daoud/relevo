@@ -29,15 +29,18 @@ const DefaultKillGrace = 5 * time.Second
 
 // ReapFragment, SampleAggFragment, PressureTotalFragment and supervisorScript
 // are aliases of the spawn package's exported script fragments, which live in
-// internal/spawn so the cross-platform isolate core can name them without
-// importing this unix-only package. The names stay so this package's
-// buildArgv and its tests read unchanged.
+// internal/spawn so a cross-platform package can name them without importing
+// this unix-only one.
 const (
 	ReapFragment          = spawn.ReapFragment
 	SampleAggFragment     = spawn.SampleAggFragment
 	PressureTotalFragment = spawn.PressureTotalFragment
 	supervisorScript      = spawn.SupervisorScript
 )
+
+// supervisorName is the supervisor's $0. FindByToken tells the runner from its
+// children by it.
+const supervisorName = "relevo-supervisor"
 
 type probeState int
 
@@ -97,6 +100,8 @@ type Runner struct {
 var _ spawn.Runner = (*Runner)(nil)
 
 var _ spawn.ScopeProber = (*Runner)(nil)
+
+var _ spawn.TokenFinder = (*Runner)(nil)
 
 func New() *Runner { return &Runner{} }
 
@@ -169,7 +174,7 @@ func buildArgv(spec spawn.ProcSpec, bin string) []string {
 	if spec.Scope != nil {
 		want = ScopeUnitFileName(spec.Scope.Unit)
 	}
-	head := []string{"/bin/sh", "-c", supervisorScript, "relevo-supervisor", want}
+	head := []string{"/bin/sh", "-c", supervisorScript, supervisorName, want}
 	if spec.Scope != nil && spec.Scope.AffinityCPUs != "" {
 		head = append(head, "taskset", "-c", spec.Scope.AffinityCPUs)
 	}
@@ -182,26 +187,19 @@ func buildArgv(spec spawn.ProcSpec, bin string) []string {
 
 // buildCmd assembles the exec.Cmd for a spec resolved against bin: the spec's
 // own TmpDir beats tmpDir. It is pure -- no file is opened and no process
-// started -- so the credential and environment rules can be pinned without spawning.
+// started -- so the environment rules can be pinned without spawning.
 func buildCmd(spec spawn.ProcSpec, bin, tmpDir string) *exec.Cmd {
 	argv := buildArgv(spec, bin)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = spec.Dir
-	cmd.Env = spawnEnv(os.Environ(), spec.Env, spec.Scope, spec.DenyEnv, spec.TmpDir, tmpDir)
-	cmd.Stdin = nil
-	cmd.SysProcAttr = sysProcAttr(spec)
-	return cmd
-}
-
-// sysProcAttr is the process attribute block a spec starts with: a new session
-// always, so Kill's process group is the child's own, and the tenant credential
-// only when one was asked for.
-func sysProcAttr(spec spawn.ProcSpec) *syscall.SysProcAttr {
-	attr := &syscall.SysProcAttr{Setsid: true}
-	if spec.Credential != nil {
-		attr.Credential = &syscall.Credential{Uid: spec.Credential.UID, Gid: spec.Credential.GID}
+	cmd.Env = spawnEnv(os.Environ(), spec.Env, spec.Scope, spec.TmpDir, tmpDir)
+	if spec.Token != "" {
+		cmd.Env = append(cmd.Env, spawn.TokenEnv+"="+string(spec.Token))
 	}
-	return attr
+	cmd.Stdin = nil
+	// A new session, so Kill's process group is the child's own.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return cmd
 }
 
 // Start launches spec under a detached supervisor and returns its handle
@@ -373,17 +371,15 @@ func (r *Runner) resolveScope(ctx context.Context, spec spawn.ProcSpec) spawn.Pr
 
 // spawnEnv adds the GOMAXPROCS, temp-dir and fsmonitor entries and filters the
 // parent so the child sees exactly one of each; the full-slice expressions
-// copy, so extra, the package's DeniedEnv and the spec's DenyEnv are never
-// written in place.
-func spawnEnv(parent, extra []string, scope *spawn.ScopeSpec, specDeny []string, specDir, runnerDir string) []string {
+// copy, so extra and the package's DeniedEnv are never written in place.
+func spawnEnv(parent, extra []string, scope *spawn.ScopeSpec, specDir, runnerDir string) []string {
 	add := goMaxProcsEnv(parent, extra, scope)
 	tmpAdd, tmpDeny := tmpDirEnv(parent, extra, specDir, runnerDir)
 	env := append(extra[:len(extra):len(extra)], add...)
 	env = append(env[:len(env):len(env)], tmpAdd...)
 	env = append(env[:len(env):len(env)], gitNoFsmonitorEnv(parent, env)...)
 
-	deny := append(DeniedEnv[:len(DeniedEnv):len(DeniedEnv)], specDeny...)
-	deny = append(deny, "GIT_CONFIG_COUNT")
+	deny := append(DeniedEnv[:len(DeniedEnv):len(DeniedEnv)], "GIT_CONFIG_COUNT")
 	if len(add) > 0 {
 		deny = append(deny[:len(deny):len(deny)], "GOMAXPROCS")
 	}

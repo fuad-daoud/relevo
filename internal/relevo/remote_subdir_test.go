@@ -41,6 +41,7 @@ func remoteSubdirAdd(t *testing.T, fg *fakeGit, fr *fakeRemote) (AddResult, erro
 	t.Helper()
 	rt := newTestRuntime(t, fg)
 	rt.Remote = fr
+	rt.Candidates = haikuSet(t)
 	return Add(context.Background(), rt, AddOptions{
 		Name: "api", Server: "zen", Repo: "/fake/repo", MasterMindID: testMasterMindName,
 	})

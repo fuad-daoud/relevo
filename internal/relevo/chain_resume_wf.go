@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"strconv"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/refusal"
+	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/resolve"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/workflow"
@@ -23,34 +25,45 @@ var chainResumePostWriteHook func(tx *store.Tx, c db.ChainRow) error
 
 // chainResumeWorkflow continues a halted or stopped chain: it re-enters the
 // engine step -- or the one --from names -- applies --param and the old flags
-// to the stored definition, creates the members the params brought in, and
-// runs the resumed action.
+// to the stored definition, gives the chain the machine's current settings,
+// creates the members the params brought in, and runs the resumed action.
 func chainResumeWorkflow(ctx context.Context, rt Runtime, c db.ChainRow, opts ResumeOptions) (ChainResult, error) {
-	def, before, from, set, merged, repins, err := chainResumePreflight(ctx, rt, c, opts)
+	rt, plan, err := chainResumePreflight(ctx, rt, c, opts)
 	if err != nil {
 		return ChainResult{}, err
 	}
-	out, err := chainResumeCommitWorkflow(ctx, rt, opts, def, before, from, set, merged, repins)
+	out, err := chainResumeCommitWorkflow(ctx, rt, opts, plan)
 	if err != nil {
 		return ChainResult{}, err
 	}
 	return chainResumePostGate(ctx, rt, out, opts)
 }
 
+// chainResumePlan is everything a resume resolved before it writes.
+type chainResumePlan struct {
+	def    workflow.Definition
+	before workflow.State
+	// from is the step to enter, "" for the one the chain is at.
+	from string
+	set  chain.Settings
+	// params are the workflow params this resume gave.
+	params map[string]string
+	// rounds replace what the chain's rounds ran with.
+	rounds remote.ChainRoundSettings
+	repins chainResumeRepins
+}
+
 // chainResumePreflight runs every refusal and resolution a resume needs before
 // writing: the gates, the row's definition and state, the settings, the
-// merged params, and the reroute. Nothing is written.
-func chainResumePreflight(ctx context.Context, rt Runtime, c db.ChainRow, opts ResumeOptions) (workflow.Definition, workflow.State, string, chain.Settings, map[string]string, chainResumeRepins, error) {
-	fail := func(err error) (workflow.Definition, workflow.State, string, chain.Settings, map[string]string, chainResumeRepins, error) {
-		return workflow.Definition{}, workflow.State{}, "", chain.Settings{}, nil, chainResumeRepins{}, err
-	}
+// merged params, and the reroute. Nothing is written. The returned runtime runs
+// the chain with the settings it will be given.
+func chainResumePreflight(ctx context.Context, rt Runtime, c db.ChainRow, opts ResumeOptions) (Runtime, chainResumePlan, error) {
+	fail := func(err error) (Runtime, chainResumePlan, error) { return rt, chainResumePlan{}, err }
 	if err := resumeRefusal(c); err != nil {
 		return fail(err)
 	}
-	// A child's resume needs its parent able to follow it back into the fork,
-	// so the parent is asked first and nothing is written on a refusal.
-	if err := chainForkParentGate(rt, c); err != nil {
-		return fail(err)
+	if why := chain.CannotRun(c); why != "" {
+		return fail(refusal.New("chain %s cannot be resumed: %s", c.Name, why))
 	}
 	// A gate change on a server-run writer must reach that server's binding, so
 	// it is refused where the server cannot take it. The delivering push waits
@@ -68,54 +81,24 @@ func chainResumePreflight(ctx context.Context, rt Runtime, c db.ChainRow, opts R
 	}
 	// The row's definition and state, migrated onto the engine when the row
 	// predates it, so a resume never answers internal on a human-readable row.
-	c, def, before, err := chainResumeWorkflowRow(rt, c)
-	if err != nil {
+	var plan chainResumePlan
+	var err error
+	if c, plan.def, plan.before, err = chainResumeWorkflowRow(rt, c); err != nil {
 		return fail(err)
 	}
-	set, err := resumeSettings(rt, c, opts)
-	if err != nil {
+	if plan.set, err = resumeSettings(rt, c, opts); err != nil {
 		return fail(err)
 	}
-	// A parent on a fork cannot re-enter the fork step: entering it starts the
-	// children a second time. So a fork with a child still standing is refused
-	// here, before anything is written and before the end delivery is
-	// superseded: the human resumes the child instead.
-	if err := chainForkResumeRefusal(c, before); err != nil {
+	if plan.def, plan.params, err = chainResumeDefinition(rt, plan.def, opts); err != nil {
 		return fail(err)
 	}
-	// A parent's resume answers the earned join by running the merge, which
-	// discards re-pins, so a pin would be silently ignored. It is refused
-	// instead, before anything is written.
-	if len(opts.Candidates) > 0 && len(before.Awaiting.Children) > 0 {
-		return fail(refusal.New("chain %s is halted at the fork join %q: --candidate on a fork-parent resume is refused; the pin was not applied", c.Name, before.Awaiting.Step))
-	}
-	// The old flags fill the params exactly as a start's do, so a resume can
-	// replace the check or the budgets the chain runs under.
-	flagParams, err := chainResumeFlagParams(def, rt, opts)
-	if err != nil {
+	if rt, plan, err = chainResumeRounds(rt, c, plan, opts); err != nil {
 		return fail(err)
-	}
-	merged := map[string]string{}
-	for key, value := range flagParams {
-		merged[key] = value
-	}
-	for key, value := range opts.Params {
-		merged[key] = value
-	}
-	if len(merged) > 0 {
-		if def, err = workflow.WithParams(def, merged); err != nil {
-			return fail(refusal.New("%v", err))
-		}
-		given := workflow.Given{Plans: len(before.Iter["plans"].Items) > 0}
-		if err := chainValidateWorkflow(rt, def, given); err != nil {
-			return fail(err)
-		}
 	}
 	// A re-pin resolves against the merged definition, so a pin given
 	// alongside an actor flag serves the resumed actor. The resolution is
 	// read-only; the overlay waits for the commit under the state lock.
-	repins, err := resolveChainResumeRepins(rt, c, def, opts)
-	if err != nil {
+	if plan.repins, err = resolveChainResumeRepins(rt, c, plan.def, plan.rounds, opts); err != nil {
 		return fail(err)
 	}
 	// A resume replacing the check on a zero-budget repair-arm halt goes back
@@ -125,8 +108,8 @@ func chainResumePreflight(ctx context.Context, rt Runtime, c db.ChainRow, opts R
 	// plain resume on a pass-while-red halt goes back to its gate, keeping
 	// every spent visit. The refusal lands here, before the delivery below is
 	// superseded and before the lock writes anything.
-	from, keep, err := chainResumeReroute(ctx, rt, c, def, before, opts)
-	if err != nil {
+	var keep resumeKeep
+	if plan.from, keep, err = chainResumeReroute(ctx, rt, c, plan.def, plan.before, opts); err != nil {
 		return fail(err)
 	}
 	// A human has looked at the plan: every budget starts fresh, as a resume
@@ -134,21 +117,42 @@ func chainResumePreflight(ctx context.Context, rt Runtime, c db.ChainRow, opts R
 	// reroute keeps the arm's count, and a red-gate reroute keeps every
 	// count, so a repeat red re-halts on the same budget instead of opening
 	// a repair round.
-	before.Visits = chainResumeVisits(before, keep)
-	return def, before, from, set, merged, repins, nil
+	plan.before.Visits = chainResumeVisits(plan.before, keep)
+	return rt, plan, nil
+}
+
+// chainResumeDefinition is def with the params this resume gave, and those
+// params. The old flags fill them exactly as a start's do, so a resume can
+// replace the check or the budgets the chain runs under.
+func chainResumeDefinition(rt Runtime, def workflow.Definition, opts ResumeOptions) (workflow.Definition, map[string]string, error) {
+	params, err := chainResumeFlagParams(def, rt, opts)
+	if err != nil {
+		return def, nil, err
+	}
+	maps.Copy(params, opts.Params)
+	if len(params) == 0 {
+		return def, params, nil
+	}
+	if def, err = workflow.WithParams(def, params); err != nil {
+		return def, nil, refusal.New("%v", err)
+	}
+	return def, params, nil
 }
 
 // chainResumeCommitWorkflow applies the resumed engine step under the state
 // lock.
-func chainResumeCommitWorkflow(ctx context.Context, rt Runtime, opts ResumeOptions, def workflow.Definition, before workflow.State, from string, set chain.Settings, merged map[string]string, repins chainResumeRepins) (ChainResult, error) {
+func chainResumeCommitWorkflow(ctx context.Context, rt Runtime, opts ResumeOptions, plan chainResumePlan) (ChainResult, error) {
 	var out ChainResult
 	err := rt.Store.WithLock(func(tx *store.Tx) error {
-		res, lerr := chainResumeLocked(ctx, rt, tx, opts, def, before, from, set, merged, repins)
-		if lerr != nil {
-			return lerr
+		prep, err := chainResumePrepareLocked(ctx, rt, tx, opts, plan)
+		if err != nil {
+			return err
 		}
-		out = res
-		return nil
+		if prep, err = chainResumeCommitLocked(ctx, rt, tx, prep, plan, opts); err != nil {
+			return err
+		}
+		out, err = chainResumeApplyActionsLocked(ctx, rt, tx, opts, prep, plan)
+		return err
 	})
 	if err != nil {
 		return ChainResult{}, err
@@ -198,7 +202,9 @@ func chainResumeCommitRow(tx *store.Tx, row *db.ChainRow, def workflow.Definitio
 // chainResumePrepared is what the locked resume carries between its phases:
 // the row, the resumed engine state with its actions, and the undo facts.
 type chainResumePrepared struct {
-	row       db.ChainRow
+	row db.ChainRow
+	// before is the state the resume found, with the mark it goes on with.
+	before    workflow.State
 	resumed   workflow.State
 	acts      []workflow.Action
 	snap      *chainResumeSnapshot
@@ -209,27 +215,12 @@ type chainResumePrepared struct {
 	manualRound int
 }
 
-func chainResumeLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, def workflow.Definition, before workflow.State, from string, set chain.Settings, merged map[string]string, repins chainResumeRepins) (ChainResult, error) {
-	prep, handled, res, err := chainResumePrepareLocked(ctx, rt, tx, opts, def, before, from, set, merged)
-	if err != nil {
-		return ChainResult{}, err
-	}
-	if handled {
-		return res, nil
-	}
-	if prep, err = chainResumeCommitLocked(ctx, rt, tx, prep, def, before, set, merged, repins); err != nil {
-		return ChainResult{}, err
-	}
-	return chainResumeApplyActionsLocked(ctx, rt, tx, opts, prep, def, before)
-}
-
 // chainResumePrepareLocked loads the row and resolves the resumed engine
-// state, still inside the caller's lock. Nothing is written yet, so its
-// errors return plain — except the fork-parent handled path, which answers
-// the earned join through chainForkResumeParent before returning handled=true.
-func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, def workflow.Definition, before workflow.State, from string, set chain.Settings, merged map[string]string) (chainResumePrepared, bool, ChainResult, error) {
-	fail := func(err error) (chainResumePrepared, bool, ChainResult, error) {
-		return chainResumePrepared{}, false, ChainResult{}, err
+// state, still inside the caller's lock. Nothing that an undo would take back
+// is written yet, so its errors return plain.
+func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, plan chainResumePlan) (chainResumePrepared, error) {
+	fail := func(err error) (chainResumePrepared, error) {
+		return chainResumePrepared{}, err
 	}
 	row, err := tx.Chain(opts.Name)
 	if err != nil {
@@ -238,10 +229,8 @@ func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opt
 	if err := resumeRefusal(row); err != nil {
 		return fail(err)
 	}
-	if handled, res, err := chainForkResumeParent(ctx, rt, tx, row, def, before); err != nil {
+	if err := chainResumeUnsettled(ctx, rt, tx, row); err != nil {
 		return fail(err)
-	} else if handled {
-		return chainResumePrepared{}, true, res, nil
 	}
 	snap, err := newChainResumeSnapshot(tx, row)
 	if err != nil {
@@ -251,23 +240,14 @@ func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opt
 	if err != nil {
 		return fail(err)
 	}
-	settingsJSON, err := json.Marshal(set)
-	if err != nil {
-		return fail(fmt.Errorf("encode chain %s settings: %w", row.Name, err))
+	if err := setChainSettings(&row, plan.set, plan.rounds); err != nil {
+		return fail(err)
 	}
-	row.SettingsJSON = settingsJSON
-	closed, err := chainResumeClosed(ctx, rt, tx, row, before)
+	closed, sameRound, err := chainResumeClose(ctx, rt, tx, row, plan.def, plan.before, opts.From, plan.from)
 	if err != nil {
 		return fail(err)
 	}
-	sameRound := false
-	if closed == nil && opts.From == "" {
-		if closed, err = chainResumeDirtyRecovery(ctx, rt, tx, row, before); err != nil {
-			return fail(err)
-		}
-		sameRound = closed != nil
-	}
-	resumed, acts, err := workflow.Resume(def, before, workflow.ResumeOpts{From: from, Closed: closed, SameRound: sameRound})
+	resumed, acts, err := workflow.Resume(plan.def, plan.before, workflow.ResumeOpts{From: plan.from, Closed: closed, SameRound: sameRound})
 	if err != nil {
 		return fail(refusal.New("%v", err))
 	}
@@ -275,28 +255,73 @@ func chainResumePrepareLocked(ctx context.Context, rt Runtime, tx *store.Tx, opt
 	if closed != nil && !sameRound {
 		manualRound = closed.Round
 	}
-	return chainResumePrepared{row: row, resumed: resumed, acts: acts, snap: snap, toConfirm: toConfirm, manualRound: manualRound}, false, ChainResult{}, nil
+	before := plan.before
+	before.Starting = chainResumeStarting(before, acts, plan.from == "" && manualRound == 0)
+	if err := chainResumeRefuseMarked(tx, row, plan.before.Starting, before.Starting); err != nil {
+		return fail(err)
+	}
+	resumed.Closed, resumed.Starting = nil, nil
+	return chainResumePrepared{row: row, before: before, resumed: resumed, acts: acts, snap: snap, toConfirm: toConfirm, manualRound: manualRound}, nil
+}
+
+// chainResumeClose returns the close a resume feeds, nil for none, and whether it is the
+// one the chain awaits already. A round that was sent while the chain was down comes
+// first, then the close that the chain was broken off in, then one whose uncommitted work
+// has been committed since.
+func chainResumeClose(ctx context.Context, rt Runtime, tx *store.Tx, row db.ChainRow, def workflow.Definition, before workflow.State, asked, from string) (closed *workflow.Event, same bool, err error) {
+	if closed, err = chainResumeClosed(ctx, rt, tx, row, before); closed != nil || err != nil || asked != "" {
+		return closed, false, err
+	}
+	if from == "" && chainBrokenOff(before) {
+		closed, err = chainAwaitedClose(ctx, rt, tx, row, def, before)
+		if closed != nil && closed.Kind == workflow.EventStopped {
+			closed = nil
+		}
+		return closed, closed != nil, err
+	}
+	closed, err = chainResumeDirtyRecovery(ctx, rt, tx, row, before)
+	return closed, closed != nil, err
+}
+
+// chainResumeStarting is the mark a resume goes on with: that of the start the chain was
+// broken off in, where the resume leads to it again. Any other start is marked before
+// there is a round or a run, so that no resume, and no chain's own start, is lost between
+// its first write and that.
+func chainResumeStarting(before workflow.State, acts []workflow.Action, again bool) *workflow.Awaiting {
+	act, ok := chainFirstStart(acts)
+	if !ok {
+		return nil
+	}
+	if m := before.Starting; again && m != nil && m.Step == act.Step && m.Member == act.Actor {
+		return m
+	}
+	return &workflow.Awaiting{Step: act.Step, Member: act.Actor}
 }
 
 // chainResumeCommitLocked writes the resumed row, still inside the caller's
-// lock: the added members, the raised caps, and the committed engine state.
+// lock: the added members, what every member runs with, the raised caps, and the
+// committed engine state.
 // Every error goes through snap.restore.
-func chainResumeCommitLocked(ctx context.Context, rt Runtime, tx *store.Tx, prep chainResumePrepared, def workflow.Definition, before workflow.State, set chain.Settings, merged map[string]string, repins chainResumeRepins) (chainResumePrepared, error) {
+func chainResumeCommitLocked(ctx context.Context, rt Runtime, tx *store.Tx, prep chainResumePrepared, plan chainResumePlan, opts ResumeOptions) (chainResumePrepared, error) {
 	row := prep.row
-	if len(merged) > 0 {
+	plans := len(plan.before.Iter["plans"].Items)
+	if len(plan.params) > 0 {
 		var err error
-		if row, err = chainResumeAddMembers(ctx, rt, tx, row, def, prep.snap); err != nil {
+		if row, err = chainResumeSyncMembers(ctx, rt, tx, row, plan.def, prep.snap, opts); err != nil {
 			return chainResumePrepared{}, prep.snap.restore(tx, err)
 		}
 	}
 	// The re-pin lands after the adds and swaps, so a pin given alongside
 	// an actor flag or a phase flag wins over the policy pick the sync
 	// stored. It touches re-pinned parts only; the rest keep their stored
-	// candidate verbatim.
-	if err := chainResumeApplyRepins(ctx, rt, tx, row, repins, set, len(before.Iter["plans"].Items), prep.snap); err != nil {
+	// candidate while the new settings have it.
+	if err := chainResumeApplyRepins(ctx, rt, tx, row, plan.repins, plan.set, plans, prep.snap); err != nil {
 		return chainResumePrepared{}, prep.snap.restore(tx, err)
 	}
-	if err := chainResumeRaiseCaps(tx, row, len(before.Iter["plans"].Items), set); err != nil {
+	if err := chainResumeRefreshMembers(ctx, rt, tx, row, plan, prep.snap); err != nil {
+		return chainResumePrepared{}, prep.snap.restore(tx, err)
+	}
+	if err := chainResumeRaiseCaps(tx, row, plans, plan.set); err != nil {
 		return chainResumePrepared{}, prep.snap.restore(tx, err)
 	}
 	for _, act := range prep.acts {
@@ -304,13 +329,22 @@ func chainResumeCommitLocked(ctx context.Context, rt Runtime, tx *store.Tx, prep
 			continue
 		}
 		if name, merr := chainFlowMemberName(tx, row, act.Actor); merr == nil {
+			if _, started, _ := chainStartedRound(tx, name, prep.before, act); started {
+				break
+			}
 			if rerr := resumeOpenRoundRefusal(tx, row, name); rerr != nil {
 				return chainResumePrepared{}, prep.snap.restore(tx, rerr)
 			}
 		}
 		break
 	}
-	if err := chainResumeCommitRow(tx, &row, def, prep.resumed, rt.Now().UTC()); err != nil {
+	// After the last refusal: a refused resume leaves the check to the next one.
+	if err := chainResumeEndOtherChecks(ctx, rt, tx, row, prep.acts); err != nil {
+		return chainResumePrepared{}, prep.snap.restore(tx, err)
+	}
+	committed := prep.resumed
+	committed.Starting = prep.before.Starting
+	if err := chainResumeCommitRow(tx, &row, plan.def, committed, rt.Now().UTC()); err != nil {
 		return chainResumePrepared{}, prep.snap.restore(tx, err)
 	}
 	if chainResumePostWriteHook != nil {
@@ -323,31 +357,31 @@ func chainResumeCommitLocked(ctx context.Context, rt Runtime, tx *store.Tx, prep
 }
 
 // chainResumeApplyActionsLocked runs the resume's actions and settles its
-// deliveries, still inside the caller's lock. Every error goes through
-// snap.restore.
-func chainResumeApplyActionsLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, prep chainResumePrepared, def workflow.Definition, before workflow.State) (ChainResult, error) {
+// deliveries, still inside the caller's lock. Every error stops what an action
+// started and goes through snap.restore.
+func chainResumeApplyActionsLocked(ctx context.Context, rt Runtime, tx *store.Tx, opts ResumeOptions, prep chainResumePrepared, plan chainResumePlan) (ChainResult, error) {
 	row := prep.row
 	resumed := prep.resumed
 	gateChanged := chainResumeChangesGate(opts)
+	undo := func(err error) error {
+		return prep.snap.restore(tx, prep.snap.stopStarted(ctx, rt, tx, err))
+	}
 	for _, act := range prep.acts {
-		if err := chainResumeRunAction(ctx, rt, tx, row, def, before, &resumed, act, gateChanged, prep.manualRound); err != nil {
-			return ChainResult{}, prep.snap.restore(tx, err)
+		if err := chainResumeRunAction(ctx, rt, tx, row, plan.def, prep.before, &resumed, act, gateChanged, prep.manualRound); err != nil {
+			return ChainResult{}, undo(err)
 		}
 	}
 	if err := confirmPendingChainDeliveries(tx, prep.toConfirm); err != nil {
-		return ChainResult{}, prep.snap.restore(tx, err)
+		return ChainResult{}, undo(err)
 	}
 	members, err := chainFlowStoredMembers(tx, row)
 	if err != nil {
-		return ChainResult{}, prep.snap.restore(tx, err)
+		return ChainResult{}, undo(err)
 	}
 	if current, cerr := tx.Chain(opts.Name); cerr == nil {
 		row = current
 	}
-	if err := chainForkParentReopen(rt, tx, row); err != nil {
-		return ChainResult{}, prep.snap.restore(tx, err)
-	}
-	return ChainResult{Chain: row, Members: members, Plans: len(before.Iter["plans"].Items), ManualRound: prep.manualRound}, nil
+	return ChainResult{Chain: row, Members: members, Plans: len(plan.before.Iter["plans"].Items), ManualRound: prep.manualRound}, nil
 }
 
 // chainResumeFlagParams translates a resume's old flags into workflow params,
@@ -422,6 +456,12 @@ func chainResumeClosed(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 	if newest <= st.Awaiting.Round {
 		return nil, nil
 	}
+	// The round the chain was starting is its next step, and not one a human sent.
+	if m := st.Starting; m != nil && m.Member == st.Awaiting.Member && m.Round == newest {
+		if _, started, err := chainStartedRound(tx, member, st, workflow.Action{Step: m.Step, Actor: m.Member}); err != nil || started {
+			return nil, err
+		}
+	}
 	return chainResumeRoundClose(ctx, rt, tx, c, member, newest)
 }
 
@@ -439,6 +479,11 @@ func chainResumeRoundClose(ctx context.Context, rt Runtime, tx *store.Tx, c db.C
 	if err != nil {
 		return nil, err
 	}
+	return chainRoundCloseEvent(ctx, rt, tx, c, member, entry, body)
+}
+
+// chainRoundCloseEvent is the step_closed of a member's closed round, from its report entry.
+func chainRoundCloseEvent(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, member string, entry store.LogEntry, body []byte) (*workflow.Event, error) {
 	b, err := tx.Load(member)
 	if err != nil {
 		return nil, err
@@ -446,9 +491,9 @@ func chainResumeRoundClose(ctx context.Context, rt Runtime, tx *store.Tx, c db.C
 	// The close path reads the carried round, so the binding is handed the
 	// round that closed rather than the pull-advanced round: a reader's block
 	// lives in its stream, and the artifacts belong to the closed round.
-	b.Round = newest
+	b.Round = entry.Round
 	ev, err := chainEventFromCloseWF(ctx, rt, tx, c, b, chainCloseWF{
-		Body: body, Path: entry.Path, Outcome: entry.Outcome, Round: newest,
+		Body: body, Path: entry.Path, Outcome: entry.Outcome, Round: entry.Round,
 	})
 	if err != nil {
 		return nil, err
@@ -461,14 +506,7 @@ func memberReportEntry(tx *store.Tx, name string, round int) (store.LogEntry, bo
 	if err != nil {
 		return store.LogEntry{}, false
 	}
-	var found store.LogEntry
-	ok := false
-	for _, e := range entries {
-		if e.Direction == store.DirToMasterMind && e.Kind == store.KindReport && e.Round == round {
-			found, ok = e, true
-		}
-	}
-	return found, ok
+	return lastReportEntry(entries, round)
 }
 
 // chainResumeRunAction performs one action a resume produced. A send re-running
@@ -526,12 +564,6 @@ func chainResumeStagedText(rt Runtime, tx *store.Tx, c db.ChainRow, before workf
 		return "", "", false
 	}
 	return name, string(body), true
-}
-
-// chainResumeAddMembers creates the members a resume's params brought in,
-// and swaps members whose actor differs.
-func chainResumeAddMembers(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, snap *chainResumeSnapshot) (db.ChainRow, error) {
-	return chainResumeSyncMembers(ctx, rt, tx, c, def, snap)
 }
 
 func chainFlowStoredMembers(tx *store.Tx, c db.ChainRow) ([]store.Binding, error) {

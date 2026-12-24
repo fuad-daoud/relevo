@@ -20,7 +20,7 @@ func TestServedChainPreflightRefusesUnsupportedTier(t *testing.T) {
 	rows["builder"] = roles.Row{Candidates: []string{testClaudeRef}, Tier: ptr("edit")}
 	rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
 
-	_, err := ServedChainPreflight(rt, servedChainRequest("shop"))
+	_, err := ServedChainPreflight(rt, servedChainRequest(t, rt, "shop", nil))
 	if !errors.Is(err, harness.ErrTierUnsupported) {
 		t.Fatalf("err = %v, want errors.Is(err, harness.ErrTierUnsupported)", err)
 	}

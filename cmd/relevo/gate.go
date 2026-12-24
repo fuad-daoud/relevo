@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/availability"
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/uplink"
@@ -171,22 +169,7 @@ func gateUnavailable(token, forFlag, reason string, asJSON bool) error {
 		fmt.Fprintln(os.Stderr, line)
 	}
 
-	askDaemonToSync()
-
 	return nil
-}
-
-// askDaemonToSync tells a running daemon to send the gate now rather than at the
-// end of the export debounce. It is best effort: a failure is not reported,
-// since the gate is recorded either way.
-func askDaemonToSync() {
-	shared, err := dialSyncVerb()
-	if err != nil {
-		return
-	}
-	if _, err := sendSyncVerb(context.Background(), shared, wire.SyncVerbAttempt, dbSyncVerbOptions{}); err != nil {
-		slog.Debug("gate: ask the daemon for an attempt", "err", err)
-	}
 }
 
 // gateAccounts reads the accounts the config loaded, or nil when there is no
@@ -277,11 +260,6 @@ func gateClear(subject string, asJSON bool) error {
 		if p, ok, _ := db.ReadDaemonPointer(d); ok && pidAlive(p.PID) {
 			_, _ = fmt.Fprint(notices, "note: a relevo serve daemon runs here with its own gates; use relevo gate --serve\n")
 		}
-	}
-
-	// A clear that lifted nothing has nothing to send.
-	if removed > 0 {
-		askDaemonToSync()
 	}
 
 	return nil

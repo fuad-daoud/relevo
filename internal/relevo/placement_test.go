@@ -68,7 +68,6 @@ func TestAddPlacementPicksTheServer(t *testing.T) {
 
 	ctx := context.Background()
 	fr := &fakeRemote{
-		whoAmIResp:        remote.WhoAmI{Features: []string{remote.FeaturePlacement}},
 		createBindingResp: remote.BindingView{Name: "api", Candidate: testClaudeRef, Tier: "edit"},
 	}
 	rt, _ := placementAddRuntime(t, fr, "zen", "local")
@@ -84,8 +83,8 @@ func TestAddPlacementPicksTheServer(t *testing.T) {
 	if !reflect.DeepEqual(res.Resolution.Placement, want) {
 		t.Fatalf("placement = %+v, want %+v", res.Resolution.Placement, want)
 	}
-	if !slicesContains(fr.calls, "Actor:zen:builder:") {
-		t.Fatalf("calls = %v, want the actor probe on zen", fr.calls)
+	if !slicesContains(fr.calls, "WhoAmI:zen") {
+		t.Fatalf("calls = %v, want the probe on zen", fr.calls)
 	}
 }
 
@@ -95,10 +94,10 @@ func TestAddPlacementPrefersTheServerWhenLocalIsGated(t *testing.T) {
 	ctx := context.Background()
 	fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "api", Candidate: testClaudeRef}}
 	rt, _ := placementAddRuntime(t, fr, "local", "zen")
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{{
+	if err := rt.Gates.Record([]availability.Entry{{
 		Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "relevo",
-	}}}); err != nil {
-		t.Fatalf("SaveLedger: %v", err)
+	}}...); err != nil {
+		t.Fatalf("Record: %v", err)
 	}
 
 	res, err := Add(ctx, rt, AddOptions{Name: "api", Repo: "/fake/repo", MasterMindID: testMasterMindName})

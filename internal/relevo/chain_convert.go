@@ -164,7 +164,7 @@ func chainLegacyFacts(tx *store.Tx, c db.ChainRow) (workflow.Legacy, []db.ChainM
 			continue
 		}
 		b, err := tx.Load(name)
-		if errors.Is(err, store.ErrNotFound) {
+		if memberGone(err) {
 			continue
 		}
 		if err != nil {

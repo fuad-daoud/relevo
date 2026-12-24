@@ -16,23 +16,9 @@ import (
 )
 
 // chainCloseWF is the close of a workflow chain's member round: the facts the
-// workflow engine needs to build the step_closed its state awaits.
-type chainCloseWF struct {
-	Body    []byte
-	Path    string
-	Outcome string
-	Stopped bool
-	// Note is the close's own note, folded into a non-done builder's reason
-	// when its report names no source.
-	Note string
-	// Round is the round that closed. The caller advances the binding before
-	// the chain moves, so the event names the round the step awaited.
-	Round int
-	// DirtyCommit is the round's uncommitted-work snapshot commit, from the
-	// pulled view the close was built on. "" says only that no fact was
-	// carried; the gate decides for a tree this machine does not own.
-	DirtyCommit string
-}
+// workflow engine needs to build the step_closed its state awaits. It is the type the
+// binding keeps it in until the chain has been moved on by it.
+type chainCloseWF = store.OwedChainClose
 
 // chainEventFromCloseWF maps one member close onto the workflow event the
 // engine reads. A stopped close is the engine's stopped event; any other
@@ -58,7 +44,7 @@ func chainEventFromCloseWF(ctx context.Context, rt Runtime, tx *store.Tx, c db.C
 	}
 	ev.Kind = workflow.EventStepClosed
 
-	info, _ := rt.RoleRegistry().ActorInfo(actor)
+	info, _ := rt.forRound(b).RoleRegistry().ActorInfo(actor)
 	outs := info.Outputs
 	bodies := chainOutcomeBodies(rt, b, round, wf.Body)
 	values, reason := workflow.ParseOutcomes(outs, bodies...)
@@ -309,7 +295,7 @@ func chainReaderCloseOutcome(rt Runtime, tx *store.Tx, b store.Binding, round in
 	if actor == "" {
 		actor = b.WriterRole()
 	}
-	info, _ := rt.RoleRegistry().ActorInfo(actor)
+	info, _ := rt.forRound(b).RoleRegistry().ActorInfo(actor)
 	bodies := chainOutcomeBodies(rt, b, round, body)
 	if _, reason := workflow.ParseOutcomes(info.Outputs, bodies...); reason != "" {
 		return ""

@@ -11,11 +11,10 @@ import (
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/roles"
-	"github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
 
-// Section names one config_doc row. Only the sections in sectionFile have an
+// Section names one part of the settings. Only the sections in sectionFile have an
 // import file, and FileName returns "" for the rest.
 type Section string
 
@@ -28,15 +27,16 @@ const (
 	Roles      Section = "roles"
 	Prices     Section = "prices"
 	Servers    Section = "servers"
-	Hooks      Section = "hooks"
-	Workflows  Section = "workflows"
-	Repos      Section = "repos"
-	Sync       Section = "sync"
+	// Workflows holds workflow definitions earlier releases saved. Nothing reads
+	// them, so any body is valid; the section stays listed because an export, an
+	// import or an unrelated write must carry what the user stored.
+	Workflows Section = "workflows"
+	Repos     Section = "repos"
 )
 
 // Sections is the order an import checks and stores the sections, and the order
 // EncodeDoc and DiffDocs render them.
-var Sections = []Section{Candidates, Agents, Actors, Accounts, Policy, Roles, Prices, Servers, Hooks, Workflows, Repos, Sync}
+var Sections = []Section{Candidates, Agents, Actors, Accounts, Policy, Roles, Prices, Servers, Workflows, Repos}
 
 // sectionFile maps a section to the file it is imported from.
 var sectionFile = map[Section]string{
@@ -49,7 +49,7 @@ var sectionFile = map[Section]string{
 
 func FileName(sec Section) string { return sectionFile[sec] }
 
-const SecretClientKey = "client.key"
+const SecretClientKey = db.ClientKey
 
 const (
 	clientKeyFile = "client.key"
@@ -57,8 +57,7 @@ const (
 	aliasesFile   = "aliases.json"
 )
 
-// Files returns the file names a config dir may hold and ImportFiles consumes, without
-// the hooks directory.
+// Files returns the file names a config dir may hold and ImportFiles consumes.
 func Files() []string {
 	files := make([]string, 0, len(Sections)+1)
 	for _, sec := range Sections {
@@ -68,8 +67,6 @@ func Files() []string {
 	}
 	return append(files, clientKeyFile)
 }
-
-type HooksMap map[string][][]string
 
 // Loaded is one consistent read of every section and the client key. An absent
 // section reads as its missing file would: an empty non-nil collection for
@@ -81,8 +78,6 @@ type Loaded struct {
 	Registry   *roles.Registry
 	Prices     usage.Prices
 	Servers    remote.Servers
-	Hooks      HooksMap
-	Workflows  map[string]StoredWorkflow
 	// Repos is the per-repository settings section, keyed by the repository's
 	// identity (the sha256 of its root commit). An absent section is an empty
 	// map: a machine that never used the feature reads no entry.
@@ -101,32 +96,23 @@ type Store struct {
 	source  string
 	message string
 	now     func() time.Time
-	// unstamped marks a store whose writes are not a person's edit: an item
-	// that came from a peer (the export state already stands for it), the
-	// seed, a migration. Such a write records no write stamp.
-	unstamped bool
-	// files is where the hooks section's embedded scripts are written, and
-	// root is the config root every root-relative name is measured against.
-	// Both are empty on a store that carries the config but writes no disk.
+	// seeding marks a store whose writes are not a person's edit: the settings a
+	// machine begins with, and a change of their form.
+	seeding bool
+	// arrival is the edit a store's writes were on the machine they come from, and nil
+	// on a store whose writes are made here.
+	arrival *Arrival
+	// base is the document this store's writes are edits of, and nil when a
+	// written body replaces what is stored.
+	base Doc
+	// files is where the agents section's embedded harness files are written. It
+	// is nil on a store that carries the config but writes no disk.
 	files FileApplier
-	root  string
-	// rerender re-renders an agent whose item arrived from a peer. It is nil on
-	// a store that has not been bound to one.
-	rerender AgentRerenderer
 }
 
-// Open binds a config store to d's machine-local file, or to d itself on a handle
-// that carries none: sections and secrets live in the local file, so binding here
-// keeps a shared handle from reading its config out of the shared file. The machine
-// fields move runs here so the first opener reaches it; a failure is left to the
-// caller's own write, since a store that could not write cannot have moved anything.
-// The hooks argv move does not run here: with no config root it could only record
-// the work without doing it, so WithFiles runs it once a root is bound.
-func Open(d *db.DB) *Store {
-	s := &Store{db: d.LocalOrSelf(), now: time.Now}
-	_, _ = s.EnsureLocalLayer()
-	return s
-}
+// Open binds a config store to d: its sections and their history are in the shared
+// database and the secrets in the private one.
+func Open(d *db.DB) *Store { return &Store{db: d, now: time.Now} }
 
 // Load reads every section and both secrets. An unparsable stored body is an error:
 // it cannot happen after a validated Put.
@@ -135,7 +121,7 @@ func (s *Store) Load() (Loaded, error) {
 	if err != nil {
 		return Loaded{}, err
 	}
-	L, err := decodeDoc(doc)
+	L, err := decodeUsable(doc)
 	if err != nil {
 		return Loaded{}, err
 	}
@@ -333,23 +319,6 @@ func opencodeGroups(set account.Set) []string {
 	return out
 }
 
-// loadHooks reads the hooks section into the dispatcher's argv map: shared rows under
-// their stored root-relative names, machine rows under their absolute names. Embedded
-// scripts are not read here; they are the applier's business at write time.
-func loadHooks(doc Doc, L *Loaded) error {
-	body, ok := doc[Hooks]
-	if !ok {
-		L.Hooks = HooksMap{}
-		return nil
-	}
-	hooks, err := ParseHookDoc(body)
-	if err != nil {
-		return err
-	}
-	L.Hooks = HooksMapOf(hooks)
-	return nil
-}
-
 // Validate parses body for sec, returning its warnings; an unknown section is
 // an error.
 func Validate(sec Section, body []byte) ([]string, error) {
@@ -378,27 +347,10 @@ func Validate(sec Section, body []byte) ([]string, error) {
 	case Servers:
 		_, err := remote.ParseServers(body)
 		return nil, err
-	case Hooks:
-		hooks, err := ParseHookDoc(body)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", Hooks, err)
-		}
-		// The path rules need a config root to be relative to, and a body
-		// handed to Validate on its own has none. The caps and the shape are
-		// checked here; the per-name refusals happen in ValidateHookDoc, which
-		// the store calls with its root attached.
-		if err := ValidateHookDoc(hooks); err != nil {
-			return nil, fmt.Errorf("%s: %w", Hooks, err)
-		}
-		return nil, nil
 	case Workflows:
-		_, err := parseWorkflows(body)
-		return nil, err
+		return nil, nil
 	case Repos:
 		_, err := ParseRepos(body)
-		return nil, err
-	case Sync:
-		_, err := sync.ParseSettings(body)
 		return nil, err
 	default:
 		return nil, fmt.Errorf("unknown config section %q", sec)

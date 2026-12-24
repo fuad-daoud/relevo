@@ -12,31 +12,26 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
-// Round 3 made every display read combine every origin's history rows, because
-// what a panel shows is the window across the fleet. The other half of that
-// round is what must not change: a pick reads the live ledger and the gates
-// document, and neither the ledger nor a history row is where a peer's outage
-// or a peer's latency reaches this machine's scheduling.
-//
-// A peer's rate limit does gate here, by design: a provider's quota is the
-// provider's, so the gates document carries it to every machine. A peer's
-// history is a different thing -- it is a record of what happened on a machine
-// this one does not run a round on.
+// Every display read combines every origin's history rows, because what a panel
+// shows is the window across the fleet. A pick reads the live ledger alone: a
+// peer's history is a record of what happened on a machine this one does not run a
+// round on, so neither its outages nor its latencies reach this machine's
+// scheduling.
 
 // historyPickRuntime is a runtime over the three-ref candidate set with a real
-// shared file behind it, which is where a peer's history rows land.
+// database behind it, which is where a peer's history rows land.
 func historyPickRuntime(t *testing.T, origin string) (Runtime, *db.DB) {
 	t.Helper()
-	shared, err := db.OpenWith(filepath.Join(t.TempDir(), "relevo.db"), db.Options{Origin: origin})
+	shared, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: origin})
 	if err != nil {
-		t.Fatalf("open the shared file: %v", err)
+		t.Fatalf("open the stores: %v", err)
 	}
 	t.Cleanup(func() { _ = shared.Close() })
 
 	rt := Runtime{
 		Store:      storetest.New(t),
 		Candidates: candidateSet(t, testCandidatesJSON),
-		Gates:      testGates(t),
+		Gates:      availability.MachineGates(shared),
 		History:    shared,
 		Now:        func() time.Time { return baseTime },
 	}
@@ -49,9 +44,11 @@ func historyPickRuntime(t *testing.T, origin string) (Runtime, *db.DB) {
 func seedPeerHistory(t *testing.T, shared *db.DB, peer string, token string) {
 	t.Helper()
 	at := db.UnixMS(baseTime.Add(-time.Hour))
-	if err := shared.InsertAvailabilityEvent(peer, db.AvailabilityEvent{
-		ID: db.NewID(), AtMS: at, Kind: string(availability.RateLimited),
-		Provider: "test", Token: token, Source: "planner", Note: "5h",
+	if err := shared.Tx(func(tx *db.Tx) error {
+		return tx.UsageLimitEventAdd(db.LimitEvent{
+			ID: db.NewID(), Machine: peer, AtMS: at, Kind: string(availability.RateLimited),
+			Provider: "test", Token: token, Source: "planner", Note: "5h",
+		})
 	}); err != nil {
 		t.Fatalf("seed the peer outage event: %v", err)
 	}
@@ -62,9 +59,9 @@ func seedPeerHistory(t *testing.T, shared *db.DB, peer string, token string) {
 	}
 }
 
-// TestPeerHistoryNeverGatesAPick is Round 3 step 2: a peer's outage and a peer's
+// TestPeerHistoryNeverGatesAPick pins that a peer's outage and a peer's
 // slow sample are present, and this machine's pick is the one it would have made
-// with an empty shared file. The peer-origin rows do reach a display read -- the
+// with no history at all. The peer-origin rows do reach a display read -- the
 // assertion below proves they are readable, so the test cannot pass by the rows
 // having failed to arrive -- and they still change nothing a pick reads.
 func TestPeerHistoryNeverGatesAPick(t *testing.T) {
@@ -132,10 +129,12 @@ func TestSpawnFailedStaysLocal(t *testing.T) {
 	rt, shared := historyPickRuntime(t, "01OWNORIGIN")
 
 	// The peer's spawn_failed mirror, present in the shared file.
-	if err := shared.InsertAvailabilityEvent(peer, db.AvailabilityEvent{
-		ID: db.NewID(), AtMS: db.UnixMS(baseTime.Add(-time.Minute)),
-		Kind: string(availability.SpawnFailed), Provider: "test",
-		Token: testOpencodeRef, Source: "relevo", Binding: "peers-binding",
+	if err := shared.Tx(func(tx *db.Tx) error {
+		return tx.UsageLimitEventAdd(db.LimitEvent{
+			ID: db.NewID(), Machine: peer, AtMS: db.UnixMS(baseTime.Add(-time.Minute)),
+			Kind: string(availability.SpawnFailed), Provider: "test",
+			Token: testOpencodeRef, Source: "relevo", Binding: "peers-binding",
+		})
 	}); err != nil {
 		t.Fatalf("seed the peer's spawn_failed mirror: %v", err)
 	}

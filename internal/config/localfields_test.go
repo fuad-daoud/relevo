@@ -116,73 +116,6 @@ func TestLocalLayerWinsOverShared(t *testing.T) {
 	}
 }
 
-// TestMigrationMovesMachineFieldsBeforeExport pins the one-time move: while the
-// marker is unset the doc refuses to be exported at all, because the shared
-// bodies still carry this machine's directories, and once it has run the
-// fields are in the local layer with the shared bodies clean. Running it again
-// moves nothing.
-func TestMigrationMovesMachineFieldsBeforeExport(t *testing.T) {
-	t.Parallel()
-
-	s := openRootedStore(t)
-	// A config written before the layer existed: the fields are still in the
-	// shared bodies, and the marker is unset, which is exactly the state the
-	// move exists to end.
-	seedSharedDoc(t, s, map[Section]string{
-		Candidates: docCandidates,
-		Policy:     `{"order":{"builder":["claude/anthropic/sonnet"]},"serve":{"max_builders":3}}`,
-		Accounts:   `[{"name":"work","harness":"claude","groups":["anthropic"],"config_dir":"/legacy/dir"}]`,
-	})
-	clearLocalLayerMarker(t, s)
-
-	doc := s.Doc()
-	if _, err := doc.Items(); err == nil {
-		t.Fatal("Items before the move = nil error, want a refusal: the shared bodies still carry this machine's fields")
-	}
-
-	moved, err := s.EnsureLocalLayer()
-	if err != nil {
-		t.Fatalf("EnsureLocalLayer: %v", err)
-	}
-	if !moved {
-		t.Error("EnsureLocalLayer moved nothing, want the machine fields moved")
-	}
-
-	shared, err := s.Current()
-	if err != nil {
-		t.Fatalf("Current: %v", err)
-	}
-	if strings.Contains(string(shared[Accounts]), "config_dir") {
-		t.Errorf("the shared accounts body = %s, want the directory moved out", shared[Accounts])
-	}
-	if strings.Contains(string(shared[Policy]), "serve") {
-		t.Errorf("the shared policy body = %s, want the serve block moved out", shared[Policy])
-	}
-	if !strings.Contains(localPatchFor(t, s, "accounts/work"), "/legacy/dir") {
-		t.Error("the moved directory is not in the local layer")
-	}
-	if !strings.Contains(localPatchFor(t, s, "policy"), "serve") {
-		t.Error("the moved serve block is not in the local layer")
-	}
-
-	if _, err := doc.Items(); err != nil {
-		t.Fatalf("Items after the move: %v", err)
-	}
-
-	// A second call is the idempotence: the marker is what makes it a no-op,
-	// not the state of the bodies.
-	moved, err = s.EnsureLocalLayer()
-	if err != nil {
-		t.Fatalf("EnsureLocalLayer again: %v", err)
-	}
-	if moved {
-		t.Error("EnsureLocalLayer moved again, want the marker to make it a no-op")
-	}
-	if !strings.Contains(localPatchFor(t, s, "accounts/work"), "/legacy/dir") {
-		t.Error("the second run dropped the moved directory")
-	}
-}
-
 // TestAnOverrideNeverInventsAnAccount pins that the local layer overrides what
 // the shared layer holds and never adds an item of its own. A stale override
 // naming an account the shared layer no longer has would otherwise hand the
@@ -225,7 +158,7 @@ func TestAnOverrideNeverInventsAnAccount(t *testing.T) {
 // --local write moves Store.Version(), the single counter both refreshers
 // compare per tick, and the next Load reads back the merged override, so a
 // running server or daemon picks the local edit up without a restart. It fails
-// against a ConfigLocalPut that does not bump.
+// against a SettingLocalPut that does not bump.
 func TestPutLocalMovesStoreVersion(t *testing.T) {
 	t.Parallel()
 
@@ -279,7 +212,7 @@ func TestPutLocalMovesStoreVersion(t *testing.T) {
 
 func localPatchFor(t *testing.T, s *Store, key string) string {
 	t.Helper()
-	patch, ok, err := s.db.LocalOrSelf().ConfigLocalGet(key)
+	patch, ok, err := s.db.SettingLocalGet(key)
 	if err != nil {
 		t.Fatalf("the local override for %s: %v", key, err)
 	}
@@ -289,18 +222,17 @@ func localPatchFor(t *testing.T, s *Store, key string) string {
 	return string(patch)
 }
 
-// seedSharedDoc writes section bodies straight into the store rows, the way a
-// config written before the local layer existed is on disk.
+// seedSharedDoc writes section bodies straight into the store rows, under no
+// local override.
 func seedSharedDoc(t *testing.T, s *Store, bodies map[Section]string) {
 	t.Helper()
-	now := s.now().UTC()
 	err := s.db.Tx(func(t *db.Tx) error {
 		for _, sec := range Sections {
 			body, ok := bodies[sec]
 			if !ok {
 				continue
 			}
-			if err := t.ConfigPut(string(sec), []byte(body), now); err != nil {
+			if err := putRaw(t, sec, []byte(body)); err != nil {
 				return err
 			}
 		}
@@ -308,12 +240,5 @@ func seedSharedDoc(t *testing.T, s *Store, bodies map[Section]string) {
 	})
 	if err != nil {
 		t.Fatalf("seed the shared config: %v", err)
-	}
-}
-
-func clearLocalLayerMarker(t *testing.T, s *Store) {
-	t.Helper()
-	if err := s.db.KVDelete(localLayerMarker); err != nil {
-		t.Fatalf("clear the local layer marker: %v", err)
 	}
 }

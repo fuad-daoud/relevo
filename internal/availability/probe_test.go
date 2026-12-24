@@ -84,7 +84,7 @@ func probeRuntime(t *testing.T, setBody string) (Deps, *time.Time) {
 	d := Deps{
 		Store:        storetest.New(t),
 		Candidates:   set,
-		History:      testShared(t),
+		History:      testStores(t),
 		Now:          func() time.Time { return now },
 		RoleRegistry: func() *roles.Registry { return reg },
 	}

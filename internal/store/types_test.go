@@ -131,28 +131,6 @@ func TestBindingFieldGroupsRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSameBindingDetectsAConsultChange pins SameBinding catching a slice
-// change the daemon must persist: an appended consult and a consult moving
-// running -> done.
-func TestSameBindingDetectsAConsultChange(t *testing.T) {
-	base := newBinding("webshop", "/repo")
-	withConsult := func(state ConsultState) Binding {
-		b := base
-		b.Consults = []Consult{{ID: "7f2a3c1d", Role: "reviewer", State: state}}
-		return b
-	}
-
-	if !SameBinding(base, newBinding("webshop", "/repo")) {
-		t.Fatal("two identically-built bindings compare different")
-	}
-	if SameBinding(base, withConsult(ConsultRunning)) {
-		t.Error("an appended consult compares same; the daemon would skip the save")
-	}
-	if SameBinding(withConsult(ConsultRunning), withConsult(ConsultDone)) {
-		t.Error("running -> done compares same; the daemon would never persist the transition")
-	}
-}
-
 func TestEndpointHeadless(t *testing.T) {
 	cases := []struct {
 		name string

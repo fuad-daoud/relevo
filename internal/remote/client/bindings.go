@@ -55,27 +55,10 @@ func post[Req any](c *Client, ctx context.Context, server, path string, req Req,
 	return err
 }
 
-func postNoBody[T any](c *Client, ctx context.Context, server, path, decodeMsg string) (T, error) {
-	return retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (T, error) {
-		resp, err := c.do(ctx, server, "POST", path, nil, nil, "")
-		if err != nil {
-			var zero T
-			return zero, err
-		}
-		return decodeJSON[T](resp, decodeMsg)
-	})
-}
-
 func (c *Client) WhoAmI(ctx context.Context, server string) (remote.WhoAmI, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return getJSON[remote.WhoAmI](c, ctx, server, "/v1/whoami", "decode whoami")
-}
-
-func (c *Client) Candidates(ctx context.Context, server string) (remote.CandidatesResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	return getJSON[remote.CandidatesResponse](c, ctx, server, "/v1/candidates", "decode candidates")
 }
 
 func (c *Client) CreateBinding(ctx context.Context, server string, req remote.CreateBindingRequest) (remote.BindingView, error) {
@@ -89,13 +72,6 @@ func (c *Client) GetBinding(ctx context.Context, server, name string) (remote.Bi
 	defer cancel()
 	path := fmt.Sprintf("/v1/bindings/%s", url.PathEscape(name))
 	return getJSON[remote.BindingView](c, ctx, server, path, "decode binding view")
-}
-
-func (c *Client) Ack(ctx context.Context, server, name string, round int) (remote.BindingView, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	path := fmt.Sprintf("/v1/bindings/%s/rounds/%d/ack", url.PathEscape(name), round)
-	return postNoBody[remote.BindingView](c, ctx, server, path, "decode binding view")
 }
 
 func (c *Client) Unavailable(ctx context.Context, server, name, token, reason string, until time.Time) error {

@@ -6,7 +6,7 @@ import (
 )
 
 // ShowCommand renders the `relevo show` command printing one round's artifact, the
-// durable way to name a closed round whose files may be sealed into the database.
+// durable way to name a closed round, whose files leave the binding's directory.
 func ShowCommand(name string, round int, section string) string {
 	return fmt.Sprintf("relevo show %s --round %d --%s", name, round, section)
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/store"
 
@@ -79,5 +80,16 @@ func TestUnsettledChainsErrorNamesTheChainToClose(t *testing.T) {
 	ce := requireCLIError(t, err, codeRefused, "relevo done ch-a")
 	if msg := ce.Error(); !strings.Contains(msg, "ch-a") || !strings.Contains(msg, "boom") {
 		t.Errorf("error = %q, want it to name ch-a and its cause", msg)
+	}
+}
+
+// TestTheSweepSaysWhatItCouldNotStop: the record is gone by then, so no other command can.
+func TestTheSweepSaysWhatItCouldNotStop(t *testing.T) {
+	out, _, err := captureOutput(t, func() error {
+		printGCResult(housekeep.GCResult{Name: "api", Archived: true, ProcessErr: "gate pid 7: still there"}, "me", false)
+		return nil
+	})
+	if err != nil || !strings.Contains(string(out), "could not stop gate pid 7: still there") {
+		t.Errorf("printed %q, %v", out, err)
 	}
 }

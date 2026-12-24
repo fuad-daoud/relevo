@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
+	"github.com/fuad-daoud/relevo/internal/keys"
+	"github.com/fuad-daoud/relevo/internal/pairing"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -37,8 +39,7 @@ func clientAddServerFlagSet(fs *flag.FlagSet) *clientAddServerFlagValues {
 }
 
 // cmdClientAddServer records a server entry, checking enrollment once when
-// --fingerprint pins it. A 401 is not an error, and a missing client key is
-// generated first, since the check cannot succeed without it.
+// --fingerprint pins it. A 401 is not an error.
 func cmdClientAddServer(args []string) error {
 	return outcomeError(cmdClientAddServerRun(args))
 }
@@ -75,7 +76,7 @@ func parseServerAddArgs(rest []string, v *clientAddServerFlagValues) (string, re
 // checkServerEnrollment proves the new server accepts our key: a 401 is not
 // an error, and the enrollment lines name what the server admin needs.
 func checkServerEnrollment(servers remote.Servers, name, rawURL string, pem []byte, w io.Writer, asJSON bool) error {
-	key, err := remote.ParsePrivate(pem)
+	key, err := keys.ParsePrivate(pem)
 	if err != nil {
 		return err
 	}
@@ -121,29 +122,25 @@ func cmdClientAddServerRun(args []string) error {
 		return err
 	}
 
-	// The key comes first: the enrollment line printed once is the one the
-	// server admin needs before the enrollment check below can succeed.
-	pem, generated, err := ensureClientKey(rt)
-	if err != nil {
-		return err
-	}
-	if generated {
-		if err := printClientKey(w, pem, false); err != nil {
-			return err
-		}
-	}
-
 	L, err := rt.Config.Load()
 	if err != nil {
 		return err
 	}
 	servers := L.Servers
-	servers[name] = entry
-	body, err := client.EncodeServers(servers)
+
+	// The enrollment line comes first: the server admin needs it before the
+	// enrollment check below can succeed. It is shown with the first server, when
+	// nobody can have seen it yet; config server key prints it again.
+	pem, err := clientKey(rt)
 	if err != nil {
 		return err
 	}
-	if _, err := rt.Config.As("cli", "config server add "+name).Put(config.Servers, body); err != nil {
+	if len(servers) == 0 {
+		if err := printClientKey(w, pem, false); err != nil {
+			return err
+		}
+	}
+	if err := editServers(rt, "config server add "+name, servers, func() { servers[name] = entry }); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(w, "added server %s (%s)\n", name, rawURL); err != nil {
@@ -217,6 +214,21 @@ func cmdClientRmServerRun(args []string) error {
 	return plainServerRmRun(rt, name, *asJSON)
 }
 
+// editServers stores what change does to servers, the section as the caller read it.
+func editServers(rt relevo.Runtime, message string, servers remote.Servers, change func()) error {
+	read, err := client.EncodeServers(servers)
+	if err != nil {
+		return err
+	}
+	change()
+	body, err := client.EncodeServers(servers)
+	if err != nil {
+		return err
+	}
+	_, err = rt.Config.As("cli", message).EditOf(config.Doc{config.Servers: read}).Put(config.Servers, body)
+	return err
+}
+
 // plainServerRmRun forgets a configured server while nothing still names it;
 // uplink.ServerInUse is the pure rule this checks, so this wrapper needs no
 // harness or network to test the refusal shape.
@@ -237,12 +249,7 @@ func plainServerRmRun(rt relevo.Runtime, name string, asJSON bool) error {
 	if _, ok := servers[name]; !ok {
 		return fail(codeServerNotFound, "no such server %q", name)
 	}
-	delete(servers, name)
-	body, err := client.EncodeServers(servers)
-	if err != nil {
-		return err
-	}
-	if _, err := rt.Config.As("cli", "config server rm "+name).Put(config.Servers, body); err != nil {
+	if err := editServers(rt, "config server rm "+name, servers, func() { delete(servers, name) }); err != nil {
 		return err
 	}
 	if asJSON {
@@ -297,12 +304,7 @@ func retireServerRun(rt relevo.Runtime, name string, dryRun, asJSON bool) error 
 		return err
 	}
 	servers := L.Servers
-	delete(servers, name)
-	body, err := client.EncodeServers(servers)
-	if err != nil {
-		return err
-	}
-	if _, err := rt.Config.As("cli", "config server rm "+name).Put(config.Servers, body); err != nil {
+	if err := editServers(rt, "config server rm "+name, servers, func() { delete(servers, name) }); err != nil {
 		return err
 	}
 	if asJSON {
@@ -375,11 +377,15 @@ func cmdServers(args []string) error {
 
 	var remoteRT relevo.Runtime
 	enrollLine := ""
-	if key, kerr := remote.ParsePrivate(L.ClientKey); kerr == nil {
+	if key, kerr := keys.ParsePrivate(L.ClientKey); kerr == nil {
 		remoteRT.Remote = client.New(servers, key, time.Now)
 		enrollLine = client.EnrollLine(key)
 	}
 	probes := relevo.ProbeServers(context.Background(), remoteRT, servers, enrollLine)
+
+	if err := noteEnrolled(rt, probes); err != nil {
+		tellNotNoted(*asJSON, err)
+	}
 
 	if *asJSON {
 		return printDoc(serverRowsOf(probes))
@@ -390,4 +396,31 @@ func cmdServers(args []string) error {
 	}
 	fmt.Print(relevo.RenderServers(probes))
 	return nil
+}
+
+// noteEnrolled takes the servers that answered off the ones `machine list` says to enroll on
+// after this machine got a new key.
+func noteEnrolled(rt relevo.Runtime, probes []relevo.ServerProbe) error {
+	var on []string
+	for _, p := range probes {
+		if p.State == "enrolled" {
+			on = append(on, p.Name)
+		}
+	}
+	if len(on) == 0 {
+		return nil
+	}
+	d, err := rt.Store.DB()
+	if err != nil {
+		return err
+	}
+	return pairing.New(d, rt.Store.Root(), rt.Config).Enrolled(on)
+}
+
+// tellNotNoted warns and no more: what the servers answered is the result of the verb, and the
+// next run notes it. Under --json stderr is for the error document alone.
+func tellNotNoted(asJSON bool, err error) {
+	if !asJSON {
+		fmt.Fprintf(os.Stderr, "relevo: `relevo machine list` may go on naming a server that knows this machine: %v\n", err)
+	}
 }

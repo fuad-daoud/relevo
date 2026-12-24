@@ -1,12 +1,13 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// Chains are the store's view of the chains tables: reads resolve a chain by
+// Chains are the store's view of the chain tables: reads resolve a chain by
 // name or by any of its member bindings, and writes run under the state lock.
 // The owner is the store's own, and every row is scoped to the store's origin.
 
@@ -60,6 +61,9 @@ func (s *Store) Chains() ([]db.ChainRow, error) {
 	return chains, err
 }
 
+// OpenChains are the chains that are not done, for whoever looks every few seconds.
+func (s *Store) OpenChains() ([]db.ChainRow, error) { return s.chainsBy((*db.DB).ChainListOpen) }
+
 func (s *Store) ChainEvents(name string) ([]db.ChainEventRow, error) {
 	var events []db.ChainEventRow
 	err := s.read(name, func(tx *Tx) error {
@@ -90,16 +94,28 @@ func (t *Tx) ChainPut(c db.ChainRow) error {
 	return t.withDB(func(dtx *db.Tx) error { return dtx.ChainPut(c) })
 }
 
-func (t *Tx) ChainEventPut(name string, e db.ChainEventRow) (bool, error) {
+// ChainEventsPut stores trace rows under the seqs they name, in one transaction, and
+// returns how many were new.
+func (t *Tx) ChainEventsPut(name string, rows []db.ChainEventRow) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
 	c, err := t.s.chain(name)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	var added bool
+	added := 0
 	err = t.withDB(func(dtx *db.Tx) error {
-		var perr error
-		added, perr = dtx.ChainEventPut(c.ID, e)
-		return perr
+		for _, e := range rows {
+			isNew, err := dtx.ChainEventPut(c.ID, e)
+			if err != nil {
+				return err
+			}
+			if isNew {
+				added++
+			}
+		}
+		return nil
 	})
 	return added, err
 }
@@ -116,25 +132,42 @@ func (t *Tx) ChainEventAppend(name string, e db.ChainEventRow) error {
 // in one database transaction: a member that cannot be prepared, or any write
 // that fails, leaves neither a chain row, a member binding nor a member row
 // behind.
+//
+// A live chain of this name takes c's place and keeps its id, as ChainPut does: the
+// copy of a server's chain is made again when the command that asked for it is.
 func (t *Tx) CreateChain(c db.ChainRow, members []Binding) error {
-	recs := make([]db.Record, 0, len(members))
+	d, err := t.s.dbForWrite()
+	if err != nil {
+		return err
+	}
+	switch live, err := t.s.chain(c.Name); {
+	case err == nil:
+		c.ID = live.ID
+	case !errors.Is(err, ErrNotFound):
+		return err
+	}
+	saves := make([]*bindingSave, 0, len(members))
 	rows := make([]db.ChainMemberRow, 0, len(members))
 	siblings := make([]string, 0, len(members))
 	for _, m := range members {
 		siblings = append(siblings, m.Name)
 	}
 	for _, m := range members {
-		b, rec, err := t.s.prepareSave(m, siblings)
+		cur, err := t.s.live(d, m.Name)
 		if err != nil {
 			return err
 		}
-		recs = append(recs, rec)
-		rows = append(rows, db.ChainMemberRow{ChainID: c.ID, Binding: b.Name, Actor: b.Role, Seq: len(rows)})
+		save, err := t.prepareSave(d, cur, m, siblings)
+		if err != nil {
+			return err
+		}
+		saves = append(saves, save)
+		rows = append(rows, db.ChainMemberRow{ChainID: c.ID, Binding: save.b.Name, Actor: save.b.Role, Seq: len(rows)})
 	}
 
-	return t.withDB(func(dtx *db.Tx) error {
-		for _, rec := range recs {
-			if _, err := dtx.RecordPut(rec); err != nil {
+	return d.Tx(func(dtx *db.Tx) error {
+		for _, save := range saves {
+			if err := save.commit(dtx); err != nil {
 				return err
 			}
 		}
@@ -227,8 +260,7 @@ func (t *Tx) ChainCheck(name string, run int) (db.ChainCheckRow, error) {
 }
 
 // ChainCheckOpen returns every open check row in the store: a row with no
-// result and a recorded process. A database that predates the check table
-// reports none.
+// result and a recorded process.
 func (s *Store) ChainCheckOpen() ([]db.ChainCheckRow, error) {
 	var rows []db.ChainCheckRow
 	err := s.readAll(func(tx *Tx) error {
@@ -256,7 +288,7 @@ func (t *Tx) ChainCheckPut(name string, row db.ChainCheckRow) error {
 		return err
 	}
 	row.ChainID = c.ID
-	return t.withDB(func(dtx *db.Tx) error { return dtx.ChainCheckPut(row) })
+	return t.putChainCheck(row)
 }
 
 // ChainCheckNextRun returns the named chain's next check run number.
@@ -339,7 +371,9 @@ func (s *Store) chainByMember(member string) (db.ChainRow, error) {
 	return c, nil
 }
 
-func (s *Store) chains() ([]db.ChainRow, error) {
+func (s *Store) chains() ([]db.ChainRow, error) { return s.chainsBy((*db.DB).ChainList) }
+
+func (s *Store) chainsBy(list func(d *db.DB, owner string) ([]db.ChainRow, error)) ([]db.ChainRow, error) {
 	d, err := s.dbForRead()
 	if err != nil {
 		return nil, err
@@ -347,7 +381,7 @@ func (s *Store) chains() ([]db.ChainRow, error) {
 	if d == nil {
 		return nil, nil
 	}
-	chains, err := d.ChainList(s.owner)
+	chains, err := list(d, s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("read chains: %w", err)
 	}

@@ -3,10 +3,10 @@ package relevo
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,149 +14,106 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/delivery"
-	"github.com/fuad-daoud/relevo/internal/ingest"
+	"github.com/fuad-daoud/relevo/internal/filestore"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
-	"github.com/fuad-daoud/relevo/internal/transcript"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// showFixtureDir is the shared golden fixture ingest's own tests use,
-// reused here read-only for the db-backed Show tests (Task 2's plan: seed a
-// temp db via ingest.Ingest over it, copying it into a temp dir first, and
-// never writing into testdata).
-const showFixtureDir = "../ingest/testdata/binding-three-rounds"
+// showFixtureDir holds one binding as a store keeps it: the document, the log and the
+// round files.
+const showFixtureDir = "../store/testdata/binding-three-rounds"
 
-// showFixtureBindFiles are the bind.json stand-ins under showFixtureDir
-// that belong to other rounds' tests, never copied alongside bind.json.
-var showFixtureBindFiles = map[string]bool{
-	"bind-legacy.json":   true,
-	"bind-round4.json":   true,
-	"bind-cwd-gone.json": true,
-}
-
-// copyShowFixture copies showFixtureDir into a fresh temp dir so a live
-// ingest.DirSource can read it without ever touching testdata.
-func copyShowFixture(t *testing.T) string {
+// saveShowBinding saves the binding that dir holds, its document and its log, into s.
+func saveShowBinding(t *testing.T, s *store.Store, dir string) store.Binding {
 	t.Helper()
-	dst := t.TempDir()
-	entries, err := os.ReadDir(showFixtureDir)
+	var b store.Binding
+	doc, err := os.ReadFile(filepath.Join(dir, "bind.json"))
 	if err != nil {
-		t.Fatalf("ReadDir fixture: %v", err)
+		t.Fatalf("read bind.json: %v", err)
 	}
-	for _, e := range entries {
-		if e.IsDir() || showFixtureBindFiles[e.Name()] {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(showFixtureDir, e.Name()))
-		if err != nil {
-			t.Fatalf("read %s: %v", e.Name(), err)
-		}
-		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o644); err != nil {
-			t.Fatalf("write %s: %v", e.Name(), err)
-		}
+	if err := json.Unmarshal(doc, &b); err != nil {
+		t.Fatalf("parse bind.json: %v", err)
 	}
-	return dst
+	raw, err := os.ReadFile(filepath.Join(dir, "log.jsonl"))
+	if err != nil {
+		t.Fatalf("read log.jsonl: %v", err)
+	}
+	var log []store.LogEntry
+	for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		var e store.LogEntry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("parse %s: %v", line, err)
+		}
+		log = append(log, e)
+	}
+	if err := s.WithLock(func(tx *store.Tx) error { return tx.SaveWithLog(b, log...) }); err != nil {
+		t.Fatalf("save the binding of %s: %v", dir, err)
+	}
+	return b
 }
 
-// seedShowDB ingests the golden fixture (live, from a copy) into a fresh
-// temp database and returns it.
-func seedShowDB(t *testing.T) *db.DB {
+// seedShowDB is a store whose database has the fixture from another machine, so that a
+// name nobody used here is answered from its rows.
+func seedShowDB(t *testing.T) Runtime {
 	t.Helper()
-	dir := copyShowFixture(t)
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if _, err := ingest.Ingest(context.Background(), ingest.DirSource(dir), d, ingest.Deps{}); err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
-	seedRoundMirror(t, d, dir)
-	return d
+	return seedShowHistory(t, showFixtureDir)
 }
 
-// seedArchivedLog writes the fixture's log.jsonl lines as the record's events,
-// the medium the database gives them.
-func seedArchivedLog(t *testing.T, d *db.DB, recID string) {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(showFixtureDir, "log.jsonl"))
-	if err != nil {
-		t.Fatalf("read fixture log.jsonl: %v", err)
-	}
-	var evs []db.RecordEvent
-	for i, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
-		if line == "" {
-			continue
-		}
-		evs = append(evs, db.RecordEvent{Seq: i + 1, JSON: line})
-	}
-	if err := d.EventReplaceAll(recID, evs); err != nil {
-		t.Fatalf("EventReplaceAll: %v", err)
-	}
-}
-
-// archiveShowFixture copies the golden fixture into a fresh store's
-// "fixture" directory -- writing one file per extra basename -> body -- and
-// archives it, so the returned store holds exactly one archived record with
-// every NNN-* file of the fixture sealed into it.
-func archiveShowFixture(t *testing.T, extra map[string]string) *store.Store {
+// seedShowHistory saves dir's binding into a fresh store, with its round files the way
+// the history kept them, and makes it another machine's.
+func seedShowHistory(t *testing.T, dir string) Runtime {
 	t.Helper()
 	s := storetest.New(t)
-	if err := os.MkdirAll(s.Dir("fixture"), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	entries, err := os.ReadDir(showFixtureDir)
-	if err != nil {
-		t.Fatalf("ReadDir fixture: %v", err)
-	}
-	// A patch is row-only, so the fixture's own diff and drift become
-	// round_file rows rather than files: the archive seals what is on disk, and
-	// these two are never there.
-	reserved := map[string]int{"001-diff.patch": 1, "002-drift.patch": 2}
-	reservedBodies := map[string][]byte{}
-	for _, e := range entries {
-		if e.IsDir() || showFixtureBindFiles[e.Name()] {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(showFixtureDir, e.Name()))
-		if err != nil {
-			t.Fatalf("read %s: %v", e.Name(), err)
-		}
-		if _, ok := reserved[e.Name()]; ok {
-			reservedBodies[e.Name()] = data
-			continue
-		}
-		if err := os.WriteFile(filepath.Join(s.Dir("fixture"), e.Name()), data, 0o644); err != nil {
-			t.Fatalf("write %s: %v", e.Name(), err)
-		}
-	}
-	for base, body := range extra {
-		if err := os.WriteFile(filepath.Join(s.Dir("fixture"), base), []byte(body), 0o644); err != nil {
-			t.Fatalf("write %s: %v", base, err)
-		}
-	}
-	bindJSON, err := os.ReadFile(filepath.Join(showFixtureDir, "bind.json"))
-	if err != nil {
-		t.Fatalf("read fixture bind.json: %v", err)
-	}
-	sdb, err := s.DB()
+	b := saveShowBinding(t, s, dir)
+	id := storetest.GiveAway(t, s, b.Name, "01LAPTOP", "laptop")
+	d, err := s.DB()
 	if err != nil {
 		t.Fatalf("store db: %v", err)
 	}
-	recID, err := sdb.RecordPut(db.Record{Name: "fixture", JSON: string(bindJSON)})
+	seedHistoryFiles(t, d, id, dir)
+	return Runtime{Store: s, DB: d}
+}
+
+// archiveShowFixture saves the golden fixture into a fresh store -- with one more file
+// per extra basename -> body -- and archives it, so the returned store holds exactly one
+// archived binding with every NNN-* file of the fixture sealed.
+func archiveShowFixture(t *testing.T, extra map[string]string) *store.Store {
+	t.Helper()
+	s := storetest.New(t)
+	saveShowBinding(t, s, showFixtureDir)
+	entries, err := os.ReadDir(showFixtureDir)
 	if err != nil {
-		t.Fatalf("RecordPut: %v", err)
+		t.Fatalf("ReadDir fixture: %v", err)
 	}
-	seedArchivedLog(t, sdb, recID)
-	for base, round := range reserved {
-		body, ok := reservedBodies[base]
+	// A patch is row-only, so the fixture's own diff and drift become round_file rows
+	// rather than files: the archive seals what is on disk, and these two are never there.
+	reserved := map[string]int{"001-diff.patch": 1, "002-drift.patch": 2}
+	bodies := map[string]string{}
+	for _, e := range entries {
+		if e.Name() == "bind.json" || e.Name() == "log.jsonl" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(showFixtureDir, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		bodies[e.Name()] = string(data)
+	}
+	maps.Copy(bodies, extra)
+	for base, body := range bodies {
+		path := filepath.Join(s.Dir("fixture"), base)
+		round, ok := reserved[base]
 		if !ok {
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatalf("write %s: %v", base, err)
+			}
 			continue
 		}
 		if err := s.WithLock(func(tx *store.Tx) error {
-			return tx.PutRoundFile("fixture", round, filepath.Join(s.Dir("fixture"), base), body)
+			return tx.PutRoundFile("fixture", round, path, []byte(body))
 		}); err != nil {
 			t.Fatalf("PutRoundFile %s: %v", base, err)
 		}
@@ -164,34 +121,18 @@ func archiveShowFixture(t *testing.T, extra map[string]string) *store.Store {
 	if _, err := s.Archive("fixture"); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
-	archived, err := s.ListArchived()
-	if err != nil || len(archived) != 1 {
-		t.Fatalf("ListArchived = %+v, %v, want exactly one record", archived, err)
-	}
 	return s
 }
 
-// seedShowArchiveDB archives the golden fixture into a record and ingests it
-// as an archive source, so the binding it produces carries ArchivedAt.
-func seedShowArchiveDB(t *testing.T) *db.DB {
+// seedShowArchiveDB is seedShowDB after the machine that writes the binding archived it.
+func seedShowArchiveDB(t *testing.T) Runtime {
 	t.Helper()
-	s := archiveShowFixture(t, nil)
-	archived, err := s.ListArchived()
-	if err != nil || len(archived) != 1 {
-		t.Fatalf("ListArchived = %+v, %v, want exactly one record", archived, err)
+	rt := seedShowDB(t)
+	raw := dbtest.RawOpen(t, db.SharedPath(rt.DB.Dir()))
+	if _, err := raw.Exec(`UPDATE binding SET removed_at = '2026-09-11T00:00:00.000Z', doc = json_set(doc, '$.archived', json('true'))`); err != nil {
+		t.Fatalf("archive the binding: %v", err)
 	}
-
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-
-	if _, err := ingest.Ingest(context.Background(), ingest.ArchivedSource(s, archived[0].RecordID), d, ingest.Deps{}); err != nil {
-		t.Fatalf("archive Ingest: %v", err)
-	}
-	seedRoundMirror(t, d, showFixtureDir)
-	return d
+	return rt
 }
 
 // newShowLiveStore builds a live binding "fixture" holding three rounds: the
@@ -416,8 +357,7 @@ func TestShowLiveNoCompletedRound(t *testing.T) {
 func TestShowDBFallsBackWhenNotLive(t *testing.T) {
 	t.Parallel()
 
-	d := seedShowDB(t)
-	rt := Runtime{Store: storetest.New(t), DB: d}
+	rt := seedShowDB(t)
 
 	res, err := Show(context.Background(), rt, ShowOptions{Name: "fixture", Section: ShowPrompt})
 	if err != nil {
@@ -444,7 +384,7 @@ func TestShowDBFallsBackWhenNotLive(t *testing.T) {
 func TestShowDBReportsASectionTheRoundLacksAsMissing(t *testing.T) {
 	t.Parallel()
 
-	rt := Runtime{Store: storetest.New(t), DB: seedShowDB(t)}
+	rt := seedShowDB(t)
 
 	for _, c := range []struct {
 		round   int
@@ -469,11 +409,12 @@ func TestShowDBReportsASectionTheRoundLacksAsMissing(t *testing.T) {
 	}
 }
 
-func TestShowDBTranscriptFromRows(t *testing.T) {
+// TestShowDBTranscriptFromItsFiles covers the two forms the history kept: the text
+// as it was rendered, and the stream's lines, rendered now for the round's harness.
+func TestShowDBTranscriptFromItsFiles(t *testing.T) {
 	t.Parallel()
 
-	d := seedShowDB(t)
-	rt := Runtime{Store: storetest.New(t), DB: d}
+	rt := seedShowDB(t)
 
 	res, err := Show(context.Background(), rt, ShowOptions{Name: "fixture", Round: 2, Section: ShowTranscript})
 	if err != nil {
@@ -483,13 +424,76 @@ func TestShowDBTranscriptFromRows(t *testing.T) {
 	if res.Text != want {
 		t.Errorf("Text = %q, want %q", res.Text, want)
 	}
+
+	stream, err := os.ReadFile(filepath.Join(showFixtureDir, "001-builder.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, _, err := rt.DB.Binding("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rounds, err := rt.DB.Rounds(row.ID)
+	if err != nil || rounds[0].Harness == nil {
+		t.Fatalf("Rounds = %+v, %v; want a harness on the first", rounds, err)
+	}
+	rendered := string(renderStream(stream, nil, *rounds[0].Harness))
+	if res, err = Show(context.Background(), rt, ShowOptions{Name: "fixture", Round: 1, Section: ShowTranscript}); err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if res.Missing || rendered == "" || res.Text != rendered {
+		t.Errorf("Missing = %v, Text = %q, want %q", res.Missing, res.Text, rendered)
+	}
+
+	// With both, the text is what was shown then.
+	saveHistoryFile(t, rt.DB, row.ID, 1, "transcript.txt", []byte("as it was shown"))
+	if res, err = Show(context.Background(), rt, ShowOptions{Name: "fixture", Round: 1, Section: ShowTranscript}); err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if res.Text != "as it was shown" {
+		t.Errorf("Text = %q, want the text that was kept", res.Text)
+	}
+}
+
+// TestShowDBReadsEverySection pins that no section of a binding without a record is
+// an error: what the history kept is shown, and the rest is Missing.
+func TestShowDBReadsEverySection(t *testing.T) {
+	t.Parallel()
+
+	rt := seedShowDB(t)
+	row, _, err := rt.DB.Binding("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveHistoryFile(t, rt.DB, row.ID, 1, "gate.log", []byte("gate output\n"))
+	saveHistoryFile(t, rt.DB, row.ID, 1, "0badcafe-findings.md", []byte("findings\n"))
+	for section, want := range map[ShowSection]string{
+		ShowReport: "", ShowGate: "gate output\n", ShowFindings: "findings\n", ShowOutput: "", ShowArtifacts: "",
+	} {
+		opts := ShowOptions{Name: "fixture", Round: 1, Section: section, FindingsID: "0badcafe"}
+		res, err := Show(context.Background(), rt, opts)
+		if err != nil {
+			t.Errorf("%s: %v", section, err)
+			continue
+		}
+		if section == ShowReport {
+			body, rerr := os.ReadFile(filepath.Join(showFixtureDir, "001-report.md"))
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			want = string(body)
+		}
+		if res.Text != want || res.Missing != (want == "") {
+			t.Errorf("%s: Text = %q, Missing = %v; want %q", section, res.Text, res.Missing, want)
+		}
+	}
 }
 
 // TestShowDBSkipsOpenRoundForNewestCompleted pins the db-path completion
 // rule -- "the highest round with outcome != open" -- against a binding
 // whose highest round is still open: that round's own plan/log entries make
 // it the numerically newest round, but with no report, no exit and an
-// active state it derives to OutcomeOpen (internal/ingest/outcome.go), so
+// active state it derives to OutcomeOpen, so
 // the newest *completed* round resolves to the earlier round with a report.
 func TestShowDBSkipsOpenRoundForNewestCompleted(t *testing.T) {
 	t.Parallel()
@@ -522,17 +526,7 @@ func TestShowDBSkipsOpenRoundForNewestCompleted(t *testing.T) {
 		t.Fatalf("write 002-plan.md: %v", err)
 	}
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if _, err := ingest.Ingest(context.Background(), ingest.DirSource(dir), d, ingest.Deps{}); err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
-	seedRoundMirror(t, d, dir)
-
-	rt := Runtime{Store: storetest.New(t), DB: d}
+	rt := seedShowHistory(t, dir)
 	res, err := Show(context.Background(), rt, ShowOptions{Name: "openhead", Section: ShowPrompt})
 	if err != nil {
 		t.Fatalf("Show: %v", err)
@@ -548,8 +542,7 @@ func TestShowDBSkipsOpenRoundForNewestCompleted(t *testing.T) {
 func TestShowDBLogFromEvents(t *testing.T) {
 	t.Parallel()
 
-	d := seedShowDB(t)
-	rt := Runtime{Store: storetest.New(t), DB: d}
+	rt := seedShowDB(t)
 
 	res, err := Show(context.Background(), rt, ShowOptions{Name: "fixture", Round: 1, Section: ShowLog})
 	if err != nil {
@@ -571,8 +564,7 @@ func TestShowDBLogFromEvents(t *testing.T) {
 func TestShowDBArchivedHeaderFacts(t *testing.T) {
 	t.Parallel()
 
-	d := seedShowArchiveDB(t)
-	rt := Runtime{Store: storetest.New(t), DB: d}
+	rt := seedShowArchiveDB(t)
 
 	res, err := Show(context.Background(), rt, ShowOptions{Name: "fixture", Section: ShowPrompt})
 	if err != nil {
@@ -589,8 +581,7 @@ func TestShowDBArchivedHeaderFacts(t *testing.T) {
 func TestShowRoundOutOfRange(t *testing.T) {
 	t.Parallel()
 
-	d := seedShowDB(t)
-	rt := Runtime{Store: storetest.New(t), DB: d}
+	rt := seedShowDB(t)
 
 	_, err := Show(context.Background(), rt, ShowOptions{Name: "fixture", Round: 99, Section: ShowPrompt})
 	if err == nil {
@@ -693,25 +684,19 @@ func TestShowArchivedReadsSealedRoundFiles(t *testing.T) {
 	}
 }
 
-// TestShowArchivedWinsOverTheMirror pins the precedence of Show's archived
-// step over the database: the record's sealed gate log answers where showDB
-// on its own reports Missing (it has no gate row).
-func TestShowArchivedWinsOverTheMirror(t *testing.T) {
+// TestShowsThisMachinesBindingBeforeAnothers pins the precedence of a binding that was
+// archived here over a newer one of the name from another machine.
+func TestShowsThisMachinesBindingBeforeAnothers(t *testing.T) {
 	t.Parallel()
 
 	s := archiveShowFixture(t, map[string]string{"001-gate.log": "gate output\n"})
-	archived, err := s.ListArchived()
-	if err != nil || len(archived) != 1 {
-		t.Fatalf("ListArchived = %+v, %v, want exactly one record", archived, err)
+	if err := s.Save(store.Binding{Name: "fixture", CWD: "/repo", Round: 1, State: store.StateActive}); err != nil {
+		t.Fatalf("Save: %v", err)
 	}
-
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	storetest.GiveAway(t, s, "fixture", "01LAPTOP", "laptop")
+	d, err := s.DB()
 	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	if _, err := ingest.Ingest(context.Background(), ingest.ArchivedSource(s, archived[0].RecordID), d, ingest.Deps{}); err != nil {
-		t.Fatalf("archive Ingest: %v", err)
+		t.Fatalf("DB: %v", err)
 	}
 
 	rt := Runtime{Store: s, DB: d}
@@ -720,7 +705,7 @@ func TestShowArchivedWinsOverTheMirror(t *testing.T) {
 		t.Fatalf("Show: %v", err)
 	}
 	if res.Missing {
-		t.Error("Missing = true, want the sealed gate log (showDB alone reports Missing)")
+		t.Error("Missing = true, want the gate log that was archived here")
 	}
 	if res.Text != "gate output\n" {
 		t.Errorf("Text = %q, want %q", res.Text, "gate output\n")
@@ -753,159 +738,59 @@ func TestShowArchivedDefaultsToNewestCompletedRound(t *testing.T) {
 	}
 }
 
-// mirrorLines returns body's complete lines the way the retired round
-// transcript read yielded them (internal/ingest readAppendOnly): everything
-// up to the final newline, split on '\n'. A file with no trailing newline
-// has no complete line and yields none.
-func mirrorLines(body []byte) [][]byte {
-	end := bytes.LastIndexByte(body, '\n')
-	if end < 0 {
-		return nil
-	}
-	return bytes.Split(body[:end], []byte{'\n'})
-}
-
-// mirrorTranscriptRecords builds round n's builder transcript rows from the
-// fixture's own files: the builder stream (NNN-builder.jsonl) when the
-// fixture has one, else the builder log (NNN-builder.log).
-func mirrorTranscriptRecords(t *testing.T, dir string, n int, builderKind string) []db.TranscriptRecord {
+// seedHistoryFiles keeps, under the binding's id, what the history kept of each round in
+// dir: the prompt, report and patches, and the transcript, as the stream's lines where
+// there are any and else as the text of the log.
+func seedHistoryFiles(t *testing.T, d *db.DB, id, dir string) {
 	t.Helper()
-
-	streamName := fmt.Sprintf("%03d-builder.jsonl", n)
-	stream, err := os.ReadFile(filepath.Join(dir, streamName))
-	if err == nil {
-		lines := mirrorLines(stream)
-		recs := make([]db.TranscriptRecord, 0, len(lines))
-		r := transcript.NewRenderer()
-		for i, line := range lines {
-			rec := db.TranscriptRecord{Seq: i, RecordJSON: string(line)}
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) > 0 && trimmed[0] == '{' {
-				rec.Rendered = strings.Join(r.Render(builderKind, line), "\n")
-			}
-			recs = append(recs, rec)
-		}
-		return recs
-	}
-	if !os.IsNotExist(err) {
-		t.Fatalf("read %s: %v", streamName, err)
-	}
-
-	logName := fmt.Sprintf("%03d-builder.log", n)
-	logBody, err := os.ReadFile(filepath.Join(dir, logName))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		t.Fatalf("read %s: %v", logName, err)
-	}
-	lines := mirrorLines(logBody)
-	recs := make([]db.TranscriptRecord, 0, len(lines))
-	for i, line := range lines {
-		recs = append(recs, db.TranscriptRecord{Seq: i, Rendered: string(line)})
-	}
-	return recs
-}
-
-// seedRoundMirror inserts, directly, the round mirror rows: the plain
-// round-file artifacts (plan, report, diff, drift) and each round's builder
-// transcript, read from the fixture's own files. Ingest does not write these
-// rows, but Show's database fallback (showDB, show.go) still reads them for
-// a binding with no live files and no archived record, so the db-backed
-// show tests seed them by hand after ingest.Ingest.
-func seedRoundMirror(t *testing.T, d *db.DB, dir string) {
-	t.Helper()
-
-	var bind struct {
-		Name    string `json:"name"`
-		Builder struct {
-			Kind string `json:"kind"`
-		} `json:"builder"`
-	}
-	bindJSON, err := os.ReadFile(filepath.Join(dir, "bind.json"))
-	if err != nil {
-		t.Fatalf("read bind.json: %v", err)
-	}
-	if err := json.Unmarshal(bindJSON, &bind); err != nil {
-		t.Fatalf("parse bind.json: %v", err)
-	}
-
-	row, found, err := d.Binding(bind.Name)
-	if err != nil || !found {
-		t.Fatalf("Binding(%s): found=%v err=%v", bind.Name, found, err)
-	}
-	rounds, err := d.Rounds(row.ID)
+	rounds, err := d.Rounds(id)
 	if err != nil {
 		t.Fatalf("Rounds: %v", err)
 	}
 
-	type artifactSeed struct {
-		roundID, kind, text, sha string
-		size                     int64
-	}
-	type transcriptSeed struct {
-		roundID string
-		recs    []db.TranscriptRecord
-	}
-
-	roundFiles := []struct{ base, kind string }{
-		{"%03d-plan.md", db.ArtifactPrompt},
-		{"%03d-report.md", db.ArtifactReport},
-		{"%03d-diff.patch", db.ArtifactDiff},
-		{"%03d-drift.patch", db.ArtifactDrift},
-	}
-
-	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
-	var artifacts []artifactSeed
-	var transcripts []transcriptSeed
 	for _, r := range rounds {
-		for _, a := range roundFiles {
-			body, rerr := os.ReadFile(filepath.Join(dir, fmt.Sprintf(a.base, r.Number)))
-			if rerr != nil {
-				if os.IsNotExist(rerr) {
-					continue
-				}
-				t.Fatalf("read %s: %v", a.base, rerr)
+		keep := func(from, to string) bool {
+			body, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%03d-%s", r.Number, from)))
+			if os.IsNotExist(err) {
+				return false
 			}
-			sum := sha256.Sum256(body)
-			artifacts = append(artifacts, artifactSeed{
-				roundID: r.ID,
-				kind:    a.kind,
-				text:    string(body),
-				size:    int64(len(body)),
-				sha:     fmt.Sprintf("%x", sum),
-			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Ext(to) == ".txt" {
+				body = bytes.TrimSuffix(body, []byte("\n"))
+			}
+			saveHistoryFile(t, d, id, r.Number, to, body)
+			return true
 		}
-		transcripts = append(transcripts, transcriptSeed{
-			roundID: r.ID,
-			recs:    mirrorTranscriptRecords(t, dir, r.Number, bind.Builder.Kind),
-		})
+		keep("plan.md", "prompt.md")
+		keep("report.md", "report.md")
+		keep("diff.patch", "diff.patch")
+		keep("drift.patch", "drift.patch")
+		if !keep("builder.jsonl", "transcript.jsonl") {
+			keep("builder.log", "transcript.txt")
+		}
 	}
+}
 
+// saveHistoryFile saves body as NNN-suffix of the binding with this history id.
+func saveHistoryFile(t *testing.T, d *db.DB, id string, round int, suffix string, body []byte) {
+	t.Helper()
+	files, err := filestore.Open(db.FilesDir(d.Dir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, size, err := files.Put(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := d.Tx(func(tx *db.Tx) error {
-		for _, a := range artifacts {
-			if err := tx.UpsertArtifact(db.Artifact{
-				RoundID:    a.roundID,
-				Kind:       a.kind,
-				Text:       a.text,
-				Bytes:      a.size,
-				SHA256:     a.sha,
-				CapturedAt: now,
-			}); err != nil {
-				return err
-			}
-		}
-		for _, ts := range transcripts {
-			if len(ts.recs) == 0 {
-				continue
-			}
-			if _, err := tx.AppendTranscript(db.OwnerRound, ts.roundID, ts.recs); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := tx.RoundFilePut(id, db.RoundFile{
+			Name: fmt.Sprintf("%03d-%s", round, suffix), Round: round, Hash: hash, Bytes: size, MTime: time.Now(),
+		})
+		return err
 	}); err != nil {
-		t.Fatalf("seed round mirror: %v", err)
+		t.Fatal(err)
 	}
 }
 
@@ -1438,5 +1323,49 @@ func TestShowMissingReportClaimsNothing(t *testing.T) {
 	}
 	if _, confirmed := claimRoute(t, rt, "webshop"); confirmed {
 		t.Error("a show that printed no report confirmed the pending payload")
+	}
+}
+
+// TestShowUnboundBinding pins a binding that was unbound and not archived: what it has
+// is shown as before it went, its last round too when that one ended without a report,
+// and nothing says it was archived.
+func TestShowUnboundBinding(t *testing.T) {
+	t.Parallel()
+
+	s := storetest.New(t)
+	saveShowBinding(t, s, showFixtureDir)
+	if err := os.WriteFile(s.PromptPath("fixture", 3), []byte("the third prompt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete("fixture"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	d, err := s.DB()
+	if err != nil {
+		t.Fatalf("DB: %v", err)
+	}
+	rt := Runtime{Store: s, DB: d}
+	res, err := Show(context.Background(), rt, ShowOptions{Name: "fixture", Section: ShowPrompt})
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if res.Round != 3 || res.Rounds != 3 || res.Text != "the third prompt\n" {
+		t.Errorf("Show = round %d of %d, %q, want the third", res.Round, res.Rounds, res.Text)
+	}
+	if res.Live || res.Archived || !res.ArchivedAt.IsZero() || res.WrittenBy != "" {
+		t.Errorf("Show = %+v, want neither live nor archived", res)
+	}
+
+	if err := s.Save(store.Binding{Name: "started", CWD: "/work/started", Round: 1, State: store.StateActive}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := s.AppendLog("started", store.LogEntry{Round: 1, Direction: store.DirToBuilder, Kind: store.KindPrompt}); err != nil {
+		t.Fatalf("AppendLog: %v", err)
+	}
+	if err := s.Delete("started"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := Show(context.Background(), rt, ShowOptions{Name: "started", Section: ShowPrompt}); !errors.Is(err, ErrNoCompletedRound) {
+		t.Errorf("Show with no round ended = %v, want ErrNoCompletedRound", err)
 	}
 }

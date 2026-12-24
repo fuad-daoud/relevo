@@ -9,7 +9,7 @@ import (
 )
 
 // TestResolveVerbMasterMindUnknownEnvNamesVariable pins the consumer side of
-// the env wrapper: how bind, add, fork and ask see a stale $RELEVO_MASTERMIND
+// the env wrapper: how bind, add and ask see a stale $RELEVO_MASTERMIND
 // or $RELEVO_PLANNER. The error still unwraps to ErrUnknownMasterMind with
 // the ref, and names the variable that held it, with no harness or network
 // involved.

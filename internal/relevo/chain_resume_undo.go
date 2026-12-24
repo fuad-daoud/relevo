@@ -1,6 +1,7 @@
 package relevo
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -68,6 +69,29 @@ func (s *chainResumeSnapshot) recordSwapped(b store.Binding) {
 
 func (s *chainResumeSnapshot) recordAdded(name string) {
 	s.added = append(s.added, name)
+}
+
+// stopStarted stops what the resume's own send started for a member that restore removes
+// or puts back: the record that names the process goes with that. It returns cause, with
+// what could not be stopped.
+func (s *chainResumeSnapshot) stopStarted(ctx context.Context, rt Runtime, tx *store.Tx, cause error) error {
+	errs := []error{cause}
+	stop := func(name string, was store.Endpoint) {
+		now, err := tx.Load(name)
+		if err != nil || handleOf(now.Builder) == handleOf(was) {
+			return
+		}
+		if pid, err := stopProcess(ctx, rt, now, "undo"); err != nil {
+			errs = append(errs, fmt.Errorf("stop pid %d of member %s: %w", pid, name, err))
+		}
+	}
+	for _, name := range s.added {
+		stop(name, store.Endpoint{})
+	}
+	for name, was := range s.swapped {
+		stop(name, was.Builder)
+	}
+	return errors.Join(errs...)
 }
 
 // restore recovers the pre-resume state after writes began. Only written rows

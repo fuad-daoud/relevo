@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 )
 
@@ -18,6 +19,7 @@ import (
 type cliExec struct{}
 
 func (cliExec) Run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	dbtest.TxLint()
 	out, err := exec.CommandContext(ctx, bin, args...).Output()
 	if err != nil {
 		return nil, err
@@ -51,6 +53,7 @@ type fakeFinderExec struct {
 }
 
 func (f *fakeFinderExec) Run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	dbtest.TxLint()
 	if f.err != nil {
 		return nil, f.err
 	}

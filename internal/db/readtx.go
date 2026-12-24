@@ -1,0 +1,42 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// ReadTx is one snapshot of a file, for a reader that takes more than one row. It
+// has no method that writes.
+type ReadTx struct {
+	conn *sql.Conn
+	ctx  context.Context
+}
+
+// ReadTx runs fn over one snapshot. It never waits for a writer, so a verb that
+// only reads answers while another process holds its turn to write.
+func (d *DB) ReadTx(fn func(*ReadTx) error) error {
+	ctx := context.Background()
+	conn, err := d.sqlDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("db: read: %w", err)
+	}
+	// Closing only gives the connection back to the pool.
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+		return fmt.Errorf("db: read: begin: %w", mapBusy(err))
+	}
+	// Nothing was written, so the end of the snapshot has nothing to lose.
+	defer func() { _ = rollback(ctx, conn) }()
+	return fn(&ReadTx{conn: conn, ctx: ctx})
+}
+
+func (t *ReadTx) MetaGet(key string) (string, bool, error) { return metaGet(t.ctx, t.conn, key) }
+
+func (t *ReadTx) SettingLocalGet(key string) ([]byte, bool, error) {
+	return settingLocalGet(t.ctx, t.conn, key)
+}
+
+func (t *ReadTx) SettingLocalKeys(prefix string) ([]string, error) {
+	return settingLocalKeys(t.ctx, t.conn, prefix)
+}

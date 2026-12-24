@@ -18,13 +18,16 @@ import (
 // chainMirrorCheckWorkflow is flowPlacedCheckWorkflow's shape -- one writer and
 // one check command -- used here on a row that names a server. The check step
 // is what makes the mirror look like a placed writer to the local check sweep.
-const chainMirrorCheckWorkflow = `name: mirrorcheck
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: check } }
-  check: { check: "make check", on: { green: done, red: { halt: "red" } } }
+const chainMirrorCheckWorkflow = `{
+  "name": "mirrorcheck",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "check"}},
+    "check": {"check": "make check", "on": {"green": "done", "red": {"halt": "red"}}}
+  }
+}
 `
 
 // seedMirrorChain plants the mirror a server chain's client copy wears once the

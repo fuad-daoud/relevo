@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // collectQuery runs stmt through QueryReadOnly and collects what it streamed,
@@ -87,8 +88,8 @@ func TestQueryReadOnlyLeavesAWritingPragmaWithoutEffect(t *testing.T) {
 	if err := d.sqlDB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatalf("read user_version: %v", err)
 	}
-	if version != 0 {
-		t.Errorf("user_version = %d after a rolled-back write, want 0", version)
+	if version != Format {
+		t.Errorf("user_version = %d after a rolled-back write, want %d", version, Format)
 	}
 }
 
@@ -107,8 +108,8 @@ func TestQueryReadOnlyRefusesAPragmaAssignment(t *testing.T) {
 	if err := d.sqlDB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatalf("read user_version: %v", err)
 	}
-	if version != 0 {
-		t.Errorf("user_version = %d after a refused assignment, want 0", version)
+	if version != Format {
+		t.Errorf("user_version = %d after a refused assignment, want %d", version, Format)
 	}
 }
 
@@ -144,36 +145,42 @@ func TestQueryReadOnlyRunsTheListedPragmas(t *testing.T) {
 	}
 }
 
-// TestQueryReadOnlyRefusesRecursive pins the verb's own limit: a statement that
-// names RECURSIVE is refused, because the owner protocol cannot interrupt a
-// statement the CTE would otherwise never end.
-func TestQueryReadOnlyRefusesRecursive(t *testing.T) {
+func TestQueryReadOnlyRunsARecursiveStatement(t *testing.T) {
 	d := openTestDB(t)
 
+	var got any
 	err := d.QueryReadOnly(context.Background(),
-		`WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c`, noQueryRows)
-	if !errors.Is(err, ErrInvalid) || !errors.Is(err, ErrRecursive) {
-		t.Fatalf("recursive CTE = %v, want ErrInvalid and ErrRecursive", err)
+		`WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 10) SELECT count(*) FROM c`,
+		func(_ []string, values []any) error { got = values[0]; return nil })
+	if err != nil || got != int64(10) {
+		t.Fatalf("recursive statement = %v, %v, want 10", got, err)
 	}
 }
 
-// TestQueryReadOnlyAllowsRecursiveInAStringOrComment pins the scan's boundary:
-// the word only counts outside a string, a quoted identifier and a comment, so
-// a value or a comment that merely spells it stays allowed.
-func TestQueryReadOnlyAllowsRecursiveInAStringOrComment(t *testing.T) {
+// TestQueryReadOnlyEndsWithItsContext pins what bounds a statement with no end:
+// one that works inside a single step, and one that keeps producing rows.
+func TestQueryReadOnlyEndsWithItsContext(t *testing.T) {
 	d := openTestDB(t)
-
-	for _, stmt := range []string{
-		`SELECT 'recursive'`,
-		`SELECT 1 AS "recursive"`,
-		"SELECT 1 AS `recursive`",
-		`SELECT 1 AS [recursive]`,
-		"SELECT 1 -- recursive",
-		`SELECT 1 /* recursive */`,
+	const endless = `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) `
+	for name, stmt := range map[string]string{
+		"one step":  endless + `SELECT count(*) FROM c`,
+		"many rows": endless + `SELECT x FROM c`,
 	} {
-		if err := d.QueryReadOnly(context.Background(), stmt, noQueryRows); err != nil {
-			t.Errorf("QueryReadOnly(%q) = %v, want a result", stmt, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			err := d.QueryReadOnly(ctx, stmt, noQueryRows)
+			if err == nil || ctx.Err() == nil {
+				t.Fatalf("endless statement = %v, want it ended by its context", err)
+			}
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("the statement ended after %s, want soon after its context", took)
+			}
+		})
+	}
+	if _, err := d.Stats(); err != nil {
+		t.Errorf("read after the ended statements: %v", err)
 	}
 }
 

@@ -6,7 +6,7 @@ import "testing"
 // the way the daemon builds one carries the serve implementation, so a hook
 // nobody fills can never reach production silently.
 func TestRuntimeWiresCloseServedRound(t *testing.T) {
-	rt, _ := localPairRuntime(t)
+	rt, _ := storesRuntime(t)
 	if rt.CloseServedRound == nil {
 		t.Fatal("CloseServedRound is nil: built runtimes must serve the close")
 	}

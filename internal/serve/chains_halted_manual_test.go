@@ -91,7 +91,7 @@ func TestManualRoundToAHaltedChainMemberIsAcceptedThenReviewed(t *testing.T) {
 	}
 
 	// Resume over the wire: the manual round is reviewed.
-	resumeBody, _ := json.Marshal(remote.ChainResumeRequest{})
+	resumeBody, _ := json.Marshal(remote.ChainResumeRequest{Settings: testChainSettings()})
 	resp, body = doSigned(t, env.ts, env.kp, "POST", "/v1/chains/shop/resume", resumeBody, "application/json")
 	requireStatus(t, resp, body, http.StatusOK)
 	view := decodeChainView(t, body)

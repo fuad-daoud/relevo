@@ -7,10 +7,7 @@
   "planners_cap": 4,
   "reserved_bytes": 3221225472,
   "budget_bytes": 12884901888,
-  "k": 2,
   "scopes": true,
   "slice": "relevo.slice",
-  "quota": "200%",
-  "isolation": "container",
-  "image": "registry.example/relevo-builder:latest"
+  "quota": "200%"
 }

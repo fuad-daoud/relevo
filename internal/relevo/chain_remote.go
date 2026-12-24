@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
@@ -49,7 +48,8 @@ type chainRemotePlan struct {
 	authorName  string
 	authorEmail string
 	tier        string
-	candidate   string
+	candidate   candidate.Ref // sent first with every round
+	pinned      bool
 	role        string
 	// subdir is the prefix the create carries: the server cuts its own
 	// worktree at its root, so the offset travels on the wire.
@@ -105,18 +105,12 @@ func chainRemotePreflight(ctx context.Context, rt Runtime, opts ChainOptions, pl
 		return nil, err
 	}
 
-	token := res.Candidate.Ref().String()
-	srv, miss, err := ServerTokenFor(ctx, rt, server, token, res.Candidate.Name)
-	if err != nil {
-		return nil, err
-	}
-	if srv == "" {
-		return nil, errors.New(miss)
-	}
-
 	who, err := rt.Remote.WhoAmI(ctx, server)
 	if err != nil {
 		return nil, err
+	}
+	if !remote.HasFeature(who, remote.FeatureRoundSettings) {
+		return nil, NoRoundSettingsError(server)
 	}
 	// The prefix needs a server that stores it, exactly as a lone bind does:
 	// a server silently dropping it would run the rounds at the bare repo's
@@ -129,7 +123,7 @@ func chainRemotePreflight(ctx context.Context, rt Runtime, opts ChainOptions, pl
 	return &chainRemotePlan{
 		server: server, base: base, repoID: repoID,
 		authorName: authorName, authorEmail: authorEmail,
-		tier: string(tier), candidate: srv, role: role,
+		tier: string(tier), candidate: res.Candidate.Ref(), pinned: res.How == resolve.HowExplicit, role: role,
 		subdir: subdir,
 		who:    who,
 	}, nil
@@ -225,8 +219,9 @@ func chainBuildRemoteBuilder(ctx context.Context, rt Runtime, opts ChainOptions,
 }
 
 // chainRemoteCreateBinding posts the server create carrying the chain's
-// resolved gate, mapping the server's answer the way addRemote does. It
-// returns the server's view with the client binding id the create carried.
+// resolved labels and tier, mapping the server's answer the way addRemote does.
+// What its rounds run with goes with each round. It returns the server's view
+// with the client binding id the create carried.
 func chainRemoteCreateBinding(ctx context.Context, rt Runtime, opts ChainOptions, plan chainStartPlan) (remote.BindingView, string, error) {
 	name := opts.Name
 	rp := plan.remote
@@ -238,7 +233,7 @@ func chainRemoteCreateBinding(ctx context.Context, rt Runtime, opts ChainOptions
 	clientInstallation := ""
 	clientBindingID := ""
 	if slices.Contains(who.Features, remote.FeatureOrigin) {
-		inst, ierr := installation.Load(filepath.Dir(rt.Store.DBPath()))
+		inst, ierr := installation.Load(rt.Store.Root())
 		if ierr != nil {
 			return remote.BindingView{}, "", ierr
 		}
@@ -250,14 +245,11 @@ func chainRemoteCreateBinding(ctx context.Context, rt Runtime, opts ChainOptions
 		Name:       name,
 		RepoID:     rp.repoID,
 		BaseCommit: base,
-		Candidate:  rp.candidate,
 		RoundCap:   chainMemberRoundCap(chain.MemberBuilder, len(plan.bodies), plan.settings),
 		Tier:       rp.tier,
-		Role:       chainWireRole(rp.role),
 		Feature:    opts.Feature,
 		Ticket:     plan.ticket,
 		Subdir:     rp.subdir,
-		Gate:       plan.settings.Gate,
 		Author:     &remote.GitIdentity{Name: rp.authorName, Email: rp.authorEmail},
 
 		ClientInstallation: clientInstallation,
@@ -269,13 +261,7 @@ func chainRemoteCreateBinding(ctx context.Context, rt Runtime, opts ChainOptions
 		if errors.As(err, &httpErr) && httpErr.Status == 409 {
 			return remote.BindingView{}, "", fmt.Errorf("binding %s already exists on %s for this client but not here; relevo serve unbind --owner <your label> %s on the server, or choose another name", name, server, name)
 		}
-		if errors.As(err, &httpErr) && httpErr.Status == 422 && httpErr.Body.Code == remote.CodeTierAboveMax {
-			return remote.BindingView{}, "", fmt.Errorf("%w: %s", resolve.ErrTierAboveMax, httpErr.Body.Message)
-		}
-		if errors.As(err, &httpErr) && httpErr.Status == 422 && httpErr.Body.Code == remote.CodeInvalid && resolve.TierUnsupportedMessage(httpErr.Body.Message) {
-			return remote.BindingView{}, "", resolve.TierUnsupportedFromWire(httpErr.Body.Message)
-		}
-		return remote.BindingView{}, "", pickRefusalFromWire(err)
+		return remote.BindingView{}, "", err
 	}
 	return view, clientBindingID, nil
 }
@@ -320,12 +306,6 @@ func chainRemoteLocalBinding(ctx context.Context, rt Runtime, opts ChainOptions,
 	}
 	markBranch()
 
-	builderKind := ""
-	if view.Candidate != "" {
-		if ref, rerr := candidate.ParseRef(view.Candidate); rerr == nil {
-			builderKind = ref.Harness
-		}
-	}
 	return store.Binding{
 		Name:             name,
 		CWD:              plan.repo,
@@ -334,13 +314,14 @@ func chainRemoteLocalBinding(ctx context.Context, rt Runtime, opts ChainOptions,
 		Base:             base,
 		MasterMind:       plan.mastermind,
 		MasterMindID:     plan.mastermindID,
-		Builder:          store.Endpoint{Mode: store.ModeRemote, Server: server, Kind: builderKind, AgentName: name},
-		BuilderCandidate: view.Candidate,
+		Builder:          store.Endpoint{Mode: store.ModeRemote, Server: server, Kind: rp.candidate.Harness, AgentName: name},
+		BuilderCandidate: rp.candidate.String(),
+		BuilderPinned:    rp.pinned,
 		Round:            1,
 		State:            store.StateActive,
-		Tier:             view.Tier,
+		Tier:             rp.tier,
 		Role:             rp.role,
-		Shape:            view.Shape,
+		Shape:            store.ShapeWriter,
 		RepoRef:          captureRepo(ctx, rt, plan.repo),
 		Feature:          opts.Feature,
 		Ticket:           plan.ticket,
@@ -349,13 +330,4 @@ func chainRemoteLocalBinding(ctx context.Context, rt Runtime, opts ChainOptions,
 		Gate:             plan.settings.Gate,
 		Regate:           plan.settings.Regate,
 	}, nil
-}
-
-// chainWireRole is the actor name the create request carries: the same
-// "builder" default addRemote sends when the client's role is "".
-func chainWireRole(role string) string {
-	if role == "" {
-		return "builder"
-	}
-	return role
 }

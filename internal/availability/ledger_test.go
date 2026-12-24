@@ -3,8 +3,8 @@ package availability
 import (
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,17 +12,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/account"
 	"github.com/fuad-daoud/relevo/internal/db"
 )
-
-// testLedgerKV is a real t.TempDir() database, the medium the ledger lives in.
-func testLedgerKV(t *testing.T) *db.DB {
-	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	return d
-}
 
 func TestExpired(t *testing.T) {
 	now := time.Date(2026, 9, 11, 15, 0, 0, 0, time.UTC)
@@ -126,18 +115,19 @@ func TestClearMatchesKindAndSubject(t *testing.T) {
 }
 
 func TestLoadLedgerMissingIsEmpty(t *testing.T) {
-	kv := testLedgerKV(t)
-	l, err := LoadLedger(kv)
-	if err != nil {
-		t.Fatalf("LoadLedger() unexpected error: %v", err)
-	}
-	if len(l.Entries) != 0 {
-		t.Errorf("LoadLedger() got %d entries, want 0", len(l.Entries))
+	for name, g := range map[string]GateStore{"no store": nil, "an empty store": MachineGates(testStores(t))} {
+		l, err := LoadLedger(g)
+		if err != nil {
+			t.Fatalf("%s: LoadLedger() unexpected error: %v", name, err)
+		}
+		if len(l.Entries) != 0 {
+			t.Errorf("%s: LoadLedger() got %d entries, want 0", name, len(l.Entries))
+		}
 	}
 }
 
-func TestSaveLedgerLoadLedgerRoundTrip(t *testing.T) {
-	kv := testLedgerKV(t)
+func TestRecordLoadLedgerRoundTrip(t *testing.T) {
+	g := MachineGates(testStores(t))
 	tz := time.FixedZone("EST", -5*3600)
 	orig := Ledger{
 		Entries: []Entry{
@@ -162,11 +152,11 @@ func TestSaveLedgerLoadLedgerRoundTrip(t *testing.T) {
 		},
 	}
 
-	if err := SaveLedger(kv, orig); err != nil {
-		t.Fatalf("SaveLedger failed: %v", err)
+	if err := g.Record(orig.Entries...); err != nil {
+		t.Fatalf("Record failed: %v", err)
 	}
 
-	loaded, err := LoadLedger(kv)
+	loaded, err := LoadLedger(g)
 	if err != nil {
 		t.Fatalf("LoadLedger failed: %v", err)
 	}
@@ -188,93 +178,100 @@ func TestSaveLedgerLoadLedgerRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLoadKVValidation(t *testing.T) {
+// TestLedgerKeepsTheOrderOfTheEdits pins the order a ledger reads in, whatever rows and
+// files its entries are in: by time, and entries of one time as they were recorded.
+func TestLedgerKeepsTheOrderOfTheEdits(t *testing.T) {
+	g := MachineGates(testStores(t))
+	var want []string
+	for _, e := range []Entry{
+		{Kind: RateLimited, Subject: "z", At: baseTime, Note: "1"},
+		{Kind: RateLimited, Subject: "a", At: baseTime, Note: "2"},
+		{Kind: SpawnFailed, Subject: testAgyRef, At: baseTime.Add(time.Minute), Note: "3"},
+		{Kind: RateLimited, Subject: "a", At: baseTime.Add(2 * time.Minute), Note: "4"},
+	} {
+		e.Source = "relevo"
+		want = append(want, e.Note)
+		if err := g.Record(e); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+	}
+	l, err := LoadLedger(g)
+	if err != nil {
+		t.Fatalf("LoadLedger: %v", err)
+	}
+	var got []string
+	for _, e := range l.Entries {
+		got = append(got, e.Note)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+}
+
+func TestLoadLedgerValidation(t *testing.T) {
 	tests := []struct {
 		name    string
 		json    string
 		wantWhy string
 	}{
 		{
-			name: "subject is empty",
-			json: `{
-  "entries": [
-    {
-      "kind": "spawn_failed",
-      "subject": "",
-      "at": "2026-09-11T15:00:00Z",
-      "source": "relevo"
-    }
-  ]
-}`,
+			name:    "subject is empty",
+			json:    `[{"kind":"spawn_failed","subject":"","at":"2026-09-11T15:00:00Z","source":"relevo"}]`,
 			wantWhy: "subject is empty",
 		},
 		{
-			name: "at is zero",
-			json: `{
-  "entries": [
-    {
-      "kind": "spawn_failed",
-      "subject": "anthropic",
-      "source": "relevo"
-    }
-  ]
-}`,
+			name:    "subject of another row",
+			json:    `[{"kind":"rate_limited","subject":"openai","at":"2026-09-11T15:00:00Z","source":"relevo"}]`,
+			wantWhy: `subject is "openai"`,
+		},
+		{
+			name:    "at is zero",
+			json:    `[{"kind":"spawn_failed","subject":"anthropic","source":"relevo"}]`,
 			wantWhy: "at is zero",
 		},
 		{
 			name: "until precedes at",
-			json: `{
-  "entries": [
-    {
-      "kind": "spawn_failed",
-      "subject": "anthropic",
-      "at": "2026-09-11T15:00:00Z",
-      "until": "2026-09-11T14:00:00Z",
-      "source": "relevo"
-    }
-  ]
-}`,
+			json: `[{"kind":"spawn_failed","subject":"anthropic","at":"2026-09-11T15:00:00Z",
+				"until":"2026-09-11T14:00:00Z","source":"relevo"}]`,
 			wantWhy: "until precedes at",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			kv := testLedgerKV(t)
-			if err := kv.KVPut(ledgerKey, []byte(tt.json)); err != nil {
-				t.Fatalf("KVPut: %v", err)
-			}
-			_, err := LoadLedger(kv)
-			if err == nil {
-				t.Fatalf("LoadLedger() expected error, got nil")
-			}
-			if !errors.Is(err, ErrBadEntry) {
-				t.Errorf("LoadLedger() err = %v, want errors.Is(..., ErrBadEntry)", err)
-			}
-			if !strings.Contains(err.Error(), "entry 0") {
-				t.Errorf("LoadLedger() err %q does not contain %q", err.Error(), "entry 0")
-			}
-			if !strings.Contains(err.Error(), tt.wantWhy) {
-				t.Errorf("LoadLedger() err %q does not contain %q", err.Error(), tt.wantWhy)
+			for file, seed := range map[string]func(*testing.T, *db.DB, string, string){"shared": seedShared, "private": seedLocal} {
+				stores := testStores(t)
+				seed(t, stores, "anthropic", tt.json)
+				_, err := LoadLedger(MachineGates(stores))
+				if !errors.Is(err, ErrBadEntry) {
+					t.Fatalf("%s: LoadLedger() err = %v, want errors.Is(..., ErrBadEntry)", file, err)
+				}
+				for _, want := range []string{"anthropic", "entry 0", tt.wantWhy} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: LoadLedger() err %q does not contain %q", file, err, want)
+					}
+				}
 			}
 		})
 	}
 }
 
-// TestLoadKVUnknownKindOrSourceIsPreserved pins that an entry whose kind
+const (
+	unknownKind   = `{"kind":"future_kind","subject":"anthropic","at":"2026-09-11T15:00:00Z","source":"relevo"}`
+	unknownSource = `{"kind":"spawn_failed","subject":"future/subject","at":"2026-09-11T15:00:00Z","source":"future_source"}`
+)
+
+// TestLoadLedgerUnknownKindOrSourceIsPreserved pins that an entry whose kind
 // or source this binary does not know is kept raw in Other instead of failing
 // the whole ledger, so a record a newer relevo wrote survives a rollback.
-func TestLoadKVUnknownKindOrSourceIsPreserved(t *testing.T) {
-	unknownKind := `{"kind":"future_kind","subject":"anthropic","at":"2026-09-11T15:00:00Z","source":"relevo"}`
-	unknownSource := `{"kind":"spawn_failed","subject":"future/subject","at":"2026-09-11T15:00:00Z","source":"future_source"}`
+func TestLoadLedgerUnknownKindOrSourceIsPreserved(t *testing.T) {
 	known := `{"kind":"rate_limited","subject":"anthropic","at":"2026-09-11T15:00:00Z","source":"planner"}`
 
-	kv := testLedgerKV(t)
-	if err := kv.KVPut(ledgerKey, []byte(`{"entries":[`+unknownKind+`,`+unknownSource+`,`+known+`]}`)); err != nil {
-		t.Fatalf("KVPut: %v", err)
-	}
+	stores := testStores(t)
+	seedShared(t, stores, "anthropic", `[`+unknownKind+`,`+known+`]`)
+	seedLocal(t, stores, "future/subject", `[`+unknownSource+`]`)
 
-	l, err := LoadLedger(kv)
+	l, err := LoadLedger(MachineGates(stores))
 	if err != nil {
 		t.Fatalf("LoadLedger() unexpected error: %v", err)
 	}
@@ -289,47 +286,34 @@ func TestLoadKVUnknownKindOrSourceIsPreserved(t *testing.T) {
 	}
 }
 
-// TestSaveKVCarriesOtherThroughMutation is the survival test: Other must ride
-// through LoadLedger -> Prune/Append -> SaveLedger untouched. Drop Other from
-// SaveLedger and this test fails.
-func TestSaveKVCarriesOtherThroughMutation(t *testing.T) {
-	now := time.Date(2026, 9, 11, 15, 0, 0, 0, time.UTC)
-	unknownKind := `{"kind":"future_kind","subject":"anthropic","at":"2026-09-11T15:00:00Z","source":"relevo"}`
-	unknownSource := `{"kind":"spawn_failed","subject":"future/subject","at":"2026-09-11T15:00:00Z","source":"future_source"}`
-	known := `{"kind":"rate_limited","subject":"anthropic","at":"2026-09-11T15:00:00Z","source":"planner"}`
+// TestAWriteCarriesUnknownEntries is the survival test: an unknown entry must ride
+// through a write to its subject, of either kind and of a clear, untouched.
+func TestAWriteCarriesUnknownEntries(t *testing.T) {
+	stores := testStores(t)
+	g := MachineGates(stores)
+	seedShared(t, stores, "anthropic", `[`+unknownKind+`]`)
+	seedLocal(t, stores, "future/subject", `[`+unknownSource+`]`)
 
-	kv := testLedgerKV(t)
-	if err := kv.KVPut(ledgerKey, []byte(`{"entries":[`+unknownKind+`,`+unknownSource+`,`+known+`]}`)); err != nil {
-		t.Fatalf("KVPut: %v", err)
+	if err := g.Record(
+		Entry{Kind: RateLimited, Subject: "anthropic", At: baseTime, Source: "planner"},
+		Entry{Kind: SpawnFailed, Subject: "future/subject", At: baseTime, Source: "relevo"},
+	); err != nil {
+		t.Fatalf("Record: %v", err)
 	}
-
-	l, err := LoadLedger(kv)
-	if err != nil {
-		t.Fatalf("LoadLedger() unexpected error: %v", err)
-	}
-
-	appended := Entry{
-		Kind:    RateLimited,
-		Subject: "google",
-		At:      now,
-		Source:  "planner",
-	}
-	if err := SaveLedger(kv, l.Prune(now).Append(appended)); err != nil {
-		t.Fatalf("SaveLedger() failed: %v", err)
-	}
-
-	reloaded, err := LoadLedger(kv)
-	if err != nil {
-		t.Fatalf("LoadLedger() after SaveLedger unexpected error: %v", err)
-	}
-	if len(reloaded.Entries) != 2 {
-		t.Fatalf("Entries after SaveLedger = %+v, want the 2 known entries", reloaded.Entries)
-	}
-	if len(reloaded.Other) != 2 {
-		t.Fatalf("Other after SaveLedger has %d entries, want 2: %v", len(reloaded.Other), reloaded.Other)
-	}
-	if !sameJSON(t, reloaded.Other[0], unknownKind) || !sameJSON(t, reloaded.Other[1], unknownSource) {
-		t.Errorf("Other after SaveLedger = %v, want the unknown entries preserved verbatim", reloaded.Other)
+	for _, entries := range []int{2, 1} {
+		l, err := LoadLedger(g)
+		if err != nil {
+			t.Fatalf("LoadLedger: %v", err)
+		}
+		if len(l.Entries) != entries {
+			t.Fatalf("Entries = %+v, want %d known ones", l.Entries, entries)
+		}
+		if len(l.Other) != 2 || !sameJSON(t, l.Other[0], unknownKind) || !sameJSON(t, l.Other[1], unknownSource) {
+			t.Errorf("Other = %s, want the unknown entries preserved verbatim", l.Other)
+		}
+		if _, err := g.Clear(clearedBy("anthropic", ""), Event{At: baseTime, Kind: Cleared, Provider: "anthropic", Source: "planner"}); err != nil {
+			t.Fatalf("Clear: %v", err)
+		}
 	}
 }
 
@@ -480,8 +464,8 @@ func TestOldFormatLedgerWithAccounts(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 9, 11, 15, 0, 0, 0, time.UTC)
-	doc := []byte(`{"entries":[{"kind":"rate_limited","subject":"cline-pass","at":"2026-09-11T15:00:00Z","source":"planner"}]}`)
-	l, err := decode(doc)
+	doc := []byte(`[{"kind":"rate_limited","subject":"cline-pass","at":"2026-09-11T15:00:00Z","source":"planner"}]`)
+	l, err := decode("cline-pass", doc)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -491,5 +475,38 @@ func TestOldFormatLedgerWithAccounts(t *testing.T) {
 	got := Gated(l, refs, providerOf, now, clinePassPool())
 	if len(got) != 1 || got[0].Token != refs[0] {
 		t.Errorf("Gated() on an old-format ledger = %+v, want one gate for %s", got, refs[0])
+	}
+}
+
+// TestLimitedUntil pins which limits cover a login and that the last of them to end is
+// the one reported, with one that a person must clear after all others.
+func TestLimitedUntil(t *testing.T) {
+	t.Parallel()
+	soon, late := baseTime.Add(time.Hour), baseTime.Add(2*time.Hour)
+	limit := func(subject string, until time.Time) Entry {
+		return Entry{Kind: RateLimited, Subject: subject, Until: until}
+	}
+	for name, tc := range map[string]struct {
+		subject string
+		entries []Entry
+		until   time.Time
+		ok      bool
+	}{
+		"none":             {"test@cp1", nil, time.Time{}, false},
+		"its own":          {"test@cp1", []Entry{limit("test@cp1", soon)}, soon, true},
+		"its provider's":   {"test@cp1", []Entry{limit("test", soon)}, soon, true},
+		"another login's":  {"test@cp1", []Entry{limit("test@cp2", soon)}, time.Time{}, false},
+		"one login's":      {"test", []Entry{limit("test@cp1", soon)}, time.Time{}, false},
+		"another provider": {"test@cp1", []Entry{limit("other", soon)}, time.Time{}, false},
+		"ran out":          {"test@cp1", []Entry{limit("test@cp1", baseTime)}, time.Time{}, false},
+		"another kind":     {"test", []Entry{{Kind: SpawnFailed, Subject: "test", Until: soon}}, time.Time{}, false},
+		"the later first":  {"test@cp1", []Entry{limit("test", late), limit("test@cp1", soon)}, late, true},
+		"the later last":   {"test@cp1", []Entry{limit("test", soon), limit("test@cp1", late)}, late, true},
+		"uncleared first":  {"test@cp1", []Entry{limit("test", time.Time{}), limit("test@cp1", late)}, time.Time{}, true},
+		"uncleared last":   {"test@cp1", []Entry{limit("test", late), limit("test@cp1", time.Time{})}, time.Time{}, true},
+	} {
+		if until, ok := (Ledger{Entries: tc.entries}).LimitedUntil(tc.subject, baseTime); ok != tc.ok || !until.Equal(tc.until) {
+			t.Errorf("%s: LimitedUntil = %s, %v, want %s, %v", name, until, ok, tc.until, tc.ok)
+		}
 	}
 }

@@ -44,7 +44,7 @@
   `relevo show --diff` defaults to the newest completed one. Pass `--anchors` to prefix
   each hunk and each `' '`/`'+'` line with its `path:line`, ready to quote into a
   review comment (see [Reviewing a round](#reviewing-a-round)).
-- `relevo status [NAME|--name N] [--json] [--all] [--line]` — one row per binding: round, display state, the builder's own status, the last relayed event and anything pending. `--line` is the one-row-per-binding form Claude Code's status line runs (see [Status line](#status-line)). Rows are attention-first -- NEEDS YOU, ACTIVE, PAUSED, DONE, stale first within a group, newest last-event first. Naming a binding shows only that one. Bindings marked DONE are hidden by default and the footer names how many are hidden.
+- `relevo status [NAME|--name N] [--json] [--all] [--line]` — one row per binding: round, display state, the builder's own status, the last relayed event and anything pending. `--line` is the one-row-per-binding form Claude Code's status line runs (see [Status line](#status-line)). Rows are attention-first -- NEEDS YOU, ACTIVE, PAUSED, DONE, stale first within a group, newest last-event first. Naming a binding shows only that one. Bindings marked DONE are hidden by default and the footer names how many are hidden. Below them is a line for each [paired machine](machines.md#what-is-exchanged): when it last synced, and what keeps it from it. `--all` also lists the bindings of the other machines, as `<machine>/<name>`. `--json` has the two as `machines` and `elsewhere`.
   While a round is open a row also shows the round's live diff against its baseline (`+120/-30 in 6`, `(shared tree)` for a `--cwd` binding sharing the MasterMind's own working tree), an ACTIVE row's `quiet <age>` since its last progress sample, and `●new` when the binding's newest report is unread (its record's `viewed_at` stamp is older than the newest report).
   `--json` also carries fields the prose above does not spell out:
   ```
@@ -66,7 +66,7 @@
 - `relevo history [--here] [--binding B] [--mastermind P] [--since D] [--limit N] [-q "<query>"] [--json] [--rows]` —
   round history as a JSON array across every binding relevo has ever recorded, live or archived, newest first. `-q` filters with the query language. See [The database](database.md#the-database).
 - `relevo show <name> [--round N] [--prompt|--report|--diff [--stat|--anchors]|--drift|--log [--follow --after N]|--transcript|--gate|--findings <id>|--output] [--json]` —
-  one round's prompt, report, diff, drift, log, transcript, gate log, output file or a consult's findings: from a live binding's open round files, or, for anything sealed or archived, from the database. See [The database](database.md#the-database).
+  one round's prompt, report, diff, drift, log, transcript, gate log, output file or a consult's findings: from a live binding's open round files, or, for anything saved or archived, from the files folder beside it. See [The database](database.md#the-database).
 - `relevo wait [NAME|--name N] [--any N1 N2 ...] [--round R] [--timeout D] [--peek]` — block
   until the round closes or the binding needs you, reading relevo's own state only.
   Exit 0: closed on the marker, stdout is the report path. 2: closed
@@ -129,8 +129,9 @@
   `config repo set <name|gate|trimpath|builder_actor|reviewer_actor|planner_actor|cleanup|cleanup_after> <value>` stores one field,
   `config repo unset <key>` clears it, and `config repo list` prints one row
   per repository that has settings.
-- `relevo config secret set|rm|list` — store, forget or list the `client.key`
-  secret (the value is read from stdin).
+- `relevo config secret set|rm|list` — store the `client.key` secret (the value is read
+  from stdin), replace it with a new one, or list the names of what is stored. A machine
+  that was paired keeps its key: see [One key for life](machines.md#one-key-for-life).
 - `relevo gate` — list this machine's active gates.
 - `relevo gate <harness/provider/model> [--for D] [--reason S]` — record
   that a candidate's provider is rate-limited; gates every candidate on that
@@ -140,12 +141,15 @@
 - `relevo done NAME|--name N` — mark a binding done; relaying stops.
 - `relevo stop NAME|--name N` — kill the builder process and close its open
   round without a report. See [Stopping a round](rounds.md#stopping-a-round).
-- `relevo unbind NAME|--name N [--archive] [--force]` — forget a binding, deleting its directory or
-  archiving its record first. A worktree relevo keeps
+- `relevo unbind NAME|--name N [--archive] [--force]` — forget a binding and delete its directory.
+  Its rounds stay in the history, marked as archived with `--archive`. A worktree relevo keeps
   (uncommitted changes, or a failed check or removal) keeps the binding too and the verb refuses;
   commit or discard the work and unbind again, or pass `--force` to archive the binding anyway
   (`--force` goes with a named binding or `--done`). The refusal prints the reason and a
   `next:` line with the `--force` form; for a served binding `relevo serve unbind --force` runs on the server.
+  A binding another machine writes is listed only by `relevo status --all`. `<machine>/<name>` names it:
+  `relevo show` reads this machine's copy of its rounds, and every verb that would write it
+  refuses and names the machine.
 
 - `relevo unbind --done [--dry-run] [--delete] [--force] [--mastermind P | --all-masterminds]` —
   clear the DONE bindings of the calling MasterMind (resolved like every
@@ -154,7 +158,7 @@
   remote-tracking ref. `--all-masterminds` clears every MasterMind's, including
   bindings with no MasterMind. If no MasterMind resolves, it refuses rather than
   clearing everything, and each line names the binding's MasterMind. Archives by
-  default; pass `--delete` to remove each binding's directory instead
+  default; pass `--delete` to leave out the mark
   (`relevo unbind --done --archive` is accepted as a no-op). A DONE binding whose worktree is
   kept stays DONE, reported as kept, so running it again retries once the tree is clean;
   `--force` archives or deletes it anyway. `--done` asks a remote binding's server
@@ -163,7 +167,7 @@
 - `relevo unbind --sweep [--dry-run]` — delete `relevo/<name>` branches and `refs/relevo/<name>/*` refs of bindings that no longer exist, once each is on a remote-tracking ref.
 - `relevo daemon [--interval D] [--check] [--pprof <path>]` — the long-running reconciler; this is what the
   service unit runs. It reconciles builders, queues reports for the MasterMind
-  and syncs remote bindings. `--check` exits 0 when a daemon is running and 1 when not, printing nothing.
+  and brings in the rounds of remote bindings. `--check` exits 0 when a daemon is running and 1 when not, printing nothing.
   `--pprof` serves `net/http/pprof` on a unix socket (owner-only, off by
   default) for profiling a daemon that is too slow or too large; fetch it with
   `curl --unix-socket <path> http://x/debug/pprof/profile?seconds=30 -o cpu.pprof`.
@@ -188,8 +192,15 @@
   `relevo mastermind list [--json]`; `relevo mastermind rename <id|name> <new-name>`;
   `relevo mastermind forget <id|name>` — register this MasterMind, or list, rename
   or forget its records.
-- `relevo doctor` — preflight check: plugin, daemon, harness binaries, roles,
-  the database and hooks. See [First run on a clean machine](../README.md#first-run-on-a-clean-machine).
+- `relevo machine list|invite|join|collect|rename|remove|renew` — pair the machines of one owner,
+  list, rename or remove them, bring home what a server held before the conversion, or make this
+  one a new one. See [Your machines](machines.md).
+- `relevo doctor` — preflight check: plugin, daemon, harness binaries, roles
+  and the database. See [First run on a clean machine](../README.md#first-run-on-a-clean-machine).
+- `relevo convert [--state DIR] [--leave-unsent] [--set-aside] [--json]` — convert an
+  older relevo's data, which every other command does by itself before anything else,
+  or take the stores out of use to go back (see
+  [an older relevo's data](database.md#an-older-relevos-data))
 - `relevo bugreport [--name N] [--round N] [--logs] [--raw] [--out PATH] [--stdout|--json|--gh]` —
   assemble a local, redacted bug-report bundle and print the `gh issue create` line.
   The default writes a new dated file under `<state root>/bugreports/`; `--stdout` and
@@ -197,12 +208,12 @@
   capped report, diff and transcript tails, `--raw` skips the redaction pass, and `--gh`
   runs the printed line. Nothing is sent automatically.
 - `relevo serve [--listen :7777] [--state <dir>] [--interval 2s] [--insecure-http] [--max-bundle-bytes N] [--max-builders N] [--public-host <h>]...` — run the remote-builder server (listener + daemon).
-- `relevo serve init|enroll|clients|revoke|fingerprint|status|gc|unbind` — server administration, on the server host. `relevo show --owner` reads one owner's round on that host.
+- `relevo serve init|enroll|clients|revoke|reassign|fingerprint|status|gc|unbind` — server administration, on the server host. `relevo show --owner` reads one owner's round on that host.
 - `relevo gate --serve [--state DIR]` — list the gates on the server's own ledger.
 - `relevo gate --serve --clear <provider|token> [--state DIR]` — clear a recorded rate limit on the server's ledger.
 - `relevo gate --serve <token> [--for D] [--reason S] [--state DIR]` — record a provider rate limit on the server's ledger.
-- `relevo config server key [--enroll-line]` — generate this machine's remote-builder identity (an
-  ed25519 keypair); prints the enrollment line a server admin runs
+- `relevo config server key [--enroll-line]` — print this machine's remote-builder identity (an
+  ed25519 key, made at relevo's first start) and the enrollment line a server admin runs
   `relevo serve enroll --key "<line>"` with. With `--enroll-line`, it prints
   only the `ed25519 ...` line, for scripts.
 - `relevo config server add NAME URL (--fingerprint sha256:HEX | --ca system | --insecure)` —
@@ -333,8 +344,8 @@ $ relevo history --by day --since 14d
 
 `relevo show` prints one round's prompt, report, diff, drift, log or
 transcript. A live binding is read straight from its files, exactly as
-today; anything not live -- an archived binding, or one this machine's
-database otherwise knows about -- is read from the database instead, so a
+today; anything not live -- a binding that was unbound, or one another
+machine writes -- is read from the database instead, so a
 round from months ago renders the same way a live one does.
 
 ```
@@ -345,7 +356,8 @@ relevo show <name> [--round N]                      the round to read; default: 
 ```
 
 A header line goes to stderr -- `<name> round <N> of <Rounds> · <section>`,
-with `· archived <date>` appended for a non-live binding -- so stdout is
+with `· archived <date>` appended for an archived binding and
+`· written by <machine>` for one another machine writes -- so stdout is
 always just the section itself and safe to pipe. A round with no such
 section (an open round with no diff yet, say) prints `no <section> for
 round N` and exits 0 rather than erroring. `--log` prints the round's

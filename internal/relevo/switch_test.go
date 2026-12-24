@@ -462,9 +462,7 @@ func TestServedSwitchSkipsAGateRecordedOnTheHost(t *testing.T) {
 	// failure gates its own token, leaving opencode/test/m, the third in the
 	// order, ungated. The machine's own row, which the served switch must
 	// still honour.
-	if err := availability.SaveLedger(served.GatesLocal, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.SpawnFailed, Subject: testClaudeRef, At: baseTime, Until: baseTime.Add(10 * time.Minute), Source: "relevo", Binding: "webshop"},
-	}}); err != nil {
+	if err := served.GatesLocal.Record(availability.Entry{Kind: availability.SpawnFailed, Subject: testClaudeRef, At: baseTime, Until: baseTime.Add(10 * time.Minute), Source: "relevo", Binding: "webshop"}); err != nil {
 		t.Fatalf("gate the host row: %v", err)
 	}
 
@@ -494,9 +492,7 @@ func TestServedSwitchAllGatedHaltsWithoutConsumingASwitch(t *testing.T) {
 	if _, err := availability.Unavailable(AvailabilityDeps(served), "agy/other/m", time.Time{}, "5h window"); err != nil {
 		t.Fatalf("Unavailable: %v", err)
 	}
-	if err := availability.SaveLedger(served.GatesLocal, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "relevo", Binding: "webshop"},
-	}}); err != nil {
+	if err := served.GatesLocal.Record(availability.Entry{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "relevo", Binding: "webshop"}); err != nil {
 		t.Fatalf("gate the host row: %v", err)
 	}
 
@@ -834,7 +830,7 @@ func staleHaltedBinding(t *testing.T, rt Runtime, b store.Binding) store.Binding
 // revives the binding, halts it again in the same round, and requires exactly
 // one NEW halt entry with the new reason.
 //
-// Mutation check: delete any of the three ClearHaltFields calls and that
+// Mutation check: delete any of the three WithoutHalt calls and that
 // subcase sees zero new entries and the stale Halt.
 func TestRevivePathsClearAStaleHalt(t *testing.T) {
 	t.Parallel()

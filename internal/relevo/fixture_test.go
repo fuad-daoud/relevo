@@ -1,7 +1,9 @@
 package relevo
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -235,4 +237,19 @@ func containsAdjacentPair(args []string, a, b string) bool {
 		}
 	}
 	return false
+}
+
+// sameBinding reports whether two bindings serialise the same, so a field added
+// to Binding is compared without a change here.
+func sameBinding(t *testing.T, a, b store.Binding) bool {
+	t.Helper()
+	ra, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("marshal binding: %v", err)
+	}
+	rb, err := json.Marshal(b)
+	if err != nil {
+		t.Fatalf("marshal binding: %v", err)
+	}
+	return bytes.Equal(ra, rb)
 }

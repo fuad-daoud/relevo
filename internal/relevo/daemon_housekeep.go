@@ -12,13 +12,11 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/store"
-	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// The daemon's local maintenance: scratch sweeps, round sealing, ingest, and
+// The daemon's local maintenance: scratch sweeps, round sealing, and
 // the hourly mastermind prune Tick runs before its early return.
 
 // mastermindPruneInterval is how often the daemon prunes dead mastermind records:
@@ -75,29 +73,18 @@ func sweepReaderScratch(ctx context.Context, rt Runtime, bindings []store.Bindin
 }
 
 // sealRounds seals every sealable closed round of one binding: the round's
-// NNN-* files become round_file rows and then leave the binding directory. It
-// never fails the tick: each error is logged and the next tick retries.
-//
-// artifactMaxBytes is policy.artifact_max_mb in bytes: a round whose artifact
-// directory is over it is left on disk, so nothing is dropped, until a later
-// tick sees the cap raised.
-//
-// The return is how many files were sealed, telling the caller whether this
-// pass moved bytes at all.
-func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes int64) int {
-	sealed := 0
+// NNN-* files are saved and then leave the binding directory. Of the other closed
+// rounds it saves what settled since, and the working copies stay. It never fails
+// the tick: each error is logged and the next tick retries.
+func sealRounds(st *store.Store, tx *store.Tx, b store.Binding) {
 	rounds, err := st.RoundsOnDisk(b.Name)
 	if err != nil {
 		slog.Warn("seal: list rounds", "binding", b.Name, "err", err)
-		return sealed
+		return
 	}
 	for _, r := range rounds {
 		drained := st.StreamDrained(b, r)
 		if !store.Sealable(b, r, drained) {
-			continue
-		}
-		if over, total := view.ArtifactCapExceeded(st, b, r, artifactMaxBytes); over {
-			slog.Info("seal held: artifacts over the cap", "binding", b.Name, "round", r, "bytes", total)
 			continue
 		}
 		n, err := tx.SealRound(b.Name, r)
@@ -106,9 +93,14 @@ func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes
 			continue
 		}
 		if n > 0 {
-			sealed += n
 			slog.Info("seal", "binding", b.Name, "round", r, "files", n)
 		}
+	}
+
+	if n, err := tx.SaveSettled(b); err != nil {
+		slog.Warn("save: settled round files", "binding", b.Name, "err", err)
+	} else if n > 0 {
+		slog.Info("saved settled round files", "binding", b.Name, "rounds", n)
 	}
 
 	// A DONE binding is finished: once its rounds are sealed and the directory
@@ -125,7 +117,6 @@ func sealRounds(st *store.Store, tx *store.Tx, b store.Binding, artifactMaxBytes
 			_ = os.Remove(st.Dir(b.Name))
 		}
 	}
-	return sealed
 }
 
 func worktreeKept(wt string) bool {
@@ -165,56 +156,6 @@ func backfillMasterMindID(rt Runtime, b store.Binding) store.Binding {
 	return b
 }
 
-// ingestLiveBindings runs internal/ingest over every live binding whose store
-// revision changed since the last run, so the database stays current and an
-// unchanged binding costs one digest rather than a mirror transaction. A nil
-// DB is a no-op; a source or database error skips that binding this tick and
-// never fails the tick.
-//
-// The revision is read before the run and recorded only after it succeeds: a
-// change that lands mid-run is caught by the next tick, and a run that fails
-// is retried rather than remembered as done. A binding that is gone between
-// the caller's list and here is dropped from the map and skipped as normal use.
-func (d *Daemon) ingestLiveBindings(ctx context.Context, bindings []store.Binding) {
-	if d.rt.DB == nil {
-		return
-	}
-	deps := IngestDeps(d.rt)
-	seen := make(map[string]string, len(bindings))
-	for _, b := range bindings {
-		if ctx.Err() != nil {
-			return
-		}
-		rev, rerr := d.rt.Store.Revision(b.Name)
-		if errors.Is(rerr, store.ErrNotFound) {
-			continue
-		}
-		if rerr == nil && d.ingestSeen[b.Name] == rev {
-			seen[b.Name] = rev
-			continue
-		}
-		if rerr != nil {
-			// A revision that cannot be read must not stop the mirror: fall
-			// through to the run and let the next tick try again.
-			slog.Warn("ingest: revision", "binding", b.Name, "err", rerr)
-		}
-		stats, err := ingest.Ingest(ctx, ingest.StoreSource(d.rt.Store, b.Name), d.rt.DB, deps)
-		if err != nil {
-			slog.Warn("ingest", "binding", b.Name, "err", err)
-			continue
-		}
-		if rerr == nil {
-			seen[b.Name] = rev
-		}
-		if stats != (ingest.Stats{}) {
-			slog.Info("ingest", "binding", b.Name,
-				"rounds", stats.Rounds, "events", stats.Events,
-				"artifacts", stats.Artifacts)
-		}
-	}
-	d.ingestSeen = seen
-}
-
 // mastermindPrunedAt is when the daemon last ran mastermind.Prune.
 type mastermindPrunedAt struct {
 	At time.Time `json:"pruned_at"`
@@ -243,14 +184,13 @@ func (d *Daemon) pruneMasterMinds() {
 		slog.Warn("mastermind prune: open store db", "err", err)
 		return
 	}
-	kv := sdb.LocalOrSelf()
 
 	now := time.Now
 	if rt.Now != nil {
 		now = rt.Now
 	}
 
-	last, ok, err := mastermindLastPruned(kv)
+	last, ok, err := mastermindLastPruned(sdb)
 	if err != nil {
 		slog.Warn("mastermind prune: read last run", "err", err)
 		return
@@ -281,13 +221,13 @@ func (d *Daemon) pruneMasterMinds() {
 		slog.Info("forgot idle mastermind", "mastermind", rec.Name, "id", rec.ID)
 	}
 
-	if err := recordMasterMindPruned(kv, now()); err != nil {
+	if err := recordMasterMindPruned(sdb, now()); err != nil {
 		slog.Warn("mastermind prune: record last run", "err", err)
 	}
 }
 
 // mastermindLastPruned reads planner.pruned_at, reporting ok false when the row
-// is absent (never pruned) or the database predates the kv table.
+// is absent (never pruned).
 func mastermindLastPruned(kv db.KV) (last time.Time, ok bool, err error) {
 	raw, ok, err := kv.KVGet(mastermindPrunedAtKey)
 	if err != nil || !ok {

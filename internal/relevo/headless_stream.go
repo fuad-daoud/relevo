@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -213,13 +214,6 @@ func logTail(path string, n int) string {
 	}
 }
 
-// clearProcess drops the endpoint's process fields; identity -- name, kind,
-// mode -- stays.
-func clearProcess(e store.Endpoint) store.Endpoint {
-	e.PID, e.StartedAt, e.LogPath = 0, 0, ""
-	return e
-}
-
 // exitEntry is the log record of a headless builder that exited without a
 // report: relevo → log only, Confirmed, never a pending payload. codeText is the exit
 // code, or "unknown" when the supervisor's trailer is missing. payload is the
@@ -259,33 +253,20 @@ func streamLastActivity(rt Runtime, b store.Binding) time.Time {
 // the round's report, so a stalled live builder with a report was re-recording
 // the same gate every tick, each record moving Until forward and keeping every
 // other binding on the same candidate or account gated indefinitely. A repeat
-// tick carries
-// no new fact about the provider, so it records once per round and otherwise
-// falls through to deliverAndSettle. The report must be on disk: a match with
-// no report ends the tick in gateOnLimit -> switchBuilder instead. Scoped to
-// the current round by RoundStartedAt, which a switch restarts, so a new round
-// gates afresh.
+// tick carries no new fact about the provider, so it records once per round and
+// otherwise falls through to deliverAndSettle. A gate a person cleared meanwhile is
+// no longer in the ledger and not seen here: recordLimit asks the history for it. The
+// report must be on disk: a match with no report ends the tick in gateOnLimit ->
+// switchBuilder instead. Scoped to the current round by RoundStartedAt, which a switch
+// restarts, so a new round gates afresh.
 func stallLimitGateRecorded(rt Runtime, b store.Binding) bool {
-	if rt.Gates == nil {
-		return false
-	}
 	if _, _, ok, _ := rt.Store.StatFile(rt.Store.ReportPath(b.Name, b.Round)); !ok {
 		return false
 	}
+	// An unreadable ledger is not evidence the gate was already recorded, the same
+	// rule gateOnLimit writes under: it records and reports.
 	l, err := availability.LoadLedger(rt.Gates)
-	if err != nil {
-		// An unreadable ledger is not evidence the gate was already recorded,
-		// the same rule gateOnLimit writes under: it records and reports.
-		return false
-	}
-	for _, e := range l.Entries {
-		if e.Kind != availability.RateLimited || e.Binding != b.Name {
-			continue
-		}
-		if e.At.Before(b.RoundStartedAt) {
-			continue
-		}
-		return true
-	}
-	return false
+	return err == nil && slices.ContainsFunc(l.Entries, func(e availability.Entry) bool {
+		return e.Kind == availability.RateLimited && e.Binding == b.Name && !e.At.Before(b.RoundStartedAt)
+	})
 }

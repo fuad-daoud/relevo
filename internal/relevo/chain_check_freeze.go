@@ -63,8 +63,8 @@ func frozenGateRecord(rt Runtime, spec gateProcSpec) *store.GateRecord {
 }
 
 // environmentRefusal reports whether err refuses the start for environmental
-// reasons: a gate proc start returns only a freeze typed, so callers settle
-// the hold by type rather than by matching the manager's text again.
+// reasons: a gate proc start returns a freeze typed, so callers settle the
+// hold by type rather than by matching the manager's text again.
 func environmentRefusal(err error) bool {
 	var envErr *EnvironmentError
 	return errors.As(err, &envErr)
@@ -108,34 +108,15 @@ func freezeCheckHolds(tx *store.Tx, name, step string) (int, error) {
 // rather than reddening it. Past the bound it reports the typed error the
 // tick halts on, starting nothing.
 func advanceFrozenCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, row db.ChainCheckRow) (string, string, error) {
-	frozen := &EnvironmentError{Reason: frozenCheckReason(rt)}
 	row.Result = chainCheckCouldNotStart
-	row.Note = frozen.Error()
+	row.Note = (&EnvironmentError{Reason: frozenCheckReason(rt)}).Error()
 	if err := chainCheckSealLog(rt, tx, c, row); err != nil {
 		return "", row.Log, err
 	}
 	if err := tx.ChainCheckPut(c.Name, row); err != nil {
 		return "", row.Log, err
 	}
-	holds, err := freezeCheckHolds(tx, c.Name, row.Step)
-	if err != nil {
-		return "", row.Log, err
-	}
-	if holds >= freezeCheckHoldMax {
-		return "", row.Log, frozen
-	}
-	next, serr := chainStartCheck(ctx, rt, tx, c, row.Step, row.Command)
-	if serr != nil {
-		return "", row.Log, serr
-	}
-	retry, rerr := tx.ChainCheck(c.Name, next)
-	if rerr != nil {
-		return "", row.Log, rerr
-	}
-	if err := advanceHoldAwaitingRun(rt, tx, c, next); err != nil {
-		return "", row.Log, err
-	}
-	return "", retry.Log, nil
+	return chainHoldCheck(ctx, rt, tx, c, row)
 }
 
 // chainHaltOnCouldNotStart halts the chain when a check advance reports the
@@ -149,6 +130,11 @@ func chainHaltOnCouldNotStart(ctx context.Context, rt Runtime, tx *store.Tx, c d
 	if !errors.As(advanceErr, &envErr) {
 		return false, nil
 	}
+	return chainHaltForStart(ctx, rt, tx, c, run, envErr)
+}
+
+// chainHaltForStart halts the chain for the retry of run that could not start.
+func chainHaltForStart(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, run int, startErr error) (bool, error) {
 	row, err := tx.ChainCheck(c.Name, run)
 	if err != nil {
 		return false, err
@@ -163,6 +149,8 @@ func chainHaltOnCouldNotStart(ctx context.Context, rt Runtime, tx *store.Tx, c d
 	}
 	next := cloneFlowState(before)
 	next.Status = workflow.StatusHalted
-	next.Reason = chainCheckStartReason(row.Step, envErr)
+	next.Reason = chainCheckStartReason(row.Step, startErr)
+	// A resume makes the start again, and is not to find this one.
+	next.Starting = nil
 	return true, chainTerminalWF(ctx, rt, tx, c, def, before, next, workflow.Event{}, workflow.Action{Kind: workflow.ActionHalt, Reason: next.Reason})
 }

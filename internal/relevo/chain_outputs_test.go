@@ -11,13 +11,16 @@ import (
 
 // flowSecurityWorkflow is the scan workflow: a plan is built and the security
 // member counts findings, so a member close routes on its own count.
-const flowSecurityWorkflow = `name: secflow
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: scan } }
-  scan: { run: security, seed: "scan the build", on: { findings=0: done, findings>0: { halt: "findings" } } }
+const flowSecurityWorkflow = `{
+  "name": "secflow",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "scan"}},
+    "scan": {"run": "security", "seed": "scan the build", "on": {"findings=0": "done", "findings>0": {"halt": "findings"}}}
+  }
+}
 `
 
 // TestChainParseOutcomesFencelessSecurityBlockDoesNotHalt pins the security

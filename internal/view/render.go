@@ -20,26 +20,14 @@ func mastermindNameOrID(b BindingStatus) string {
 
 // RenderStatus formats a Report for a terminal.
 func RenderStatus(r Report) string {
-	return renderStatusBody(r) + handedOverBlock(r.HandedOver)
-}
-
-func handedOverBlock(rows []HandedOverRow) string {
 	var sb strings.Builder
-	for _, row := range rows {
-		verb := "handed over to"
-		if row.Kind == "takeover" {
-			verb = "taken over by"
-		}
-		fmt.Fprintf(&sb, "%s · %s %s", sanitize.StripControls(row.Name), verb, sanitize.StripControls(row.To))
-		if row.NotExported {
-			sb.WriteString(" (not yet exported: relevo db sync)")
-		}
-		sb.WriteString("\n")
-	}
+	sb.WriteString(OldCopyLine(r.OldCopy))
+	sb.WriteString(renderStatus(r))
+	writeMachines(&sb, r)
 	return sb.String()
 }
 
-func renderStatusBody(r Report) string {
+func renderStatus(r Report) string {
 	var sb strings.Builder
 
 	switch {
@@ -47,18 +35,12 @@ func renderStatusBody(r Report) string {
 		// The footer says "clear" and not "free": gc frees disk only for
 		// relevo-created worktrees, and the footer must not overpromise.
 		fmt.Fprintf(&sb, "%d done · relevo unbind --done to clear\n", r.DoneHidden)
-		if len(r.Gated) > 0 {
-			writeGatedBlock(&sb, r.Gated, false)
-		}
-		return sb.String()
-
-	case len(r.Bindings) == 0 && len(r.Gated) == 0:
-		sb.WriteString("no bindings\n")
+		writeMachineBlocks(&sb, r, false)
 		return sb.String()
 
 	case len(r.Bindings) == 0:
 		sb.WriteString("no bindings\n")
-		writeGatedBlock(&sb, r.Gated, false)
+		writeMachineBlocks(&sb, r, false)
 		return sb.String()
 	}
 
@@ -70,15 +52,41 @@ func renderStatusBody(r Report) string {
 		writeBindingRow(&sb, b)
 	}
 
-	if len(r.Gated) > 0 {
-		writeGatedBlock(&sb, r.Gated, r.DoneHidden > 0)
-	}
+	writeMachineBlocks(&sb, r, r.DoneHidden > 0)
 
 	if r.DoneHidden > 0 {
 		fmt.Fprintf(&sb, "%d done · relevo unbind --done to clear\n", r.DoneHidden)
 	}
 
 	return sb.String()
+}
+
+// writeMachineBlocks renders what is about the machine and not about one binding.
+func writeMachineBlocks(sb *strings.Builder, r Report, trailingBlank bool) {
+	if len(r.Gated) > 0 {
+		writeGatedBlock(sb, r.Gated, trailingBlank || len(r.Uncollected)+len(r.SettingConflicts) > 0)
+	}
+	if len(r.SettingConflicts) > 0 {
+		sb.WriteString(RenderSettingConflicts(r.SettingConflicts))
+		if trailingBlank || len(r.Uncollected) > 0 {
+			sb.WriteString("\n")
+		}
+	}
+	if len(r.Uncollected) == 0 {
+		return
+	}
+	sb.WriteString("not collected\n")
+	for _, p := range r.Uncollected {
+		what := p.Server
+		if p.Round > 0 {
+			what = fmt.Sprintf("%s  %s round %d", p.Server, p.Binding, p.Round)
+		}
+		fmt.Fprintf(sb, "  %s  since %s  %s\n",
+			sanitize.StripControls(what), p.Since.Local().Format("2006-01-02 15:04"), sanitize.StripControls(p.Reason))
+	}
+	if trailingBlank {
+		sb.WriteString("\n")
+	}
 }
 
 func writeBindingRow(sb *strings.Builder, b BindingStatus) {
@@ -91,15 +99,12 @@ func writeBindingRow(sb *strings.Builder, b BindingStatus) {
 // writeChainRow renders one chain's block in place of its members' rows. A
 // member's own block still renders through writeBindingRow, underneath, in
 // the status <chain> view.
-//
-// A fork's child prints indented under the parent that forked it, and keeps its
-// own step and status: a child is a chain like any other, so it reads like one.
 func writeChainRow(sb *strings.Builder, b BindingStatus) {
 	cwd := b.CWD
 	if cwd == "" {
 		cwd = "-"
 	}
-	fmt.Fprintf(sb, "%-8s %-40s chain  %s  %s", indentName(b), cwd, b.Chain.Status, ChainSegment(*b.Chain))
+	fmt.Fprintf(sb, "%-8s %-40s chain  %s  %s", b.Name, cwd, b.Chain.Status, ChainSegment(*b.Chain))
 	if pending := ChainPendingSegment(*b.Chain); pending != "" {
 		fmt.Fprintf(sb, "  %s", sanitize.StripControls(pending))
 	}
@@ -119,16 +124,6 @@ func reasonLines(reason string) string {
 		lines[i] = sanitize.StripControls(line)
 	}
 	return strings.Join(lines, "\n           ")
-}
-
-// indentName is a row's name prefixed with two spaces per level. A fork
-// child takes its level from the parent its facts name, so the nesting has
-// one source and a surface cannot disagree with the statusline about it.
-func indentName(b BindingStatus) string {
-	if b.Chain != nil && b.Chain.Parent != "" {
-		return "  " + b.Name
-	}
-	return b.Name
 }
 
 func writeRoundLine(sb *strings.Builder, b BindingStatus) {

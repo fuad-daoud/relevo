@@ -89,11 +89,7 @@ func chainStartCleanup(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 	if rt.Runner == nil {
 		return 0, errors.New("no runner")
 	}
-	run, err := tx.ChainCheckNextRun(c.Name)
-	if err != nil {
-		return 0, err
-	}
-	visit, err := chainCheckVisit(tx, c.Name, step)
+	run, visit, err := chainNextRun(tx, c.Name, step)
 	if err != nil {
 		return 0, err
 	}
@@ -112,6 +108,7 @@ func chainStartCleanup(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 	if err := tx.ChainCheckPut(c.Name, row); err != nil {
 		return 0, err
 	}
+	spec.Tx, spec.Intent = tx, chainCheckIntent(c, row)
 	got, rec, serr := startGateProc(ctx, rt, spec, 0)
 	if serr != nil {
 		row.Result = chainCheckCouldNotStart
@@ -127,15 +124,17 @@ func chainStartCleanup(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 		if perr := tx.ChainCheckPut(c.Name, row); perr != nil {
 			return 0, perr
 		}
-		return 0, fmt.Errorf("chain %s cleanup %d: %s", c.Name, run, rec.Note)
+		return 0, startFailure(c, "cleanup", row)
 	}
-	row.PID, row.StartedAt, row.Attempt = got.PID, got.StartedAt, got.Attempt
-	row.Result = ""
+	row = runningChainCheck(row, got)
 	if err := putChainCheck(tx, c.Name, row); err != nil {
 		h := spawn.ProcHandle{PID: got.PID, StartedAt: time.Unix(got.StartedAt, 0)}
 		if kerr := rt.Runner.Kill(ctx, h, spec.LogPath); kerr != nil {
 			slog.Warn("chain cleanup: kill after a failed row write", "chain", c.Name, "run", run, "err", kerr)
+			return 0, err
 		}
+		// What stays of the record is settled when the lock is taken next.
+		_ = tx.ChainCheckForget(c, run)
 		return 0, err
 	}
 	return run, nil
@@ -183,11 +182,7 @@ func chainAdvanceOneCleanup(ctx context.Context, rt Runtime, tx *store.Tx, c db.
 	result, logKey, exitCode, durationMS, aerr := chainAdvanceCleanup(ctx, rt, tx, c, run)
 	if aerr != nil {
 		slog.Warn("chain cleanup: advance failed, closing as done", "chain", c.Name, "step", step, "run", run, "err", aerr)
-		return chainAdvance(ctx, rt, tx, c, workflow.Event{
-			Kind: workflow.EventCheckClosed, Step: step, Run: run,
-			Result: "done", Log: logKey, ExitCode: exitCode, DurationMS: durationMS,
-			Reason: fmt.Sprintf("cleanup %s run %d did not finish: %v", step, run, aerr),
-		})
+		return chainAdvance(ctx, rt, tx, c, chainCleanupFailed(row, aerr))
 	}
 	if result == "" {
 		return nil
@@ -196,6 +191,14 @@ func chainAdvanceOneCleanup(ctx context.Context, rt Runtime, tx *store.Tx, c db.
 		Kind: workflow.EventCheckClosed, Step: step, Run: run,
 		Result: "done", Log: logKey, ExitCode: exitCode, DurationMS: durationMS,
 	})
+}
+
+// chainCleanupFailed is the close of a cleanup whose run could not be brought to an end.
+func chainCleanupFailed(row db.ChainCheckRow, err error) workflow.Event {
+	return workflow.Event{
+		Kind: workflow.EventCheckClosed, Step: row.Step, Run: row.Run, Result: "done", Log: row.Log,
+		Reason: fmt.Sprintf("cleanup %s run %d did not finish: %v", row.Step, row.Run, err),
+	}
 }
 
 // chainTickPlacedCleanup skips a placed writer's awaiting cleanup with a
@@ -224,7 +227,12 @@ func chainTickPlacedCleanup(ctx context.Context, rt Runtime, tx *store.Tx, c db.
 // done edge, and the trace row names why the cleanup did not run -- a placed
 // writer only the chain owner could run for, or a cleanup whose start failed.
 func chainSkipCleanup(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, before workflow.State, next *workflow.State, ev workflow.Event, act workflow.Action, member, warning string) error {
+	done := workflow.Event{
+		Kind: workflow.EventCheckClosed, Step: act.Step, Run: 0,
+		Result: "done", Log: "", Reason: warning,
+	}
 	next.Awaiting.Run = 0
+	next.Closed = &done
 	if err := chainSaveFlow(rt, tx, c, def, before, *next, ev, act, member); err != nil {
 		return err
 	}
@@ -232,8 +240,5 @@ func chainSkipCleanup(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainR
 	if err != nil {
 		return err
 	}
-	return chainAdvance(ctx, rt, tx, saved, workflow.Event{
-		Kind: workflow.EventCheckClosed, Step: act.Step, Run: 0,
-		Result: "done", Log: "", Reason: warning,
-	})
+	return chainAdvance(ctx, rt, tx, saved, done)
 }

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -38,6 +39,7 @@ type fakeSqliteExec struct {
 }
 
 func (f *fakeSqliteExec) Run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	dbtest.TxLint()
 	if f.err != nil {
 		return nil, f.err
 	}

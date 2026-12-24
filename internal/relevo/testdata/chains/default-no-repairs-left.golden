@@ -1,0 +1,93 @@
+shop round 1 for build is handed:
+    build part 1
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build r1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · build r1 · plans 1/1                                                                     [38;5;245mACTIVE[0m  --
+
+
+== build ends: done
+runs check, run 1: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 1 · plans 1/1                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: red FAIL one
+halted at repair
+status:
+    shop     <tmp>/.worktrees/shop chain  halted  check check run 1 · plans 1/1  pending on shop
+      reason   repair has no budget left (0 renders to 0), so the failure it was meant to fix is unaddressed; the run halts rather than continuing past it. Resume with --gate <command> to rerun the check, or --regate <rounds> to raise the budget
+               Last 1 lines of the check's log:
+               FAIL one
+               The last check failed (exit code 1); `relevo show shop --round 1 --gate` reads its log.
+status line:
+    [1;38;5;214m●[0m shop  chain shop · check check run 1 · plans 1/1 · pending on shop                                       [1;38;5;214mNEEDS YOU[0m  --
+
+the MasterMind is told:
+    relevo: round 1 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop halted: status halted, at repair, plans 1/1, findings 0. Reason: repair has no budget left (0 renders to 0), so the failure it was meant to fix is unaddressed; the run halts rather than continuing past it. Resume with --gate <command> to rerun the check, or --regate <rounds> to raise the budget
+    Last 1 lines of the check's log:
+    FAIL one
+    The last check failed (exit code 1); `relevo show shop --round 1 --gate` reads its log. relevo chain --resume --name shop --from check re-runs the check, or --from repair sends the repair round again; `relevo done shop` closes it instead. Branch relevo/shop. relevo show shop --trace
+
+
+== resumed, from="check"
+runs check, run 2: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 2 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 2 · plans 1/1                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: green
+shop-rev round 1 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 1: <tmp>/.chains/shop/plan-1.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-001/001-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-001/001-check-002.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 1 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r1 · plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · review r1 · plans 1/1                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+done at scan-gate
+status:
+    shop     <tmp>/.worktrees/shop chain  done  plans 1/1
+status line:
+    [38;5;245m○[0m shop  chain shop · plans 1/1                                                                                  DONE  --
+
+the MasterMind is told:
+    relevo: round 1 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop finished: status done, at scan-gate, plans 1/1, findings 0. Branch relevo/shop. relevo show shop --trace
+
+
+trace:
+    build r1 → check
+    check run 1  result=red → halt
+    check needs you → check
+    check run 2  result=green → review
+    review r1  verdict=pass → done
+

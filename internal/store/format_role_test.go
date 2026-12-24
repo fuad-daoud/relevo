@@ -76,7 +76,7 @@ func TestSaveWritesCurrentFormatAndAlwaysNamesTheActor(t *testing.T) {
 			if err := s.Save(b); err != nil {
 				t.Fatalf("Save: %v", err)
 			}
-			raw := bindingRecordJSON(t, s, b.Name)
+			raw := bindingDocs(t, s, b.Name)
 			checkBindingKey(t, raw, "format", fmt.Sprintf(`"format":%d`, BindingFormat))
 			checkBindingKey(t, raw, "actor", tc.wantActor)
 

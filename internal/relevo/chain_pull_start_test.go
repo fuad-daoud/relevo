@@ -3,13 +3,11 @@ package relevo
 import (
 	"context"
 	"io"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/ingest"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -38,12 +36,12 @@ func pulledPromptEntry(t *testing.T, rt Runtime, name string, r int) (store.LogE
 	return store.LogEntry{}, false
 }
 
-// mirrorRoundStartedAt is what the mirror database holds as round n's start.
-func mirrorRoundStartedAt(t *testing.T, d *db.DB, name string, n int) time.Time {
+// storedRoundStart is what the database holds as round n's start.
+func storedRoundStart(t *testing.T, d *db.DB, name string, n int) time.Time {
 	t.Helper()
 	b, found, err := d.Binding(name)
 	if err != nil || !found {
-		t.Fatalf("mirror Binding %s: found=%v err=%v", name, found, err)
+		t.Fatalf("Binding %s: found=%v err=%v", name, found, err)
 	}
 	rounds, err := d.Rounds(b.ID)
 	if err != nil {
@@ -54,13 +52,13 @@ func mirrorRoundStartedAt(t *testing.T, d *db.DB, name string, n int) time.Time 
 			return r.StartedAt
 		}
 	}
-	t.Fatalf("mirror holds no round %d for %s", n, name)
+	t.Fatalf("the database holds no round %d for %s", n, name)
 	return time.Time{}
 }
 
 // TestChainPullStampsTheServersRoundStart pins that a pulled round carries the
 // start the server reported, not the moment the pull installed it: the prompt
-// entry, the mirror's own binding and the mirrored round row all read the
+// entry, the mirror's own binding and the round's row all read the
 // server's stamp, so a duration is the round's real one.
 //
 // Mutation: drop the start copy in chainRoundView (or in chainRoundFacts), and
@@ -74,7 +72,7 @@ func TestChainPullStampsTheServersRoundStart(t *testing.T) {
 
 	pullRounds(t, rt, "shop")
 
-	// The prompt entry is the durable half: it is what the mirror derives
+	// The prompt entry is the durable half: it is what the round's row derives
 	// round.started_at from, and it survives the round's close. The binding's
 	// own stamp is not asserted here because a close clears it by design, so a
 	// closed round never keeps one.
@@ -87,14 +85,14 @@ func TestChainPullStampsTheServersRoundStart(t *testing.T) {
 	}
 }
 
-// TestChainPullRoundStartReachesTheMirrorRow pins the last hop: the pull stamps
-// the prompt entry, and the mirror derives round.started_at from it, so
+// TestChainPullRoundStartReachesTheRow pins the last hop: the pull stamps
+// the prompt entry, and round.started_at comes from it, so
 // `history --json` shows the round's real span rather than the pull's own
 // ~30ms.
 //
 // Mutation: stamp chainPullPromptEntry with rt.Now() instead of the server's
-// start, and the mirrored start reads baseTime rather than serverStart.
-func TestChainPullRoundStartReachesTheMirrorRow(t *testing.T) {
+// start, and the stored start reads baseTime rather than serverStart.
+func TestChainPullRoundStartReachesTheRow(t *testing.T) {
 	t.Parallel()
 
 	fr := chainPullFake(chainPullStampedView(string(chain.StatusRunning)))
@@ -102,24 +100,15 @@ func TestChainPullRoundStartReachesTheMirrorRow(t *testing.T) {
 	seedServerChain(t, rt, "shop")
 	pullRounds(t, rt, "shop")
 
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	rt.DB = d
-	if _, err := ingest.Ingest(context.Background(), ingest.StoreSource(rt.Store, "shop"), d, IngestDeps(rt)); err != nil {
-		t.Fatalf("ingest: %v", err)
-	}
-
-	if got := mirrorRoundStartedAt(t, d, "shop", 1); !got.Equal(serverStart) {
-		t.Errorf("mirrored round 1 started_at = %s, want the server's start %s", got, serverStart)
+	d := openStoreDB(t, rt.Store)
+	if got := storedRoundStart(t, d, "shop", 1); !got.Equal(serverStart) {
+		t.Errorf("round 1 started_at = %s, want the server's start %s", got, serverStart)
 	}
 }
 
 // TestChainPullFallsBackToTheClockOnAPreStartServer pins case (b): a server
 // older than the start field sends none, and the mirror installs the round with
-// its own clock -- the ingest time it always recorded -- rather than refusing
+// its own clock -- the time it took the round -- rather than refusing
 // the round or stamping a zero.
 //
 // Mutation: treat a missing start as an error, or write a zero TS, and the
@@ -250,7 +239,7 @@ func TestServedViewRoundStartReachesTheClosedRound(t *testing.T) {
 	}
 	b := store.Binding{
 		Name: "shop", State: store.StateActive, Round: 2,
-		Serve: &store.ServeFacts{ClosedRound: 1, AckedRound: 0},
+		Serve: &store.ServeFacts{ClosedRound: 1, ConfirmedRound: 0},
 	}
 
 	view := ServedView(b, entries, "record-id", "install-id")

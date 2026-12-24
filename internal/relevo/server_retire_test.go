@@ -10,6 +10,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
 func retireRemoteBinding(name, server string) store.Binding {
@@ -144,14 +145,7 @@ func TestRetireServerBindingsArchivesWithoutServerCall(t *testing.T) {
 		}
 		t.Errorf("live bindings = %q, want [other]", names)
 	}
-	archived, err := rt.Store.ListArchived()
-	if err != nil {
-		t.Fatalf("ListArchived: %v", err)
-	}
-	got := make([]string, 0, len(archived))
-	for _, a := range archived {
-		got = append(got, a.Binding.Name)
-	}
+	got := storetest.Archived(t, rt.Store)
 	if want := []string{"api", "web"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("archived = %q, want %q", got, want)
 	}
@@ -220,15 +214,7 @@ func TestRetireServerBindingsRefusesALiveLocalProcess(t *testing.T) {
 	}
 	archivedNames := func(t *testing.T, rt Runtime) []string {
 		t.Helper()
-		archived, err := rt.Store.ListArchived()
-		if err != nil {
-			t.Fatalf("ListArchived: %v", err)
-		}
-		names := make([]string, 0, len(archived))
-		for _, a := range archived {
-			names = append(names, a.Binding.Name)
-		}
-		return names
+		return storetest.Archived(t, rt.Store)
 	}
 
 	cases := []struct {
@@ -336,12 +322,8 @@ func TestRetireServerBindingsDryRunArchivesNothing(t *testing.T) {
 	if want := []string{"api", "web"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("live = %q, want %q", got, want)
 	}
-	archived, err := rt.Store.ListArchived()
-	if err != nil {
-		t.Fatalf("ListArchived: %v", err)
-	}
-	if len(archived) != 0 {
-		t.Errorf("ListArchived holds %d bindings, want none on a dry run", len(archived))
+	if archived := storetest.Archived(t, rt.Store); len(archived) != 0 {
+		t.Errorf("archived = %v, want none on a dry run", archived)
 	}
 }
 
@@ -394,14 +376,7 @@ func TestRetireServerBindingsStopsAtFirstArchiveError(t *testing.T) {
 	if want := []string{"mid", "zzz"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("live = %q, want %q", got, want)
 	}
-	archived, err := rt.Store.ListArchived()
-	if err != nil {
-		t.Fatalf("ListArchived: %v", err)
-	}
-	agot := make([]string, 0, len(archived))
-	for _, a := range archived {
-		agot = append(agot, a.Binding.Name)
-	}
+	agot := storetest.Archived(t, rt.Store)
 	if want := []string{"aaa"}; !reflect.DeepEqual(agot, want) {
 		t.Errorf("archived = %q, want %q", agot, want)
 	}

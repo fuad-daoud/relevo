@@ -22,6 +22,13 @@ func housekeepTeardown(rt Runtime) func(context.Context, store.Binding, bool) ho
 	}
 }
 
+func housekeepStopRunners(rt Runtime) func(context.Context, *store.Tx, string) ([]string, error) {
+	return func(ctx context.Context, tx *store.Tx, name string) ([]string, error) {
+		running, err := tx.RunnersRunning(name)
+		return stopOtherRunners(ctx, rt, running), err
+	}
+}
+
 func housekeepAskUnbind(rt Runtime) func(context.Context, store.Binding, bool) error {
 	return func(ctx context.Context, b store.Binding, force bool) error {
 		_, err := askServerUnbind(ctx, rt, b, force)
@@ -39,11 +46,11 @@ func HousekeepDeps(rt Runtime) housekeep.Deps {
 		ServedCheckUnit: func(b store.Binding, run store.CheckRun) string { return servedCheckSpec(rt, b, run).UnitName },
 		ChainCheckUnit:  func(c db.ChainRow, run int) string { return chainCheckSpec(rt, c, run, "", "").UnitName },
 		Teardown:        housekeepTeardown(rt),
+		StopRunners:     housekeepStopRunners(rt),
 		AskUnbind:       housekeepAskUnbind(rt),
 		ErrKept:         ErrWorktreeKept,
 		KeptReason:      KeptReasonOf,
 		Abandon:         abandonSession,
-		ClearProcess:    clearProcess,
 		Halt:            housekeepHalt(rt),
 		Preflight:       housekeepPreflight(rt),
 		ShowCommand:     text.ShowCommand,

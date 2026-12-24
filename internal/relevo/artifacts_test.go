@@ -19,8 +19,13 @@ import (
 // artifact directory full, for the Show and RoundArtifacts tests.
 func seedArtifactRound(t *testing.T, name string) *store.Store {
 	t.Helper()
-
 	st := storetest.New(t)
+	seedArtifactRoundIn(t, st, name)
+	return st
+}
+
+func seedArtifactRoundIn(t *testing.T, st *store.Store, name string) {
+	t.Helper()
 	b := store.Binding{
 		Name: name, CWD: "/repo", Round: 2, State: store.StateActive,
 		Shape: store.ShapeReader, Role: "reviewer",
@@ -48,7 +53,6 @@ func seedArtifactRound(t *testing.T, name string) *store.Store {
 	}
 	write("findings.md", "# the findings\n")
 	write("site/index.html", "<html>\n")
-	return st
 }
 
 // TestRoundArtifactsLiveAndSealed: a reader round with findings.md and
@@ -240,11 +244,10 @@ func TestShowOutputAndArtifacts(t *testing.T) {
 	})
 }
 
-// TestArtifactsOverTheCapHoldTheSeal: a cap of 1 MB and a 2 MB artifact. The
-// reader round still closes and is marked NEEDS YOU with the reason, the
-// daemon tick does not seal it and the files stay on disk, and once the cap is
-// raised above the size a later tick seals them.
-func TestArtifactsOverTheCapHoldTheSeal(t *testing.T) {
+// TestOverTheCapIsStillSaved: a cap of 1 MB and a 2 MB artifact. The reader round
+// closes and is marked NEEDS YOU with the reason, and its files are saved and sealed
+// like any other round's.
+func TestOverTheCapIsStillSaved(t *testing.T) {
 	t.Parallel()
 
 	repo := readerRepo(t)
@@ -273,7 +276,7 @@ func TestArtifactsOverTheCapHoldTheSeal(t *testing.T) {
 	if got.State != store.StateNeedsYou {
 		t.Fatalf("State = %q, want %q", got.State, store.StateNeedsYou)
 	}
-	want := "artifacts over the cap: 2 > 1 MB; raise policy.artifact_max_mb to seal them"
+	want := "artifacts over the cap: 2 > 1 MB; all of them are saved. Check that the round should write that much, or raise policy.artifact_max_mb"
 	if got.Halt != want {
 		t.Errorf("Halt = %q, want %q", got.Halt, want)
 	}
@@ -292,25 +295,25 @@ func TestArtifactsOverTheCapHoldTheSeal(t *testing.T) {
 	if err := rt.Store.Save(got); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-
-	if err := NewDaemon(rt, time.Second).Tick(context.Background()); err != nil {
-		t.Fatalf("Tick under the cap: %v", err)
+	if body := savedRoundFile(t, rt.Store, "reader-bind", "001-reviewer/big.bin"); !bytes.Equal(body, big) {
+		t.Errorf("the save that closed the round saved %d bytes, want %d", len(body), len(big))
 	}
 	if _, err := os.Stat(filepath.Join(dir, "big.bin")); err != nil {
-		t.Errorf("the over-cap artifact was sealed away: %v", err)
+		t.Errorf("the working copy went with the close: %v", err)
 	}
 
-	tenMB := 10
-	rt.Policy.ArtifactMaxMB = &tenMB
 	if err := NewDaemon(rt, time.Second).Tick(context.Background()); err != nil {
-		t.Fatalf("Tick with the cap raised: %v", err)
+		t.Fatalf("Tick: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "big.bin")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the artifact is still on disk after the cap was raised: %v", err)
+		t.Errorf("the artifact is still on disk after the seal: %v", err)
 	}
 	sealed, err := rt.Store.ReadFile(filepath.Join(dir, "big.bin"))
 	if err != nil || !bytes.Equal(sealed, big) {
 		t.Errorf("sealed artifact = %d bytes (err %v), want the %d written", len(sealed), err, len(big))
+	}
+	if after, err := rt.Store.Load("reader-bind"); err != nil || after.State != store.StateNeedsYou || after.Halt != want {
+		t.Errorf("after the seal: State %q, Halt %q (err %v), want the halt to stand", after.State, after.Halt, err)
 	}
 }
 

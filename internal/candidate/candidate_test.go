@@ -1050,3 +1050,21 @@ func TestUnknownKeysOfABodyThatIsNotAListIsNone(t *testing.T) {
 		t.Errorf("UnknownKeys(object) = %v, want nil", got)
 	}
 }
+
+// A set that could not be made must say so: "not found (configured: )" sends a
+// person to a config that is not the trouble.
+func TestAnUnusableSetSaysWhyInEveryRefusal(t *testing.T) {
+	t.Parallel()
+	const why = "the settings could not be read"
+	s := UnusableSet(why)
+	if s.Len() != 0 || s.Unusable() != why {
+		t.Errorf("set = %d candidates, unusable %q", s.Len(), s.Unusable())
+	}
+	ref := Ref{Harness: "claude", Provider: "anthropic", Model: "haiku"}
+	if _, err := s.Lookup(ref); !errors.Is(err, ErrUnknownCandidate) || !strings.Contains(err.Error(), why) || strings.Contains(err.Error(), "configured") {
+		t.Errorf("err = %v, want the reason", err)
+	}
+	if _, err := newSet().Lookup(ref); !errors.Is(err, ErrUnknownCandidate) || !strings.Contains(err.Error(), "configured") {
+		t.Errorf("a set nobody filled: err = %v, want what is configured", err)
+	}
+}

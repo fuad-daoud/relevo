@@ -20,6 +20,8 @@ const configUsage = `usage: relevo config [--probe [token...]]
        relevo config edit
        relevo config log [-n N] [--rev N] [--json]
        relevo config rollback <rev> [--yes] [-m <message>]
+       relevo config conflicts [--json]
+       relevo config restore <section>[/<item>] --rev N [--json]
        relevo config init [--force] [--no-agents]
        relevo config agents [--kind <agy|claude|opencode>] [--agent <name>] [--force] [--dry-run]
        relevo config server add <name> <url> [--fingerprint F] [--ca system] [--insecure]
@@ -29,10 +31,6 @@ const configUsage = `usage: relevo config [--probe [token...]]
        relevo config secret set <client.key>
        relevo config secret rm <client.key>
        relevo config secret list
-       relevo config workflow add <file> [--replace] [--force] [--json]
-       relevo config workflow rm <name> [--json]
-       relevo config workflow show <name> [--json]
-       relevo config workflow edit <name> [--json]
        relevo config repo [--repo <path>] [--json]
        relevo config repo set <name|gate|trimpath|builder_actor|reviewer_actor|planner_actor> <value> [--repo <path>] [--json]
        relevo config repo unset <name|gate|trimpath|builder_actor|reviewer_actor|planner_actor> [--repo <path>] [--json]
@@ -62,18 +60,20 @@ func cmdConfig(args []string) error {
 		return cmdConfigLog(args[1:])
 	case "rollback":
 		return cmdConfigRollback(args[1:])
+	case "conflicts":
+		return cmdConfigConflicts(args[1:])
+	case "restore":
+		return cmdConfigRestore(args[1:])
 	case "init":
 		return cmdInit(args[1:])
 	case "roles-init":
-		return fail(codeUsage, "relevo config roles-init is gone: roles migrate to actors on their own (relevo config log)")
+		return fail(codeUsage, "relevo config roles-init is gone: the actors section holds what roles did (relevo config get actors)")
 	case "agents":
 		return cmdAgentInstall(args[1:])
 	case "server":
 		return configServer(args[1:])
 	case "secret":
 		return configSecret(args[1:])
-	case "workflow":
-		return configWorkflow(args[1:])
 	case "repo":
 		return cmdConfigRepo(args[1:])
 	case "help", "-h", "--help":
@@ -120,8 +120,8 @@ func configShow(args []string) error {
 		return fail(codeInternal, "%v", err)
 	}
 
-	// A config with no actors (a newer schema this binary did not migrate)
-	// keeps the roles block under its own heading.
+	// A config with no actors is read through its legacy keys, so the roles block
+	// keeps its own heading.
 	L, err := rt.Config.Load()
 	if err != nil {
 		return fail(codeConfigInvalid, "%v", err)
@@ -142,7 +142,5 @@ func configShow(args []string) error {
 	fmt.Print(formatPolicy(rt))
 	fmt.Println("candidates")
 	fmt.Print(formatCandidates(rt))
-	fmt.Println("workflows")
-	fmt.Print(formatWorkflows(L))
 	return nil
 }

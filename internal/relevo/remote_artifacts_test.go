@@ -26,8 +26,12 @@ func readerRemoteBinding(server string) store.Binding {
 	return b
 }
 
+// oddRel is a name that is ordinary where rounds run, though it would be a path on
+// another system.
+const oddRel = `site/shot 12:30 a\b.png`
+
 // readerClosedRemote is a remote reader whose round 1 the server reports
-// closed: an artifact listing holding the output and a nested file, and a
+// closed: an artifact listing holding the output and two nested files, and a
 // download per rel. The log and stream round files answer 404, as they do for
 // a reader; callers override roundArtifactsResp to change the listing.
 func readerClosedRemote() *fakeRemote {
@@ -45,6 +49,7 @@ func readerClosedRemote() *fakeRemote {
 			Files: []remote.ArtifactFile{
 				{Rel: "findings.md", Size: 13},
 				{Rel: "site/index.html", Size: 16},
+				{Rel: oddRel, Size: 4},
 			},
 		},
 		roundArtifactFunc: func(_ context.Context, _, _ string, _ int, rel string) (io.ReadCloser, error) {
@@ -53,6 +58,8 @@ func readerClosedRemote() *fakeRemote {
 				return io.NopCloser(strings.NewReader("the findings\n")), nil
 			case "site/index.html":
 				return io.NopCloser(strings.NewReader("<html>hi</html>\n")), nil
+			case oddRel:
+				return io.NopCloser(strings.NewReader("png\n")), nil
 			}
 			return nil, notFound(rel)
 		},
@@ -81,6 +88,7 @@ func TestRemoteReaderCatchUpInstallsArtifacts(t *testing.T) {
 	for rel, want := range map[string]string{
 		"findings.md":     "the findings\n",
 		"site/index.html": "<html>hi</html>\n",
+		oddRel:            "png\n",
 	} {
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 		if err != nil {
@@ -95,8 +103,8 @@ func TestRemoteReaderCatchUpInstallsArtifacts(t *testing.T) {
 			t.Errorf("download temps left behind: %v", left)
 		}
 	}
-	if n := countCalls(fr, "RoundArtifact:"); n != 2 {
-		t.Errorf("RoundArtifact calls = %d, want 2", n)
+	if n := countCalls(fr, "RoundArtifact:"); n != 3 {
+		t.Errorf("RoundArtifact calls = %d, want 3", n)
 	}
 }
 
@@ -137,8 +145,8 @@ func TestRemoteReaderCatchUpRecordsTheOutputReport(t *testing.T) {
 	if HasEntry(entries, 1, store.DirToMasterMind, store.KindDiff) {
 		t.Errorf("a diff entry was written for a reader round: %+v", entries)
 	}
-	if n := countCalls(fr, "RoundFile:"); n != 2 {
-		t.Errorf("RoundFile calls = %d, want log and stream only", n)
+	if n := countCalls(fr, "RoundFile:"); n != 1 {
+		t.Errorf("RoundFile calls = %d, want the log only", n)
 	}
 	if n := countCalls(fr, "RoundArtifacts:"); n != 1 {
 		t.Errorf("RoundArtifacts calls = %d, want 1", n)
@@ -146,10 +154,10 @@ func TestRemoteReaderCatchUpRecordsTheOutputReport(t *testing.T) {
 }
 
 // TestRemoteReaderCatchUpRefusesBadRels pins that a rel the client refuses --
-// empty, absolute, backslash or a ".." element -- stops the fetch before
-// anything is written.
+// empty, absolute or a ".." element -- stops the fetch before anything is
+// written.
 func TestRemoteReaderCatchUpRefusesBadRels(t *testing.T) {
-	for _, rel := range []string{"../escape.txt", "/etc/passwd", `a\b.txt`, ""} {
+	for _, rel := range []string{"../escape.txt", "/etc/passwd", `a\..\b.txt`, ""} {
 		t.Run(rel, func(t *testing.T) {
 			st := storetest.New(t)
 			if err := st.Save(readerRemoteBinding("zen")); err != nil {
@@ -180,8 +188,8 @@ func TestRemoteReaderCatchUpRefusesBadRels(t *testing.T) {
 			if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
 				t.Errorf("a report entry exists for a refused listing: %+v", entries)
 			}
-			if n := countCalls(fr, "Ack:"); n != 0 {
-				t.Errorf("Ack calls = %d, want 0", n)
+			if n := countCalls(fr, "ConfirmRound:"); n != 0 {
+				t.Errorf("ConfirmRound calls = %d, want 0", n)
 			}
 		})
 	}
@@ -253,8 +261,10 @@ func TestRemoteReaderCatchUpStoppedRoundCloses(t *testing.T) {
 	}
 }
 
-// TestRemoteReaderCatchUpOverTheCapHalts pins the artifact cap through the wire: a listing
-// over policy.artifact_max_mb writes nothing and asks for a human.
+// TestRemoteReaderCatchUpOverTheCapHalts pins the artifact cap through the wire: of a
+// round over policy.artifact_max_mb the report arrives like any other, and the binding
+// then asks for a human. The other files are not fetched yet: they would keep the report
+// waiting.
 func TestRemoteReaderCatchUpOverTheCapHalts(t *testing.T) {
 	st := storetest.New(t)
 	if err := st.Save(readerRemoteBinding("zen")); err != nil {
@@ -264,7 +274,7 @@ func TestRemoteReaderCatchUpOverTheCapHalts(t *testing.T) {
 	fr.roundArtifactsResp = remote.ArtifactList{
 		Actor:  "reviewer",
 		Output: "findings.md",
-		Files:  []remote.ArtifactFile{{Rel: "findings.md", Size: 3 * (1 << 20)}},
+		Files:  []remote.ArtifactFile{{Rel: "findings.md", Size: 13}, {Rel: "big.bin", Size: 3 * (1 << 20)}},
 	}
 	mb := 1
 	rt := Runtime{Store: st, Remote: fr, Policy: policy.Policy{ArtifactMaxMB: &mb}, Now: func() time.Time { return baseTime }}
@@ -283,8 +293,21 @@ func TestRemoteReaderCatchUpOverTheCapHalts(t *testing.T) {
 	if !strings.Contains(got.Halt, "artifacts over the cap") {
 		t.Errorf("Halt = %q, want the artifact cap reason", got.Halt)
 	}
-	if n := countCalls(fr, "RoundArtifact:"); n != 0 {
-		t.Errorf("RoundArtifact calls = %d, want 0: nothing is downloaded over the cap", n)
+	entries, err := st.ReadLog("api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OwedHalt != nil || !slices.ContainsFunc(entries, func(e store.LogEntry) bool { return e.Kind == store.KindHalt && e.Round == 1 }) {
+		t.Errorf("owed = %+v, want the halt in the log of round 1 with the round", got.OwedHalt)
+	}
+	if n := countCalls(fr, "RoundArtifact:"); n != 1 {
+		t.Errorf("RoundArtifact calls = %d, want the output alone: %v", n, fr.calls)
+	}
+	if body, err := os.ReadFile(st.OutputPath("api", 1, "reviewer", "findings")); err != nil || string(body) != "the findings\n" {
+		t.Errorf("output = %q, %v, want the reviewer's", body, err)
+	}
+	if got.Round != 2 || reportEntryFor(t, rt, "api", 1).Path == "" {
+		t.Errorf("round = %d, want the report of round 1 delivered and round 2 next", got.Round)
 	}
 }
 
@@ -352,7 +375,7 @@ func TestDownloadTempRefusesALinkedDestDir(t *testing.T) {
 
 // TestRemoteCatchUpRefusesALinkedArtifactDir pins the artifact directory
 // planted as a link: the first listed file's own directory is refused, so
-// nothing is installed, nothing is acked and no report is filed.
+// nothing is installed, nothing is confirmed and no report is filed.
 func TestRemoteCatchUpRefusesALinkedArtifactDir(t *testing.T) {
 	st := storetest.New(t)
 	if err := st.Save(readerRemoteBinding("zen")); err != nil {
@@ -388,8 +411,8 @@ func TestRemoteCatchUpRefusesALinkedArtifactDir(t *testing.T) {
 	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
 		t.Errorf("a report entry exists for a refused artifact directory: %+v", entries)
 	}
-	if n := countCalls(fr, "Ack:"); n != 0 {
-		t.Errorf("Ack calls = %d, want 0", n)
+	if n := countCalls(fr, "ConfirmRound:"); n != 0 {
+		t.Errorf("ConfirmRound calls = %d, want 0", n)
 	}
 	if left, _ := filepath.Glob(filepath.Join(st.Dir("api"), "*", "*.fetch.*")); len(left) != 0 {
 		t.Errorf("download temps left behind: %v", left)
@@ -433,8 +456,8 @@ func TestRemoteCatchUpRefusesALinkedArtifactSubdir(t *testing.T) {
 	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
 		t.Errorf("a report entry exists for a refused artifact subdir: %+v", entries)
 	}
-	if n := countCalls(fr, "Ack:"); n != 0 {
-		t.Errorf("Ack calls = %d, want 0", n)
+	if n := countCalls(fr, "ConfirmRound:"); n != 0 {
+		t.Errorf("ConfirmRound calls = %d, want 0", n)
 	}
 	for _, pattern := range []string{filepath.Join(dir, "*.fetch.*"), filepath.Join(dir, "site", "*.fetch.*")} {
 		if left, _ := filepath.Glob(pattern); len(left) != 0 {
@@ -482,8 +505,8 @@ func TestRemoteCatchUpRefusesALinkedArtifactAncestor(t *testing.T) {
 	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
 		t.Errorf("a report entry exists for a refused artifact ancestor: %+v", entries)
 	}
-	if n := countCalls(fr, "Ack:"); n != 0 {
-		t.Errorf("Ack calls = %d, want 0", n)
+	if n := countCalls(fr, "ConfirmRound:"); n != 0 {
+		t.Errorf("ConfirmRound calls = %d, want 0", n)
 	}
 	if left, _ := filepath.Glob(filepath.Join(st.Dir("api"), "*", "*.fetch.*")); len(left) != 0 {
 		t.Errorf("download temps left behind: %v", left)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,8 +164,8 @@ func TestDryRunDirectFixResolvesShipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChainDryRun: %v", err)
 	}
-	if doc.Workflow != "direct-fix" || doc.Origin != "shipped" {
-		t.Errorf("workflow = (%q, %q), want (direct-fix, shipped)", doc.Workflow, doc.Origin)
+	if want := "workflow: direct-fix (shipped)\n"; !strings.HasPrefix(RenderChainDryRun(doc), want) {
+		t.Errorf("dry run = %s, want it to open with %q", RenderChainDryRun(doc), want)
 	}
 	if len(doc.Problems) != 0 {
 		t.Errorf("problems = %v, want none", doc.Problems)
@@ -202,35 +201,11 @@ func TestDryRunStartsNothing(t *testing.T) {
 	}
 }
 
-// brokenWorkflow has three failures at once: a param name the format refuses,
-// a run naming an actor the registry does not define, and a step no path from
-// start reaches.
-const brokenWorkflow = `name: broken
-params: { Bad_Name: true }
-start: build
-steps:
-  build: { run: nobody, on: { done: done } }
-  orphan: { run: reviewer, on: { done: done } }
-`
-
-// customGateWorkflow supplies its own gate, so a dry run over it proves no
-// tier is invented for a value no tier supplied.
-const customGateWorkflow = `name: customgate
-inputs: { plans: required }
-params: { gate: "custom check" }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: check } }
-  check: { check: "{{params.gate}}", on: { green: done, red: { halt: "red" } } }
-`
-
 // TestChainDryRunNamesTheGateTier pins the dry run's gate line, one case per
 // tier: --gate, the repository setting, the policy default and --param gate
-// each name their tier, while --no-gate, no gate anywhere and a custom
-// workflow's own default leave the gate bare. Resolving to the policy
-// default under a repo gate, dropping the annotation, or annotating an
-// empty gate is the mutation this test catches.
+// each name their tier, while --no-gate and no gate anywhere leave the gate
+// bare. Resolving to the policy default under a repo gate, dropping the
+// annotation, or annotating an empty gate is the mutation this test catches.
 func TestChainDryRunNamesTheGateTier(t *testing.T) {
 	t.Parallel()
 
@@ -250,8 +225,6 @@ func TestChainDryRunNamesTheGateTier(t *testing.T) {
 		rt.Policy = policyWithGate("go vet ./...", nil)
 		return rt
 	}
-	custom := writeWorkflowFile(t, customGateWorkflow)
-
 	cases := []struct {
 		name  string
 		setup func(t *testing.T) Runtime
@@ -264,7 +237,6 @@ func TestChainDryRunNamesTheGateTier(t *testing.T) {
 		{"--param gate", withPolicy, ChainOptions{Params: map[string]string{"gate": "custom check"}}, "  gate=custom check (--param gate)"},
 		{"--no-gate", withPolicy, ChainOptions{NoGate: true}, "  gate="},
 		{"no gate anywhere", func(t *testing.T) Runtime { t.Helper(); rt, _ := chainRuntime(t); return rt }, ChainOptions{}, "  gate="},
-		{"custom workflow default", withPolicy, ChainOptions{Workflow: custom}, "  gate=custom check"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -314,12 +286,9 @@ func TestDryRunGateSourceIgnoresAGatelessWorkflow(t *testing.T) {
 // failure, not only the first, and still returns the document.
 func TestDryRunReportsEveryProblem(t *testing.T) {
 	rt, _ := chainRuntime(t)
-	path := filepath.Join(t.TempDir(), "broken.yaml")
-	if err := os.WriteFile(path, []byte(brokenWorkflow), 0o644); err != nil {
-		t.Fatalf("write workflow: %v", err)
-	}
-
-	doc, err := ChainDryRun(context.Background(), rt, ChainOptions{Name: "shop", Workflow: path})
+	doc, err := ChainDryRun(context.Background(), rt, ChainOptions{
+		Name: "shop", Params: map[string]string{"reviewer": "nobody", "security": "noone"},
+	})
 	if err != nil {
 		t.Fatalf("ChainDryRun: %v", err)
 	}
@@ -327,7 +296,7 @@ func TestDryRunReportsEveryProblem(t *testing.T) {
 		t.Fatalf("problems = %v, want at least three", doc.Problems)
 	}
 	joined := strings.Join(doc.Problems, "\n")
-	for _, want := range []string{"Bad_Name", "nobody", "orphan"} {
+	for _, want := range []string{"nobody", "noone", "plans is required"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("problems missing %q:\n%s", want, joined)
 		}

@@ -1,63 +1,41 @@
-// Package db is relevo's system of record: a pure-Go sqlite file at
-// <state root>/relevo.db, behind this package alone -- it is the only place a
-// driver is imported, so the move to Turso later is a driver swap here.
+// Package db is relevo's system of record: two SQLite files in
+// <state root>/.stores, behind this package alone, which is the only
+// place a driver is imported.
 package db
 
 import "time"
 
-// Every id is a text ULID minted by NewID, and every time is time.Time in Go
+// An id is a text ULID minted by NewID unless its table says otherwise, and every time is time.Time in Go
 // but RFC3339 UTC with millisecond precision in the db. Nullable columns are
 // pointers on the Go side.
 
-// Repo is a git repository relevo has seen, identified by its normalised
-// origin URL, its git common dir, or both.
+// Repo names a git repository by its normalised origin URL, its git common dir, or
+// both.
 type Repo struct {
-	ID        string
 	OriginURL *string
 	CommonDir *string
-	FirstSeen time.Time
 }
 
-type MasterMind struct {
-	ID          string
-	HarnessKind string
-	SessionID   string
-	FirstSeen   time.Time
-	LastSeen    time.Time
-}
-
-type Binding struct {
+// Session is one harness session that owned bindings. Its id is the MasterMind's.
+type Session struct {
 	ID                  string
-	Name                string
-	RepoID              *string
-	MasterMindID        *string
-	Feature             *string
-	Ticket              *string
-	ForkedFromBindingID *string
-	ForkedFromRound     *int
-	CWD                 string
-	Worktree            *string
-	Branch              *string
-	BaseCommit          *string
-	Tier                *string
-	Gate                *string
-	BuilderMode         string
-	Server              *string
-	CreatedAt           time.Time
-	FinalState          *string
-	ArchivedAt          *time.Time
-	ArchivePath         *string
-	IngestSource        string
+	HarnessKind         string
+	SessionID           string
+	TranscriptLocator   string
+	FirstSeen, LastSeen time.Time
 }
 
+// Round is one round's row, without the columns that repeat its binding's.
 type Round struct {
-	ID        string
 	BindingID string
 	Number    int
 	StartedAt time.Time
 	ClosedAt  *time.Time
 	Outcome   string
-	Candidate *string
+	// NeedsOwner is why the round waits for the owner, nil when it does not. A binding
+	// that is removed while its round waits leaves the reason there.
+	NeedsOwner *string
+	Candidate  *string
 	// Account is the login the candidate's pool drew the round from; nil on
 	// every round recorded on a host with no accounts.
 	Account        *string
@@ -105,55 +83,23 @@ type Round struct {
 	RusageEvOOMKill    *int64
 }
 
+// Event is one entry of a binding's log.
 type Event struct {
-	ID          string
-	BindingID   string
-	RoundID     *string
-	Seq         int
-	TS          time.Time
-	Kind        string
-	Direction   string
-	Note        *string
-	Path        *string
-	DeliveredAt *time.Time
+	BindingID string
+	Seq       int
+	Round     int
+	TS        time.Time
+	Kind      string
+	Direction string
+	// Entry is the entry's JSON, without the facts below: they are about this machine
+	// and change after the entry was written.
+	Entry string
+
+	Path        string
 	Confirmed   bool
-	Late        bool
-	Flagged     *int
-	FlaggedBy   *string
-	EntryJSON   string
-}
-
-// Artifact is one captured file for a round: a plan, report, diff, drift
-// patch, gate log, or a consult's question/answer/ask/findings.
-type Artifact struct {
-	ID         string
-	RoundID    string
-	Kind       string
-	ConsultID  *string
-	Text       string
-	Bytes      int64
-	SHA256     string
-	CapturedAt time.Time
-}
-
-// TranscriptRecord is one record of a round's builder stream or a mastermind's
-// session, copied verbatim (RecordJSON) alongside its rendered line.
-type TranscriptRecord struct {
-	ID         string
-	OwnerKind  string
-	OwnerID    string
-	Seq        int
-	TS         *time.Time
-	RecordJSON string
-	Rendered   string
-}
-
-type Cursor struct {
-	Source     string
-	ByteOffset int64
-	HeadSHA    string
-	WholeSHA   *string
-	UpdatedAt  time.Time
+	DeliveredAt *time.Time
+	Route       string
+	AdmittedAt  *time.Time
 }
 
 // Filter is the shared query contract: the zero value of every field means
@@ -197,10 +143,10 @@ type RoundRow struct {
 	ArchivedAt *time.Time
 }
 
-// BindingRow is one binding plus its repo's identity and round summary.
+// BindingRow is one binding and a summary of its rounds.
 type BindingRow struct {
 	Binding
-	RepoOrigin   *string
+	ArchivedAt   *time.Time
 	Rounds       int
 	LastActivity time.Time
 }
@@ -224,52 +170,6 @@ const (
 func ValidOutcome(s string) bool {
 	switch s {
 	case OutcomeReported, OutcomeHalted, OutcomeExited, OutcomeSwitched, OutcomeDoneNoReport, OutcomeOpen:
-		return true
-	}
-	return false
-}
-
-const (
-	ArtifactPrompt   = "prompt"
-	ArtifactReport   = "report"
-	ArtifactDiff     = "diff"
-	ArtifactDrift    = "drift"
-	ArtifactGateLog  = "gate_log"
-	ArtifactQuestion = "question"
-	ArtifactAnswer   = "answer"
-	ArtifactAsk      = "ask"
-	ArtifactFindings = "findings"
-)
-
-func ValidArtifactKind(s string) bool {
-	switch s {
-	case ArtifactPrompt, ArtifactReport, ArtifactDiff, ArtifactDrift, ArtifactGateLog,
-		ArtifactQuestion, ArtifactAnswer, ArtifactAsk, ArtifactFindings:
-		return true
-	}
-	return false
-}
-
-const (
-	OwnerRound = "round"
-)
-
-func ValidOwnerKind(s string) bool {
-	switch s {
-	case OwnerRound:
-		return true
-	}
-	return false
-}
-
-const (
-	IngestLive    = "live"
-	IngestArchive = "archive"
-)
-
-func ValidIngestSource(s string) bool {
-	switch s {
-	case IngestLive, IngestArchive:
 		return true
 	}
 	return false

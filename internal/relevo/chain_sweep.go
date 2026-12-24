@@ -19,7 +19,7 @@ import (
 // sweep before it acts on the binding list, because the chain that most needs
 // it is the one whose member records have all gone.
 func tickChains(ctx context.Context, rt Runtime) {
-	chains, err := rt.Store.Chains()
+	chains, err := rt.Store.OpenChains()
 	if err != nil {
 		slog.Warn("chain sweep: list chains", "err", err)
 		return
@@ -67,7 +67,16 @@ func chainSweep(ctx context.Context, rt Runtime, tx *store.Tx, name string) erro
 	if c.Status != string(chain.StatusRunning) {
 		return nil
 	}
-	return chainSweepFlow(ctx, rt, tx, c)
+	// Before the members: a halt with one's reason would not tell of the check.
+	if halted, err := chainHaltUnsettled(ctx, rt, tx, c); halted || err != nil {
+		return err
+	}
+	rerr := chainRecover(ctx, rt, tx, c)
+	if c, err = tx.Chain(name); err != nil || c.Status != string(chain.StatusRunning) {
+		return errors.Join(rerr, err)
+	}
+	// A member that needs a human ends the chain also when it cannot be moved on.
+	return errors.Join(rerr, chainSweepFlow(ctx, rt, tx, c))
 }
 
 // chainSweepFlow decides a workflow chain: it walks chain_member in creation
@@ -86,7 +95,7 @@ func chainSweepFlow(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow
 	}
 	for _, m := range rows {
 		mb, lerr := tx.Load(m.Binding)
-		if errors.Is(lerr, store.ErrNotFound) {
+		if memberGone(lerr) {
 			return chainSweepFlowHalt(ctx, rt, tx, c, fmt.Sprintf("member %s gone", m.Binding))
 		}
 		if lerr != nil {

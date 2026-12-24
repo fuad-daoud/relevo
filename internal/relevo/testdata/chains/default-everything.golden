@@ -1,0 +1,668 @@
+shop round 1 for build is handed:
+    build part 1
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build r1 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · build r1 · plans 1/2                                                                     [38;5;245mACTIVE[0m  --
+
+
+== build ends: done
+runs cleanup-round, run 1: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  cleanup-round check run 1 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · cleanup-round check run 1 · plans 1/2                                                    [38;5;245mACTIVE[0m  --
+
+
+== cleanup-round ends: green
+runs check, run 2: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 2 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 2 · plans 1/2                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: red FAIL one
+shop round 2 for repair is handed:
+    # Repair round 2 for shop: round 1's gate failed
+    Round 1's acceptance check (`make check`) did NOT pass. Fix ONLY what the check reports; do not
+    restyle or refactor unrelated code. If the failure is not something a code change can fix, halt and report.
+    Do not push, and do not create or edit a PR or issue: publishing is the MasterMind's.
+    Original plan: <tmp>/shop/001-prompt.md   (read it first; the same rules apply)
+    Acceptance check output: <tmp>/.chains/shop/inputs/shop-001/001-check-002.log -- last 1 lines:
+    ```
+    FAIL one
+    ```
+    When done: relevo re-runs the check after your round, so run only the tests your fix touches, then write your report and create the done marker as before.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  repair r2 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · repair r2 · plans 1/2                                                                    [38;5;245mACTIVE[0m  --
+
+
+== repair ends: done
+runs cleanup-round, run 3: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  cleanup-round check run 3 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · cleanup-round check run 3 · plans 1/2                                                    [38;5;245mACTIVE[0m  --
+
+
+== cleanup-round ends: green
+runs check, run 4: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 4 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 4 · plans 1/2                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: green
+shop-rev round 1 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 2: <tmp>/.chains/shop/plan-1.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-002/002-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a repair round after a red check, on top of round 1.
+    Builder rounds of this plan:
+    - round 1 prompt: <tmp>/.chains/shop/inputs/shop-001/001-prompt.md
+    - round 1 report: <tmp>/.chains/shop/inputs/shop-001/001-report.md
+    - round 2 prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md
+    - round 2 report: <tmp>/.chains/shop/inputs/shop-002/002-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-002/002-check-004.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 2 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r1 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · review r1 · plans 1/2                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: changes
+shop-plan round 1 for correct is handed:
+    Write a correction plan for the builder.
+    
+    Reviewer's output: <tmp>/.chains/shop/inputs/shop-rev-001/findings.md.
+    Plan 1 of 2: <tmp>/.chains/shop/plan-1.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-002/002-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a repair round after a red check, on top of round 1.
+    Builder rounds of this plan:
+    - round 1 prompt: <tmp>/.chains/shop/inputs/shop-001/001-prompt.md
+    - round 1 report: <tmp>/.chains/shop/inputs/shop-001/001-report.md
+    - round 2 prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md
+    - round 2 report: <tmp>/.chains/shop/inputs/shop-002/002-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-002/002-check-004.log.
+    
+    This is correction 0 on this plan. Read the reviewer's output,
+    the round's prompt when it is named and the diffs. You review plan 1 of 2 as a whole
+    against the plan text: the plan's cumulative diff is the primary input and this
+    round's diff is its latest increment. Write a plan that answers every change it
+    asks for and nothing else. Do not edit the tree.
+    Make the full plan your final message; do not write it to a file.
+    The plan ends in its own commit: the chain does not advance over uncommitted work.
+    Publishing is the MasterMind's: the plan never pushes, creates or deletes a remote branch, or
+    creates or edits a PR or issue, even when the round's prompt or report did, and it never
+    assumes the base is pushed.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  correct r1 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · correct r1 · plans 1/2                                                                   [38;5;245mACTIVE[0m  --
+
+
+== correct ends: plan
+shop round 3 for build-fix is handed:
+    1. Make the change the review asked for.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build-fix r3 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · build-fix r3 · plans 1/2                                                                 [38;5;245mACTIVE[0m  --
+
+
+== build-fix ends: done
+runs cleanup-round, run 5: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  cleanup-round check run 5 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · cleanup-round check run 5 · plans 1/2                                                    [38;5;245mACTIVE[0m  --
+
+
+== cleanup-round ends: green
+runs check, run 6: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 6 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 6 · plans 1/2                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: green
+shop-rev round 2 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 2: <tmp>/.chains/shop/plan-1.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-003/003-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-003/003-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a correction round, on top of round 2.
+    Builder rounds of this plan:
+    - round 1 prompt: <tmp>/.chains/shop/inputs/shop-001/001-prompt.md
+    - round 1 report: <tmp>/.chains/shop/inputs/shop-001/001-report.md
+    - round 2 prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md
+    - round 2 report: <tmp>/.chains/shop/inputs/shop-002/002-report.md
+    - round 3 prompt: <tmp>/.chains/shop/inputs/shop-003/003-prompt.md
+    - round 3 report: <tmp>/.chains/shop/inputs/shop-003/003-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-003/003-check-006.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 2 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r2 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · review r2 · plans 1/2                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: changes
+shop-plan round 2 for correct is handed:
+    Write a correction plan for the builder.
+    
+    Reviewer's output: <tmp>/.chains/shop/inputs/shop-rev-002/findings.md.
+    Plan 1 of 2: <tmp>/.chains/shop/plan-1.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-003/003-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-003/003-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a correction round, on top of round 2.
+    Builder rounds of this plan:
+    - round 1 prompt: <tmp>/.chains/shop/inputs/shop-001/001-prompt.md
+    - round 1 report: <tmp>/.chains/shop/inputs/shop-001/001-report.md
+    - round 2 prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md
+    - round 2 report: <tmp>/.chains/shop/inputs/shop-002/002-report.md
+    - round 3 prompt: <tmp>/.chains/shop/inputs/shop-003/003-prompt.md
+    - round 3 report: <tmp>/.chains/shop/inputs/shop-003/003-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-003/003-check-006.log.
+    
+    This is correction 1 on this plan. Read the reviewer's output,
+    the round's prompt when it is named and the diffs. You review plan 1 of 2 as a whole
+    against the plan text: the plan's cumulative diff is the primary input and this
+    round's diff is its latest increment. Write a plan that answers every change it
+    asks for and nothing else. Do not edit the tree.
+    Make the full plan your final message; do not write it to a file.
+    The plan ends in its own commit: the chain does not advance over uncommitted work.
+    Publishing is the MasterMind's: the plan never pushes, creates or deletes a remote branch, or
+    creates or edits a PR or issue, even when the round's prompt or report did, and it never
+    assumes the base is pushed.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  correct r2 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · correct r2 · plans 1/2                                                                   [38;5;245mACTIVE[0m  --
+
+
+== correct ends: plan
+shop round 4 for build-fix is handed:
+    1. Make the change the review asked for.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build-fix r4 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · build-fix r4 · plans 1/2                                                                 [38;5;245mACTIVE[0m  --
+
+
+== build-fix ends: done
+runs cleanup-round, run 7: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  cleanup-round check run 7 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · cleanup-round check run 7 · plans 1/2                                                    [38;5;245mACTIVE[0m  --
+
+
+== cleanup-round ends: green
+runs check, run 8: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 8 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 8 · plans 1/2                                                            [38;5;245mACTIVE[0m  --
+
+
+== check ends: green
+shop-rev round 3 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 1 of 2: <tmp>/.chains/shop/plan-1.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-004/004-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-004/004-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a correction round, on top of round 3.
+    Builder rounds of this plan:
+    - round 1 prompt: <tmp>/.chains/shop/inputs/shop-001/001-prompt.md
+    - round 1 report: <tmp>/.chains/shop/inputs/shop-001/001-report.md
+    - round 2 prompt: <tmp>/.chains/shop/inputs/shop-002/002-prompt.md
+    - round 2 report: <tmp>/.chains/shop/inputs/shop-002/002-report.md
+    - round 3 prompt: <tmp>/.chains/shop/inputs/shop-003/003-prompt.md
+    - round 3 report: <tmp>/.chains/shop/inputs/shop-003/003-report.md
+    - round 4 prompt: <tmp>/.chains/shop/inputs/shop-004/004-prompt.md
+    - round 4 report: <tmp>/.chains/shop/inputs/shop-004/004-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-004/004-check-008.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 1 of 2 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r3 · plans 1/2
+status line:
+    [38;5;245m○[0m shop  chain shop · review r3 · plans 1/2                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+shop round 5 for build is handed:
+    build part 2
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  build r5 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · build r5 · plans 2/2                                                                     [38;5;245mACTIVE[0m  --
+
+
+== build ends: done
+runs cleanup-round, run 9: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  cleanup-round check run 9 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · cleanup-round check run 9 · plans 2/2                                                    [38;5;245mACTIVE[0m  --
+
+
+== cleanup-round ends: green
+runs check, run 10: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  check check run 10 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · check check run 10 · plans 2/2                                                           [38;5;245mACTIVE[0m  --
+
+
+== check ends: green
+shop-rev round 4 for review is handed:
+    Review the round and give a verdict.
+    
+    Plan 2 of 2: <tmp>/.chains/shop/plan-2.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-005/005-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-005/005-check-010.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 2 of 2 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  review r4 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · review r4 · plans 2/2                                                                    [38;5;245mACTIVE[0m  --
+
+
+== review ends: pass
+shop-sec round 1 for scan is handed:
+    Scan the branch for security problems.
+    
+    No branch diff was captured; diff the branch yourself from commit-head-123.
+    Plan copies:
+    Plan copy: <tmp>/.chains/shop/plan-1.md.
+    Plan copy: <tmp>/.chains/shop/plan-2.md.
+    Read the whole diff and report what you find. Do not edit the tree. End your
+    output with this block:
+    
+    ```relevo
+    findings: 0
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  scan r1 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · scan r1 · plans 2/2                                                                      [38;5;245mACTIVE[0m  --
+
+
+== scan ends: xx
+shop-plan round 3 for fix-plan is handed:
+    Write a plan that fixes the security findings.
+    
+    Security output: <tmp>/.chains/shop/inputs/shop-sec-001/findings.md.
+    No branch diff was captured; diff the branch yourself from commit-head-123.
+    Plan copies:
+    Plan copy: <tmp>/.chains/shop/plan-1.md.
+    Plan copy: <tmp>/.chains/shop/plan-2.md.
+    
+    Read the findings and the whole diff, then write the plan the builder runs next. It
+    answers every finding and nothing else. Do not edit the tree.
+    Make the full plan your final message; do not write it to a file.
+    The plan ends in its own commit: the chain does not advance over uncommitted work.
+    Publishing is the MasterMind's: the plan never pushes, creates or deletes a remote branch, or
+    creates or edits a PR or issue, even when the round's prompt or report did, and it never
+    assumes the base is pushed.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-plan r3 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-plan r3 · plans 2/2                                                                  [38;5;245mACTIVE[0m  --
+
+
+== fix-plan ends: plan
+shop round 6 for fix-build is handed:
+    1. Make the change the review asked for.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-build r6 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-build r6 · plans 2/2                                                                 [38;5;245mACTIVE[0m  --
+
+
+== fix-build ends: done
+runs fix-cleanup-round, run 11: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-cleanup-round check run 11 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-cleanup-round check run 11 · plans 2/2                                               [38;5;245mACTIVE[0m  --
+
+
+== fix-cleanup-round ends: green
+runs fix-check, run 12: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-check check run 12 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-check check run 12 · plans 2/2                                                       [38;5;245mACTIVE[0m  --
+
+
+== fix-check ends: red FAIL two
+shop round 7 for fix-repair is handed:
+    # Repair round 7 for shop: round 6's gate failed
+    Round 6's acceptance check (`make check`) did NOT pass. Fix ONLY what the check reports; do not
+    restyle or refactor unrelated code. If the failure is not something a code change can fix, halt and report.
+    Do not push, and do not create or edit a PR or issue: publishing is the MasterMind's.
+    Original plan: <tmp>/shop/006-prompt.md   (read it first; the same rules apply)
+    Acceptance check output: <tmp>/.chains/shop/inputs/shop-006/006-check-012.log -- last 1 lines:
+    ```
+    FAIL two
+    ```
+    When done: relevo re-runs the check after your round, so run only the tests your fix touches, then write your report and create the done marker as before.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-repair r7 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-repair r7 · plans 2/2                                                                [38;5;245mACTIVE[0m  --
+
+
+== fix-repair ends: done
+runs fix-cleanup-round, run 13: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-cleanup-round check run 13 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-cleanup-round check run 13 · plans 2/2                                               [38;5;245mACTIVE[0m  --
+
+
+== fix-cleanup-round ends: green
+runs fix-check, run 14: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-check check run 14 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-check check run 14 · plans 2/2                                                       [38;5;245mACTIVE[0m  --
+
+
+== fix-check ends: green
+shop-rev round 5 for fix-review is handed:
+    Review the round and give a verdict.
+    
+    Plan 2 of 2: <tmp>/.chains/shop/plan-2.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-007/007-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-007/007-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a repair round after a red check, on top of round 6.
+    Builder rounds of this plan:
+    - round 5 prompt: <tmp>/.chains/shop/inputs/shop-005/005-prompt.md
+    - round 5 report: <tmp>/.chains/shop/inputs/shop-005/005-report.md
+    - round 6 prompt: <tmp>/.chains/shop/inputs/shop-006/006-prompt.md
+    - round 6 report: <tmp>/.chains/shop/inputs/shop-006/006-report.md
+    - round 7 prompt: <tmp>/.chains/shop/inputs/shop-007/007-prompt.md
+    - round 7 report: <tmp>/.chains/shop/inputs/shop-007/007-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-007/007-check-014.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 2 of 2 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-review r5 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-review r5 · plans 2/2                                                                [38;5;245mACTIVE[0m  --
+
+
+== fix-review ends: changes
+shop-plan round 4 for fix-correct is handed:
+    Write a correction plan for the builder.
+    
+    Reviewer's output: <tmp>/.chains/shop/inputs/shop-rev-005/findings.md.
+    Plan 2 of 2: <tmp>/.chains/shop/plan-2.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-007/007-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-007/007-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a repair round after a red check, on top of round 6.
+    Builder rounds of this plan:
+    - round 5 prompt: <tmp>/.chains/shop/inputs/shop-005/005-prompt.md
+    - round 5 report: <tmp>/.chains/shop/inputs/shop-005/005-report.md
+    - round 6 prompt: <tmp>/.chains/shop/inputs/shop-006/006-prompt.md
+    - round 6 report: <tmp>/.chains/shop/inputs/shop-006/006-report.md
+    - round 7 prompt: <tmp>/.chains/shop/inputs/shop-007/007-prompt.md
+    - round 7 report: <tmp>/.chains/shop/inputs/shop-007/007-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-007/007-check-014.log.
+    
+    This is correction 0 on this plan. Read the reviewer's output,
+    the round's prompt when it is named and the diffs. You review plan 2 of 2 as a whole
+    against the plan text: the plan's cumulative diff is the primary input and this
+    round's diff is its latest increment. Write a plan that answers every change it
+    asks for and nothing else. Do not edit the tree.
+    Make the full plan your final message; do not write it to a file.
+    The plan ends in its own commit: the chain does not advance over uncommitted work.
+    Publishing is the MasterMind's: the plan never pushes, creates or deletes a remote branch, or
+    creates or edits a PR or issue, even when the round's prompt or report did, and it never
+    assumes the base is pushed.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-correct r4 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-correct r4 · plans 2/2                                                               [38;5;245mACTIVE[0m  --
+
+
+== fix-correct ends: plan
+shop round 8 for fix-rebuild is handed:
+    1. Make the change the review asked for.
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-rebuild r8 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-rebuild r8 · plans 2/2                                                               [38;5;245mACTIVE[0m  --
+
+
+== fix-rebuild ends: done
+runs fix-cleanup-round, run 15: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-cleanup-round check run 15 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-cleanup-round check run 15 · plans 2/2                                               [38;5;245mACTIVE[0m  --
+
+
+== fix-cleanup-round ends: green
+runs fix-check, run 16: make check
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-check check run 16 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-check check run 16 · plans 2/2                                                       [38;5;245mACTIVE[0m  --
+
+
+== fix-check ends: green
+shop-rev round 6 for fix-review is handed:
+    Review the round and give a verdict.
+    
+    Plan 2 of 2: <tmp>/.chains/shop/plan-2.md.
+    This round's prompt: <tmp>/.chains/shop/inputs/shop-008/008-prompt.md.
+    Builder's report: <tmp>/.chains/shop/inputs/shop-008/008-report.md.
+    This round's diff: not available: file does not exist.
+    No cumulative plan diff was captured; diff the plan yourself from commit-head-123.
+    This closing round is a fix-plan round, on top of round 7.
+    Builder rounds of this plan:
+    - round 5 prompt: <tmp>/.chains/shop/inputs/shop-005/005-prompt.md
+    - round 5 report: <tmp>/.chains/shop/inputs/shop-005/005-report.md
+    - round 6 prompt: <tmp>/.chains/shop/inputs/shop-006/006-prompt.md
+    - round 6 report: <tmp>/.chains/shop/inputs/shop-006/006-report.md
+    - round 7 prompt: <tmp>/.chains/shop/inputs/shop-007/007-prompt.md
+    - round 7 report: <tmp>/.chains/shop/inputs/shop-007/007-report.md
+    - round 8 prompt: <tmp>/.chains/shop/inputs/shop-008/008-prompt.md
+    - round 8 report: <tmp>/.chains/shop/inputs/shop-008/008-report.md
+    Plan set:
+    - <tmp>/.chains/shop/plan-1.md
+    - <tmp>/.chains/shop/plan-2.md
+    Check result: green; its output: <tmp>/.chains/shop/inputs/shop-008/008-check-016.log.
+    Don't re-run the full suite; reproduce only what you need to judge a finding.
+    
+    Read the plan, the round's prompt when it is named, the report and the diffs.
+    You review plan 2 of 2 as a whole against the plan text: the plan's cumulative diff is the primary input and this round's diff is its latest increment.
+    Judge the plan against the check, and do not edit the tree.
+    End your output with this block:
+    
+    ```relevo
+    verdict: pass        # or: changes
+    ```
+
+status:
+    shop     <tmp>/.worktrees/shop chain  running  fix-review r6 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · fix-review r6 · plans 2/2                                                                [38;5;245mACTIVE[0m  --
+
+
+== fix-review ends: pass
+runs cleanup-chain, run 17: tidy
+status:
+    shop     <tmp>/.worktrees/shop chain  running  cleanup-chain check run 17 · plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · cleanup-chain check run 17 · plans 2/2                                                   [38;5;245mACTIVE[0m  --
+
+
+== cleanup-chain ends: green
+done at cleanup-chain
+status:
+    shop     <tmp>/.worktrees/shop chain  done  plans 2/2
+status line:
+    [38;5;245m○[0m shop  chain shop · plans 2/2                                                                                  DONE  --
+
+the MasterMind is told:
+    relevo: round 8 · to MasterMind · about runner "shop" (not the human)
+    
+    chain shop finished: status done, at cleanup-chain, plans 2/2, findings 1. Branch relevo/shop. relevo show shop --trace
+
+
+trace:
+    build r1 → cleanup-round
+    cleanup-round run 1 exit=0 <took> → check
+    check run 2  result=red → repair
+    repair r2 → cleanup-round
+    cleanup-round run 3 exit=0 <took> → check
+    check run 4  result=green → review
+    review r1  verdict=changes → correct
+    correct r1 → build-fix
+    build-fix r3 → cleanup-round
+    cleanup-round run 5 exit=0 <took> → check
+    check run 6  result=green → review
+    review r2  verdict=changes → correct
+    correct r2 → build-fix
+    build-fix r4 → cleanup-round
+    cleanup-round run 7 exit=0 <took> → check
+    check run 8  result=green → review
+    review r3  verdict=pass → build
+    build r5 → cleanup-round
+    cleanup-round run 9 exit=0 <took> → check
+    check run 10  result=green → review
+    review r4  verdict=pass → scan
+    scan r1  findings=1 → fix-plan
+    fix-plan r3 → fix-build
+    fix-build r6 → fix-cleanup-round
+    fix-cleanup-round run 11 exit=0 <took> → fix-check
+    fix-check run 12  result=red → fix-repair
+    fix-repair r7 → fix-cleanup-round
+    fix-cleanup-round run 13 exit=0 <took> → fix-check
+    fix-check run 14  result=green → fix-review
+    fix-review r5  verdict=changes → fix-correct
+    fix-correct r4 → fix-rebuild
+    fix-rebuild r8 → fix-cleanup-round
+    fix-cleanup-round run 15 exit=0 <took> → fix-check
+    fix-check run 16  result=green → fix-review
+    fix-review r6  verdict=pass → cleanup-chain
+    cleanup-chain run 17 exit=0 <took> → done
+

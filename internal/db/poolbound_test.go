@@ -1,5 +1,3 @@
-//go:build !modernc
-
 package db
 
 import (
@@ -132,32 +130,6 @@ func note(high *atomic.Int64, n int64) {
 		old := high.Load()
 		if n <= old || high.CompareAndSwap(old, n) {
 			return
-		}
-	}
-}
-
-// TestEveryPooledConnectionAppliesThePageCacheBound pins that the cache bound is
-// set per connection, not just on the first one the pool opens: two connections
-// held at once must both read it back.
-func TestEveryPooledConnectionAppliesThePageCacheBound(t *testing.T) {
-	pool, err := OpenRaw(filepath.Join(t.TempDir(), "cache.db"))
-	if err != nil {
-		t.Fatalf("open the pool: %v", err)
-	}
-	defer func() { _ = pool.Close() }()
-
-	for i := range 3 {
-		conn, err := pool.Conn(context.Background())
-		if err != nil {
-			t.Fatalf("check out connection %d: %v", i, err)
-		}
-		defer func() { _ = conn.Close() }()
-		var got int
-		if err := conn.QueryRowContext(context.Background(), `PRAGMA cache_size`).Scan(&got); err != nil {
-			t.Fatalf("read cache_size on connection %d: %v", i, err)
-		}
-		if want := -pageCacheKiB; got != want {
-			t.Errorf("connection %d cache_size = %d, want %d", i, got, want)
 		}
 	}
 }

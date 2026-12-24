@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,32 +14,26 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 )
 
 // seedQueryRoot points the state root at a fresh temp directory and writes a
-// relevo.db there with one probe table of three rows: an integer, a text and a
-// blob column, with one NULL and one blob value. It returns the state home, so
-// a test that needs an owner beside it can serve one there.
+// shared database there with one probe table of three rows: an integer, a text and a
+// blob column, with one NULL and one blob value. It returns the state home.
 func seedQueryRoot(t *testing.T) string {
 	t.Helper()
-	return seedQueryRootAt(t, t.TempDir())
-}
-
-// seedQueryRootAt seeds the probe database under an existing state home and
-// points the environment at it. The caller chooses the directory so a test that
-// serves an owner beside the database can keep the socket path inside
-// sun_path's limit, which t.TempDir is too long for on macOS.
-func seedQueryRootAt(t *testing.T, stateHome string) string {
-	t.Helper()
+	stateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(stateHome, "config"))
 
-	path := filepath.Join(stateHome, "relevo", "relevo.db")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	root := filepath.Join(stateHome, "relevo")
+	d, err := openDBDirect(root)
+	if err != nil {
+		t.Fatalf("open: %v", err)
 	}
-	raw := dbtest.RawOpen(t, path)
+	if err := d.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	raw := dbtest.RawOpen(t, db.SharedPath(db.StoresDir(root)))
 	if _, err := raw.Exec(`CREATE TABLE probe (n INTEGER, label TEXT, data BLOB)`); err != nil {
 		t.Fatalf("create probe: %v", err)
 	}
@@ -53,21 +47,6 @@ func seedQueryRootAt(t *testing.T, stateHome string) string {
 		t.Fatalf("close: %v", err)
 	}
 	return stateHome
-}
-
-// shortStateRoot is a state home directly under /tmp: the socket path under
-// t.TempDir can exceed the sun_path limit.
-func shortStateRoot(t *testing.T) string {
-	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "rvo-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	if n := len(filepath.Join(root, "relevo", "relevo.sock")); n >= 104 {
-		t.Fatalf("socket path is %d bytes, over the 104-byte sun_path", n)
-	}
-	return root
 }
 
 func TestDBQueryPrintsATableFromADirectOpen(t *testing.T) {
@@ -148,15 +127,64 @@ func TestDBQueryTwoStatementsIsUsage(t *testing.T) {
 	_ = requireCLIError(t, err, codeUsage, "relevo help")
 }
 
-// TestDBQueryRecursiveIsUsage pins the verb's RECURSIVE limit: the statement is
-// a malformed argument for this verb, not a statement the engine refused.
-func TestDBQueryRecursiveIsUsage(t *testing.T) {
+// TestDBQueryRunsARecursiveStatement pins that only the deadline bounds a
+// recursive statement: the verb does not guess from its text whether it ends.
+func TestDBQueryRunsARecursiveStatement(t *testing.T) {
+	seedQueryRoot(t)
+
+	stdout, stderr, err := captureOutput(t, func() error {
+		return run([]string{"db", "query", `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 4) SELECT count(*) AS n FROM c`})
+	})
+	if err != nil {
+		t.Fatalf("db query: %v (stderr: %s)", err, stderr)
+	}
+	if string(stdout) != "n\n4\n" {
+		t.Errorf("stdout = %q, want the count 4", stdout)
+	}
+}
+
+// TestDBQueryDeadlineEndsAnEndlessStatement drives the deadline through the real
+// read, without the seam.
+func TestDBQueryDeadlineEndsAnEndlessStatement(t *testing.T) {
 	seedQueryRoot(t)
 
 	_, _, err := captureOutput(t, func() error {
-		return run([]string{"db", "query", `WITH RECURSIVE c(x) AS (SELECT 1) SELECT x FROM c`})
+		return run([]string{"db", "query", `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c`, "--timeout", "200ms"})
 	})
-	_ = requireCLIError(t, err, codeUsage, "relevo help")
+	ce := requireCLIError(t, err, codeRefused, "")
+	if !strings.Contains(ce.message, "did not finish within") {
+		t.Errorf("message = %q, want the deadline refusal", ce.message)
+	}
+}
+
+// TestDBQueryAnswersWhileAnotherHandleWrites pins that a reader needs nothing
+// from a process that has the database open in the middle of a write.
+func TestDBQueryAnswersWhileAnotherHandleWrites(t *testing.T) {
+	seedQueryRoot(t)
+	d, err := openDBDirect(machineRoot())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	err = d.Tx(func(tx *db.Tx) error {
+		if err := tx.MetaPut("not.committed", "1"); err != nil {
+			return err
+		}
+		stdout, stderr, err := captureOutput(t, func() error {
+			return run([]string{"db", "query", `SELECT count(*) AS n FROM store_meta WHERE key = 'not.committed'`})
+		})
+		if err != nil {
+			t.Errorf("db query: %v (stderr: %s)", err, stderr)
+		}
+		if string(stdout) != "n\n0\n" {
+			t.Errorf("stdout = %q, want a count of 0 before the commit", stdout)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Tx: %v", err)
+	}
 }
 
 // TestDBQueryPragmaAssignmentIsUsage pins the narrowed PRAGMA allowance: the
@@ -323,27 +351,29 @@ func TestDBQueryByteCapStopsAValueOverTheBudget(t *testing.T) {
 }
 
 // TestDBQueryMaxBytesFlagBounds pins the flag's bounds: a byte cap below one is
-// a usage error, and so is one above the owner's ad-hoc value ceiling, which no
-// ad-hoc read may exceed.
+// a usage error, and so is one above the ceiling.
 func TestDBQueryMaxBytesFlagBounds(t *testing.T) {
 	seedQueryRoot(t)
 
 	for _, args := range [][]string{
 		{"db", "query", `SELECT 1`, "--max-bytes", "0"},
 		{"db", "query", `SELECT 1`, "--max-bytes", "-1"},
-		{"db", "query", `SELECT 1`, "--max-bytes", strconv.Itoa(wire.AdHocReadCeiling + 1)},
+		{"db", "query", `SELECT 1`, "--max-bytes", strconv.Itoa(dbQueryMaxBytesCeiling + 1)},
 	} {
 		_, _, err := captureOutput(t, func() error { return run(args) })
 		_ = requireCLIError(t, err, codeUsage, "relevo help")
 	}
 }
 
-// TestDBQueryReleasesTheLockBeforePrinting pins the print-phase lock: the
-// handle is closed before any row or note goes out, so a stalled stdout cannot
-// hold relevo.db.lock past the read phase. While the writer blocks, the lock
-// file must be free. The mutation to a deferred close makes the flock fail.
-func TestDBQueryReleasesTheLockBeforePrinting(t *testing.T) {
-	stateHome := seedQueryRoot(t)
+// TestDBQueryReleasesTheFileBeforePrinting pins the print phase: the handle is
+// closed before any row or note goes out, so a stalled stdout cannot keep the
+// database open past the read. The mutation to a deferred close fails it.
+func TestDBQueryReleasesTheFileBeforePrinting(t *testing.T) {
+	seedQueryRoot(t)
+	dir, err := filepath.EvalSymlinks(db.StoresDir(machineRoot()))
+	if err != nil {
+		t.Fatalf("resolve the stores: %v", err)
+	}
 
 	w := newBlockingWriter()
 	prev := dbQueryOut
@@ -361,9 +391,10 @@ func TestDBQueryReleasesTheLockBeforePrinting(t *testing.T) {
 		t.Fatal("the command never reached its print")
 	}
 
-	lockPath := filepath.Join(stateHome, "relevo", "relevo.db.lock")
-	if !flockIsFree(lockPath) {
-		t.Error("relevo.db.lock is still held while stdout is stalled")
+	for _, path := range []string{db.SharedPath(dir), db.PrivatePath(dir)} {
+		if slices.Contains(db.OpenHandles(), path) {
+			t.Errorf("%s is still open while stdout is stalled", filepath.Base(path))
+		}
 	}
 
 	w.unblock()
@@ -397,58 +428,13 @@ func (w *blockingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestDBQueryNotConvertedRefusalCarriesTheDaemonHint pins the folded cause: the
-// ErrNotConverted refusal ends with the daemon hint rather than only naming the
-// file it could not read.
-func TestDBQueryNotConvertedRefusalCarriesTheDaemonHint(t *testing.T) {
-	seedQueryRoot(t)
-
-	prev := openReadOnlyDB
-	openReadOnlyDB = func(string, db.Options) (*db.DB, error) { return nil, db.ErrNotConverted }
-	t.Cleanup(func() { openReadOnlyDB = prev })
-
-	_, _, err := captureOutput(t, func() error {
-		return run([]string{"db", "query", `SELECT 1`})
-	})
-	ce := requireCLIError(t, err, codeRefused, "")
-	if !strings.Contains(ce.message, "start the daemon once") {
-		t.Errorf("message = %q, want the daemon hint", ce.message)
-	}
-}
-
-// TestDBQueryConflictNamesTheLockNotTheDaemon pins the conflict message: when
-// the file is held and no owner answers, the message names the lock and the
-// socket, never the daemon that may not exist.
-func TestDBQueryConflictNamesTheLockNotTheDaemon(t *testing.T) {
-	seedQueryRoot(t)
-
-	prev := openReadOnlyDB
-	openReadOnlyDB = func(string, db.Options) (*db.DB, error) { return nil, db.ErrLocked }
-	t.Cleanup(func() { openReadOnlyDB = prev })
-
-	_, _, err := captureOutput(t, func() error {
-		return run([]string{"db", "query", `SELECT 1`})
-	})
-	ce := requireCLIError(t, err, codeConflict, "")
-	if strings.Contains(ce.message, "daemon") {
-		t.Errorf("message = %q, want it not to blame the daemon", ce.message)
-	}
-	if !strings.Contains(ce.message, "relevo.db.lock") {
-		t.Errorf("message = %q, want it to name the lock", ce.message)
-	}
-	if !strings.Contains(ce.message, "relevo.sock") {
-		t.Errorf("message = %q, want it to name the unanswered socket", ce.message)
-	}
-}
-
-// TestDBQueryTimeoutFlagIsCappedBelowTheOpenLockWait pins the flag's bound: a
-// deadline above the read-only hold budget is a usage error, and the budget
-// itself is accepted.
-func TestDBQueryTimeoutFlagIsCappedBelowTheOpenLockWait(t *testing.T) {
+// TestDBQueryTimeoutFlagIsCapped pins the flag's bound: a deadline above ten
+// seconds is a usage error, and ten seconds itself is accepted.
+func TestDBQueryTimeoutFlagIsCapped(t *testing.T) {
 	seedQueryRoot(t)
 
 	for _, args := range [][]string{
-		{"db", "query", `SELECT 1`, "--timeout", "13s"},
+		{"db", "query", `SELECT 1`, "--timeout", "11s"},
 		{"db", "query", `SELECT 1`, "--timeout", "15s"},
 		{"db", "query", `SELECT 1`, "--timeout", "1m"},
 		{"db", "query", `SELECT 1`, "--timeout", "0s"},
@@ -459,9 +445,9 @@ func TestDBQueryTimeoutFlagIsCappedBelowTheOpenLockWait(t *testing.T) {
 	}
 
 	if _, _, err := captureOutput(t, func() error {
-		return run([]string{"db", "query", `SELECT 1`, "--timeout", "12s"})
+		return run([]string{"db", "query", `SELECT 1`, "--timeout", "10s"})
 	}); err != nil {
-		t.Errorf("--timeout 12s = %v, want it accepted", err)
+		t.Errorf("--timeout 10s = %v, want it accepted", err)
 	}
 }
 

@@ -54,7 +54,7 @@ func TestChainDeletedActorHaltKeepsOtherFailures(t *testing.T) {
 }
 
 // TestChainDeletedActorHaltRefusesAWrongFlag pins that a part with no resume
-// flag of its own never produces a command naming one: a custom workflow
+// flag of its own never produces a command naming one: such a
 // part reads as its param, and a member with no part keeps the input text.
 func TestChainDeletedActorHaltRefusesAWrongFlag(t *testing.T) {
 	t.Parallel()
@@ -85,6 +85,7 @@ func TestChainSendNamesResumeWhenMemberActorIsGone(t *testing.T) {
 
 	rt, _ := chainRuntime(t)
 	startedChain(t, rt, ChainOptions{ReviewerActor: "assistant"})
+	dropStoredRounds(t, rt, "shop")
 
 	rows := chainRows()
 	delete(rows, "assistant")
@@ -95,7 +96,7 @@ func TestChainSendNamesResumeWhenMemberActorIsGone(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = sendChainRound(context.Background(), rt, tx, m, "review the round")
+		_, err = sendChainRound(context.Background(), rt.forRound(m), tx, m, "review the round")
 		return err
 	})
 	if err == nil {
@@ -148,12 +149,14 @@ func TestChainDeletedActorPartKeepsFallbackForNonMember(t *testing.T) {
 // TestChainHaltNamesResumeWhenReviewerActorIsGone drives the workflow engine
 // to the review with the reviewer's actor deleted after the start: the
 // chain's own halt reason, the one wait and status print, names the resume
-// that swaps in another actor.
+// that swaps in another actor. Only a chain without settings of its own looks
+// an actor up in the config.
 func TestChainHaltNamesResumeWhenReviewerActorIsGone(t *testing.T) {
 	t.Parallel()
 
 	rt, _ := chainRuntime(t)
 	startedChain(t, rt, ChainOptions{ReviewerActor: "assistant"})
+	dropStoredRounds(t, rt, "shop")
 
 	rows := chainRows()
 	delete(rows, "assistant")

@@ -7,10 +7,10 @@ import (
 )
 
 // TestInvalidUTF8TextIsRepairedOnWrite pins the write-side repair: a string
-// holding invalid UTF-8 is rewritten to the replacement character before either
-// engine sees it, because Turso refuses to write such a value and cannot read it
-// back. strings.ToValidUTF8 replaces a run of invalid bytes with one
-// replacement, so ff fe 41 becomes one replacement followed by A.
+// holding invalid UTF-8 is rewritten to the replacement character before the
+// engine sees it, which would store the bytes as they came. strings.ToValidUTF8
+// replaces a run of invalid bytes with one replacement, so ff fe 41 becomes one
+// replacement followed by A.
 func TestInvalidUTF8TextIsRepairedOnWrite(t *testing.T) {
 	d := openTestDB(t)
 	if _, err := d.sqlDB.Exec(`CREATE TABLE t (body TEXT)`); err != nil {

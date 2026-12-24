@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -56,21 +57,21 @@ func wireAssertGolden(t *testing.T, name string, got []byte) {
 func seedSecondOwner(t *testing.T, root, label string) (*store.Store, remote.ClientID) {
 	t.Helper()
 	serveRoot := filepath.Join(root, "serve")
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
 	defer func() { _ = d.Close() }()
 
-	clients, err := serve.LoadClients(d.LocalOrSelf())
+	clients, err := serve.LoadClients(d)
 	if err != nil {
 		t.Fatalf("LoadClients: %v", err)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	cl, err := clients.Add(label, remote.MarshalPublic(kp.Public, label), "", time.Now())
+	cl, err := clients.Add(label, keys.MarshalPublic(kp.Public, label), time.Now())
 	if err != nil {
 		t.Fatalf("clients.Add: %v", err)
 	}
@@ -89,13 +90,13 @@ func TestServeContractStatusJSON(t *testing.T) {
 	_, root := seedServeOwnerState(t, "alice")
 	_, bobID := seedSecondOwner(t, root, "bob")
 
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
 	defer func() { _ = d.Close() }()
 
-	clients, err := serve.LoadClients(d.LocalOrSelf())
+	clients, err := serve.LoadClients(d)
 	if err != nil {
 		t.Fatalf("LoadClients: %v", err)
 	}
@@ -131,12 +132,10 @@ func TestServeContractStatusJSON(t *testing.T) {
 		t.Fatalf("run serve status --json: %v (stderr: %s)", err, string(stderr))
 	}
 
-	// The runners view carries the pass's own seat budget and K: the budget
-	// is the policy's, and K is the cold start with no history.
+	// The runners view carries the pass's own seat budget, the policy's.
 	var doc struct {
 		Runners struct {
 			BudgetBytes int64 `json:"budget_bytes"`
-			K           int   `json:"k"`
 		} `json:"runners"`
 	}
 	if err := json.Unmarshal(stdout, &doc); err != nil {
@@ -144,9 +143,6 @@ func TestServeContractStatusJSON(t *testing.T) {
 	}
 	if doc.Runners.BudgetBytes != 64<<30 {
 		t.Errorf("runners budget_bytes = %d, want the policy's 64GiB", doc.Runners.BudgetBytes)
-	}
-	if doc.Runners.K != 2 {
-		t.Errorf("runners k = %d, want the cold-start 2", doc.Runners.K)
 	}
 
 	// Normalize dynamic values (temp cwd paths and generated owner ClientIDs)

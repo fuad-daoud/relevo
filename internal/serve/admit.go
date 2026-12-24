@@ -74,7 +74,7 @@ func (c census) plannersQueued() int {
 // reservation rides along from the caller's own admission inputs, so the view
 // and the decision read one budget and K.
 func (s *Server) buildersViewFor(c census, budget int64, k int) remote.BuildersView {
-	v := s.isolationView(remote.BuildersView{Cap: s.cap()})
+	v := remote.BuildersView{Cap: s.cap()}
 	pq := c.plannersQueued()
 	v.Running = c.Running
 	v.Queued = len(c.Queued) - pq
@@ -83,7 +83,6 @@ func (s *Server) buildersViewFor(c census, budget int64, k int) remote.BuildersV
 	v.PlannersCap = s.plannerCap()
 	v.ReservedBytes = reservedBytes(c.RunningRounds, k)
 	v.BudgetBytes = budget
-	v.K = k
 	return v
 }
 
@@ -233,12 +232,18 @@ func anonMinusRounds(dir string, running []runningRound) int64 {
 	return max(anon, 0)
 }
 
-// admissionInputs reads one pass's memory budget, parallelism and pressure
-// brake. The override wins; otherwise the budget slice minus the non-round
-// anon inside it, else machine memory minus the reserve. The brake is
-// hostPressure over the budget dir; no budget dir is brake-off. Container rounds have
-// no scope and their pid's cgroup may be unreadable; that path subtracts
-// nothing and never fails the pass.
+// burstsAtOnce is how many rounds' peaks the reserve keeps room for. Rounds
+// seldom peak together, so room for every peak would leave seats empty, and
+// room for one would run out as soon as a second round peaked beside it.
+const burstsAtOnce = 2
+
+// admissionInputs reads one pass's memory budget, the bursts to reserve for
+// and the pressure brake. The bursts never exceed the two caps together, since
+// no more rounds than that run at once. The override wins; otherwise the
+// budget slice minus the non-round anon inside it, else machine memory minus
+// the reserve. The brake is hostPressure over the budget dir; no budget dir is
+// brake-off. Container rounds have no scope and their pid's cgroup may be
+// unreadable; that path subtracts nothing and never fails the pass.
 func (s *Server) admissionInputs(running []runningRound) (budget int64, k int, pressureOK bool) {
 	override := s.live().Policy.ServeMemoryBudgetBytes()
 	var sliceMax, nonRound int64
@@ -255,23 +260,7 @@ func (s *Server) admissionInputs(running []runningRound) (budget int64, k int, p
 	}
 	budget = seatBudget(sliceMax, nonRound, memTotal, override)
 	pressureOK = derr != nil || !hostPressure(dir, running)
-	// K rides the bursting-count history, so the burst term tracks live
-	// parallelism instead of the cold-start 2. An unreadable file reads as no
-	// history: the pass keeps its old K rather than failing.
-	var counts []int
-	if samples, err := loadKHistory(s.cfg.Root); err != nil {
-		slog.Warn("k-history unreadable, using no counts", "err", err)
-	} else {
-		counts = kCounts(samples)
-	}
-	// A thin history reads as no history: a few quiet minutes are not
-	// evidence of low parallelism, the same way lookupSeat sits on its
-	// defaults below seatMinSamples. Without this the first quiet minutes
-	// would collapse the cold-start K before rounds ever burst together.
-	if len(counts) < kMinSamples {
-		counts = nil
-	}
-	k = estimateK(counts, s.cap()+s.plannerCap())
+	k = min(burstsAtOnce, s.cap()+s.plannerCap())
 	return budget, k, pressureOK
 }
 
@@ -331,20 +320,21 @@ func (s *Server) inFlightFor(root string) func(string) map[string]int {
 
 // census counts running headless builders and queued rounds across all owners.
 // A per-owner List error is logged and skipped; the first is returned after the
-// walk, and the census is still usable. The registry is the live snapshot's,
-// resolved once, so every binding in the walk classifies against one registry.
+// walk, and the census is still usable. A binding classifies against the registry
+// its rounds run with, and one in a chain against the live snapshot's.
 // Costs come from each binding's repo-role history, looked up once here, so
 // the pass and the views never re-read a cost file.
 func (s *Server) census() (census, error) {
 	var c census
 	c.BuilderCap = s.cap()
 	c.PlannerCap = s.plannerCap()
-	reg := s.live().Registry
+	live := s.live().Registry
 	firstErr := s.walkOwners(func(id remote.ClientID, ownerPath string, bindings []store.Binding) {
 		// counted names the bindings already holding a running seat, so an
 		// open check against one of them does not count a second seat.
 		counted := make(map[string]bool, len(bindings))
 		for _, b := range bindings {
+			reg := s.registryFor(s.ownerStore(ownerPath), live, b)
 			planner := relevo.IsPlannerRound(reg, b)
 			switch pid, ok := relevo.RunningPID(b); {
 			case ok:
@@ -374,7 +364,7 @@ func (s *Server) census() (census, error) {
 		}
 		// An open chain check holds its member's seat after the member's
 		// round closed, which the binding walk above cannot see.
-		countOpenChecks(&c, s.cfg.Root, reg, s.ownerStore(ownerPath), bindings, counted)
+		countOpenChecks(&c, s.cfg.Root, live, s.ownerStore(ownerPath), bindings, counted)
 	})
 
 	sort.Slice(c.Queued, func(i, j int) bool {

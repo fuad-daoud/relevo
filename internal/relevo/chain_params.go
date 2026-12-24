@@ -24,56 +24,49 @@ type chainParamFlag struct {
 
 // chainParamsFor resolves a workflow's params in precedence order: the
 // workflow's own defaults, then the repository's own actors and gate, then
-// policy for a shipped workflow, then the old flags, then --param. It
-// returns only the params it overrides; the caller merges them with
-// workflow.WithParams. It also returns the cleanup resolution the mapping
-// used, so the caller reports the start line's cleanup from the same tiers.
-// A flag the workflow has no slot for is refused, naming the params it
-// takes.
+// policy, then the old flags, then --param. It returns only the params it
+// overrides; the caller merges them with workflow.WithParams. It also returns
+// the cleanup resolution the mapping used, so the caller reports the start
+// line's cleanup from the same tiers. A flag the workflow has no slot for is
+// refused, naming the params it takes.
 //
-// Policy fills slots only for a shipped workflow: a custom workflow's own
-// defaults are the human's intent, so policy never overwrites them. The
-// repository's own actors and gate sit exactly where the policy tier sat,
+// The repository's own actors and gate sit exactly where the policy tier sat,
 // behind the flags; the old flags and --param override either. The builder
 // slot has no policy default, so only the repository fills it here.
 func chainParamsFor(def workflow.Definition, pol policy.Policy, opts ChainOptions, repo RepoSettings) (map[string]string, CleanupResolution, error) {
 	out := map[string]string{}
 
-	// Policy fills only a shipped workflow's slots: a custom workflow keeps
-	// its own defaults.
-	if workflow.IsShipped(def) {
-		// The actor and gate params take the repository's own values before
-		// the policy defaults: the repo tier sits exactly where the policy
-		// tier sat. The builder slot has no policy default, so the entry
-		// fills it only when it names one.
-		gate := pol.GateDefault()
-		if repo.Gate != "" {
-			gate = repo.Gate
-		}
-		reviewer := pol.ChainReviewerActor()
-		if repo.ReviewerActor != "" {
-			reviewer = repo.ReviewerActor
-		}
-		planner := pol.ChainPlannerActor()
-		if repo.PlannerActor != "" {
-			planner = repo.PlannerActor
-		}
-		tierValues := map[string]string{
-			"reviewer":        reviewer,
-			"planner":         planner,
-			"security":        pol.ChainSecurityActor(),
-			"scan":            strconv.FormatBool(pol.ChainSecurityOn()),
-			"gate":            gate,
-			"regate":          strconv.Itoa(pol.GateRegate()),
-			"max_corrections": strconv.Itoa(pol.ChainMaxCorrections()),
-		}
-		if repo.BuilderActor != "" {
-			tierValues["builder"] = repo.BuilderActor
-		}
-		for name, value := range tierValues {
-			if chain.HasParam(def, name) {
-				out[name] = value
-			}
+	// The actor and gate params take the repository's own values before
+	// the policy defaults: the repo tier sits exactly where the policy
+	// tier sat. The builder slot has no policy default, so the entry
+	// fills it only when it names one.
+	gate := pol.GateDefault()
+	if repo.Gate != "" {
+		gate = repo.Gate
+	}
+	reviewer := pol.ChainReviewerActor()
+	if repo.ReviewerActor != "" {
+		reviewer = repo.ReviewerActor
+	}
+	planner := pol.ChainPlannerActor()
+	if repo.PlannerActor != "" {
+		planner = repo.PlannerActor
+	}
+	tierValues := map[string]string{
+		"reviewer":        reviewer,
+		"planner":         planner,
+		"security":        pol.ChainSecurityActor(),
+		"scan":            strconv.FormatBool(pol.ChainSecurityOn()),
+		"gate":            gate,
+		"regate":          strconv.Itoa(pol.GateRegate()),
+		"max_corrections": strconv.Itoa(pol.ChainMaxCorrections()),
+	}
+	if repo.BuilderActor != "" {
+		tierValues["builder"] = repo.BuilderActor
+	}
+	for name, value := range tierValues {
+		if chain.HasParam(def, name) {
+			out[name] = value
 		}
 	}
 
@@ -165,16 +158,12 @@ func chainParamFlags(opts ChainOptions) []chainParamFlag {
 }
 
 // chainRepoSuppliedActors lists the member parts whose actor the repository
-// entry supplied to a shipped workflow's definition: the entry's actor for
-// a slot with no flag or --param override, and only when the definition
-// actually carries that value. A custom workflow keeps its own defaults, so the entry
-// supplies nothing there. The unknown-actor refusal reads this, so a start
-// names the entry as the source instead of failing on the bare actor.
+// entry supplied to the definition: the entry's actor for a slot with no flag
+// or --param override, and only when the definition actually carries that
+// value. The unknown-actor refusal reads this, so a start names the entry as
+// the source instead of failing on the bare actor.
 func chainRepoSuppliedActors(def workflow.Definition, opts ChainOptions, repo RepoSettings) map[string]string {
 	out := map[string]string{}
-	if !workflow.IsShipped(def) {
-		return out
-	}
 	for _, tc := range []struct {
 		part, flag, entry string
 	}{

@@ -29,7 +29,7 @@ func chainPullServers(ctx context.Context, rt Runtime) error {
 	if rt.Remote == nil {
 		return nil
 	}
-	chains, err := rt.Store.Chains()
+	chains, err := rt.Store.OpenChains()
 	if err != nil {
 		return err
 	}
@@ -51,8 +51,8 @@ func chainPullServers(ctx context.Context, rt Runtime) error {
 
 // chainPullOne moves one mirror a pass forward: it reads the server's view,
 // names added members, installs each member's missing closed rounds in order,
-// acks them, and copies the view's state on. A chain the server no longer
-// holds halts the mirror once.
+// and copies the view's state on. A chain the server no longer holds halts the
+// mirror once.
 func chainPullOne(ctx context.Context, rt Runtime, c db.ChainRow) error {
 	if rt.Remote == nil {
 		return nil
@@ -64,6 +64,7 @@ func chainPullOne(ctx context.Context, rt Runtime, c db.ChainRow) error {
 		}
 		return err
 	}
+	takeChainLimits(rt, c.Server, view)
 	c, err = chainPullMembers(rt, c, view)
 	if err != nil {
 		return err
@@ -138,7 +139,7 @@ func chainPullMembers(rt Runtime, c db.ChainRow, view remote.ChainView) (db.Chai
 // lock: a missing binding gets a mirror built from the start plan, and every
 // member's column is written. With every member gone there is no sibling to
 // model a new binding on, so an unbuildable member is skipped.
-func chainPullAddedBindings(tx *store.Tx, cur *db.ChainRow, view remote.ChainView, plan chainServerPlan, repoRef *store.RepoRef, haveSibling bool, existing []db.ChainMemberRow) ([]db.ChainMemberRow, bool, error) {
+func chainPullAddedBindings(st *store.Store, tx *store.Tx, cur *db.ChainRow, view remote.ChainView, plan chainServerPlan, repoRef *store.RepoRef, haveSibling bool, existing []db.ChainMemberRow) ([]db.ChainMemberRow, bool, error) {
 	var added []db.ChainMemberRow
 	changed := false
 	for _, mv := range view.Members {
@@ -150,7 +151,11 @@ func chainPullAddedBindings(tx *store.Tx, cur *db.ChainRow, view remote.ChainVie
 				continue
 			}
 			opts := ChainOptions{Name: cur.Name, Feature: cur.Feature, Ticket: cur.Ticket}
-			nb := chainMirrorMember(opts, plan, mv, db.NewID(), repoRef)
+			id, err := chainMirrorID(st, mv.ClientBindingID)
+			if err != nil {
+				return nil, false, err
+			}
+			nb := chainMirrorMember(opts, plan, mv, id, repoRef)
 			// A fresh mirror holds none of this member's rounds: the install
 			// in this same pass walks them from the first.
 			nb.Round = 1
@@ -167,6 +172,19 @@ func chainPullAddedBindings(tx *store.Tx, cur *db.ChainRow, view remote.ChainVie
 		changed = true
 	}
 	return added, changed, nil
+}
+
+// chainMirrorID is the id of a new mirror member: the one the server keeps its rounds
+// for, unless the server names none or one that a binding here has already.
+func chainMirrorID(st *store.Store, kept string) (string, error) {
+	if !recordIDRe.MatchString(kept) {
+		return db.NewID(), nil
+	}
+	_, err := st.Copy(kept)
+	if errors.Is(err, store.ErrNotFound) {
+		return kept, nil
+	}
+	return db.NewID(), err
 }
 
 // chainPullPersistMembers writes the view's members in one lock section: the
@@ -186,7 +204,7 @@ func chainPullPersistMembers(rt Runtime, c db.ChainRow, view remote.ChainView, p
 		if err != nil {
 			return err
 		}
-		added, changed, err := chainPullAddedBindings(tx, &cur, view, plan, repoRef, haveSibling, existing)
+		added, changed, err := chainPullAddedBindings(rt.Store, tx, &cur, view, plan, repoRef, haveSibling, existing)
 		if err != nil {
 			return err
 		}
@@ -227,7 +245,7 @@ func chainPullPlan(rt Runtime, c db.ChainRow) (plan chainServerPlan, repoRef *st
 	}
 	for _, name := range view.MembersOf(c) {
 		b, lerr := rt.Store.Load(name)
-		if errors.Is(lerr, store.ErrNotFound) {
+		if memberGone(lerr) {
 			continue
 		}
 		if lerr != nil {
@@ -273,46 +291,47 @@ func chainPullMember(ctx context.Context, rt Runtime, mv remote.ChainMemberView)
 		return nil
 	}
 	b, err := rt.Store.Load(name)
+	if memberGone(err) {
+		// There is nothing to install its rounds into, and an error here would
+		// keep every other member's rounds and the chain's end away.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	closed := mv.View.ClosedRound
 
-	fs, bcf := chainPullFetchRounds(ctx, rt, b, mv, closed)
-	err = chainPullInstallRounds(ctx, rt, mv, b, fs, bcf)
+	fs, bcf, failed := chainPullFetchRounds(ctx, rt, b, mv, closed)
+	err = chainPullInstallRounds(ctx, rt, mv, b, fs, bcf, failed)
 	for _, f := range fs {
 		f.cf.release()
 	}
 	if bcf != nil {
 		bcf.release()
 	}
-	if err != nil {
-		return err
-	}
-
-	chainPullAckMember(ctx, rt, mv, name, closed)
-	return nil
+	return err
 }
 
 // chainPullFetchRounds fetches every missing closed round unlocked: each
 // round's files and prompt in server order, then the builder's catch-up
-// bundle. An unfetchable round stops the run, and the next pass resumes
-// there.
-func chainPullFetchRounds(ctx context.Context, rt Runtime, b store.Binding, mv remote.ChainMemberView, closed int) ([]chainPulledRound, *catchUpFetch) {
-	name := b.Name
-	var fs []chainPulledRound
+// bundle. An unfetchable round stops the run with failed saying why, and the
+// next pass resumes there.
+func chainPullFetchRounds(ctx context.Context, rt Runtime, b store.Binding, mv remote.ChainMemberView, closed int) (fs []chainPulledRound, bcf *catchUpFetch, failed error) {
 	for r := b.Round; r <= closed; r++ {
 		rv := chainRoundView(mv, r)
 		rb := b
 		rb.Round = r
-		cf := &catchUpFetch{Round: r}
+		cf := &catchUpFetch{View: rv}
 		if !fetchCatchUpFiles(ctx, rt, rb, rv, cf) {
-			slog.Warn("chain pull could not fetch a round", "chain", name, "round", r)
+			if failed = cf.FileErr; failed == nil {
+				failed = bringHomeErr(b, r, "the report", errors.New("the server has none"))
+			}
 			cf.release()
 			break
 		}
-		prompt, ok := chainPullPrompt(ctx, rt, rb, r)
-		if !ok {
+		prompt, err := chainPullPrompt(ctx, rt, rb, r)
+		if err != nil {
+			failed = err
 			cf.release()
 			break
 		}
@@ -321,19 +340,21 @@ func chainPullFetchRounds(ctx context.Context, rt Runtime, b store.Binding, mv r
 
 	// The builder's branch catches up from one bundle: the newest closed
 	// round's tree. A reader never fetches one; it has no branch of its own.
-	var bcf *catchUpFetch
 	if mv.Part == chain.MemberBuilder && closed > 0 &&
 		mv.View.ResultCommit != "" && mv.View.ResultCommit != b.Builder.LastKnown {
-		bcf = &catchUpFetch{Round: closed}
+		bcf = &catchUpFetch{View: mv.View}
 		fetchCatchUpBundle(ctx, rt, b, mv.View, bcf)
 	}
-	return fs, bcf
+	return fs, bcf, failed
 }
 
-// chainPullInstallRounds installs fetched rounds in one lock: every round in
-// that one critical section, so a pass either lands a whole run or leaves the
-// member where it was.
-func chainPullInstallRounds(ctx context.Context, rt Runtime, mv remote.ChainMemberView, b store.Binding, fs []chainPulledRound, bcf *catchUpFetch) error {
+// chainPullInstallRounds installs fetched rounds in one lock. Each is saved as it closes,
+// so a pass that git already refused the branch of installs none, and one that fails at a
+// round leaves the member after the round before it.
+func chainPullInstallRounds(ctx context.Context, rt Runtime, mv remote.ChainMemberView, b store.Binding, fs []chainPulledRound, bcf *catchUpFetch, failed error) error {
+	if bcf != nil && bcf.Fatal != nil {
+		return bcf.Fatal
+	}
 	name := b.Name
 	return rt.Store.WithLock(func(tx *store.Tx) error {
 		cur, err := tx.Load(name)
@@ -347,67 +368,33 @@ func chainPullInstallRounds(ctx context.Context, rt Runtime, mv remote.ChainMemb
 		}
 		snap := cur
 		for _, f := range fs {
-			next := cur
-			next.Round = f.round
-			// The mirror's binding carries the server's start for the round it
-			// installs, so a reader asking the binding sees the round's real
-			// start too.
-			next.RoundStartedAt = chainPullStart(rt, f.view.RoundStartedAt)
-			if !applyCatchUpFiles(rt, tx, next, f.view, f.cf) {
+			next, ferr, err := chainPullInstallRound(ctx, rt, tx, mv, cur, f)
+			if err != nil {
+				return err
+			}
+			if ferr != nil {
 				// The round's files did not land. Stop here and fall through to the
 				// save, so earlier rounds commit with the member advanced past
 				// them while this round does not: the next pass resumes at
 				// f.round instead of re-installing and doubling entries.
+				failed = ferr
 				break
 			}
 			cur = next
-			if err := chainPullPromptEntry(rt, tx, cur, f.round, f.prompt, f.view.RoundStartedAt); err != nil {
-				return err
-			}
-			if entry, listed := chainRoundEntry(mv, f.round); listed {
-				if err := chainPullQueueEntry(rt, tx, cur, f.round, entry); err != nil {
-					return err
-				}
-			}
-			a := &catchUpAck{
-				Server: cur.Builder.Server, Name: name, Round: f.round,
-				BindingRound: f.round, View: f.view,
-				HaveReport: f.cf.ReportTemp != "", HaveDiff: f.cf.Diff != nil,
-				GatePath: f.cf.GatePath,
-			}
-			next, err := applyCatchUpReport(ctx, rt, tx, cur, a)
-			if err != nil {
-				return err
-			}
-			cur = next
 		}
-		if bcf != nil {
-			next, stop, aerr := applyCatchUpAbsorb(ctx, rt, tx, cur, mv.View, bcf)
-			if aerr != nil {
-				return aerr
-			}
-			if !stop {
-				cur = next
-				cur.Builder.LastKnown = mv.View.ResultCommit
-				cur.RoundClosedTree = mv.View.ResultCommit
+		cur = chainPullBranch(ctx, rt, tx, cur, mv.View, bcf, failed != nil)
+		if failed != nil {
+			// The rounds before it are in the log already, so they are saved whatever
+			// comes of telling this.
+			if cur, err = countFileFailure(ctx, rt, tx, cur, failed); err != nil {
+				slog.Warn("halt entry owed to the next pull", "binding", name, "err", err)
 			}
 		}
+		cur = pulledPin(cur, mv)
 		cur.Builder.RemoteStatus = string(mv.View.RoundState)
 		clearSettledPollFacts(&cur, mv.View.RoundState)
 		return chainPullSaveIfChanged(tx, snap, cur)
 	})
-}
-
-// chainPullAckMember acks the installed rounds once stored: the ack is
-// cumulative, so a lost one is re-sent by the next pass while the server's
-// own AckedRound still trails the closed round.
-func chainPullAckMember(ctx context.Context, rt Runtime, mv remote.ChainMemberView, name string, closed int) {
-	cur, lerr := rt.Store.Load(name)
-	if lerr == nil && closed > 0 && cur.Round > closed && mv.View.AckedRound < closed {
-		if _, aerr := rt.Remote.Ack(ctx, cur.Builder.Server, name, closed); aerr != nil {
-			slog.Warn("chain pull ack failed", "server", cur.Builder.Server, "name", name, "round", closed, "err", aerr)
-		}
-	}
 }
 
 // chainPullFinish copies the server's state onto the mirror and, when the
@@ -442,10 +429,12 @@ func chainPullFinish(ctx context.Context, rt Runtime, c db.ChainRow, view remote
 		default:
 			row.Status = before
 		}
-		if err := chainPullPutIfChanged(tx, snap, row); err != nil {
+		// The trace first, as the row is what ends the chain here: what the other
+		// machines are told of an ended chain has every step then.
+		if err := chainPullTrace(tx, c.Name, view.Trace); err != nil {
 			return err
 		}
-		if err := chainPullTrace(tx, c.Name, view.Trace); err != nil {
+		if err := chainPullPutIfChanged(tx, snap, row); err != nil {
 			return err
 		}
 		if before != string(chain.StatusRunning) || !chain.StatusTerminal(row.Status) {
@@ -469,17 +458,24 @@ func chainPullFinish(ctx context.Context, rt Runtime, c db.ChainRow, view remote
 
 // chainAllCaughtUp reports whether every member the view names sits past its
 // closed round: the round's close advances a member's round, so caught up
-// means greater than the round the server closed.
+// means greater than the round the server closed. A builder whose branch did
+// not come is behind too: a mirror that is done is never pulled again, and its
+// branch would stay old without a word. One that is only checked out here holds
+// nothing up, as no count ends that wait and nothing tells a person of it.
 func chainAllCaughtUp(tx *store.Tx, view remote.ChainView) bool {
 	for _, mv := range view.Members {
 		if mv.Name == "" {
 			continue
 		}
 		b, err := tx.Load(mv.Name)
+		if memberGone(err) {
+			// Nothing more of it is ever installed here.
+			continue
+		}
 		if err != nil {
 			return false
 		}
-		if b.Round <= mv.View.ClosedRound {
+		if b.Round <= mv.View.ClosedRound || b.RemoteBundleFailures > 0 || b.RemoteAbsorbFailures > 0 {
 			return false
 		}
 	}

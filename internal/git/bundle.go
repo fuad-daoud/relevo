@@ -193,7 +193,7 @@ func (c *Client) FetchBundle(ctx context.Context, dir, path string, refs []strin
 		if !ok {
 			continue
 		}
-		_, err := c.run(ctx, dir, nil, "-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--no-tags", path, ref+":"+ref)
+		_, err := c.run(ctx, dir, nil, "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", syncAll, "fetch", "--no-tags", path, ref+":"+ref)
 		if err != nil {
 			if errors.Is(err, ErrNotRepo) || errors.Is(err, ErrGitUnavailable) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return fetched, err

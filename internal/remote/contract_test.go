@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/fuad-daoud/relevo/internal/candidate"
+	"github.com/fuad-daoud/relevo/internal/roles"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -20,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
@@ -31,14 +34,14 @@ var (
 	fixedNonce = "nonce-fixed-0001"
 )
 
-func fixedKeypair() Keypair {
+func fixedKeypair() keys.Keypair {
 	var seed [32]byte
 	for i := range seed {
 		seed[i] = byte(i + 1)
 	}
 	priv := ed25519.NewKeyFromSeed(seed[:])
 	pub := priv.Public().(ed25519.PublicKey)
-	return Keypair{Private: priv, Public: pub}
+	return keys.Keypair{Private: priv, Public: pub}
 }
 
 func assertGolden(t *testing.T, name string, got []byte) {
@@ -84,6 +87,8 @@ func filledWhoAmI() WhoAmI {
 		Features:          []string{"tier", "queue", "stop", "readers"},
 		BuilderTier:       "edit",
 		MaxTier:           "yolo",
+		Harnesses:         []string{"claude", "codex"},
+		Logins:            []ServerLogin{{Harness: "claude", Name: "work"}},
 		Builders:          &builders,
 		Installation:      "01SERVERINSTALLATION0000000",
 		InstallationLabel: "zen",
@@ -103,14 +108,10 @@ func filledCreateBindingRequest() CreateBindingRequest {
 		Name:               "test-binding",
 		RepoID:             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		BaseCommit:         "1111222233334444555566667777888899990000",
-		Candidate:          "agy/openai/gpt-4",
 		RoundCap:           10,
-		RoundTimeoutMS:     60000,
 		Tier:               "edit",
-		Role:               "builder",
 		Feature:            "auth",
 		Ticket:             "o/r#607",
-		Gate:               "make check",
 		Author:             &author,
 		ClientInstallation: "01CLIENTINSTALLATION0000000",
 		ClientBindingID:    "01CLIENTBINDINGRECORD000000",
@@ -215,12 +216,9 @@ func filledBuildersView() BuildersView {
 		PlannersCap:     4,
 		ReservedBytes:   3 << 30,
 		BudgetBytes:     12 << 30,
-		K:               2,
 		Scopes:          true,
 		Slice:           "relevo.slice",
 		Quota:           "200%",
-		Isolation:       "container",
-		Image:           "registry.example/relevo-builder:latest",
 	}
 }
 
@@ -251,7 +249,7 @@ func filledBindingView() BindingView {
 		DiffNote:       "refactored remote wire",
 		DiffCommits:    2,
 		DiffTree:       "5555666677778888999900001111222233334444",
-		AckedRound:     1,
+		Rounds:         []ClosedRoundView{{Round: 1, ReportOutcome: "completed"}},
 		Candidate:      "agy/openai/gpt-4",
 		Account:        "work",
 		RoundStartedAt: fixedTime,
@@ -291,30 +289,19 @@ func filledAvailableResponse() AvailableResponse {
 	}
 }
 
-func filledCandidateView() CandidateView {
-	return CandidateView{
-		Token: "agy/openai/gpt-4",
-		Name:  "gpt-4",
-		Kind:  "agy",
-		Gated: true,
-		Pick:  true,
-	}
-}
-
-func filledCandidatesResponse() CandidatesResponse {
-	return CandidatesResponse{
-		Candidates: []CandidateView{filledCandidateView()},
-	}
-}
-
-func filledActorView() ActorView {
-	return ActorView{
-		Actor:      "builder",
-		Shape:      "writer",
-		Accepted:   true,
-		Pick:       "agy/openai/gpt-4",
-		Reason:     "",
-		Candidates: []CandidateView{filledCandidateView()},
+func filledRoundSettings() RoundSettings {
+	return RoundSettings{
+		Actor:    "builder",
+		ActorDef: roles.Actor{Agent: "mine", Tier: "edit"},
+		Agents: map[string]AgentBundle{"mine": {
+			Entry: roles.AgentEntry{Shape: "writer", Native: map[string]roles.DefRow{"claude": {Agent: "mine"}}},
+			Files: map[string][]byte{"claude": []byte("be brief")},
+		}},
+		Candidates: []candidate.Candidate{{Name: "opus", Harness: "claude", Provider: "anthropic", Model: "opus"}},
+		Logins:     map[string][]string{"claude/anthropic": {"work"}},
+		Check:      "make check",
+		TimeoutMS:  60000,
+		Repairs:    1,
 	}
 }
 
@@ -344,17 +331,14 @@ func filledCreateChainRequest() CreateChainRequest {
 		RepoID:             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		BaseCommit:         "1111222233334444555566667777888899990000",
 		Plans:              []string{"# Plan one\n", "# Plan two\n"},
-		Settings:           filledChainSettings(),
+		Settings:           ChainRoundSettings{"builder": filledRoundSettings()},
+		Named:              []string{"builder"},
 		Feature:            "auth",
 		Ticket:             "o/r#607",
 		Subdir:             "src/api",
 		Author:             &author,
 		ClientInstallation: "01CLIENTINSTALLATION0000000",
-		ClientBindingIDs: map[string]string{
-			"builder":  "01CLIENTBINDINGBUILDER000000",
-			"reviewer": "01CLIENTBINDINGREVIEWER00000",
-		},
-		Workflow: json.RawMessage(`{"version":1,"steps":[{"name":"build","actor":"builder"}]}`),
+		Workflow:           json.RawMessage(`{"version":1,"steps":[{"name":"build","actor":"builder"}]}`),
 		ClientActorIDs: map[string]string{
 			"builder":  "01CLIENTACTORBUILDER0000000",
 			"reviewer": "01CLIENTACTORREVIEWER000000",
@@ -394,6 +378,10 @@ func filledChainMemberView() ChainMemberView {
 		Name:   "test-binding",
 		Actor:  "builder",
 		View:   filledBindingView(),
+		Pinned: true,
+
+		ClientBindingID: "01CLIENTBINDING0000000000",
+
 		Rounds: []ClosedRoundView{filledClosedRoundView()},
 	}
 }
@@ -439,18 +427,14 @@ func filledChainView() ChainView {
 }
 
 func filledChainResumeRequest() ChainResumeRequest {
-	maxCorrections := 2
-	security := true
-	gate := "make check"
-	regate := 1
 	return ChainResumeRequest{
-		MaxCorrections: &maxCorrections,
-		ReviewerActor:  "reviewer",
-		PlannerActor:   "planner",
-		SecurityActor:  "security",
-		Security:       &security,
-		Gate:           &gate,
-		Regate:         &regate,
+		Settings: ChainRoundSettings{"builder": filledRoundSettings()},
+		Named:    []string{"builder"},
+		From:     "review",
+		Params:   map[string]string{"gate": "make check"},
+
+		ClientInstallation: "01CLIENTINSTALLATION00000",
+		ClientActorIDs:     map[string]string{"builder": "01CLIENTBINDING0000000000"},
 	}
 }
 
@@ -499,7 +483,36 @@ func filledUnbindResponse() UnbindResponse {
 		WorktreeKept:    "/w/kept",
 		KeptReason:      "uncommitted changes",
 		WorktreeGone:    "/w/gone",
+		ProcessErr:      "gate pid 7: still there",
 	}
+}
+
+func filledManifest() Manifest {
+	return Manifest{
+		Binding:  "01BINDING00000000000000000",
+		Round:    2,
+		ClosedAt: fixedTime,
+		Row:      json.RawMessage(`{"number":2}`),
+		Events:   []json.RawMessage{json.RawMessage(`{"kind":"report"}`)},
+		Files: []ManifestFile{{
+			Name: "002-report.md", Hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", MTime: fixedTime,
+		}},
+		Old:         json.RawMessage(`{"old_row":null}`),
+		Commits:     []string{"3333444455556666777788889999000011112222"},
+		DirtyCommit: "4444555566667777888899990000111122223333",
+	}
+}
+
+func filledHandedOver() *HandedOver {
+	return &HandedOver{RepoID: strings.Repeat("a", 64), Role: "builder", Shape: "writer", Feature: "billing", Ticket: "o/r#1"}
+}
+
+func filledUnconfirmedRounds() UnconfirmedRounds {
+	return UnconfirmedRounds{Rounds: []UnconfirmedRound{{
+		Binding: "01BINDING00000000000000000", Name: "test-binding", Round: 2, ClosedAt: fixedTime,
+		ClientInstallation: "01MACHINE00000000000000000", ClientBindingID: "01COPY00000000000000000000",
+		HandedOver: filledHandedOver(),
+	}}}
 }
 
 type protoTypeCase struct {
@@ -524,9 +537,9 @@ var protoCases = []protoTypeCase{
 	{"UnavailableRequest", filledUnavailableRequest(), func() any { return new(UnavailableRequest) }},
 	{"AvailableRequest", filledAvailableRequest(), func() any { return new(AvailableRequest) }},
 	{"AvailableResponse", filledAvailableResponse(), func() any { return new(AvailableResponse) }},
-	{"CandidateView", filledCandidateView(), func() any { return new(CandidateView) }},
-	{"CandidatesResponse", filledCandidatesResponse(), func() any { return new(CandidatesResponse) }},
-	{"ActorView", filledActorView(), func() any { return new(ActorView) }},
+	{"RoundSettings", filledRoundSettings(), func() any { return new(RoundSettings) }},
+	{"AgentBundle", filledRoundSettings().Agents["mine"], func() any { return new(AgentBundle) }},
+	{"ServerLogin", ServerLogin{Harness: "claude", Name: "work"}, func() any { return new(ServerLogin) }},
 	{"ChainSettings", filledChainSettings(), func() any { return new(ChainSettings) }},
 	{"CreateChainRequest", filledCreateChainRequest(), func() any { return new(CreateChainRequest) }},
 	{"ClosedRoundView", filledClosedRoundView(), func() any { return new(ClosedRoundView) }},
@@ -540,6 +553,12 @@ var protoCases = []protoTypeCase{
 	{"SetGateRequest", filledSetGateRequest(), func() any { return new(SetGateRequest) }},
 	{"ErrorBody", filledErrorBody(), func() any { return new(ErrorBody) }},
 	{"UnbindResponse", filledUnbindResponse(), func() any { return new(UnbindResponse) }},
+	{"Manifest", filledManifest(), func() any { return new(Manifest) }},
+	{"ManifestFile", filledManifest().Files[0], func() any { return new(ManifestFile) }},
+	{"HandedOver", *filledHandedOver(), func() any { return new(HandedOver) }},
+	{"UnconfirmedRound", filledUnconfirmedRounds().Rounds[0], func() any { return new(UnconfirmedRound) }},
+	{"UnconfirmedRounds", filledUnconfirmedRounds(), func() any { return new(UnconfirmedRounds) }},
+	{"ConfirmRequest", ConfirmRequest{Manifest: filledManifest().Files[0].Hash}, func() any { return new(ConfirmRequest) }},
 }
 
 func TestContractProtoShapes(t *testing.T) {
@@ -576,18 +595,15 @@ func TestContractProtoShapes(t *testing.T) {
 }
 
 // TestGateFieldsAreAdditive pins the omitempty halves the goldens cannot: a
-// zero CreateBindingRequest and BindingView marshal without a gate/gate_result
-// key, so an old server parses an old client's body unchanged and an old client
-// sees no new key on an old server's view. The trimpath halves ride here too:
+// zero BindingView marshals without a gate_result or notice key, so an old
+// client sees no new key on an old server's view. The trimpath halves ride here
+// too:
 // a zero create on either route marshals with no trimpath key, so absence
 // keeps reading trimmed.
 func TestGateFieldsAreAdditive(t *testing.T) {
 	create, err := json.Marshal(CreateBindingRequest{})
 	if err != nil {
 		t.Fatalf("marshal zero CreateBindingRequest: %v", err)
-	}
-	if bytes.Contains(create, []byte(`"gate"`)) {
-		t.Fatalf("zero CreateBindingRequest carries a gate key: %s", create)
 	}
 	if bytes.Contains(create, []byte(`"trimpath"`)) {
 		t.Fatalf("zero CreateBindingRequest carries a trimpath key: %s", create)
@@ -605,6 +621,9 @@ func TestGateFieldsAreAdditive(t *testing.T) {
 	}
 	if bytes.Contains(view, []byte(`"gate_result"`)) {
 		t.Fatalf("zero BindingView carries a gate_result key: %s", view)
+	}
+	if bytes.Contains(view, []byte(`"notice"`)) {
+		t.Fatalf("zero BindingView carries a notice key: %s", view)
 	}
 }
 
@@ -627,94 +646,52 @@ func TestQueueWaitFieldsAreAdditive(t *testing.T) {
 // without the seat keys, so an old client sees no new key on an old server's
 // view.
 //
-// Mutation: drop an omitempty on one of the three and the zero view carries
+// Mutation: drop an omitempty on one of the two and the zero view carries
 // its key.
 func TestBuildersSeatFieldsAreAdditive(t *testing.T) {
 	zero, err := json.Marshal(BuildersView{})
 	if err != nil {
 		t.Fatalf("marshal zero BuildersView: %v", err)
 	}
-	for _, key := range []string{`"reserved_bytes"`, `"budget_bytes"`, `"k"`} {
+	for _, key := range []string{`"reserved_bytes"`, `"budget_bytes"`} {
 		if bytes.Contains(zero, []byte(key)) {
 			t.Fatalf("zero BuildersView carries a %s key: %s", key, zero)
 		}
 	}
 }
 
-// TestChainResumeRequestKeepsAbsentDistinctFromEmpty pins the pointer that
-// separates an absent gate from one cleared: an empty request marshals with no
-// gate key, while a gate pointing at "" keeps the key.
-//
-// Mutation: make Gate a plain string with omitempty and the cleared gate is
-// dropped.
+// TestChainResumeRequestKeepsAbsentDistinctFromEmpty pins that a gate a person
+// cleared reaches the server as a param holding "", and one never named as no
+// param at all.
 func TestChainResumeRequestKeepsAbsentDistinctFromEmpty(t *testing.T) {
-	absent, err := json.Marshal(ChainResumeRequest{})
-	if err != nil {
-		t.Fatalf("marshal empty resume request: %v", err)
-	}
-	if bytes.Contains(absent, []byte(`"gate"`)) {
-		t.Fatalf("absent gate marshaled a key: %s", absent)
-	}
-
-	var empty ChainResumeRequest
-	if err := json.Unmarshal([]byte(`{"gate":""}`), &empty); err != nil {
-		t.Fatalf("unmarshal cleared gate: %v", err)
-	}
-	out, err := json.Marshal(empty)
-	if err != nil {
-		t.Fatalf("marshal cleared gate: %v", err)
-	}
-	if !bytes.Contains(out, []byte(`"gate":""`)) {
-		t.Fatalf("gate pointing at \"\" marshaled %s, want a gate key", out)
+	for _, params := range []map[string]string{{"gate": ""}, nil} {
+		out, err := json.Marshal(ChainResumeRequest{Params: params})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var back ChainResumeRequest
+		if err := json.Unmarshal(out, &back); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if _, ok := back.Params["gate"]; ok != (params != nil) {
+			t.Errorf("params %v came back as %v", params, back.Params)
+		}
 	}
 }
 
-// TestCreateChainRequestWorkflowOmittedWhenEmpty pins that a create request
-// without workflow fields matches the pre-workflow JSON shape byte-for-byte.
-//
-// Mutation: drop omitempty on Workflow and the null field appears in JSON.
-func TestCreateChainRequestWorkflowOmittedWhenEmpty(t *testing.T) {
-	req := filledCreateChainRequest()
-	req.Workflow = nil
-	req.ClientActorIDs = nil
-	got, err := json.MarshalIndent(req, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
+// TestOlderChainBodiesCarryNoSettings pins what an older client's create and
+// resume read as: its "settings" are not the round settings a chain runs with,
+// so a server sees that none were sent instead of reading something else.
+func TestOlderChainBodiesCarryNoSettings(t *testing.T) {
+	const body = `{"name":"shop","settings":{"reviewer_actor":"reviewer","gate":"make check"},` +
+		`"candidates":{"builder":"claude/test/m"},"client_binding_ids":{"builder":"01X"},"gate":"make check"}`
+	var create CreateChainRequest
+	if err := json.Unmarshal([]byte(body), &create); err != nil || create.Settings != nil || create.Named != nil {
+		t.Errorf("create = %+v, %v; want no settings", create, err)
 	}
-	got = append(got, '\n')
-	const preChangeGolden = `{
-  "name": "test-chain",
-  "repo_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "base_commit": "1111222233334444555566667777888899990000",
-  "plans": [
-    "# Plan one\n",
-    "# Plan two\n"
-  ],
-  "settings": {
-    "max_corrections": 3,
-    "reviewer_actor": "reviewer",
-    "planner_actor": "planner",
-    "security_actor": "security",
-    "security": true,
-    "gate": "make check",
-    "regate": 2
-  },
-  "feature": "auth",
-  "ticket": "o/r#607",
-  "subdir": "src/api",
-  "author": {
-    "name": "Test Builder",
-    "email": "builder@example.com"
-  },
-  "client_installation": "01CLIENTINSTALLATION0000000",
-  "client_binding_ids": {
-    "builder": "01CLIENTBINDINGBUILDER000000",
-    "reviewer": "01CLIENTBINDINGREVIEWER00000"
-  }
-}
-`
-	if !bytes.Equal(got, []byte(preChangeGolden)) {
-		t.Fatalf("mismatch:\n--- got ---\n%s\n--- want ---\n%s", string(got), preChangeGolden)
+	var resume ChainResumeRequest
+	if err := json.Unmarshal([]byte(body), &resume); err != nil || resume.Settings != nil || resume.Params != nil {
+		t.Errorf("resume = %+v, %v; want no settings", resume, err)
 	}
 }
 
@@ -722,7 +699,7 @@ func TestContractProtoTypesComplete(t *testing.T) {
 	fset := token.NewFileSet()
 
 	var exportedStructs []string
-	for _, file := range []string{"proto.go", "chain.go"} {
+	for _, file := range []string{"proto.go", "chain.go", "settings.go", "manifest.go"} {
 		node, err := parser.ParseFile(fset, file, nil, 0)
 		if err != nil {
 			t.Fatalf("ParseFile %s: %v", file, err)
@@ -756,7 +733,7 @@ func TestContractProtoTypesComplete(t *testing.T) {
 	sort.Strings(pinnedNames)
 
 	if !reflect.DeepEqual(exportedStructs, pinnedNames) {
-		t.Fatalf("wire exported struct types do not match pinned types in contract_test.go:\nfound in proto.go and chain.go: %v\npinned in test:   %v", exportedStructs, pinnedNames)
+		t.Fatalf("wire exported struct types do not match pinned types in contract_test.go:\nfound in proto.go, chain.go, settings.go and manifest.go: %v\npinned in test:   %v", exportedStructs, pinnedNames)
 	}
 }
 

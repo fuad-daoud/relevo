@@ -20,12 +20,9 @@ This is the guide to relevo, the tool that hands work between you and a runner.
   running -- wait again or intervene).
 - `relevo show <n> [--round N] --prompt|--report|--output|--diff|--transcript`
   reads a round; a reader's artifact is `<label>.md`, printed with `--output`.
-- `relevo db query '<SQL>' [--json]` reads relevo.db with one read-only
-  statement (SELECT, WITH or a read-only PRAGMA), through the daemon when it
-  runs; use it instead of `sqlite3`, which the daemon's lock keeps out.
-  RECURSIVE is refused as a cheap first line, not the guarantee: SQLite decides
-  recursion structurally, and a runaway statement is ended by the owner, which
-  refuses ad-hoc reads and reaps the daemon by re-execing it.
+- `relevo db query '<SQL>' [--json]` reads shared.db with one read-only
+  statement (SELECT, WITH or a read-only PRAGMA), whether or not the daemon
+  runs; a statement still running after 10 seconds is stopped.
 - Never `git stash` in a relevo worktree: every worktree of one repository
   shares a single stash stack, so a builder's stash or pop can take another
   builder's work. A builder's `git` refuses it; set work aside with a WIP

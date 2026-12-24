@@ -25,10 +25,9 @@ func serveUnitWantsTheDaemon(body string) bool {
 }
 
 // TestServeUnitWantsTheDaemon pins the serve unit's dependency on the daemon:
-// `relevo serve` and its admin verbs dial the local owner like any client, so
-// dist/relevo-serve.service must want relevo.service and order itself after it.
-// The unit's own auto-start stays the fallback, and the MasterMind deploys the
-// unit on the server host.
+// `relevo serve` never starts the local daemon, and the host's own bindings need
+// one, so dist/relevo-serve.service must want relevo.service and order itself
+// after it.
 func TestServeUnitWantsTheDaemon(t *testing.T) {
 	path := filepath.Join("..", "..", "dist", "relevo-serve.service")
 	body, err := os.ReadFile(path)
@@ -125,5 +124,27 @@ func TestServiceUnitsAreNotOrderedAfterTheirInstallTarget(t *testing.T) {
 	}
 	if afterItsInstallTarget("[Unit]\nAfter=default.target x.service\n[Install]\nWantedBy=default.target\n") != "default.target" {
 		t.Error("afterItsInstallTarget missed the cycle")
+	}
+}
+
+// TestHarnessInstalledReadsThePath: a server skips a candidate whose program it
+// does not have, instead of failing the round at its start.
+func TestHarnessInstalledReadsThePath(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if harnessInstalled("claude") {
+		t.Error("claude counts as installed on an empty path")
+	}
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !harnessInstalled("claude") {
+		t.Error("claude does not count as installed beside its program")
+	}
+	if harnessInstalled("nothing") {
+		t.Error("an unknown harness counts as installed")
+	}
+	if buildServeConfig(serveRunWiring{sf: &serveFlags{}}).HarnessInstalled == nil {
+		t.Error("the server runs without the probe")
 	}
 }

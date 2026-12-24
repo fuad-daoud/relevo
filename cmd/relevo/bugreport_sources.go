@@ -17,7 +17,6 @@ import (
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/doctor"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/release"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -49,44 +48,30 @@ func newRuntimeReadOnly() (relevo.Runtime, config.Loaded, error) {
 		return relevo.Runtime{}, config.Loaded{}, err
 	}
 	configDirPath := filepath.Join(configDir, "relevo")
-	L, err := loadConfigReadOnly(root, configDirPath, lockedDial)
+	L, err := loadConfigReadOnly(root, configDirPath)
 	if err != nil {
-		// The file is held and the owner did not answer: fall back to the
-		// config files and omit the database-backed sections. A bundle must
-		// not fail on a held file.
-		L, err = loadConfigReadOnly(root, configDirPath, lockedSkip)
-		if err != nil {
-			return relevo.Runtime{}, config.Loaded{}, err
-		}
+		return relevo.Runtime{}, config.Loaded{}, err
 	}
 
 	// Read the installation without minting one: a read verb must not write.
-	// An absent file leaves the origin empty, the safe no-rows default.
+	// An absent file leaves the machine empty, the safe no-rows default.
 	var d *db.DB
-	if fileExists(filepath.Join(root, "relevo.db")) {
+	if storesExist(root) {
 		inst, ok, err := installation.Read(root)
 		if err != nil {
 			return relevo.Runtime{}, config.Loaded{}, err
 		}
-		origin := ""
+		machine := ""
 		if ok {
-			origin = inst.ID
+			machine = inst.ID
 		}
-		d, err = openReadOnlyDB(filepath.Join(root, "relevo.db"), db.Options{Origin: origin})
-		switch {
-		case errors.Is(err, db.ErrLocked):
-			// The daemon holds the file: read through the owner instead; a
-			// failed dial omits the database-backed sections.
-			d, err = dialOwner(context.Background(), root, verbDialBudget)
-			if err != nil {
-				d = nil
-			}
-		case err != nil:
+		d, err = openReadOnlyDB(root, machine)
+		if err != nil {
 			return relevo.Runtime{}, config.Loaded{}, err
 		}
 	}
 	// The shared store hands the read-only handle to every record read, so an
-	// origin-scoped row matches. With no database the runtime returns before a
+	// machine-scoped row matches. With no database the runtime returns before a
 	// config store is built over a nil handle.
 	st := store.NewShared(root, "", d)
 	rt, err := buildRuntime(root, L, st, false)
@@ -98,7 +83,7 @@ func newRuntimeReadOnly() (relevo.Runtime, config.Loaded, error) {
 	}
 	rt.Store = st
 	rt.DB = d
-	rt.Gates = d
+	rt.Gates = availability.MachineGates(d)
 	// The config store reads through the read-only handle, so nothing it loads
 	// can be written back.
 	rt.Config = config.Open(d)
@@ -118,7 +103,6 @@ func bugreportSources(rt relevo.Runtime, root string, L config.Loaded, le bugrep
 		doctorSource(rt, L),
 		statusSource(rt),
 		roundsSource(rt, opts),
-		hooksSource(rt),
 		gatesSource(rt),
 		daemonSource(rt),
 		journalSource(),
@@ -237,17 +221,6 @@ func roundsSource(rt relevo.Runtime, opts bugreportOptions) bugreport.Source {
 	}}
 }
 
-// hooksSource projects the newest hook runs, with their output left out.
-func hooksSource(rt relevo.Runtime) bugreport.Source {
-	return bugreport.Source{Name: bugreport.SectionHooks, Build: func() (bugreport.Section, error) {
-		runs, err := hookRuns(rt)
-		if err != nil {
-			return bugreport.Section{}, err
-		}
-		return bugreport.HooksSection(runs), nil
-	}}
-}
-
 // gatesSource projects the live gates and the newest ledger entries.
 func gatesSource(rt relevo.Runtime) bugreport.Source {
 	return bugreport.Source{Name: bugreport.SectionGates, Build: func() (bugreport.Section, error) {
@@ -307,15 +280,6 @@ func journalSection(goos string, run func(argv []string) ([]byte, error)) bugrep
 	return sec
 }
 
-// hookRuns reads the machine database's hook run log. No database is an error
-// rather than an empty list: an unreadable machine is a line in the bundle.
-func hookRuns(rt relevo.Runtime) ([]hooks.HookRun, error) {
-	if rt.DB == nil {
-		return nil, errors.New("no database")
-	}
-	return hooks.NewKVLog(db.TxKV{DB: rt.DB}).Runs()
-}
-
 // logRound is one binding and the round --logs reads for it.
 type logRound struct {
 	binding store.Binding
@@ -324,8 +288,8 @@ type logRound struct {
 }
 
 // logsSource adds the bodies the default bundle leaves out: one round's report,
-// diff and transcript tail per selected binding, and the newest hook runs'
-// output. Everything it adds is control-char safe and truncation is marked.
+// diff and transcript tail per selected binding. Everything it adds is
+// control-char safe and truncation is marked.
 func logsSource(rt relevo.Runtime, opts bugreportOptions) bugreport.Source {
 	return bugreport.Source{Name: bugreport.SectionLogs, Build: func() (bugreport.Section, error) {
 		rounds, err := selectedRounds(rt, opts)
@@ -336,11 +300,6 @@ func logsSource(rt relevo.Runtime, opts bugreportOptions) bugreport.Source {
 		for _, lr := range rounds {
 			sec.Lines = append(sec.Lines, roundBody(rt, lr)...)
 		}
-		runs, err := hookRuns(rt)
-		if err != nil {
-			return bugreport.Section{}, err
-		}
-		sec.Lines = append(sec.Lines, hookOutputLines(runs)...)
 		return sec, nil
 	}}
 }
@@ -436,23 +395,6 @@ func transcriptTail(rt relevo.Runtime, lr logRound) string {
 		return "(no transcript)"
 	}
 	return bugreport.Truncate(sanitize.Text(bugreport.TailLines(string(text), bugreport.LogTailLines)), bugreport.LogDiffBytes)
-}
-
-// hookOutputLines is the hook output --logs adds: one block per run that has
-// any.
-func hookOutputLines(runs []hooks.HookRun) []string {
-	if len(runs) > 20 {
-		runs = runs[len(runs)-20:]
-	}
-	var out []string
-	for _, r := range runs {
-		if r.Output == "" {
-			continue
-		}
-		out = append(out, fmt.Sprintf("== hook output: %s %s ==", r.At.UTC().Format(time.RFC3339), r.Event))
-		out = append(out, bodyLines(bugreport.Truncate(sanitize.Text(r.Output), bugreport.LogDiffBytes))...)
-	}
-	return out
 }
 
 // bodyLines splits a body into lines, so a multi-line block renders as it

@@ -14,8 +14,8 @@ import (
 // `relevo done` the binding first.
 var ErrBuilderAlive = errors.New("builder is still alive; rebinding would abandon it")
 
-// ErrNoMasterMindSession is mastermind.ErrNoMasterMind as bind, add, fork and
-// ask surface it: a hard error whose text is the fix.
+// ErrNoMasterMindSession is mastermind.ErrNoMasterMind as bind, add and ask
+// surface it: a hard error whose text is the fix.
 var ErrNoMasterMindSession = errors.New(`no relevo MasterMind for this session. Run "relevo mastermind init" once here, or enable the relevo plugin (relevo doctor)`)
 
 // ErrGitRequired reports a bind that needs a worktree with no git available.

@@ -275,7 +275,7 @@ func deadRunner(t *testing.T, rt Runtime) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.Builder = clearProcess(b.Builder)
+	b.Builder = b.Builder.WithoutProcess()
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatal(err)
 	}
@@ -509,6 +509,35 @@ func TestStopOwnedRunningRoundClosesServedRound(t *testing.T) {
 	}
 }
 
+// TestTheNextTickRecordsAServedCloseThatWasCutShort: the close of a round is saved before
+// the facts its owner collects it by, so a tick that finds them missing records them, once.
+func TestTheNextTickRecordsAServedCloseThatWasCutShort(t *testing.T) {
+	t.Parallel()
+
+	rt, _ := ownedStopFixture(t, newFakeRunner(), false)
+	if _, err := Stop(context.Background(), rt, "api", StopOptions{}); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	b, err := rt.Store.Load("api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Round != 2 || b.Serve.ClosedRound != 0 {
+		t.Fatalf("round %d, closed %d, want a close that nothing recorded", b.Round, b.Serve.ClosedRound)
+	}
+	called := false
+	rt.CloseServedRound = recordCloseServedRound(&called, "c0ffee")
+	for _, want := range []bool{true, false} {
+		called = false
+		if b, err = reconcile(t, rt, b); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+		if called != want || b.Serve.ClosedRound != 1 || b.Serve.ResultCommit != "c0ffee" {
+			t.Errorf("recorded %v, want %v; the facts are %+v", called, want, b.Serve)
+		}
+	}
+}
+
 // TestStopOwnedQueuedRoundDequeues pins the queued decision: a queued round
 // is dropped from the queue rather than refused or killed. QueuedAt is
 // cleared (the server's census is derived from it), no process is killed, and
@@ -720,6 +749,29 @@ func TestStopRemoteStillOpenReportsStopping(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("calls = %v, want the server Stop among them", fr.calls)
+	}
+}
+
+// TestStopRemoteTellsOfACancelledRepair pins the answer of a server that had no round open,
+// only a repair round to cancel: the text says so, and names the round that is not sent
+// although this machine has not collected the one before it.
+func TestStopRemoteTellsOfACancelledRepair(t *testing.T) {
+	t.Parallel()
+
+	fr := &fakeRemote{whoAmIResp: remote.WhoAmI{Features: []string{remote.FeatureStop}}}
+	rt, _ := remoteStopFixture(t, fr)
+	fr.stopResp = remote.BindingView{Round: 2, RoundState: remote.RoundIdle, Stopped: StopActionCancelled}
+
+	res, err := Stop(context.Background(), rt, "api", StopOptions{})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	const want = "api round 2 stopped: the repair round its failed check bought is not sent"
+	if text := StopText("api", res); text != want {
+		t.Errorf("StopText = %q, want %q", text, want)
+	}
+	if b := chainBinding(t, rt, "api"); b.Round != 1 {
+		t.Errorf("Round = %d, want 1: the stop closed nothing, and the next sync collects the round", b.Round)
 	}
 }
 

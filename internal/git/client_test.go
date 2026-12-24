@@ -12,50 +12,32 @@ import (
 	"time"
 )
 
-// TestCommandEnvCarriesOneHome pins the review fix: a credentialed client's git
-// child sees exactly one HOME, the tenant's, even when the daemon's own HOME is
-// in the inherited environment. A reader that takes the first match must never
-// see the daemon's home.
-func TestCommandEnvCarriesOneHome(t *testing.T) {
+// TestCommandCarriesThePerCallEnv pins what every git child starts with: the
+// call's own variables on top of the inherited ones, in the call's directory.
+func TestCommandCarriesThePerCallEnv(t *testing.T) {
 	t.Setenv("HOME", "/home/daemon")
-	t.Setenv("USER", "daemon")
-	t.Setenv("LOGNAME", "daemon")
-
-	base := NewClient("git", 5*time.Second, DefaultMaxPatchBytes)
-	tenant := base.WithCredential(1001, 1002, []string{"HOME=/home/alice", "USER=alice", "LOGNAME=alice"})
-	cmd := tenant.command(context.Background(), "/round", nil, "status")
-
-	for _, name := range []string{"HOME", "USER", "LOGNAME"} {
-		var got []string
-		for _, e := range cmd.Env {
-			if strings.HasPrefix(e, name+"=") {
-				got = append(got, e)
-			}
-		}
-		if len(got) != 1 {
-			t.Errorf("%s entries = %v, want exactly one", name, got)
+	cmd := NewClient("git", 5*time.Second, DefaultMaxPatchBytes).
+		command(context.Background(), "/round", []string{"GIT_INDEX_FILE=/tmp/x"}, "status")
+	for _, want := range []string{"HOME=/home/daemon", "GIT_OPTIONAL_LOCKS=0", "GIT_INDEX_FILE=/tmp/x"} {
+		if !slices.Contains(cmd.Env, want) {
+			t.Errorf("child env lacks %s: %v", want, cmd.Env)
 		}
 	}
-	if !slices.Contains(cmd.Env, "HOME=/home/alice") {
-		t.Errorf("child env = %v, want the tenant HOME", cmd.Env)
-	}
-	if slices.Contains(cmd.Env, "HOME=/home/daemon") {
-		t.Errorf("child env kept the daemon HOME: %v", cmd.Env)
+	if cmd.Dir != "/round" {
+		t.Errorf("command Dir = %q, want /round", cmd.Dir)
 	}
 }
 
 // TestDiffPatchUsesCommand pins that diffPatch builds its child through the
-// shared command: the client's extra env reaches the git process, so a
-// user-mode diff runs with the tenant's home.
+// shared command, so a diff never takes the index lock a builder's commit needs.
 func TestDiffPatchUsesCommand(t *testing.T) {
 	dir := t.TempDir()
 	stub := filepath.Join(dir, "git")
-	script := "#!/bin/sh\nprintf 'HOME=%s\\n' \"$HOME\"\nprintf 'ARGS=%s\\n' \"$*\"\n"
+	script := "#!/bin/sh\nprintf 'LOCKS=%s\\n' \"$GIT_OPTIONAL_LOCKS\"\nprintf 'ARGS=%s\\n' \"$*\"\n"
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	client := NewClient(stub, 5*time.Second, DefaultMaxPatchBytes)
-	client.gitEnvExtra = []string{"HOME=/home/tenant"}
 
 	body, truncated, err := client.diffPatch(context.Background(), dir, "from", "to")
 	if err != nil {
@@ -64,8 +46,8 @@ func TestDiffPatchUsesCommand(t *testing.T) {
 	if truncated {
 		t.Fatal("diffPatch truncated a tiny stub output")
 	}
-	if !strings.Contains(string(body), "HOME=/home/tenant") {
-		t.Errorf("diffPatch child output = %q, want the tenant HOME: diffPatch must build through command()", body)
+	if !strings.Contains(string(body), "LOCKS=0") {
+		t.Errorf("diffPatch child output = %q, want GIT_OPTIONAL_LOCKS=0: diffPatch must build through command()", body)
 	}
 	if !strings.Contains(string(body), "ARGS=diff from to") {
 		t.Errorf("diffPatch child output = %q, want the git args", body)

@@ -163,23 +163,3 @@ func TestRoleInstallEnvIsDryRun(t *testing.T) {
 		t.Error("ReadFile(missing) = nil error, want fs.ErrNotExist")
 	}
 }
-
-// TestTenantStatRealFile pins tenantStat against a real file, which also
-// exercises the platform's statOwner: the permission bits come back and no
-// error is reported.
-func TestTenantStatRealFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "owner-root")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o710); err != nil {
-		t.Fatal(err)
-	}
-	_, _, mode, err := tenantStat(path)
-	if err != nil {
-		t.Fatalf("tenantStat = %v, want nil", err)
-	}
-	if mode != 0o710 {
-		t.Errorf("tenantStat mode = %04o, want 0710", mode)
-	}
-}

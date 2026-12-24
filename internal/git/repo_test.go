@@ -251,6 +251,12 @@ func TestNormalizeOriginURL(t *testing.T) {
 		{"ssh scheme", "ssh://git@github.com/o/r.git", "https://github.com/o/r"},
 		{"https trailing git and slash", "https://github.com/o/r.git/", "https://github.com/o/r"},
 		{"http stays http, host lowercased, path case kept", "http://GitHub.com/o/R", "http://github.com/o/R"},
+		{"https login left out", "https://oauth2:glpat-S3cret@GitLab.com/o/r.git", "https://gitlab.com/o/r"},
+		{"http login with an @ left out", "http://a@b:s3cret@host:8080/o/r", "http://host:8080/o/r"},
+		{"https login without a path", "https://s3cret@host", "https://host"},
+		{"ssh login with a password left out", "ssh://me:s3cret@host:22/o/r.git", "https://host:22/o/r"},
+		{"an @ in the path is no login", "https://host/@scope/r", "https://host/@scope/r"},
+		{"an @ in the path of an ssh URL is no login", "ssh://host/@scope/r", "https://host/@scope/r"},
 		{"unrecognised string returned trimmed", "  not a url  ", "not a url"},
 	}
 	for _, tc := range tests {

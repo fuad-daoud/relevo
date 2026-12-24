@@ -33,7 +33,7 @@ func recordInternal(args []string, err error) {
 		Time:    time.Now(),
 		Version: buildVersion(),
 		Verb:    verbOf(args),
-		Argv:    append([]string(nil), args...),
+		Argv:    recordedArgs(args),
 		Code:    string(ce.code),
 		Message: ce.message,
 		Next:    ce.next,
@@ -47,4 +47,14 @@ func verbOf(args []string) string {
 		return ""
 	}
 	return args[0]
+}
+
+// recordedArgs is what the record keeps of a command line. A machine verb keeps its first
+// word alone: the code of a join lets a machine in that decides what runs here, and the
+// bundle is made to be sent to others.
+func recordedArgs(args []string) []string {
+	if len(args) > 1 && args[0] == "machine" {
+		return []string{args[0], "(arguments left out)"}
+	}
+	return append([]string(nil), args...)
 }

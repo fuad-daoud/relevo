@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/fuad-daoud/relevo/internal/db"
 )
 
 // errorCode names a class of failure with a stable, lowercase snake word. A code
@@ -127,17 +129,18 @@ func catalogExit(code errorCode) int {
 }
 
 // sandboxCode is the one central reclassification rule: an internal failure whose
-// arguments or cause carry the sandbox denial is built under its own code.
+// arguments or cause carry db.ErrNotWritable is built under its own code, because
+// a harness's sandbox is what makes the state directory unwritable.
 // Every other code comes back unchanged.
 func sandboxCode(code errorCode, args []any, cause error) errorCode {
 	if code != codeInternal {
 		return code
 	}
-	if errors.Is(cause, errOwnerSandboxDenied) {
+	if errors.Is(cause, db.ErrNotWritable) {
 		return codeOwnerSandboxDenied
 	}
 	for _, a := range args {
-		if err, ok := a.(error); ok && errors.Is(err, errOwnerSandboxDenied) {
+		if err, ok := a.(error); ok && errors.Is(err, db.ErrNotWritable) {
 			return codeOwnerSandboxDenied
 		}
 	}

@@ -12,9 +12,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/spawn"
 )
 
-// TestRuntimeAtTmpRootPerOwner pins that every non-container mode gives each
-// owner its own tmp root: a sweep of one owner's entries must never see
-// another owner's.
+// TestRuntimeAtTmpRootPerOwner pins that each owner gets its own tmp root: a
+// sweep of one owner's entries must never see another owner's.
 func TestRuntimeAtTmpRootPerOwner(t *testing.T) {
 	root := t.TempDir()
 	s, err := New(Config{DB: testServeDB(t), Root: root, Now: time.Now})
@@ -131,17 +130,6 @@ func TestOwnerTmpDirLengthBound(t *testing.T) {
 	}
 }
 
-// TestRuntimeAtContainerModeHasNoTmpRoot pins that a container-mode owner is
-// left with an empty TmpRoot: its builder sees the container's own /tmp, and
-// a host path would mean nothing inside it.
-func TestRuntimeAtContainerModeHasNoTmpRoot(t *testing.T) {
-	env := newContainerTestEnv(t)
-	rt := env.srv.runtimeAt(ownerRootOf(t, env))
-	if rt.TmpRoot != "" {
-		t.Errorf("container TmpRoot = %q, want empty", rt.TmpRoot)
-	}
-}
-
 // TestTickPacesTmpSweepAcrossTicks pins that serve's sweep keeps its pace even
 // though every tick builds a fresh Daemon per owner: a leftover planted inside
 // the interval survives the next tick and goes once the interval has passed.
@@ -191,10 +179,10 @@ func TestTickPacesTmpSweepAcrossTicks(t *testing.T) {
 	}
 }
 
-// TestRuntimeAtReplacesOwnedSymlink pins that mode none re-checks the tmp
-// link on every resolution: a link the serve uid owns that points elsewhere
-// is removed and remade pointing at the target, and the next start works.
-// TmpRoot stays set at the link path.
+// TestRuntimeAtReplacesOwnedSymlink pins that the tmp link is re-checked on
+// every resolution: a link the serve uid owns that points elsewhere is removed
+// and remade pointing at the target, and the next start works. TmpRoot stays
+// set at the link path.
 func TestRuntimeAtReplacesOwnedSymlink(t *testing.T) {
 	root := t.TempDir()
 	s, err := New(Config{DB: testServeDB(t), Root: root, Runner: newScriptRunner(), Now: time.Now})
@@ -289,40 +277,12 @@ func TestRuntimeAtRecreatesMissingTmpRoot(t *testing.T) {
 	}
 }
 
-// TestEnsureTenantRootsReplacesOwnedSymlink pins the user-mode half of the
-// per-resolution link check: a link the tenant owns that points elsewhere is
-// removed and remade pointing at the target, and the next start works.
-func TestEnsureTenantRootsReplacesOwnedSymlink(t *testing.T) {
-	env := newUserTestEnv(t, "alice")
-	ownerRoot := ownerRootOf(t, env)
-	tmpRoot := env.srv.ownerTmpDir(ownerRoot)
-	target := env.srv.ownerTmpTarget(ownerRoot)
-	t.Cleanup(func() { _ = os.RemoveAll(tmpRoot) })
-	_ = env.srv.runtimeAt(ownerRoot)
-	if err := os.Remove(tmpRoot); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(t.TempDir(), tmpRoot); err != nil {
-		t.Fatal(err)
-	}
-	rt := env.srv.runtimeAt(ownerRoot)
-	if rt.TmpRoot != tmpRoot {
-		t.Errorf("replaced TmpRoot = %q, want it kept at %q", rt.TmpRoot, tmpRoot)
-	}
-	if got, err := os.Readlink(tmpRoot); err != nil || got != target {
-		t.Fatalf("link = %q, %v; want it remade pointing at %s", got, err, target)
-	}
-	if _, err := rt.Runner.Start(context.Background(), spawn.ProcSpec{Dir: ownerRoot, Argv: []string{"true"}}); err != nil {
-		t.Fatalf("Start after replace: %v", err)
-	}
-}
-
-// TestEnsureTenantRootsRefusesPlantedTargetFile pins that a regular file where
+// TestRuntimeAtRefusesPlantedTargetFile pins that a regular file where
 // the owner's on-disk tmp target belongs is refused and left alone: the
 // target is Lstat'ed and never followed, so the plant cannot divert the link
 // onto it.
-func TestEnsureTenantRootsRefusesPlantedTargetFile(t *testing.T) {
-	env := newUserTestEnv(t, "alice")
+func TestRuntimeAtRefusesPlantedTargetFile(t *testing.T) {
+	env := setupTestEnv(t)
 	ownerRoot := ownerRootOf(t, env)
 	tmpRoot := env.srv.ownerTmpDir(ownerRoot)
 	target := env.srv.ownerTmpTarget(ownerRoot)
@@ -348,33 +308,5 @@ func TestEnsureTenantRootsRefusesPlantedTargetFile(t *testing.T) {
 	}
 	if fi, serr := os.Lstat(target); serr != nil || !fi.Mode().IsRegular() {
 		t.Errorf("resolve took the planted target file: %v, %v", fi, serr)
-	}
-}
-
-// TestEnsureTenantRootsRecreatesMissingTmpRoot pins the user-mode half of
-// the re-create rule: an aged-away link comes back pointing at the surviving
-// target, and the next start works.
-func TestEnsureTenantRootsRecreatesMissingTmpRoot(t *testing.T) {
-	env := newUserTestEnv(t, "alice")
-	ownerRoot := ownerRootOf(t, env)
-	tmpRoot := env.srv.ownerTmpDir(ownerRoot)
-	target := env.srv.ownerTmpTarget(ownerRoot)
-	t.Cleanup(func() { _ = os.RemoveAll(tmpRoot) })
-	_ = env.srv.runtimeAt(ownerRoot)
-	if err := os.Remove(tmpRoot); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(target); err != nil {
-		t.Fatalf("removing the link took the target %s: %v", target, err)
-	}
-	rt := env.srv.runtimeAt(ownerRoot)
-	if rt.TmpRoot != tmpRoot {
-		t.Errorf("recreated TmpRoot = %q, want it kept at %q", rt.TmpRoot, tmpRoot)
-	}
-	if got, err := os.Readlink(tmpRoot); err != nil || got != target {
-		t.Fatalf("link = %q, %v; want it recreated pointing at %s", got, err, target)
-	}
-	if _, err := rt.Runner.Start(context.Background(), spawn.ProcSpec{Dir: ownerRoot, Argv: []string{"true"}}); err != nil {
-		t.Fatalf("Start after recreate: %v", err)
 	}
 }

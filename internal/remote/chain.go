@@ -14,7 +14,7 @@ import (
 const FeatureChain = "chain"
 
 // FeatureWorkflow is the WhoAmI.Features token a server advertises when it
-// accepts custom workflow definitions on chain create.
+// takes the workflow definition on chain create.
 const FeatureWorkflow = "workflow"
 
 // CodeChainRunning is a 409: the chain is already running, so a request that
@@ -30,9 +30,9 @@ const CodeChainHalted Code = "chain_halted"
 // twin of relevo.ErrChainStillHalted, which the client re-types as a refusal.
 const CodeChainStillHalted Code = "chain_still_halted"
 
-// ChainSettings is a chain create request's resolved configuration. It
-// mirrors chain.Settings; internal/remote does not import internal/chain, so
-// the two are converted at the edges.
+// ChainSettings is the configuration a chain view shows: the settings its
+// workflow's params hold. It mirrors chain.Settings; internal/remote does not
+// import internal/chain, so the two are converted at the edges.
 type ChainSettings struct {
 	MaxCorrections int    `json:"max_corrections,omitempty"`
 	ReviewerActor  string `json:"reviewer_actor,omitempty"`
@@ -47,28 +47,26 @@ type ChainSettings struct {
 // field carries this JSON, and, when the client has one, a "bundle" file part
 // carries the base bundle.
 type CreateChainRequest struct {
-	Name               string            `json:"name"`
-	RepoID             string            `json:"repo_id"`
-	BaseCommit         string            `json:"base_commit"`
-	Plans              []string          `json:"plans,omitempty"`
-	Settings           ChainSettings     `json:"settings,omitempty"`
+	Name       string   `json:"name"`
+	RepoID     string   `json:"repo_id"`
+	BaseCommit string   `json:"base_commit"`
+	Plans      []string `json:"plans,omitempty"`
+	// Settings is what every actor Workflow can reach runs with until the chain
+	// ends or is resumed, whatever the server's own config says. A client older
+	// than the field sends none and is refused.
+	Settings ChainRoundSettings `json:"round_settings,omitempty"`
+	// Named are the actors of Settings whose first candidate a person named for
+	// this chain. It runs although a gate covers it, and is never swapped at a
+	// window edge.
+	Named              []string          `json:"named,omitempty"`
 	Feature            string            `json:"feature,omitempty"`
 	Ticket             string            `json:"ticket,omitempty"`
 	Subdir             string            `json:"subdir,omitempty"`
 	Trimpath           string            `json:"trimpath,omitempty"`
 	Author             *GitIdentity      `json:"author,omitempty"`
 	ClientInstallation string            `json:"client_installation,omitempty"`
-	ClientBindingIDs   map[string]string `json:"client_binding_ids,omitempty"`
 	Workflow           json.RawMessage   `json:"workflow,omitempty"`
 	ClientActorIDs     map[string]string `json:"client_actor_ids,omitempty"`
-	// Candidates pins one candidate per chain member. It is keyed by part
-	// for a legacy settings create, whose members the server names by part,
-	// and by actor for a workflow create, whose members it names by actor,
-	// mirroring ClientBindingIDs and ClientActorIDs. An unknown key or a
-	// token the server's registry refuses fails the create; nothing is
-	// silently replaced. Absent from clients older than the field, which
-	// older servers also ignore.
-	Candidates map[string]string `json:"candidates,omitempty"`
 }
 
 // ClosedRoundView is one closed member round's facts: the facts BindingView
@@ -108,12 +106,18 @@ type ClosedRoundView struct {
 	QueuedAt time.Time `json:"queued_at,omitempty"`
 }
 
-// Rounds holds the closed rounds in (acked_round, closed_round], ascending.
+// Rounds holds the closed rounds the client has not confirmed, ascending.
 type ChainMemberView struct {
-	Part   string            `json:"part"`
-	Name   string            `json:"name"`
-	Actor  string            `json:"actor,omitempty"`
-	View   BindingView       `json:"view"`
+	Part  string      `json:"part"`
+	Name  string      `json:"name"`
+	Actor string      `json:"actor,omitempty"`
+	View  BindingView `json:"view"`
+	// ClientBindingID is the id the member's rounds are kept for: the one the sender's own
+	// member has, or gets when it makes one after a resume added it.
+	ClientBindingID string `json:"client_binding_id,omitempty"`
+	// Pinned says a person named View.Candidate. The chain's machine keeps it
+	// first in what a resume sends, also when its actor has it switched off.
+	Pinned bool              `json:"pinned,omitempty"`
 	Rounds []ClosedRoundView `json:"rounds,omitempty"`
 }
 
@@ -152,33 +156,32 @@ type ChainView struct {
 	Trace           []ChainEventView  `json:"trace,omitempty"`
 	Workflow        json.RawMessage   `json:"workflow,omitempty"`
 	State           json.RawMessage   `json:"state,omitempty"`
-	WorktreeKept    string            `json:"worktree_kept,omitempty"`
-	KeptReason      string            `json:"kept_reason,omitempty"`
+	// Notice says what the server changed about the settings a create or a resume
+	// sent, "" when nothing.
+	Notice       string `json:"notice,omitempty"`
+	WorktreeKept string `json:"worktree_kept,omitempty"`
+	KeptReason   string `json:"kept_reason,omitempty"`
 }
 
-// ChainResumeRequest is the body of POST /v1/chains/{name}/resume. A nil
-// pointer keeps the chain's current value; a non-nil pointer sets it, and a
-// Gate pointing at "" clears the gate.
+// ChainResumeRequest is the body of POST /v1/chains/{name}/resume.
 type ChainResumeRequest struct {
-	MaxCorrections *int    `json:"max_corrections,omitempty"`
-	ReviewerActor  string  `json:"reviewer_actor,omitempty"`
-	PlannerActor   string  `json:"planner_actor,omitempty"`
-	SecurityActor  string  `json:"security_actor,omitempty"`
-	Security       *bool   `json:"security,omitempty"`
-	Gate           *string `json:"gate,omitempty"`
-	Regate         *int    `json:"regate,omitempty"`
+	// Settings replace what the chain's rounds ran with, whole: the sender's
+	// machine as it is now, for every actor the resumed workflow can reach. A
+	// client older than the field sends none and is refused.
+	Settings ChainRoundSettings `json:"round_settings,omitempty"`
+	// Named are the actors of Settings whose first candidate a person named in
+	// this resume. An actor without one keeps the candidate its member has while
+	// Settings still list it.
+	Named []string `json:"named,omitempty"`
 	// From re-enters the chain at this step instead of the one it halted on.
-	// It is additive: a client that does not set it resumes exactly as before.
 	From string `json:"from,omitempty"`
-	// Params overrides the workflow's params, keyed by param name.
+	// Params overrides the workflow's params, keyed by param name: the check, the
+	// budgets and the actors of the steps are among them.
 	Params map[string]string `json:"params,omitempty"`
-	// Candidates re-pins one candidate per chain member, keyed by part as
-	// the CLI names it; the server matches each pin against the resumed
-	// definition's members. An unknown key or a token the server's registry
-	// refuses fails the resume; a part without a pin keeps its stored
-	// candidate. Absent from clients older than the field, which older
-	// servers also ignore.
-	Candidates map[string]string `json:"candidates,omitempty"`
+	// ClientInstallation and ClientActorIDs link the members this resume adds to the
+	// sender's own, as in a create. A member the chain has keeps the link it has.
+	ClientInstallation string            `json:"client_installation,omitempty"`
+	ClientActorIDs     map[string]string `json:"client_actor_ids,omitempty"`
 }
 
 type ChainStopResponse struct {

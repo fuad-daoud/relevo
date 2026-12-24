@@ -18,30 +18,10 @@ var _ TreeTransport = (*BundleTransport)(nil)
 type BundleTransport struct {
 	git *git.Client
 	tmp string
-	// ownerUID/ownerGID, when hasOwner is set, are the tenant identity every
-	// temp bundle file is Lchown'ed to before git touches it: a git process
-	// running as the tenant must be able to read the bundle it is handed.
-	ownerUID uint32
-	ownerGID uint32
-	hasOwner bool
-}
-
-type BundleOption func(*BundleTransport)
-
-// WithOwnerTmp makes the transport user-mode: its temp bundle files are
-// created in dir and Lchown'ed to uid/gid before git touches them. A
-// none-mode transport takes no option.
-func WithOwnerTmp(dir string, uid, gid uint32) BundleOption {
-	return func(t *BundleTransport) {
-		if dir != "" {
-			t.tmp = dir
-		}
-		t.ownerUID, t.ownerGID, t.hasOwner = uid, gid, true
-	}
 }
 
 // If tmpDir is "", the state root's tmp directory (<root>/tmp) is used, falling back to os.TempDir().
-func NewBundleTransport(g *git.Client, tmpDir string, opts ...BundleOption) *BundleTransport {
+func NewBundleTransport(g *git.Client, tmpDir string) *BundleTransport {
 	if tmpDir == "" {
 		if stTmp, err := tmpdir.TempDir(""); err == nil {
 			tmpDir = stTmp
@@ -49,23 +29,7 @@ func NewBundleTransport(g *git.Client, tmpDir string, opts ...BundleOption) *Bun
 			tmpDir = os.TempDir()
 		}
 	}
-	t := &BundleTransport{
-		git: g,
-		tmp: tmpDir,
-	}
-	for _, opt := range opts {
-		opt(t)
-	}
-	return t
-}
-
-// chownTemp hands a freshly created temp bundle to the tenant. A none-mode
-// transport leaves it as the serve uid.
-func (t *BundleTransport) chownTemp(path string) error {
-	if !t.hasOwner {
-		return nil
-	}
-	return os.Lchown(path, int(t.ownerUID), int(t.ownerGID))
+	return &BundleTransport{git: g, tmp: tmpDir}
 }
 
 type fileRemover struct {
@@ -90,10 +54,6 @@ func (t *BundleTransport) Snapshot(ctx context.Context, repo string, refs []stri
 	}
 	tmpPath := f.Name()
 	_ = f.Close()
-	if err := t.chownTemp(tmpPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return Snapshot{}, err
-	}
 
 	heads, empty, err := t.git.BundleCreate(ctx, repo, tmpPath, refs, since)
 	if err != nil {
@@ -138,10 +98,6 @@ func (t *BundleTransport) Absorb(ctx context.Context, repo, contentType string, 
 	}
 	tmpPath := tmpFile.Name()
 	defer func() { _ = os.Remove(tmpPath) }()
-	if err := t.chownTemp(tmpPath); err != nil {
-		_ = tmpFile.Close()
-		return nil, err
-	}
 
 	n, err := io.Copy(tmpFile, body)
 	_ = tmpFile.Close()
@@ -173,8 +129,8 @@ func (t *BundleTransport) Absorb(ctx context.Context, repo, contentType string, 
 // openBundleRegular re-opens a just-written temp bundle for reading: O_NOFOLLOW
 // so a symlink swapped in where the bundle was cannot redirect the read out of
 // the temp directory, and a handle Stat so anything that is not a regular file
-// (a fifo that would block, a device) is refused. The temp dir may be
-// tenant-writable, so both checks are needed.
+// (a fifo that would block, a device) is refused. A round runs as this
+// same user and can write there, so both checks are needed.
 func openBundleRegular(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0)
 	if err != nil {

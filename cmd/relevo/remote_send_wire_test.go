@@ -1,7 +1,6 @@
 package main
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -12,9 +11,9 @@ import (
 // instead of skipping the server, so the wiring must never leave it empty.
 func TestBuildRuntimeWiresRemoteSend(t *testing.T) {
 	root := t.TempDir()
-	d, err := db.OpenSplit(filepath.Join(root, "relevo.db"), db.Options{Origin: "01ORIGIN"})
+	d, err := db.Open(db.StoresDir(root), db.Options{Machine: "01ORIGIN"})
 	if err != nil {
-		t.Fatalf("OpenSplit: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 

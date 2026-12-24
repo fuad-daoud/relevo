@@ -23,6 +23,9 @@ const chainMemberCols = `chain_id, binding, actor, seq`
 // names the same binding. The caller owns the transaction, so a create and its
 // members commit together.
 func (t *Tx) ChainMembersPut(chainID string, members []ChainMemberRow) error {
+	if err := t.touchChain(chainID); err != nil {
+		return err
+	}
 	for _, m := range members {
 		if _, err := t.exec(`INSERT OR REPLACE INTO chain_member (chain_id, binding, actor, seq) VALUES (?, ?, ?, ?)`,
 			chainID, m.Binding, m.Actor, m.Seq); err != nil {
@@ -36,6 +39,9 @@ func (t *Tx) ChainMembersPut(chainID string, members []ChainMemberRow) error {
 // a member can be taken back out without deleting the chain and with it its
 // checks and trace. No row is a no-op.
 func (t *Tx) ChainMemberDelete(chainID, binding string) error {
+	if err := t.touchChain(chainID); err != nil {
+		return err
+	}
 	if _, err := t.exec(`DELETE FROM chain_member WHERE chain_id = ? AND binding = ?`, chainID, binding); err != nil {
 		return fmt.Errorf("db: chain member delete %s/%q: %w", chainID, binding, mapBusy(err))
 	}
@@ -43,16 +49,14 @@ func (t *Tx) ChainMemberDelete(chainID, binding string) error {
 }
 
 // ChainMembers returns chain id's member rows in the order the chain created
-// them. A database that predates the table reads as empty.
+// them.
 func (d *DB) ChainMembers(id string) ([]ChainMemberRow, error) {
-	if !d.hasChainCustom() {
-		return nil, nil
-	}
-	rows, err := d.sqlDB.QueryContext(context.Background(),
+	return chainMembers(context.Background(), d.sqlDB, id)
+}
+
+func chainMembers(ctx context.Context, q queryer, id string) ([]ChainMemberRow, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+chainMemberCols+` FROM chain_member WHERE chain_id = ? ORDER BY seq ASC`, id)
-	if isMissingTable(err) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("db: chain members %s: %w", id, mapBusy(err))
 	}

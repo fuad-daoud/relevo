@@ -5,43 +5,36 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
-	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/roles"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 )
 
 // servedShapeRuntime returns rt as internal/serve's runtimeAt builds one: the
-// machine database's ledger bound under the "serve." prefix for Gates, and --
-// the fix's seam -- the same machine database's unprefixed row as GatesLocal.
-// Without GatesLocal wired, the served pick sees only the prefixed row.
+// server's gates for Gates, and the same machine database's own as GatesLocal.
+// Without GatesLocal wired, the served pick sees only the server's.
 func servedShapeRuntime(t *testing.T, rt Runtime) Runtime {
 	t.Helper()
-	local := rt.Gates
-	rt.Gates = db.PrefixKV{KV: local, Prefix: "serve."}
+	local := rt.Gates.(testGateStore)
+	rt.Gates = availability.ServeGates(local.d)
 	rt.GatesLocal = local
 	return rt
 }
 
 // gateHostLocal writes a live rate-limit gate on subject into the machine's
-// unprefixed ledger row -- exactly what `relevo gate <token>` leaves on the
-// server host (cmd/relevo/gate.go: gateUnavailable -> availability.Unavailable
-// -> saveLedger on the machine-local file).
-func gateHostLocal(t *testing.T, local db.KV, subject string) {
+// own ledger -- exactly what `relevo gate <token>` leaves on the server host.
+func gateHostLocal(t *testing.T, local availability.GateStore, subject string) {
 	t.Helper()
-	err := availability.SaveLedger(local, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: subject, At: baseTime, Until: baseTime.Add(time.Hour), Source: "relevo"},
-	}})
+	err := local.Record(availability.Entry{Kind: availability.RateLimited, Subject: subject, At: baseTime, Until: baseTime.Add(time.Hour), Source: "relevo"})
 	if err != nil {
 		t.Fatalf("gate the host ledger: %v", err)
 	}
 }
 
-// TestServedPickSkipsAGateInTheHostMachineLocalLedger is the round's red test:
-// a served runtime whose machine-local ledger row holds a live rate limit on
-// the first-ranked candidate's provider must skip that candidate, exactly as
-// the same gate skips it on a local pick. Untouched code reads only the
-// "serve."-prefixed row and picks the gated candidate anyway.
+// TestServedPickSkipsAGateInTheHostMachineLocalLedger pins that a served runtime
+// whose machine-local ledger holds a live rate limit on the first-ranked
+// candidate's provider skips that candidate, exactly as the same gate skips it on
+// a local pick.
 func TestServedPickSkipsAGateInTheHostMachineLocalLedger(t *testing.T) {
 	t.Parallel()
 
@@ -52,7 +45,7 @@ func TestServedPickSkipsAGateInTheHostMachineLocalLedger(t *testing.T) {
 	reg := rolesFileRegistry(t, set, policy.Policy{}, map[string]roles.Row{
 		"builder": {Candidates: []string{"claude/test/a", "agy/other/b"}},
 	})
-	rt := Runtime{Candidates: set, Registry: reg, Gates: testGateKV(t), Now: func() time.Time { return baseTime }}
+	rt := Runtime{Candidates: set, Registry: reg, Gates: testGates(t), Now: func() time.Time { return baseTime }}
 	rt = servedShapeRuntime(t, rt)
 
 	gateHostLocal(t, rt.GatesLocal, "test")
@@ -82,7 +75,7 @@ func TestServedPickHonoursGateRecordedByHostGateVerb(t *testing.T) {
 		"builder": {Candidates: []string{"claude/test/a", "agy/other/b"}},
 	})
 	// The host's own runtime, exactly as cmd/relevo/wire.go buildRuntime makes
-	// one on the server host: Gates is the unprefixed machine-local row.
+	// one on the server host: Gates is the machine's own.
 	if _, err := availability.Unavailable(AvailabilityDeps(rt), "claude/test/a", baseTime.Add(time.Hour), "quota"); err != nil {
 		t.Fatalf("Unavailable: %v", err)
 	}
@@ -98,9 +91,9 @@ func TestServedPickHonoursGateRecordedByHostGateVerb(t *testing.T) {
 }
 
 // TestGateUnionCountsASubjectHeldByBothRowsOnce: a rate limit on one subject
-// recorded in the serve row AND live in the host row -- the shape a gate
-// reaches when a client forwarded it and the synced gates document later
-// applied it -- renders exactly one gate for the token it gates.
+// recorded in the serve row AND live in the host row -- the shape a gate reaches
+// when a client forwarded it and a person also recorded it on the host -- renders
+// exactly one gate for the token it gates.
 func TestGateUnionCountsASubjectHeldByBothRowsOnce(t *testing.T) {
 	t.Parallel()
 
@@ -108,12 +101,10 @@ func TestGateUnionCountsASubjectHeldByBothRowsOnce(t *testing.T) {
 		Candidates: candidateSet(t, `[
   {"harness":"claude","provider":"test","model":"a","roles":["builder"]}
 ]`),
-		Gates: testGateKV(t),
+		Gates: testGates(t),
 		Now:   func() time.Time { return baseTime },
 	})
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "test", At: baseTime, Until: baseTime.Add(2 * time.Hour), Source: "relevo"},
-	}}); err != nil {
+	if err := rt.Gates.Record(availability.Entry{Kind: availability.RateLimited, Subject: "test", At: baseTime, Until: baseTime.Add(2 * time.Hour), Source: "relevo"}); err != nil {
 		t.Fatalf("gate the serve row: %v", err)
 	}
 	gateHostLocal(t, rt.GatesLocal, "test")
@@ -136,12 +127,10 @@ func TestGateUnionShowsAHostGateWhoseServeCopyExpired(t *testing.T) {
 		Candidates: candidateSet(t, `[
   {"harness":"claude","provider":"test","model":"a","roles":["builder"]}
 ]`),
-		Gates: testGateKV(t),
+		Gates: testGates(t),
 		Now:   func() time.Time { return baseTime },
 	})
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "test", At: baseTime.Add(-3 * time.Hour), Until: baseTime.Add(-time.Hour), Source: "relevo"},
-	}}); err != nil {
+	if err := rt.Gates.Record(availability.Entry{Kind: availability.RateLimited, Subject: "test", At: baseTime.Add(-3 * time.Hour), Until: baseTime.Add(-time.Hour), Source: "relevo"}); err != nil {
 		t.Fatalf("gate the serve row: %v", err)
 	}
 	gateHostLocal(t, rt.GatesLocal, "test")
@@ -157,12 +146,9 @@ func TestGateUnionShowsAHostGateWhoseServeCopyExpired(t *testing.T) {
 	}
 }
 
-// TestGateUnionKeepsWritesInTheirOwnRows pins the write rule a served runtime
-// needs to keep honouring the union: a gate recorded through the served
-// runtime lands in the "serve." row alone, and a ledger document the union is
-// asked to save that verbatim repeats a host-row entry is not written into
-// the serve row again -- the host row's own copy already gates the subject,
-// so no duplicate write is added.
+// TestGateUnionKeepsWritesInTheirOwnRows pins the write rule of a served runtime:
+// a gate recorded or cleared through it changes the server's ledger alone, and the
+// count a clear reports is of what it removed, not of what the union shows.
 func TestGateUnionKeepsWritesInTheirOwnRows(t *testing.T) {
 	t.Parallel()
 
@@ -171,7 +157,7 @@ func TestGateUnionKeepsWritesInTheirOwnRows(t *testing.T) {
   {"harness":"claude","provider":"test","model":"a","roles":["builder"]}
 ]`),
 		Store: storetest.New(t),
-		Gates: testGateKV(t),
+		Gates: testGates(t),
 		Now:   func() time.Time { return baseTime },
 	})
 
@@ -195,32 +181,33 @@ func TestGateUnionKeepsWritesInTheirOwnRows(t *testing.T) {
 		t.Errorf("host row = %+v, want untouched by a served write", hostRow.Entries)
 	}
 
-	// The same document, saved again, repeats an entry the host row now
-	// holds: gateHostLocal's entry differs in note and source, so first make
-	// the host hold exactly what is being saved.
-	exact := availability.Ledger{Entries: []availability.Entry{{
-		Kind: availability.RateLimited, Subject: "other", At: baseTime, Until: baseTime.Add(time.Hour), Note: "dup", Source: "relevo",
-	}}}
-	if err := availability.SaveLedger(rt.GatesLocal, exact); err != nil {
-		t.Fatalf("seed the host row: %v", err)
+	gateHostLocal(t, rt.GatesLocal, "test")
+	provider, removed, err := availability.Available(AvailabilityDeps(rt), "test", "server")
+	if err != nil || provider != "test" || removed != 1 {
+		t.Errorf("Available over the union = %s, %d, %v, want the server's one gate removed", provider, removed, err)
 	}
-	if err := availability.SaveLedger(AvailabilityDeps(rt).Gates, exact); err != nil {
-		t.Fatalf("save an entry the host row verbatim holds: %v", err)
+	if serveRow, err = availability.LoadLedger(rt.Gates); err != nil || len(serveRow.Entries) != 0 {
+		t.Errorf("serve row after a clear = %+v, %v, want none", serveRow.Entries, err)
 	}
-	serveRow, err = availability.LoadLedger(rt.Gates)
-	if err != nil {
-		t.Fatal(err)
+	if hostRow, err = availability.LoadLedger(rt.GatesLocal); err != nil || len(hostRow.Entries) != 1 {
+		t.Errorf("host row after a served clear = %+v, %v, want its own gate kept", hostRow.Entries, err)
 	}
-	for _, e := range serveRow.Entries {
-		if e.Subject == "other" {
-			t.Errorf("serve row gained a duplicate host entry %+v; want the subject to stay in the host row alone", e)
-		}
+}
+
+// TestGateUnionShowsTheServersGatesWhenTheHostsCannotBeRead pins that the host's
+// ledger can fail without taking the server's gates with it, and not the reverse.
+func TestGateUnionShowsTheServersGatesWhenTheHostsCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	rt := servedShapeRuntime(t, Runtime{Gates: testGates(t), Now: func() time.Time { return baseTime }})
+	gateHostLocal(t, rt.Gates, "test")
+	host := rt.GatesLocal
+	rt.GatesLocal = badLedger{host}
+	if l, err := availability.LoadLedger(AvailabilityDeps(rt).Gates); err != nil || len(l.Entries) != 1 {
+		t.Errorf("ledger with a bad host one = %+v, %v, want the server's gate", l, err)
 	}
-	hostRow, err = availability.LoadLedger(rt.GatesLocal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(hostRow.Entries) != 1 || hostRow.Entries[0].Subject != "other" {
-		t.Errorf("host row = %+v, want its own entry kept", hostRow.Entries)
+	rt.Gates, rt.GatesLocal = badLedger{rt.Gates}, host
+	if _, err := availability.LoadLedger(AvailabilityDeps(rt).Gates); err == nil {
+		t.Error("ledger with a bad server one = nil error, want it reported")
 	}
 }

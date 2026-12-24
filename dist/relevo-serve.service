@@ -1,7 +1,7 @@
 [Unit]
 Description=relevo serve - remote builders for enrolled relevo clients
-# relevo serve reaches relevo.db through the local daemon's owner socket like
-# any other client, so the unit pulls the user daemon in and starts after it.
+# relevo serve opens the databases itself and never starts the local daemon, so the
+# unit pulls the daemon in for the host's own bindings.
 Wants=relevo.service
 After=relevo.service
 

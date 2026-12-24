@@ -2,85 +2,56 @@ package db
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 )
 
-// Installation is one row of the installation directory: which installation
-// wrote into this shared database, the label its own file carries, and the
-// window in which it has been seen here.
+// Installation is a machine whose rows this database may hold, and the name its owner
+// gave it.
 type Installation struct {
 	ID        string
 	Label     string
 	FirstSeen time.Time
-	LastSeen  time.Time
 }
 
-// InstallationList returns every installation that has written into this
-// shared database, label-ordered and id-ordered within one label. It reads the
-// directory and no row, and it is deliberately unscoped by origin: the point
-// of the table is to name the *other* installations too, so scoping it to the
-// reader's own origin would hide every row that makes it worth reading.
+// InstallationList returns every machine known here by name and then id, the other ones
+// too: naming those is what the table is for.
 func (d *DB) InstallationList() ([]Installation, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT id, label, first_seen, last_seen FROM installation ORDER BY label ASC, id ASC`)
+		`SELECT id, name, first_seen FROM machine ORDER BY name ASC, id ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("db: installation list: %w", mapBusy(err))
 	}
-	out, err := collectRows(rows, scanInstallation)
+	out, err := collectRows(rows, func(s rowScanner) (in Installation, err error) {
+		// A time that does not parse is an error and not a zero one, or a damaged row would
+		// show a machine first seen at the epoch.
+		err = s.Scan(&in.ID, &in.Label, textTime{&in.FirstSeen})
+		return in, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("db: installation list: %w", err)
 	}
 	return out, nil
 }
 
-// scanInstallation reads one directory row. A stamp that will not parse is an
-// error rather than a zero time, so a corrupt directory is never rendered as a
-// machine that was first seen at the epoch.
-func scanInstallation(s rowScanner) (Installation, error) {
-	var in Installation
-	var firstSeen, lastSeen string
-	if err := s.Scan(&in.ID, &in.Label, &firstSeen, &lastSeen); err != nil {
-		return Installation{}, err
-	}
-	var err error
-	if in.FirstSeen, err = parseTime(firstSeen); err != nil {
-		return Installation{}, fmt.Errorf("parse first_seen: %w", err)
-	}
-	if in.LastSeen, err = parseTime(lastSeen); err != nil {
-		return Installation{}, fmt.Errorf("parse last_seen: %w", err)
-	}
-	return in, nil
-}
-
-// InstallationTouch upserts the installation directory row: this
-// installation's id, its label and when it was last seen. The row is a
-// projection of the installation file beside the database, so a reader on
-// another machine can show a label for rows that crossed a machine boundary;
-// the file stays authoritative, and first_seen is kept from the first touch.
+// InstallationTouch records a machine under its name and when it was first seen. The name
+// of this one is read from the installation file, which stays authoritative, on every
+// start of the daemon, so a name it has already writes nothing.
 func (t *Tx) InstallationTouch(id, label string, now time.Time) error {
 	if id == "" {
 		return fmt.Errorf("db: installation touch: id is empty: %w", ErrInvalid)
 	}
-
-	var firstSeen string
-	err := t.queryRow(`SELECT first_seen FROM installation WHERE id = ?`, id).Scan(&firstSeen)
-	switch {
-	case err == nil:
-		if _, uerr := t.exec(`UPDATE installation SET label = ?, last_seen = ? WHERE id = ?`,
-			label, formatTime(now), id); uerr != nil {
-			return fmt.Errorf("db: installation touch %s: update: %w", id, mapBusy(uerr))
-		}
-		return nil
-	case errors.Is(err, sql.ErrNoRows):
-		if _, ierr := t.exec(`INSERT INTO installation (id, label, first_seen, last_seen) VALUES (?,?,?,?)`,
-			id, label, formatTime(now), formatTime(now)); ierr != nil {
-			return fmt.Errorf("db: installation touch %s: insert: %w", id, mapBusy(ierr))
-		}
-		return nil
-	default:
-		return fmt.Errorf("db: installation touch %s: select: %w", id, mapBusy(err))
+	res, err := t.exec(`INSERT INTO machine (id, name, first_seen) VALUES (?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name`, id, label, formatTime(now))
+	if err != nil {
+		return fmt.Errorf("db: installation touch %s: %w", id, mapBusy(err))
 	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("db: installation touch %s: %w", id, err)
+	}
+	if n > 0 && id == t.machine && t.news != nil {
+		t.news.renamed = true
+	}
+	return nil
 }

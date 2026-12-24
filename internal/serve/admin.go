@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
-	"github.com/fuad-daoud/relevo/internal/isolate"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/sanitize"
@@ -26,17 +25,9 @@ type OwnerStatus struct {
 	LastSeen time.Time   // max over the owner's bindings of Serve.LastSeen; zero when none
 	Report   view.Report // relevo.Status over that owner's runtime
 	Strays   []StrayWorktree
-}
-
-// isolationView stamps the server's isolation facts onto v: the mode always,
-// and the container image only in container mode. Both surfaces -- whoami and
-// the status document -- report through it, so they cannot disagree.
-func (s *Server) isolationView(v remote.BuildersView) remote.BuildersView {
-	v.Isolation = string(s.cfg.Isolation)
-	if s.cfg.Isolation == isolate.ModeContainer {
-		v.Image = s.cfg.IsolationImage
-	}
-	return v
+	// Waiting are the results no machine has collected for longer than waitingGrace,
+	// the oldest first.
+	Waiting []WaitingResult
 }
 
 // goneStep is the next step for a row whose backing binding is gone.
@@ -48,10 +39,14 @@ func (s *Server) isolationView(v remote.BuildersView) remote.BuildersView {
 //
 // A chain row (Role "chain", Chain non-nil) is a row in the chains table whose
 // members are all gone; it is cleared by the chain verb, which re-creates the
-// members a resume needs. An ordinary row was deleted between the list and the
+// members a resume needs, or by the chain's close when its resume is always
+// refused. An ordinary row was deleted between the list and the
 // read, so it names the owner it belonged to instead: there is no verb that
 // brings a deleted binding back, and saying so is the honest next step.
 func goneStep(row *view.BindingStatus, label string) string {
+	if row.Chain != nil && row.Chain.CannotResume {
+		return fmt.Sprintf("relevo done %s", row.Name)
+	}
 	if row.Chain != nil {
 		return fmt.Sprintf("relevo chain --resume --name %s", row.Name)
 	}
@@ -62,13 +57,16 @@ func goneStep(row *view.BindingStatus, label string) string {
 }
 
 // AdminStatus is the one-shot read behind `relevo serve status`: adminOwners
-// plus each owner's strays.
+// plus each owner's strays and the results that wait for a machine.
 func AdminStatus(ctx context.Context, s *Server) ([]OwnerStatus, remote.BuildersView, error) {
 	owners, builders, err := adminOwners(ctx, s)
 	if err != nil {
 		return nil, remote.BuildersView{}, err
 	}
 	if err := fillOwnerStrays(ctx, s, owners); err != nil {
+		return nil, remote.BuildersView{}, err
+	}
+	if err := fillOwnerWaiting(s, owners); err != nil {
 		return nil, remote.BuildersView{}, err
 	}
 	return owners, builders, nil
@@ -183,6 +181,46 @@ type OwnerJSON struct {
 	LastSeen *time.Time      `json:"last_seen"`
 	Report   view.Report     `json:"report"`
 	Strays   []StrayWorktree `json:"strays,omitempty"`
+	Waiting  []WaitingResult `json:"waiting,omitempty"`
+}
+
+// WaitingResult is one closed round that stays on the server because no machine has
+// confirmed it. Binding is its record id, as its name may be another binding's by now,
+// and Machine the installation that asked for it, "" when it named none.
+type WaitingResult struct {
+	Name     string    `json:"name"`
+	Binding  string    `json:"binding"`
+	Round    int       `json:"round"`
+	Machine  string    `json:"machine,omitempty"`
+	ClosedAt time.Time `json:"closed_at"`
+	Age      string    `json:"age"`
+	Bytes    int64     `json:"bytes"`
+}
+
+// fillOwnerWaiting sets each owner's results that wait for a machine too long.
+func fillOwnerWaiting(s *Server, owners []OwnerStatus) error {
+	now := s.cfg.Now()
+	for i := range owners {
+		rt, err := s.runtime(owners[i].Owner)
+		if err != nil {
+			return err
+		}
+		waiting, err := rt.Store.WaitingRounds()
+		if err != nil {
+			return err
+		}
+		for _, w := range waiting {
+			age := now.Sub(w.ClosedAt)
+			if age < waitingGrace {
+				continue
+			}
+			owners[i].Waiting = append(owners[i].Waiting, WaitingResult{
+				Name: w.Name, Binding: w.BindingID, Round: w.Number, Machine: w.LinkMachine,
+				ClosedAt: w.ClosedAt, Age: fmt.Sprintf("%d days", age/(24*time.Hour)), Bytes: w.Bytes,
+			})
+		}
+	}
+	return nil
 }
 
 func StatusDocument(owners []OwnerStatus, builders remote.BuildersView) StatusJSON {
@@ -197,7 +235,7 @@ func StatusDocument(owners []OwnerStatus, builders remote.BuildersView) StatusJS
 			Owner:  string(o.Owner),
 			Label:  o.Label,
 			Report: o.Report,
-			Strays: o.Strays,
+			Strays: o.Strays, Waiting: o.Waiting,
 		}
 		if !o.LastSeen.IsZero() {
 			seen := o.LastSeen.UTC()
@@ -250,6 +288,7 @@ func gcArchive(ctx context.Context, rt relevo.Runtime, id remote.ClientID, b sto
 		return false, nil
 	}
 	res, err := relevo.UnbindWith(ctx, rt, b.Name, true, true)
+	warnUnstopped(b.Name, res)
 	if err != nil {
 		return false, err
 	}
@@ -424,13 +463,15 @@ func (s *Server) resolveOwner(owner string) (remote.ClientID, error) {
 // store.New creates nothing on its own, so locking through it cannot make an
 // uninitialised root report as initialised.
 //
-// History is the server's own shared file, the same choice s.gates makes: the
+// History is the server's own stores, the same choice s.gates makes: the
 // availability rows a server-side gate records are the server's, so they belong
-// beside its ledger rather than in any one owner's.
+// beside its ledger rather than in any one owner's. Accounts is what a reason is
+// cleaned of their directories by, and what tells that every login of a pool is gated.
 func ledgerRuntime(s *Server) relevo.Runtime {
 	cfg := s.live()
 	return relevo.Runtime{
 		Candidates: cfg.Candidates,
+		Accounts:   cfg.Accounts,
 		Policy:     cfg.Policy,
 		Store:      store.New(s.cfg.Root),
 		InFlight:   s.inFlightFor(""),

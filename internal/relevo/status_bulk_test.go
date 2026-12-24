@@ -18,48 +18,37 @@ import (
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// badLedgerKV is a kv handle whose ledger row will not decode.
-type badLedgerKV struct{ inner db.KV }
+// badLedger is a GateStore whose ledger will not decode.
+type badLedger struct{ availability.GateStore }
 
-func (b *badLedgerKV) KVGet(key string) ([]byte, bool, error) {
-	if key == "ledger" {
-		return []byte("not json"), true, nil
-	}
-	return b.inner.KVGet(key)
+func (badLedger) Ledger() (availability.Ledger, error) {
+	return availability.Ledger{}, availability.ErrBadEntry
 }
 
-func (b *badLedgerKV) KVPut(key string, value []byte) error { return b.inner.KVPut(key, value) }
-
-func (b *badLedgerKV) KVDelete(key string) error { return b.inner.KVDelete(key) }
-
-// countingKV is a db.KV that records every key read, so a test can pin how many
-// times one report touches a kv row. Writes pass straight through.
-type countingKV struct {
-	inner *db.DB
-	reads map[string]int
+// countingGates is a GateStore that counts the reads of its ledger, so a test can pin
+// how many one report makes.
+type countingGates struct {
+	availability.GateStore
+	reads int
 }
 
-func (c *countingKV) KVGet(key string) ([]byte, bool, error) {
-	c.reads[key]++
-	return c.inner.KVGet(key)
+func (c *countingGates) Ledger() (availability.Ledger, error) {
+	c.reads++
+	return c.GateStore.Ledger()
 }
-
-func (c *countingKV) KVPut(key string, value []byte) error { return c.inner.KVPut(key, value) }
-
-func (c *countingKV) KVDelete(key string) error { return c.inner.KVDelete(key) }
 
 // bulkRuntime is the Runtime the bulk-load tests build on: a real kv database
-// behind a countingKV, and a claim store and a wait store that both implement
+// behind a countingGates, and a claim store and a wait store that both implement
 // the bulk surface Phase 4 added. Each name is saved as an active binding with
 // one prompt entry in its log, so no row reads an empty log.
-func bulkRuntime(t *testing.T, names ...string) (Runtime, *countingKV) {
+func bulkRuntime(t *testing.T, names ...string) (Runtime, *countingGates) {
 	t.Helper()
-	d, err := db.Open(filepath.Join(t.TempDir(), "relevo.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "stores"), db.Options{Machine: "01MACHINE"})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	kv := &countingKV{inner: d, reads: map[string]int{}}
+	kv := &countingGates{GateStore: availability.MachineGates(d)}
 	tx := db.TxKV{DB: d}
 	rt := Runtime{
 		Store:      storetest.New(t),
@@ -105,8 +94,8 @@ func claimIDFor(name string) string {
 	return s[:15]
 }
 
-// TestStatusReadsTheLedgerOnce: one report reads the ledger's kv row once, so
-// the row is decoded once however many gates it projects.
+// TestStatusReadsTheLedgerOnce: one report reads the ledger once, so it is
+// decoded once however many gates it projects.
 func TestStatusReadsTheLedgerOnce(t *testing.T) {
 	rt, kv := bulkRuntime(t, "webshop")
 
@@ -114,8 +103,8 @@ func TestStatusReadsTheLedgerOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if got := kv.reads["ledger"]; got != 1 {
-		t.Errorf("ledger key: %d reads, want exactly 1 per Status", got)
+	if got := kv.reads; got != 1 {
+		t.Errorf("ledger: %d reads, want exactly 1 per Status", got)
 	}
 	if len(rep.Bindings) != 1 {
 		t.Errorf("rows = %d, want 1", len(rep.Bindings))
@@ -132,14 +121,14 @@ func TestStatusGatedMatchesTheLedger(t *testing.T) {
 	); err != nil {
 		t.Fatalf("seed the ledger: %v", err)
 	}
-	kv.reads = map[string]int{}
+	kv.reads = 0
 
 	rep, err := Status(context.Background(), rt)
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if got := kv.reads["ledger"]; got != 1 {
-		t.Errorf("ledger key: %d reads, want exactly 1 per Status", got)
+	if got := kv.reads; got != 1 {
+		t.Errorf("ledger: %d reads, want exactly 1 per Status", got)
 	}
 	if want := availability.Gates(AvailabilityDeps(rt)); !reflect.DeepEqual(rep.Gated, want) {
 		t.Errorf("Gated = %+v, want the ledger's projection %+v", rep.Gated, want)
@@ -151,15 +140,13 @@ func TestStatusGatedMatchesTheLedger(t *testing.T) {
 	}
 }
 
-// TestStatusSurvivesALedgerLoadError pins the ledger's error case: a kv row
+// TestStatusSurvivesALedgerLoadError pins the ledger's error case: a row
 // that will not decode leaves Gated empty and does not fail the
 // report. A load failure is a bookkeeping file's problem, not status's.
 func TestStatusSurvivesALedgerLoadError(t *testing.T) {
 	rt, _ := bulkRuntime(t, "webshop")
-	// The db validates JSON on the way in, so the undecodable row is handed to
-	// the reader by a handle that returns bad bytes for the ledger key. A real
-	// store can hold such a row -- a hand-edited or older one.
-	rt.Gates = &badLedgerKV{inner: rt.Gates}
+	// A real store can hold such a row, a hand-edited or older one.
+	rt.Gates = badLedger{rt.Gates}
 
 	rep, err := Status(context.Background(), rt)
 	if err != nil {
@@ -260,10 +247,9 @@ func TestRouteAndWaitLiveSurviveAMissingBulkEntry(t *testing.T) {
 	}
 }
 
-// TestViewedAtComesFromTheBindingRow pins step 4, which Phase 3 already met:
-// the unread marker's stamp rides the binding the List read, so a stamped row
-// reads read and an unstamped one reads unread, and marking one does not touch
-// the other. A per-row RecordGet that ignored the binding would flip both.
+// TestViewedAtComesFromTheBindingRow pins where the unread marker's stamp comes from:
+// it rides the binding the List read, so a stamped row reads read and an unstamped one
+// reads unread, and marking one does not touch the other.
 func TestViewedAtComesFromTheBindingRow(t *testing.T) {
 	rt, _ := bulkRuntime(t, "webshop", "other")
 	for _, name := range []string{"webshop", "other"} {

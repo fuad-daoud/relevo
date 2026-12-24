@@ -6,13 +6,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/doctor"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -30,11 +29,6 @@ func filterReport(rep view.Report, name string) (view.Report, error) {
 	for _, b := range rep.Bindings {
 		if b.Name == name {
 			return view.Report{Bindings: []view.BindingStatus{b}}, nil
-		}
-	}
-	for _, h := range rep.HandedOver {
-		if h.Name == name {
-			return view.Report{HandedOver: []view.HandedOverRow{h}}, nil
 		}
 	}
 	return view.Report{}, fail(codeBindingNotFound, "no binding named %q", name)
@@ -137,9 +131,8 @@ func statusReportOf(ctx context.Context, rt relevo.Runtime, sc relevo.Scope, isC
 }
 
 // printStatusNotices prints the lines above the rows: a newer release, a
-// restart that would kill a foreign process, the daemon's version, and the
-// Turso and export meters. A read error prints nothing, since a status must
-// never fail on a notice.
+// restart that would kill a foreign process, and the daemon's version. A read
+// error prints nothing, since a status must never fail on a notice.
 func printStatusNotices(rt relevo.Runtime) {
 	env := doctor.NewEnv(rt.Store, releaseInputs())
 	running, latest, ok, kind := env.ReleaseState()
@@ -155,10 +148,6 @@ func printStatusNotices(rt relevo.Runtime) {
 				fmt.Println(notice)
 			}
 		}
-	}
-	q, qok, idle, iok := syncMeter(rt.Store, time.Now())
-	if notice := syncMeterNotice(q, qok, idle, iok); notice != "" {
-		fmt.Println(notice)
 	}
 }
 
@@ -199,7 +188,6 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return fail(codeInternal, "%v", err)
 	}
-	hintFreshen(*line, nil)
 	if rt.Remote != nil {
 		if _, _, serr := relevo.SyncRemoteUnlessDaemon(context.Background(), rt); serr != nil {
 			fmt.Fprintf(os.Stderr, "relevo: sync remote bindings: %v\n", serr)
@@ -243,20 +231,18 @@ func cmdStatus(args []string) error {
 }
 
 // runStatusline is statusline's body: the same scoped report every other status
-// surface reads, or StatusLineDoc with asJSON. A store or owner that cannot
+// surface reads, or StatusLineDoc with asJSON. A store that cannot
 // answer still prints nothing: the statusline runs inside a prompt and must
 // never fail one. The scope is the exception: a statusline that cannot say whose
 // builders it is would read like a healthy session.
 func runStatusline(asJSON bool, mastermindRef string) error {
-	if fi, err := os.Stdin.Stat(); err != nil || view.ShouldDrainStdin(fi.Mode()) {
-		_, _ = io.Copy(io.Discard, os.Stdin)
-	}
+	drainStdin()
 	rt, err := newRuntime()
 	if err != nil {
 		// A sandboxed refusal is silence too: the prompt is not the place to
 		// argue with the shell's sandbox, and the line cannot say anything
 		// true about a session it cannot read.
-		if errors.Is(err, errOwnerUnavailable) || errors.Is(err, errOwnerSandboxDenied) {
+		if errors.Is(err, db.ErrNotWritable) || errors.Is(err, db.ErrBusy) {
 			return nil
 		}
 		if asJSON {
@@ -289,6 +275,8 @@ func runStatusline(asJSON bool, mastermindRef string) error {
 		// to read them.
 		fmt.Print(view.RenderMasterMindLine(rec.Name, columns))
 		if relevo.PushLive(rt, sc.MasterMindID) {
+			// Who holds the push shows the rows, and nothing about the machine's data.
+			fmt.Print(view.MachineLines(relevo.MachineReport(rt)))
 			return nil
 		}
 		rep, err := relevo.MasterMindStatus(context.Background(), rt, sc.MasterMindID)
@@ -306,6 +294,7 @@ func runStatusline(asJSON bool, mastermindRef string) error {
 	if rep, err := relevo.MasterMindStatus(context.Background(), rt, sc.MasterMindID); err == nil {
 		doc.Rows = view.StatusLineRows(rep, rt.Now())
 		doc.Gates = view.StatusLineGates(rep.Gated)
+		doc.SettingConflicts, doc.OldCopy = len(rep.SettingConflicts), rep.OldCopy
 		for i, text := range view.PlainStatusLineRows(doc.Rows, 0) {
 			doc.Rows[i].Text = text
 		}
@@ -345,7 +334,6 @@ func runStatusChains(asJSON bool, mastermindRef string, allMasterMinds bool) err
 
 func printChainsStatus(doc relevo.ChainsDoc) error {
 	for _, c := range doc.Chains {
-		indent := strings.Repeat("  ", c.Depth)
 		stepPlans := ""
 		if c.Step != "" {
 			stepPlans = fmt.Sprintf("%s · plans %d/%d", sanitize.Text(c.Step), c.PlanPos, c.PlanTotal)
@@ -357,9 +345,9 @@ func printChainsStatus(doc relevo.ChainsDoc) error {
 		if where == "" {
 			where = "local"
 		}
-		fmt.Printf("%s%s  %s  %s  %s  %s\n", indent, c.Name, sanitize.Text(c.Status), stepPlans, elapsed, where)
+		fmt.Printf("%s  %s  %s  %s  %s\n", c.Name, sanitize.Text(c.Status), stepPlans, elapsed, where)
 		if c.Reason != "" {
-			fmt.Printf("%s  %s\n", indent, sanitize.Text(c.Reason))
+			fmt.Printf("  %s\n", sanitize.Text(c.Reason))
 		}
 	}
 	return nil

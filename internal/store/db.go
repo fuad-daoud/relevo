@@ -1,98 +1,98 @@
 package store
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/flock"
 	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
-// dbForWrite returns the store's database handle, opening it -- and applying
-// its migrations -- on first use: the path every write takes. Path helpers,
-// WithLock alone and DaemonRunning never call it, so a lock-only or path-only
-// store opens no database.
-//
-// The open is the split pair, so the handle carries the machine-local file
-// beside it. The bindings, chains and events this store reads and writes stay
-// on the shared file; what the local file carries is that a machine-local
-// surface bound through this handle -- gates, claims, the run log, the
-// registry -- finds the file the split moved its rows into, instead of
-// answering from a handle that names no local file at all.
-//
-// A database whose schema is newer than this binary's is refused with
-// db.ErrNewerSchema.
+// dbForWrite returns the store's database handle, making the stores on first
+// use: the path every write takes. Path helpers, WithLock alone and
+// DaemonRunning never call it, so a lock-only or path-only store opens no
+// database.
 func (s *Store) dbForWrite() (*db.DB, error) {
 	if s.shared != nil {
 		return s.shared, nil
 	}
 	s.dbOnce.Do(func() {
-		// An installed route answers for the machine database only: ok true
-		// means the returned handle is this store's handle, with the origin the
-		// owner handed out, so neither the installation file nor a second open
-		// is consulted here.
-		if machineOpener != nil {
-			d, ok, err := machineOpener(s.DBPath())
-			if ok {
-				if err != nil {
-					s.dbErr = fmt.Errorf("open store db %s: %w", s.DBPath(), err)
-					return
-				}
-				if d.Newer() {
-					_ = d.Close()
-					s.dbErr = db.ErrNewerSchema
-					return
-				}
-				s.dbh = d
-				return
-			}
+		if s.dbh, s.dbErr = OpenStores(s.root, 0); s.dbErr != nil {
+			s.dbErr = fmt.Errorf("open store db %s: %w", s.StoresDir(), s.dbErr)
 		}
-		if err := os.MkdirAll(s.root, tmpdir.StateRootMode); err != nil {
-			s.dbErr = fmt.Errorf("open store db %s: %w", s.DBPath(), err)
-			return
-		}
-		// The installation file beside the database names this machine: its id
-		// is the origin every record this store writes carries.
-		inst, err := installation.Load(s.root)
-		if err != nil {
-			s.dbErr = fmt.Errorf("open store db %s: %w", s.DBPath(), err)
-			return
-		}
-		d, err := db.OpenSplit(s.DBPath(), db.Options{Origin: inst.ID})
-		if err != nil {
-			s.dbErr = fmt.Errorf("open store db %s: %w", s.DBPath(), err)
-			return
-		}
-		if d.Newer() {
-			_ = d.Close()
-			s.dbErr = db.ErrNewerSchema
-			return
-		}
-		s.dbh = d
 	})
 	return s.dbh, s.dbErr
 }
 
+// inUseLimit is how long an open waits while the stores are replaced.
+const inUseLimit = time.Minute
+
+// InUseLock is the file that whoever has the stores under root open to write shares a lock
+// on until it closes them. Who holds it alone can put other stores in their place: no
+// process goes on in the old ones, and none opens the new ones as the old machine.
+func InUseLock(root string) string { return db.StoresDir(root) + ".in-use" }
+
+// OpenStores opens the stores under root for the machine the installation file
+// beside them names, making root, the file and the stores when they are absent.
+// busy bounds each wait for a turn to write; zero keeps the defaults.
+func OpenStores(root string, busy time.Duration) (*db.DB, error) {
+	dir := db.StoresDir(root)
+	// Before the two lines below, which would leave something in a root that has
+	// yet to be converted.
+	if err := db.CheckConverted(dir); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(root, tmpdir.StateRootMode); err != nil {
+		return nil, fmt.Errorf("create %s: %w", root, db.NotWritable(err))
+	}
+	release, err := flock.AcquireShared(context.Background(), InUseLock(root), cmp.Or(busy, inUseLimit))
+	if errors.Is(err, flock.ErrTimeout) {
+		return nil, fmt.Errorf("relevo machine renew replaces the stores: %w: %w", db.ErrBusy, err)
+	}
+	if err != nil {
+		return nil, db.NotWritable(err)
+	}
+	inst, err := installation.Load(root)
+	if err != nil {
+		release()
+		return nil, db.NotWritable(err)
+	}
+	d, err := db.Open(dir, db.Options{Machine: inst.ID, Label: inst.Label, Busy: busy, Closed: release})
+	if err != nil {
+		release()
+	}
+	return d, err
+}
+
 // dbForRead returns the store's database handle without creating the database:
-// (nil, nil) when <root>/relevo.db does not exist, which every read path treats
-// as "no rows". Only a write creates it.
+// (nil, nil) when the root has no stores, which every read path treats as "no
+// rows". Only a write creates them. A root that still holds an older relevo's
+// data is an error and not "no rows": the rows are there.
 func (s *Store) dbForRead() (*db.DB, error) {
 	if s.shared != nil {
 		return s.shared, nil
 	}
-	if _, err := os.Stat(s.DBPath()); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+	dir := s.StoresDir()
+	if _, err := os.Stat(db.SharedPath(dir)); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("open store db %s: %w", dir, err)
 		}
-		return nil, fmt.Errorf("open store db %s: %w", s.DBPath(), err)
+		if err := db.CheckConverted(dir); err != nil {
+			return nil, fmt.Errorf("open store db %s: %w", dir, err)
+		}
+		return nil, nil
 	}
 	return s.dbForWrite()
 }
 
-// DB is the exported form of dbForWrite, opening and migrating on first use.
+// DB is the exported form of dbForWrite, making the stores on first use.
 func (s *Store) DB() (*db.DB, error) { return s.dbForWrite() }
 
 // DBIfExists is the exported form of dbForRead.
@@ -120,52 +120,63 @@ func (s *Store) Close() error {
 	return err
 }
 
-// recordEventOf projects a LogEntry onto the binding_event columns.
-func recordEventOf(e LogEntry, entryJSON string) db.RecordEvent {
-	return db.RecordEvent{
-		Seq:         e.Seq,
-		TS:          e.TS,
-		Round:       e.Round,
-		Direction:   string(e.Direction),
-		Kind:        string(e.Kind),
-		Confirmed:   e.Confirmed,
-		DeliveredAt: e.DeliveredAt,
-		Route:       e.Route,
-		JSON:        entryJSON,
+// eventOf is e's row: what the entry says as JSON, and beside it, in columns, where its
+// file is and whether it was delivered. Those are about this machine and change after
+// the entry was written, which never does.
+func eventOf(e LogEntry) (db.Event, error) {
+	said := e
+	said.Path, said.Confirmed, said.DeliveredAt, said.Route, said.AdmittedAt = "", false, nil, "", nil
+	raw, err := json.Marshal(storedEntry{logEntryAlias: (*logEntryAlias)(&said)})
+	if err != nil {
+		return db.Event{}, fmt.Errorf("encode log entry: %w", err)
 	}
+	return db.Event{
+		Seq: e.Seq, TS: e.TS, Round: e.Round, Kind: string(e.Kind), Direction: string(e.Direction), Entry: string(raw),
+		Path: e.Path, Confirmed: e.Confirmed, DeliveredAt: e.DeliveredAt, Route: e.Route, AdmittedAt: e.AdmittedAt,
+	}, nil
 }
 
-// recordEventsOf projects decoded entries and their exact JSON onto the event
-// rows EventReplaceAll takes, in order.
-func recordEventsOf(entries []LogEntry, entryJSON [][]byte) ([]db.RecordEvent, error) {
-	if len(entries) != len(entryJSON) {
-		return nil, fmt.Errorf("%d entries but %d lines", len(entries), len(entryJSON))
-	}
-	evs := make([]db.RecordEvent, 0, len(entries))
-	for i, e := range entries {
-		evs = append(evs, recordEventOf(e, string(entryJSON[i])))
-	}
-	return evs, nil
+// storedEntry is a log entry without the one key that is written even when it is zero
+// and that a column holds.
+type storedEntry struct {
+	*logEntryAlias
+	Confirmed omitted `json:"confirmed,omitempty"`
 }
 
-// logEntriesOf decodes stored events back into LogEntry values. entry_json is
-// authoritative for the content; Seq, Confirmed, DeliveredAt and Route come
-// from the promoted columns.
-func logEntriesOf(events []db.RecordEvent) ([]LogEntry, error) {
+// EntryOf is the log entry an event's row holds.
+func EntryOf(ev db.Event) (LogEntry, error) {
+	var e LogEntry
+	if err := json.Unmarshal([]byte(ev.Entry), &e); err != nil {
+		return LogEntry{}, fmt.Errorf("decode log entry: %w", err)
+	}
+	e.Seq = ev.Seq
+	e.Path, e.Confirmed, e.DeliveredAt, e.Route, e.AdmittedAt = ev.Path, ev.Confirmed, ev.DeliveredAt, ev.Route, ev.AdmittedAt
+	return e, nil
+}
+
+func logEntriesOf(events []db.Event) ([]LogEntry, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
 	out := make([]LogEntry, 0, len(events))
 	for _, ev := range events {
-		var e LogEntry
-		if err := json.Unmarshal([]byte(ev.JSON), &e); err != nil {
-			return nil, fmt.Errorf("decode log entry: %w", err)
+		e, err := EntryOf(ev)
+		if err != nil {
+			return nil, err
 		}
-		e.Seq = ev.Seq
-		e.Confirmed = ev.Confirmed
-		e.DeliveredAt = ev.DeliveredAt
-		e.Route = ev.Route
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// ArrivedEvent is the row of a log entry that another machine wrote, whose text is kept as
+// it came. It was delivered there, and nothing here may take it for one that is still owed.
+func ArrivedEvent(round, seq int, text string) (db.Event, error) {
+	ev := db.Event{Seq: seq, Round: round, Entry: text, Confirmed: true}
+	e, err := EntryOf(ev)
+	if err != nil {
+		return db.Event{}, err
+	}
+	ev.TS, ev.Kind, ev.Direction = e.TS, string(e.Kind), string(e.Direction)
+	return ev, nil
 }

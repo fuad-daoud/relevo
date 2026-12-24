@@ -17,15 +17,18 @@ import (
 
 // flowBranchWorkflow reaches a second actor only when its when step's param is
 // on, so a resume that turns the param on must create that actor's member.
-const flowBranchWorkflow = `name: branchwf
-inputs: { plans: required }
-params: { scan: false }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: gate, empty: done } }
-  gate: { when: "{{params.scan}}", on: { true: scan, false: build } }
-  scan: { run: researcher, seed: "scan it", on: { done: build } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: done } }
+const flowBranchWorkflow = `{
+  "name": "branchwf",
+  "inputs": {"plans": "required"},
+  "params": {"scan": false},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "gate", "empty": "done"}},
+    "gate": {"when": "{{params.scan}}", "on": {"true": "scan", "false": "build"}},
+    "scan": {"run": "researcher", "seed": "scan it", "on": {"done": "build"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "done"}}
+  }
+}
 `
 
 // haltFlowChain drives shop to a halt on its review step: the builder's close
@@ -57,7 +60,7 @@ func haltDirectFixFlowChain(t *testing.T, rt Runtime) {
 		if err != nil {
 			return err
 		}
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 		return tx.Save(b)
 	}); err != nil {
 		t.Fatalf("close builder round: %v", err)
@@ -322,21 +325,24 @@ func TestOldPlacedChainStillAnswersFromPulledGate(t *testing.T) {
 	}
 }
 
-// flowTriageBuildWorkflow gives a custom workflow a yes-no reader and a
+// flowTriageBuildWorkflow gives a chain a yes-no reader and a
 // builder: the builder is the chain's keeper writer, so it takes the chain's
 // own name, and the reader fills no legacy part, so a resume's awaited member
 // must resolve through chain_member.
-const flowTriageBuildWorkflow = `name: triagebuild
-inputs: { plans: required }
-start: plans
-steps:
-  plans: { for-each: plans, on: { next: build, empty: done } }
-  build: { run: builder, seed: "{{plans.current}}", on: { done: triage } }
-  triage: { run: yes-no, seed: "ship it?", on: { done: done } }
+const flowTriageBuildWorkflow = `{
+  "name": "triagebuild",
+  "inputs": {"plans": "required"},
+  "start": "plans",
+  "steps": {
+    "plans": {"for-each": "plans", "on": {"next": "build", "empty": "done"}},
+    "build": {"run": "builder", "seed": "{{plans.current}}", "on": {"done": "triage"}},
+    "triage": {"run": "yes-no", "seed": "ship it?", "on": {"done": "done"}}
+  }
+}
 `
 
 // flowTriageRemoteRows is the chain roles file with a yes-no reader added and
-// the builder placed on zen, so a custom workflow's keeper writer runs remotely.
+// the builder placed on zen, so the chain's keeper writer runs remotely.
 func flowTriageRemoteRows() map[string]roles.Row {
 	rows := chainRows()
 	rows["yes-no"] = roles.Row{
@@ -351,7 +357,7 @@ func flowTriageRemoteRows() map[string]roles.Row {
 }
 
 // TestWorkflowResumeShipsAPlacedCustomMembersRound pins the resume's ship: a
-// custom workflow whose awaited member is placed remotely stages the resumed
+// chain whose awaited member is placed remotely stages the resumed
 // round, and the unlocked pending-send step hands it to the server.
 func TestWorkflowResumeShipsAPlacedCustomMembersRound(t *testing.T) {
 	t.Parallel()

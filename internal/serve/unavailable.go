@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/account"
@@ -12,19 +13,52 @@ import (
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
-	"github.com/fuad-daoud/relevo/internal/sanitize"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// tokenForProvider is a configured candidate token whose provider is provider,
-// so an account gate key can be recorded through the Unavailable path, which
-// takes a resolvable token beside the keys. ok is false when no configured
-// candidate serves provider, which is the server's own refusal.
-func tokenForProvider(rt relevo.Runtime, provider string) (string, bool) {
-	if rt.Candidates == nil {
+// gateSet is the candidates a forwarded gate's subject is read against: this
+// server's own, or those a binding of the caller runs with. A round brings its
+// candidates, so its machine may gate a provider this server never configured;
+// a subject nobody's round names is still refused as the typing mistake it is.
+func (s *Server) gateSet(rt relevo.Runtime, subject string) *candidate.Set {
+	if namesCandidate(rt.Candidates, subject) {
+		return rt.Candidates
+	}
+	bindings, err := rt.Store.List()
+	if err != nil {
+		return rt.Candidates
+	}
+	for _, b := range bindings {
+		if set := s.roundRuntime(rt, b).Candidates; namesCandidate(set, subject) {
+			return set
+		}
+	}
+	return rt.Candidates
+}
+
+// namesCandidate reports whether subject -- a candidate, a provider or an
+// account's gate key -- is one set has.
+func namesCandidate(set *candidate.Set, subject string) bool {
+	if set == nil {
+		return false
+	}
+	if _, err := set.Resolve(subject); err == nil {
+		return true
+	}
+	if group, _, ok := account.ParseGateKey(subject); ok {
+		subject = group
+	}
+	return slices.Contains(set.Providers(), subject)
+}
+
+// tokenForProvider is a candidate token of set whose provider is provider, so an
+// account gate key can be recorded through the Unavailable path, which takes a
+// resolvable token beside the keys. ok is false when set has none.
+func tokenForProvider(set *candidate.Set, provider string) (string, bool) {
+	if set == nil {
 		return "", false
 	}
-	for _, ref := range rt.Candidates.Refs() {
+	for _, ref := range set.Refs() {
 		r, err := candidate.ParseRef(ref)
 		if err != nil {
 			continue
@@ -79,10 +113,10 @@ func (s *Server) handleUnavailable(w http.ResponseWriter, r *http.Request) {
 	// provider half names the group, and the whole key is what gets recorded,
 	// so a server whose client forwards an account gate keeps the same
 	// per-account ledger. A bare token records the provider.
-	token := req.Token
+	token, set := req.Token, s.gateSet(rt, req.Token)
 	var keys []string
 	if group, name, ok := account.ParseGateKey(req.Token); ok && name != "" {
-		byProvider, found := tokenForProvider(rt, group)
+		byProvider, found := tokenForProvider(set, group)
 		if !found {
 			writeErr(w, http.StatusBadRequest, remote.CodeInvalid, fmt.Sprintf("no configured candidate serves provider %q", group))
 			return
@@ -103,6 +137,7 @@ func (s *Server) handleUnavailable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	deps := relevo.AvailabilityDeps(rt)
+	deps.Candidates = set
 	if gateHeard(deps, token, keys, until, req.Reason, rt.Now()) {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
@@ -136,7 +171,7 @@ func gateHeard(deps availability.Deps, subject string, keys []string, until time
 	for _, s := range subjects {
 		in[s] = true
 	}
-	note := sanitize.Text(reason)
+	note := availability.LimitNote(deps, reason)
 	for _, e := range l.Entries {
 		if e.Kind != availability.RateLimited || !in[e.Subject] {
 			continue

@@ -75,7 +75,7 @@ var (
 	// their spelling.
 	legacyPlRe = regexp.MustCompile(`^pl_[a-z2-7]{12}$`)
 	// legacyIDRe is the shape of every mastermind id already in a real
-	// relevo.db: a 26-character Crockford base32 ULID (no I, L, O or U).
+	// database: a 26-character Crockford base32 ULID (no I, L, O or U).
 	legacyIDRe        = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
 	nameRe            = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	namePrefixRe      = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)

@@ -11,24 +11,24 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/doctor"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/release"
 	"github.com/fuad-daoud/relevo/internal/relevo"
-	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
@@ -49,13 +49,15 @@ import (
 // of whoever happens to run `go test`. isolateTestEnv holds the rule; a test
 // that needs one of these variables sets it itself.
 func TestMain(m *testing.M) {
-	// The one-opener child answers before any isolation: it must keep the
-	// parent's state root so it dials the parent's in-process owner.
-	if os.Getenv(cmdTestHelperEnv) != "" {
-		os.Exit(runCmdTestHelper())
+	// No test may start a real daemon, and a child of one may not either.
+	daemonStarter = func(string) error { return nil }
+	// A detached spawn runs this binary as the daemon: it answers with its own
+	// command line and its session, and runs no test.
+	if os.Getenv(cmdTestSpawnEnv) != "" {
+		os.Exit(cmdTestSpawn())
 	}
-	// The daemon-runtime child keeps the parent's state root for the same
-	// reason: it opens the database the parent points it at.
+	// The daemon-runtime child answers before any isolation: it must keep the
+	// parent's state root, whose database it opens.
 	if os.Getenv(cmdTestDaemonHelperEnv) != "" {
 		os.Exit(runCmdTestDaemonHelper())
 	}
@@ -65,119 +67,56 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	isolateTestEnv(root)
-	// The production route stays off under `go test`: the tests that call run()
-	// keep opening the machine database directly, and a test that wants the
-	// switch installs it itself.
-	dbRouteFromArgs = false
 	// The doctor's cache row would start a real go and walk its build cache;
 	// the package answers as a host with no go instead.
 	doctor.DiskRun = func(context.Context, string, ...string) ([]byte, error) { return nil, exec.ErrNotFound }
-	installDBRoute(routeNone, verbDialBudget, 0)
-	cleanup, err := dbtest.Install()
-	if err != nil {
-		panic(err)
-	}
 	code := m.Run()
-	cleanup()
 	_ = os.RemoveAll(root)
 	os.Exit(code)
 }
 
-// cmdTestHelperEnv marks the one-opener child: TestMain answers it before any
-// isolation, so the child keeps the parent's state root.
-const cmdTestHelperEnv = "RELEVO_CMDTEST_HELPER"
+// cmdTestSpawnEnv marks the child TestSpawnDetachedDaemon starts and names the
+// file it lives as long as. cmdTestSpawn is what the child runs where a daemon can
+// be detached.
+const cmdTestSpawnEnv = "RELEVO_CMDTEST_SPAWN"
+
+var cmdTestSpawn = func() int { return 1 }
 
 // cmdTestDaemonHelperEnv marks the daemon-runtime child: TestMain answers it
 // before any isolation, so the child keeps the parent's state root too.
 const cmdTestDaemonHelperEnv = "RELEVO_CMDTEST_DAEMON_HELPER"
 
-// helperReport is what the one-opener child prints on stdout.
-type helperReport struct {
-	Version int      `json:"version"`
-	DBFDs   []string `json:"db_fds"`
-}
-
-// runCmdTestHelper is the child half of TestOneOpenerWithAnOwnerRunning: it
-// reaches the machine database through the parent's owner, proves the read,
-// and reports every descriptor it holds on the database.
-func runCmdTestHelper() int {
-	installDBRoute(routeOwner, verbDialBudget, 0)
-	d, err := openDB(machineDBPath())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "helper: open: %v\n", err)
-		return 1
-	}
-	defer func() { _ = d.Close() }()
-
-	version, err := d.Version()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "helper: read: %v\n", err)
-		return 1
-	}
-	report, err := json.Marshal(helperReport{Version: version, DBFDs: databaseFDs()})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "helper: marshal: %v\n", err)
-		return 1
-	}
-	fmt.Println(string(report))
-	return 0
-}
-
-// databaseFDs names the open descriptors that point at a relevo database or
-// its WAL siblings.
-func databaseFDs() []string {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, e := range entries {
-		target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name()))
-		if err != nil {
-			continue
-		}
-		if strings.HasPrefix(filepath.Base(target), "relevo.db") {
-			out = append(out, target)
-		}
-	}
-	return out
-}
-
 // daemonHelperReport is what the daemon-runtime child prints on stdout.
 type daemonHelperReport struct {
-	Newer        bool `json:"newer"`
 	RTDBSet      bool `json:"rt_db_set"`
 	SameStore    bool `json:"same_store"`
 	StoreIsOwner bool `json:"store_is_owner"`
 	DBFDs        int  `json:"db_fds"`
 }
 
-// runCmdTestDaemonHelper is the child half of TestDaemonRuntimeOpensTheDatabaseOnce
-// and TestDaemonServesANewerSchema: it opens the machine database directly the
-// way cmdDaemon does, builds the daemon runtime over it, applies the daemon's
-// own ingest decision, and reports the handle identity plus how many descriptors
-// the process holds on relevo.db itself.
+// runCmdTestDaemonHelper is the child half of TestDaemonRuntimeOpensTheDatabaseOnce:
+// it builds the daemon's runtime the way cmdDaemon does, and reports the handle
+// identity plus how many descriptors the process holds on the shared database.
 func runCmdTestDaemonHelper() int {
 	root, err := tmpdir.DefaultRoot()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon helper: root: %v\n", err)
 		return 1
 	}
-	path := filepath.Join(root, "relevo.db")
-	d, err := openDBDirect(path)
+	d, err := openDBDirect(root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon helper: open: %v\n", err)
 		return 1
 	}
 	defer func() { _ = d.Close() }()
-
+	if os.Getenv(cmdTestDaemonHelperEnv) == daemonHolds {
+		return holdAsDaemon(root, d)
+	}
 	rt, err := newRuntimeOn(root, d)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon helper: runtime: %v\n", err)
 		return 1
 	}
-	daemonRuntimeHandle(&rt, d)
-
 	storeDB, err := rt.Store.DB()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon helper: store db: %v\n", err)
@@ -185,11 +124,10 @@ func runCmdTestDaemonHelper() int {
 	}
 
 	report, err := json.Marshal(daemonHelperReport{
-		Newer:        d.Newer(),
 		RTDBSet:      rt.DB != nil,
 		SameStore:    rt.DB != nil && rt.DB == storeDB,
 		StoreIsOwner: storeDB == d,
-		DBFDs:        countDatabaseFDs(path),
+		DBFDs:        countDatabaseFDs(db.SharedPath(db.StoresDir(root))),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "daemon helper: marshal: %v\n", err)
@@ -850,8 +788,8 @@ func TestDiffHonoursConfigHome(t *testing.T) {
 }
 
 // TestDaemonCheckLeavesNoDB pins that the plugin's `relevo daemon --check`
-// probe runs before the daemon opens (and migrates) the database, so it leaves
-// no relevo.db in a fresh state root. cmdDaemon returns exitCodeErr{1} instead
+// probe runs before the daemon opens the database, so it leaves no stores in a
+// fresh state root. cmdDaemon returns exitCodeErr{1} instead
 // of calling os.Exit, which main maps to the same silent exit status.
 func TestDaemonCheckLeavesNoDB(t *testing.T) {
 	root := t.TempDir()
@@ -865,15 +803,15 @@ func TestDaemonCheckLeavesNoDB(t *testing.T) {
 		t.Fatalf("cmdDaemon --check error = %v, want exitCodeErr{code: 1} with no daemon running", err)
 	}
 
-	dbPath := filepath.Join(root, "state", "relevo", "relevo.db")
+	dbPath := db.StoresDir(filepath.Join(root, "state", "relevo"))
 	if _, serr := os.Stat(dbPath); !errors.Is(serr, os.ErrNotExist) {
-		t.Errorf("relevo.db exists after --check: stat error = %v, want not-exist", serr)
+		t.Errorf("the stores exist after --check: stat error = %v, want not-exist", serr)
 	}
 }
 
 // TestDaemonSecondStartLeavesNoDB pins the lock-first start: a daemon
 // that loses AcquireDaemonLock exits before newRuntime, so it mints no
-// installation.json and opens no relevo.db (nor its -wal/-shm), leaving only
+// installation.json and makes no stores, leaving only
 // the .daemon.lock its own acquisition touched. The test holds the lock first,
 // then calls cmdDaemon directly -- never run, which would need a harness and
 // the network.
@@ -895,8 +833,7 @@ func TestDaemonSecondStartLeavesNoDB(t *testing.T) {
 		t.Fatalf("cmdDaemon error = %v, want store.ErrDaemonRunning", err)
 	}
 
-	for _, name := range []string{"relevo.db", "relevo.db-wal", "relevo.db-shm", "installation.json"} {
-		p := filepath.Join(stateRoot, name)
+	for _, p := range []string{db.StoresDir(stateRoot), filepath.Join(stateRoot, "installation.json")} {
 		if _, serr := os.Stat(p); !errors.Is(serr, os.ErrNotExist) {
 			t.Errorf("%s exists after a losing start: stat error = %v, want not-exist", p, serr)
 		}
@@ -917,31 +854,6 @@ func TestDefaultServeRoot(t *testing.T) {
 	want := filepath.Join(stateHome, "relevo", "serve")
 	if got != want {
 		t.Errorf("defaultServeRoot() = %q, want %q", got, want)
-	}
-}
-
-func TestResolveHooksConfig(t *testing.T) {
-	tempHome := t.TempDir()
-	t.Setenv("HOME", tempHome)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(tempHome, ".local", "state"))
-
-	d, err := db.Open(filepath.Join(tempHome, "relevo.db"))
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
-	log := hooks.NewKVLog(db.TxKV{DB: d})
-
-	hooksMap := map[string][][]string{"state_changed": {{"/bin/true"}}}
-	cfg, err := resolveHooksConfig(hooksMap, log)
-	if err != nil {
-		t.Fatalf("resolveHooksConfig: %v", err)
-	}
-	if cfg.Log != hooks.RunLog(log) {
-		t.Fatalf("got Log %v, want the run log passed in", cfg.Log)
-	}
-	if !reflect.DeepEqual(cfg.Hooks, hooksMap) {
-		t.Fatalf("got Hooks %#v, want %#v", cfg.Hooks, hooksMap)
 	}
 }
 
@@ -1587,8 +1499,8 @@ func TestWithEnv(t *testing.T) {
 }
 
 // TestDaemonPreflightOpensNothing covers that --preflight validates config and
-// returns before the lock, the DB (which would migrate) or any process. The
-// state root must be left with neither relevo.db nor daemon.lock.
+// returns before the lock, the database or any process. The state root must be
+// left with neither stores nor daemon.lock.
 func TestDaemonPreflightOpensNothing(t *testing.T) {
 	configHome := t.TempDir()
 	stateHome := t.TempDir()
@@ -1606,9 +1518,9 @@ func TestDaemonPreflightOpensNothing(t *testing.T) {
 	}
 
 	root := filepath.Join(stateHome, "relevo")
-	for _, name := range []string{"relevo.db", ".daemon.lock"} {
-		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
-			t.Errorf("%s present after --preflight (stat err %v); preflight must open nothing", name, err)
+	for _, path := range []string{db.StoresDir(root), filepath.Join(root, ".daemon.lock")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s present after --preflight (stat err %v); preflight must open nothing", path, err)
 		}
 	}
 }
@@ -1655,7 +1567,7 @@ func TestDaemonPreflightAcceptsAStoredLegacyClientKey(t *testing.T) {
 		t.Fatalf("Store.DB: %v", err)
 	}
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
@@ -1669,7 +1581,7 @@ func TestDaemonPreflightAcceptsAStoredLegacyClientKey(t *testing.T) {
 		[]byte(`{"zen":{"url":"https://zen:7777","fingerprint":"sha256:abcd"}}`)); err != nil {
 		t.Fatalf("Put(servers): %v", err)
 	}
-	if err := d.Tx(func(tx *db.Tx) error {
+	if err := d.Private().Tx(func(tx *db.Tx) error {
 		return tx.SecretPut(config.SecretClientKey, legacy, time.Now().UTC())
 	}); err != nil {
 		t.Fatalf("SecretPut: %v", err)
@@ -1687,12 +1599,12 @@ func TestDaemonPreflightAcceptsAStoredLegacyClientKey(t *testing.T) {
 	if !strings.HasPrefix(string(stdout), "ok ") {
 		t.Errorf("--preflight stdout = %q, want it to start with %q", stdout, "ok ")
 	}
-	if !strings.Contains(string(stdout), " "+upgrade.SplitCapability) {
-		t.Errorf("--preflight stdout = %q, want it to carry the split token %q", stdout, upgrade.SplitCapability)
+	if !strings.Contains(string(stdout), " "+upgrade.StoresCapability) {
+		t.Errorf("--preflight stdout = %q, want it to carry the stores token %q", stdout, upgrade.StoresCapability)
 	}
 
 	// Preflight writes nothing: the stored row is still legacy.
-	d2, err := db.Open(filepath.Join(root, "relevo.db"))
+	d2, err := db.Open(db.StoresDir(root), db.Options{})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -1998,4 +1910,31 @@ func TestStatusLineFlags(t *testing.T) {
 			}
 		}
 	})
+}
+
+// daemonHolds, as the value of cmdTestDaemonHelperEnv, has the child be the daemon of its
+// state root until it is asked to end.
+const daemonHolds = "holds"
+
+func holdAsDaemon(root string, d *db.DB) int {
+	st := store.NewShared(root, "", d)
+	lock, err := st.AcquireDaemonLock()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "daemon helper: lock: %v\n", err)
+		return 1
+	}
+	defer func() { _ = lock.Close() }()
+	asked := make(chan os.Signal, 1)
+	signal.Notify(asked, syscall.SIGTERM)
+	if err := st.WriteDaemonInfo(store.DaemonInfo{PID: os.Getpid(), StartedAt: time.Now()}); err != nil {
+		fmt.Fprintf(os.Stderr, "daemon helper: info: %v\n", err)
+		return 1
+	}
+	fmt.Println("ready")
+	select {
+	case <-asked:
+		return 0
+	case <-time.After(time.Minute):
+		return 1
+	}
 }

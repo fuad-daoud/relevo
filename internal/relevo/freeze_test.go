@@ -673,7 +673,7 @@ func TestChainCheckFrozenRetryRefusedHalts(t *testing.T) {
 
 // TestChainCheckRetryStartFailureIsNotAFreezeHalt pins that only a freeze
 // types the hold: a retry whose Start fails another way settles its row as an
-// ordinary error and reports a plain error, which the tick will not halt on.
+// ordinary error and reports no freeze, so the halt is left to the sweep.
 func TestChainCheckRetryStartFailureIsNotAFreezeHalt(t *testing.T) {
 	t.Parallel()
 
@@ -767,7 +767,7 @@ func TestServedCheckFrozenStartRecordsTheErrorRun(t *testing.T) {
 	rt.Scope = &spawn.ScopeSpec{Slice: "relevo.slice", CPUWeight: 100}
 	fr.startErr = errFrozenStart
 
-	run, err := startServedCheck(context.Background(), rt, b, remote.CreateCheckRequest{ID: "c1", Command: "make check"})
+	run, err := startSavedCheck(rt, b, remote.CreateCheckRequest{ID: "c1", Command: "make check"})
 	if err != nil {
 		t.Fatalf("startServedCheck: %v, want the errored run, not a refusal", err)
 	}
@@ -806,7 +806,7 @@ func TestServedCheckFrozenStartWithoutScopeUsesGenericGateWording(t *testing.T) 
 	rt.Scope = nil
 	fr.startErr = errFrozenStart
 
-	run, err := startServedCheck(context.Background(), rt, b, remote.CreateCheckRequest{ID: "c1", Command: "make check"})
+	run, err := startSavedCheck(rt, b, remote.CreateCheckRequest{ID: "c1", Command: "make check"})
 	if err != nil {
 		t.Fatalf("startServedCheck: %v, want the errored run, not a refusal", err)
 	}
@@ -930,7 +930,7 @@ func TestServedCheckFrozenRetrySettlesTheErrorRun(t *testing.T) {
 	fr.script(9001, false) // exited; no exit() set: no trailer
 	fr.startErr = errFrozenStart
 
-	got, changed := servedCheckStep(context.Background(), rt, b)
+	got, changed := savedCheckStep(t, rt, b)
 
 	if !changed {
 		t.Error("changed = false, want the refused retry to settle the run")

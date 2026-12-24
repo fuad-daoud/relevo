@@ -44,6 +44,13 @@ var creditPatterns = compileOutage(
 // is not a credit exhaustion and every existing timed path stands. Never
 // errors, never panics.
 func MatchCredit(text string) (string, bool) {
+	m, ok := MatchCreditLimit(text)
+	return m.Line, ok
+}
+
+// MatchCreditLimit is MatchCredit with the line as a limit, whose zero Until means
+// until cleared.
+func MatchCreditLimit(text string) (LimitMatch, bool) {
 	lines := strings.Split(text, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := lines[i]
@@ -53,7 +60,7 @@ func MatchCredit(text string) (string, bool) {
 		if !matchesAny(line, creditPatterns) {
 			continue
 		}
-		return capLine(line), true
+		return LimitMatch{Line: capLine(line), Whole: line}, true
 	}
-	return "", false
+	return LimitMatch{}, false
 }

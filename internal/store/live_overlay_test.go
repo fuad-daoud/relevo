@@ -1,13 +1,13 @@
 package store
 
 import (
-	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 )
 
 // liveBinding returns a binding whose every overlay field carries a distinct
@@ -37,7 +37,7 @@ func liveBinding() Binding {
 	return b
 }
 
-// strippedKeys are the record_json paths that must never survive a save.
+// strippedKeys are the keys that must never be in a binding's row.
 var strippedKeys = []string{"stream_offset", "remote_live", "remote_status", "remote_unreachable_since", "sampled_at", "output_at", "cpu_ticks", "cpu_ticks_at", "last_seen"}
 
 func assertNoStrippedKeys(t *testing.T, raw []byte, where string) {
@@ -50,51 +50,29 @@ func assertNoStrippedKeys(t *testing.T, raw []byte, where string) {
 	}
 }
 
-// TestLiveOverlayStripMergeRoundTrip is the step-1 unit: the stripped binding
-// serialises without any overlay key, the merge restores the binding exactly,
-// and neither helper touches the caller's binding.
-func TestLiveOverlayStripMergeRoundTrip(t *testing.T) {
-	b := liveBinding()
-	stripped, ov := stripLive(b)
-
-	raw, err := strippedJSON(b)
+// TestLiveOverlaySplitMergeRoundTrip splits a binding and puts it together again: the
+// row has no live key, what belongs with one stays in it, nothing of the binding is
+// lost, and the caller's own is not touched.
+func TestLiveOverlaySplitMergeRoundTrip(t *testing.T) {
+	b, untouched := liveBinding(), liveBinding()
+	doc, local, err := splitBinding(b)
 	if err != nil {
-		t.Fatalf("strippedJSON: %v", err)
+		t.Fatalf("splitBinding: %v", err)
 	}
-	assertNoStrippedKeys(t, raw, "stripped JSON")
+	row := append(doc, local...)
+	assertNoStrippedKeys(t, row, "the row")
 
-	// The synced companions of the stripped fields stay: the round the cursor
-	// keys on, the segments that render it, and the labels read from the row.
-	doc := string(raw)
+	// What belongs with the live fields stays: the round the cursor is of, the
+	// segments that render it, and the labels read from the row.
 	for _, keep := range []string{`"stream_round"`, `"stream_start"`, `"stream_segments"`, `"tree"`, `"tree_at"`, `"resumed_at"`} {
-		if !strings.Contains(doc, keep) {
-			t.Errorf("stripped JSON lost synced key %s: %s", keep, doc)
+		if !strings.Contains(string(row), keep) {
+			t.Errorf("the row lost %s: %s", keep, row)
 		}
 	}
-
-	if merged := mergeLive(stripped, ov); !SameBinding(b, merged) {
-		t.Errorf("merge did not restore the binding exactly")
-	}
-	if merged := mergeLive(stripped, ov); merged.ViewedAt == nil || !merged.ViewedAt.Equal(*b.ViewedAt) {
-		t.Errorf("merge did not restore the viewed stamp: got %v want %v", merged.ViewedAt, b.ViewedAt)
-	}
-	if stripped.ViewedAt != nil {
-		t.Errorf("strip did not clear the viewed stamp: got %v", stripped.ViewedAt)
-	}
-	if ov.ViewedAt.IsZero() {
-		t.Errorf("strip did not carry the viewed stamp into the overlay")
+	if !reflect.DeepEqual(b, untouched) {
+		t.Errorf("a split changed the caller's binding")
 	}
 
-	// stripLive must not reach through the pointers it copies.
-	if b.Builder.StreamOffset != 9000 || b.Builder.RemoteLive == nil ||
-		b.Progress == nil || b.Progress.SampledAt.IsZero() || b.Progress.CPUTicks != 123 ||
-		b.ViewedAt == nil {
-		t.Errorf("stripLive mutated the caller's binding")
-	}
-
-	// The round-trip over the whole store: a Save and a Load cross the
-	// strip/merge seam, so a read path that skips the overlay loses the
-	// cursor no matter how the pure helpers behave.
 	s := newStore(t)
 	if err := s.Save(b); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -103,21 +81,13 @@ func TestLiveOverlayStripMergeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got.Builder.StreamOffset != 9000 || !reflect.DeepEqual(got.Builder.RemoteLive, b.Builder.RemoteLive) {
-		t.Errorf("store round-trip lost live fields: %+v", got.Builder)
-	}
-	if got.Progress == nil || !got.Progress.SampledAt.Equal(b.Progress.SampledAt) ||
-		got.Progress.CPUTicks != b.Progress.CPUTicks || !got.Progress.CPUTicksAt.Equal(b.Progress.CPUTicksAt) ||
-		!got.Progress.OutputAt.Equal(b.Progress.OutputAt) {
-		t.Errorf("store round-trip lost progress clocks: %+v", got.Progress)
-	}
-	if got.ViewedAt == nil || !got.ViewedAt.Equal(*b.ViewedAt) {
-		t.Errorf("store round-trip lost the viewed stamp: got %v want %v", got.ViewedAt, b.ViewedAt)
+	if want := liveOf(b); !liveOf(got).same(want) {
+		t.Errorf("a save and a load gave %+v, want %+v", liveOf(got), want)
 	}
 }
 
 // TestSaveStripsLiveFieldsAndLoadMergesThem is the step-2 seam: Save then
-// Load returns the full binding while the stored record_json holds none of
+// Load returns the full binding while the stored row holds none of
 // the stripped keys (asserted on the raw JSON).
 func TestSaveStripsLiveFieldsAndLoadMergesThem(t *testing.T) {
 	s := newStore(t)
@@ -125,7 +95,7 @@ func TestSaveStripsLiveFieldsAndLoadMergesThem(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	assertNoStrippedKeys(t, bindingRecordJSON(t, s, "api"), "record_json")
+	assertNoStrippedKeys(t, bindingDocs(t, s, "api"), "the row")
 
 	got, err := s.Load("api")
 	if err != nil {
@@ -154,7 +124,7 @@ func TestSaveStripsLiveFieldsAndLoadMergesThem(t *testing.T) {
 		t.Errorf("Load did not merge the viewed stamp: got %v want %v", got.ViewedAt, want.ViewedAt)
 	}
 
-	// List merges too (decodeRecords is the other choke point).
+	// List merges too (it reads the live documents another way).
 	listed, err := s.List()
 	if err != nil {
 		t.Fatalf("List: %v", err)
@@ -182,44 +152,20 @@ func cursorTick(t *testing.T, s *Store, offset int64) {
 	}
 }
 
-// outboxRecordRows counts the binding_record entries waiting in the shared
-// outbox. Reading the log does not drain it.
-func outboxRecordRows(t *testing.T, d *db.DB) []db.DrainedEntry {
-	t.Helper()
-	entries, err := d.DrainOutbox(1000)
-	if err != nil {
-		t.Fatalf("DrainOutbox: %v", err)
-	}
-	var rows []db.DrainedEntry
-	for _, e := range entries {
-		if e.Table == "binding_record" {
-			rows = append(rows, e)
-		}
-	}
-	return rows
-}
-
-// TestOverlayTickQueuesNoOutboxRows pins the per-round cost this whole change
-// exists for: N saves that move only overlay fields queue zero
-// binding_record outbox rows and rewrite no shared row; one save that moves a
-// synced field queues exactly one.
-func TestOverlayTickQueuesNoOutboxRows(t *testing.T) {
+// TestOverlayTickWritesNoRecord pins the per-round cost the live document
+// exists for: N saves that move only overlay fields write no
+// binding row; one save that moves a field of the record writes exactly one.
+func TestOverlayTickWritesNoRecord(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(liveBinding()); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, s.StoresDir())
 
 	for i, off := range []int64{1000, 2000, 3000, 4000, 5000} {
 		cursorTick(t, s, off)
-		if rows := outboxRecordRows(t, d); len(rows) != 0 {
-			t.Fatalf("cursor-only save %d queued %d binding_record rows", i+1, len(rows))
+		if rows := writes.Rows(t, "binding"); len(rows) != 0 {
+			t.Fatalf("cursor-only save %d wrote %d binding rows", i+1, len(rows))
 		}
 	}
 
@@ -242,8 +188,8 @@ func TestOverlayTickQueuesNoOutboxRows(t *testing.T) {
 	if err := s.Save(before); err != nil {
 		t.Fatalf("Save transition: %v", err)
 	}
-	if rows := outboxRecordRows(t, d); len(rows) != 1 {
-		t.Fatalf("real transition queued %d binding_record rows, want exactly 1", len(rows))
+	if rows := writes.Rows(t, "binding"); len(rows) != 1 {
+		t.Fatalf("real transition wrote %d binding rows, want exactly 1", len(rows))
 	}
 	// ...and the overlay stayed current through it (case 2).
 	got, err = s.Load("api")
@@ -255,21 +201,15 @@ func TestOverlayTickQueuesNoOutboxRows(t *testing.T) {
 	}
 }
 
-// TestConnectionFlipsQueueNoOutboxRows pins the cost of a flaky link: one blip
+// TestConnectionFlipsWriteNoRecord pins the cost of a flaky link: one blip
 // flips every served binding at once, so a flip must stay on this machine while
 // the machine itself still reads the flip back.
-func TestConnectionFlipsQueueNoOutboxRows(t *testing.T) {
+func TestConnectionFlipsWriteNoRecord(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(newBinding("api", "/repo/a")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, s.StoresDir())
 	since := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 	for _, step := range []struct {
@@ -291,8 +231,8 @@ func TestConnectionFlipsQueueNoOutboxRows(t *testing.T) {
 		if err := s.Save(b); err != nil {
 			t.Fatalf("Save %q: %v", step.status, err)
 		}
-		if rows := outboxRecordRows(t, d); len(rows) != 0 {
-			t.Fatalf("flip to %q queued %d binding_record rows", step.status, len(rows))
+		if rows := writes.Rows(t, "binding"); len(rows) != 0 {
+			t.Fatalf("flip to %q wrote %d binding rows", step.status, len(rows))
 		}
 		got, err := s.Load("api")
 		if err != nil {
@@ -302,125 +242,100 @@ func TestConnectionFlipsQueueNoOutboxRows(t *testing.T) {
 			t.Errorf("read back status %q since %v, want %q %v",
 				got.Builder.RemoteStatus, got.RemoteUnreachableSince, step.status, step.since)
 		}
-		assertNoStrippedKeys(t, bindingRecordJSON(t, s, "api"), "record_json after a flip")
+		assertNoStrippedKeys(t, bindingDocs(t, s, "api"), "the row after a flip")
 	}
 }
 
-// TestSameBindingSyncedIgnoresConnectionFields is what stops a reconcile
-// announcing a flip the shared row never saw.
-func TestSameBindingSyncedIgnoresConnectionFields(t *testing.T) {
+// unchangedOnTheSharedRow asks the save's own gate whether b would skip the
+// row a save of a wrote.
+func unchangedOnTheSharedRow(t *testing.T, a, b Binding) bool {
+	t.Helper()
+	doc, local, err := splitBinding(a)
+	if err != nil {
+		t.Fatalf("splitBinding: %v", err)
+	}
+	st := stored{row: db.Binding{Doc: string(doc), LocalDoc: string(local)}}
+	if a.Serve != nil {
+		st.row.ServedClosed = a.Serve.ClosedRound
+	}
+	return st.keeps(b)
+}
+
+// TestSyncedUnchangedIgnoresConnectionFields is what stops a reconcile
+// rewriting the shared row for a flip that row never carries.
+func TestSyncedUnchangedIgnoresConnectionFields(t *testing.T) {
 	a := newBinding("api", "/repo/a")
 	flipped := a
 	flipped.Builder.RemoteStatus = "unreachable"
-	if !SameBindingSynced(a, flipped) {
+	if !unchangedOnTheSharedRow(t, a, flipped) {
 		t.Error("a status flip reads as a synced change")
 	}
 	flipped = a
 	flipped.RemoteUnreachableSince = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	if !SameBindingSynced(a, flipped) {
+	if !unchangedOnTheSharedRow(t, a, flipped) {
 		t.Error("an outage stamp reads as a synced change")
 	}
 	moved := a
 	moved.Round = a.Round + 1
-	if SameBindingSynced(a, moved) {
+	if unchangedOnTheSharedRow(t, a, moved) {
 		t.Error("a round change reads as no synced change")
 	}
 }
 
-// TestOverlayIsZeroSeesEveryField keeps a binding holding only one live field
-// from having its overlay deleted as empty.
-// TestSameBindingSyncedIgnoresTheServeStamp pins that a poll stamp alone is not
-// a synced change, so the gates that skip a save, an emit and an outbox row for
-// an overlay-only move skip it too, while the server's own facts still count.
-func TestSameBindingSyncedIgnoresTheServeStamp(t *testing.T) {
+// TestSyncedUnchangedSeesAConsultChange pins the slice changes the daemon must
+// persist: an appended consult, and a consult moving running -> done.
+func TestSyncedUnchangedSeesAConsultChange(t *testing.T) {
+	base := newBinding("webshop", "/repo")
+	withConsult := func(state ConsultState) Binding {
+		b := base
+		b.Consults = []Consult{{ID: "7f2a3c1d", Role: "reviewer", State: state}}
+		return b
+	}
+
+	if !unchangedOnTheSharedRow(t, base, newBinding("webshop", "/repo")) {
+		t.Fatal("two identically-built bindings read as a synced change")
+	}
+	if unchangedOnTheSharedRow(t, base, withConsult(ConsultRunning)) {
+		t.Error("an appended consult reads as no synced change; the daemon would skip the save")
+	}
+	if unchangedOnTheSharedRow(t, withConsult(ConsultRunning), withConsult(ConsultDone)) {
+		t.Error("running -> done reads as no synced change; the daemon would never persist the transition")
+	}
+}
+
+// TestSyncedUnchangedIgnoresTheServeStamp pins that a poll stamp alone is not a
+// synced change, so a save that moved only the overlay skips the shared row,
+// while the server's own facts still count.
+func TestSyncedUnchangedIgnoresTheServeStamp(t *testing.T) {
 	a := newBinding("api", "/repo/a")
 	a.Serve = &ServeFacts{RepoID: "repo-1", LastSeen: time.Date(2026, 11, 8, 20, 0, 0, 0, time.UTC)}
 	b := newBinding("api", "/repo/a")
 	b.Serve = &ServeFacts{RepoID: "repo-1", LastSeen: a.Serve.LastSeen.Add(time.Hour)}
-	if !SameBindingSynced(a, b) {
+	if !unchangedOnTheSharedRow(t, a, b) {
 		t.Error("two bindings differing only in the serve stamp read as a synced change")
 	}
 	b.Serve.RepoID = "repo-2"
-	if SameBindingSynced(a, b) {
+	if unchangedOnTheSharedRow(t, a, b) {
 		t.Error("a changed serve repo read as no synced change")
 	}
-}
-
-func TestOverlayIsZeroSeesEveryField(t *testing.T) {
-	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	for name, ov := range map[string]liveOverlay{
-		"stream offset": {StreamOffset: 1},
-		"remote live":   {RemoteLive: &LiveFacts{}},
-		"clocks":        {Clocks: &overlayClocks{}},
-		"remote status": {RemoteStatus: "idle"},
-		"unreachable":   {RemoteUnreachableSince: now},
-		"viewed_at":     {ViewedAt: now},
-		"serve stamp":   {ServeLastSeen: now},
-	} {
-		if ov.isZero() {
-			t.Errorf("an overlay holding only its %s reads as zero", name)
-		}
-	}
-	if !(liveOverlay{}).isZero() {
-		t.Error("an empty overlay does not read as zero")
+	b = newBinding("api", "/repo/a")
+	b.Serve = &ServeFacts{RepoID: "repo-1", ClosedRound: 1}
+	if unchangedOnTheSharedRow(t, a, b) {
+		t.Error("a closed round reads as no synced change; the server would never store it")
 	}
 }
 
-// TestOverlayWithoutConnectionFieldsKeepsTheSyncedOnes covers a row and overlay
-// both written before these fields moved: the overlay exists but is silent about
-// them, so the row's values stand until its next save moves them across.
-func TestOverlayWithoutConnectionFieldsKeepsTheSyncedOnes(t *testing.T) {
-	s := newStore(t)
-	b := liveBinding()
-	if err := s.Save(b); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	rec := seedPreOverlayRow(t, s, b)
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	older, err := json.Marshal(liveOverlay{StreamOffset: 7})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if err := d.LocalOrSelf().KVPut(liveKey(rec.ID), older); err != nil {
-		t.Fatalf("KVPut: %v", err)
-	}
-
-	got, err := s.Load("api")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if got.Builder.StreamOffset != 7 {
-		t.Errorf("stream offset = %d, want the overlay's 7", got.Builder.StreamOffset)
-	}
-	if got.Builder.RemoteStatus != "unreachable" || !got.RemoteUnreachableSince.Equal(b.RemoteUnreachableSince) {
-		t.Errorf("status %q since %v: an overlay silent about them blanked the row's values",
-			got.Builder.RemoteStatus, got.RemoteUnreachableSince)
-	}
-	if got.Serve == nil || !got.Serve.LastSeen.Equal(b.Serve.LastSeen) || got.Serve.RepoID != b.Serve.RepoID {
-		t.Errorf("serve facts %+v: an overlay silent about the stamp blanked the row's", got.Serve)
-	}
-}
-
-// TestServePollStampQueuesNoOutboxRows is the served-binding poll: the server
+// TestServePollStampWritesNoRecord is the served-binding poll: the server
 // stamps when a client last polled, at most hourly, on every polled binding. The
-// stamp reads back, and no stamp queues a binding_record row for the peers.
-func TestServePollStampQueuesNoOutboxRows(t *testing.T) {
+// stamp reads back, and no stamp writes a binding row.
+func TestServePollStampWritesNoRecord(t *testing.T) {
 	s := newStore(t)
 	b := newBinding("api", "/repo/a")
 	b.Serve = &ServeFacts{RepoID: "repo-1", BareRepo: "/srv/repo-1.git"}
 	if err := s.Save(b); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
+	writes := dbtest.CountWrites(t, s.StoresDir())
 	seen := time.Date(2026, 11, 8, 20, 23, 5, 0, time.UTC)
 	for i := range 3 {
 		at := seen.Add(time.Duration(i) * time.Hour)
@@ -432,8 +347,8 @@ func TestServePollStampQueuesNoOutboxRows(t *testing.T) {
 		if err := s.Save(fresh); err != nil {
 			t.Fatalf("Save stamp %d: %v", i, err)
 		}
-		if rows := outboxRecordRows(t, d); len(rows) != 0 {
-			t.Fatalf("poll stamp %d queued %d binding_record rows", i, len(rows))
+		if rows := writes.Rows(t, "binding"); len(rows) != 0 {
+			t.Fatalf("poll stamp %d wrote %d binding rows", i, len(rows))
 		}
 		got, err := s.Load("api")
 		if err != nil {
@@ -452,13 +367,6 @@ func TestSaveWithOverlayVerdict(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(liveBinding()); err != nil {
 		t.Fatalf("Save: %v", err)
-	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
 	}
 
 	changed := func(mutate func(*Binding)) bool {
@@ -497,24 +405,16 @@ func TestOverlayDeletedOnRemoveAndRebind(t *testing.T) {
 	if err := s.Save(liveBinding()); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	rec, ok, err := d.RecordGet(s.owner, "api")
-	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
-	}
-	oldKey := liveKey(rec.ID)
-	if _, ok, _ := d.LocalOrSelf().KVGet(oldKey); !ok {
-		t.Fatalf("overlay key missing after the initial save")
+	old := bindingRow(t, s, "api").ID
+	if doc, err := testDB(t, s).LiveGet(old); err != nil || doc == "" {
+		t.Fatalf("live document after the first save = %q, %v", doc, err)
 	}
 
 	if err := s.Delete("api"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, ok, _ := d.LocalOrSelf().KVGet(oldKey); ok {
-		t.Errorf("delete left the overlay key behind")
+	if doc, err := testDB(t, s).LiveGet(old); err != nil || doc != "" {
+		t.Errorf("delete left the live document %q (%v)", doc, err)
 	}
 
 	fresh := newBinding("api", "/repo/b")
@@ -537,118 +437,16 @@ func TestOverlayDeletedOnArchive(t *testing.T) {
 	if err := s.Save(liveBinding()); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	rec, ok, err := d.RecordGet(s.owner, "api")
-	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
-	}
+	id := bindingRow(t, s, "api").ID
 	if _, err := s.Archive("api"); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
-	if _, ok, _ := d.LocalOrSelf().KVGet(liveKey(rec.ID)); ok {
-		t.Errorf("archive left the overlay key behind")
+	if doc, err := testDB(t, s).LiveGet(id); err != nil || doc != "" {
+		t.Errorf("archive left the live document %q (%v)", doc, err)
 	}
 }
 
-// seedPreOverlayRow rewrites the stored row the way a pre-overlay binary
-// would -- full JSON, live fields included -- and drops the overlay, so the
-// next reads see exactly an old row on an old machine.
-func seedPreOverlayRow(t *testing.T, s *Store, b Binding) db.Record {
-	t.Helper()
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	rec, ok, err := d.RecordGet(s.owner, "api")
-	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
-	}
-	full, err := json.Marshal(b)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	old := rec
-	old.ID = ""
-	old.JSON = string(full)
-	if _, err := d.RecordPut(old); err != nil {
-		t.Fatalf("RecordPut legacy row: %v", err)
-	}
-	if err := d.LocalOrSelf().KVDelete(liveKey(rec.ID)); err != nil {
-		t.Fatalf("KVDelete: %v", err)
-	}
-	if err := d.TruncateOutbox(); err != nil {
-		t.Fatalf("TruncateOutbox: %v", err)
-	}
-	return rec
-}
-
-// TestOverlaySeedsFromSyncedRow covers old rows and the downgrade window: a
-// record written with the live fields in its JSON (by a binary before this
-// change) reads whole from its own synced values, migrates its keys into the
-// overlay on the first save, and stays quiet after that.
-func TestOverlaySeedsFromSyncedRow(t *testing.T) {
-	s := newStore(t)
-	b := liveBinding()
-	if err := s.Save(b); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	rec := seedPreOverlayRow(t, s, b)
-
-	seeded, err := s.Load("api")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if seeded.Builder.StreamOffset != 9000 || seeded.Builder.RemoteLive == nil {
-		t.Fatalf("old row did not seed from its synced values: %+v", seeded.Builder)
-	}
-
-	// A cursor tick on the seeded binding migrates the row once -- the keys
-	// leave the JSON for the overlay -- and queues nothing after that. The
-	// overlay carries the latest cursor from the first save.
-	d, err := s.DB()
-	if err != nil {
-		t.Fatalf("DB: %v", err)
-	}
-	cursorTick(t, s, 9500)
-	if rows := outboxRecordRows(t, d); len(rows) != 1 {
-		t.Errorf("seeding migration queued %d rows, want exactly 1", len(rows))
-	}
-	assertNoStrippedKeys(t, bindingRecordJSON(t, s, "api"), "record_json after seeded tick")
-	ov, ok, err := s.readLiveOverlay(rec.ID)
-	if err != nil || !ok {
-		t.Fatalf("overlay after seeded tick: ok=%v err=%v", ok, err)
-	}
-	if ov.StreamOffset != 9500 {
-		t.Errorf("overlay cursor after seeded tick: got %d want 9500", ov.StreamOffset)
-	}
-	cursorTick(t, s, 9800)
-	if rows := outboxRecordRows(t, d); len(rows) != 1 {
-		t.Errorf("steady cursor ticks after migration queued %d rows, want still 1", len(rows))
-	}
-
-	// A real transition rewrites the row and keeps the overlay current.
-	next, err := s.Load("api")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	next.Halt = "halted"
-	if err := s.Save(next); err != nil {
-		t.Fatalf("Save transition: %v", err)
-	}
-	assertNoStrippedKeys(t, bindingRecordJSON(t, s, "api"), "record_json after transition")
-	got, err := s.Load("api")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if got.Builder.StreamOffset != 9800 {
-		t.Errorf("cursor lost across the rewriting transition: got %d", got.Builder.StreamOffset)
-	}
-}
-
-// TestSaveWithLogKeepsOverlayCurrent covers the other RecordPut writer: a
+// TestSaveWithLogKeepsOverlayCurrent covers the save that brings entries: a
 // save-with-log with advanced live fields leaves a stripped row and a current
 // overlay.
 func TestSaveWithLogKeepsOverlayCurrent(t *testing.T) {
@@ -667,7 +465,7 @@ func TestSaveWithLogKeepsOverlayCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveWithLog: %v", err)
 	}
-	assertNoStrippedKeys(t, bindingRecordJSON(t, s, "api"), "record_json after SaveWithLog")
+	assertNoStrippedKeys(t, bindingDocs(t, s, "api"), "the row after SaveWithLog")
 	got, err := s.Load("api")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -677,31 +475,235 @@ func TestSaveWithLogKeepsOverlayCurrent(t *testing.T) {
 	}
 }
 
-// TestLiveKeyScopedPerStoreRoot documents the key's home: a machine-local kv
-// row under a namespace the export never reads.
-func TestLiveKeyScopedPerStoreRoot(t *testing.T) {
+// failOn makes every write of one kind to a table of the shared file fail until the
+// returned function is called: what a full disk or a killed process does to a save.
+func failOn(t *testing.T, s *Store, op, table string) (heal func()) {
+	t.Helper()
+	raw := dbtest.RawOpen(t, db.SharedPath(s.StoresDir()))
+	if _, err := raw.Exec(`CREATE TRIGGER broken BEFORE ` + op + ` ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'broken'); END`); err != nil {
+		t.Fatalf("break %s: %v", table, err)
+	}
+	return func() {
+		if _, err := raw.Exec(`DROP TRIGGER broken`); err != nil {
+			t.Fatalf("heal %s: %v", table, err)
+		}
+	}
+}
+
+// TestASaveThatDiedHalfwayReadsAsTheOldBinding pins the two files of one save: the live
+// document is written first, and until the row follows, every read gives the old binding
+// with its old live fields, whether it loads or lists. The next save then writes both.
+func TestASaveThatDiedHalfwayReadsAsTheOldBinding(t *testing.T) {
 	s := newStore(t)
 	if err := s.Save(liveBinding()); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	d, err := s.DB()
+	old, err := s.Load("api")
 	if err != nil {
-		t.Fatalf("DB: %v", err)
+		t.Fatalf("Load: %v", err)
 	}
-	keys, err := d.LocalOrSelf().KVKeys("live/")
-	if err != nil {
-		t.Fatalf("KVKeys: %v", err)
+	next := old
+	next.Round, next.Halt, next.Builder.StreamRound, next.Builder.StreamOffset = 8, "why", 8, 0
+
+	heal := failOn(t, s, "UPDATE", "binding")
+	for range 2 {
+		if err := s.Save(next); err == nil {
+			t.Fatal("a save whose row failed said nothing")
+		}
 	}
-	if len(keys) != 1 || !strings.HasPrefix(keys[0], "live/") {
-		t.Fatalf("overlay keys on the local surface: %v", keys)
+	heal()
+	// A view that is stamped meanwhile is of the binding whichever row it has.
+	viewed := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
+	if err := s.MarkViewed("api", viewed); err != nil {
+		t.Fatalf("MarkViewed: %v", err)
 	}
-	// The shared file carries none of it: an export reads only the shared
-	// handle's outbox, and the shared file's kv table holds no live key.
-	sharedKeys, err := d.KVKeys("live/")
-	if err != nil {
-		t.Fatalf("shared KVKeys: %v", err)
+	old.ViewedAt = &viewed
+
+	read := func(want Binding) {
+		t.Helper()
+		got, err := s.Load("api")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		want.UpdatedAt = got.UpdatedAt
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("Load = %+v\nwant %+v", got, want)
+		}
+		list, err := s.List()
+		if err != nil || len(list) != 1 || !reflect.DeepEqual(list[0], got) {
+			t.Errorf("List = %+v, %v, want what Load gives", list, err)
+		}
 	}
-	if len(sharedKeys) != 0 {
-		t.Errorf("live overlay row found on the shared handle: %v", sharedKeys)
+	read(old)
+	next.ViewedAt = nil
+	if err := s.Save(next); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	next.ViewedAt = &viewed
+	read(next)
+}
+
+// TestALostLiveDocumentCostsItsFieldsOnly pins a live document that is gone, or that a
+// power cut took back to before the row it goes with: the binding reads without its live
+// fields, and the next save gives it a document that fits.
+func TestALostLiveDocumentCostsItsFieldsOnly(t *testing.T) {
+	for name, lose := range map[string]func(old string) string{
+		"gone":         func(string) string { return `{}` },
+		"an older one": func(old string) string { return old },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStore(t)
+			if err := s.Save(liveBinding()); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			d, id := testDB(t, s), bindingRow(t, s, "api").ID
+			older, err := d.LiveGet(id)
+			if err != nil {
+				t.Fatalf("LiveGet: %v", err)
+			}
+			b, err := s.Load("api")
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			b.Halt, b.Builder.StreamOffset = "why", 9100
+			if err := s.Save(b); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			if err := d.LiveUpdate(id, func(string) (string, error) { return lose(older), nil }); err != nil {
+				t.Fatalf("LiveUpdate: %v", err)
+			}
+
+			got, err := s.Load("api")
+			if err != nil || got.Halt != "why" {
+				t.Fatalf("Load = %q, %v, want the row as it was saved", got.Halt, err)
+			}
+			if list, err := s.List(); err != nil || len(list) != 1 || list[0].Halt != "why" {
+				t.Fatalf("List = %+v, %v, want the binding", list, err)
+			}
+			lost, err := d.LiveGet(id)
+			if err != nil {
+				t.Fatalf("LiveGet: %v", err)
+			}
+			for saved, change := range map[string]func(*Binding){
+				"the cursor too": func(b *Binding) { b.Builder.StreamOffset = 9200 },
+				"the row alone":  func(b *Binding) { b.Halt += "!" },
+				"nothing":        func(*Binding) {},
+			} {
+				if err := d.LiveUpdate(id, func(string) (string, error) { return lost, nil }); err != nil {
+					t.Fatalf("LiveUpdate: %v", err)
+				}
+				next, err := s.Load("api")
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				change(&next)
+				if err := s.Save(next); err != nil {
+					t.Fatalf("Save: %v", err)
+				}
+				if again, err := s.Load("api"); err != nil || again.Builder.StreamOffset != next.Builder.StreamOffset || again.Halt != next.Halt {
+					t.Errorf("after a save of %s: cursor %d, halt %q, %v, want %d and %q",
+						saved, again.Builder.StreamOffset, again.Halt, err, next.Builder.StreamOffset, next.Halt)
+				}
+				if st, err := s.live(d, "api"); err != nil || st.lost {
+					t.Errorf("after a save of %s the document still does not fit: %+v, %v", saved, st, err)
+				}
+			}
+		})
+	}
+}
+
+// TestAReadBetweenSavesGivesOneState pins a reader that has the row when two more saves
+// go through: the live document no longer holds what went with that row, and the reader
+// asks for both again instead of giving the round of one save with the cursor of another.
+func TestAReadBetweenSavesGivesOneState(t *testing.T) {
+	const first, last = 7, 9
+	setup := func(t *testing.T) (s *Store, saveTwice func()) {
+		s = newStore(t)
+		b := liveBinding()
+		b.Round, b.Builder.StreamOffset = first, first*1000
+		b = save(t, s, b)
+		// A binding after it that fits must not stand in for the one that does not.
+		other := liveBinding()
+		other.Name, other.CWD = "zoo", "/repo/z"
+		save(t, s, other)
+		return s, func() {
+			for b.Round < last {
+				b.Round++
+				b.Builder.StreamOffset = int64(b.Round) * 1000
+				save(t, s, b)
+			}
+		}
+	}
+	check := func(t *testing.T, got Binding) {
+		t.Helper()
+		if got.Round != last || got.Builder.StreamOffset != last*1000 {
+			t.Errorf("round %d with the cursor %d, want %d with %d", got.Round, got.Builder.StreamOffset, last, last*1000)
+		}
+	}
+
+	t.Run("one", func(t *testing.T) {
+		s, saveTwice := setup(t)
+		d := testDB(t, s)
+		st, err := liveFrom(d, "api", func() (db.Binding, bool, error) {
+			row, ok, err := d.LiveBinding("", "api")
+			saveTwice()
+			return row, ok, err
+		})
+		if err != nil || st == nil || st.lost {
+			t.Fatalf("liveFrom = %+v, %v, want the binding with its live fields", st, err)
+		}
+		check(t, st.b)
+	})
+	t.Run("list", func(t *testing.T) {
+		s, saveTwice := setup(t)
+		list, err := s.listLive(func(d *db.DB) ([]db.Binding, error) {
+			rows, err := d.LiveBindings("")
+			saveTwice()
+			return rows, err
+		})
+		if err != nil || len(list) != 2 {
+			t.Fatalf("listLive = %+v, %v, want two", list, err)
+		}
+		check(t, list[0])
+	})
+}
+
+// TestAViewStampedDuringASaveIsKept pins the view of a reader that looked at the binding
+// between a save's read of it and its write of the live document. A reader takes no lock,
+// so only the document itself can tell the save, in both of the versions it holds.
+func TestAViewStampedDuringASaveIsKept(t *testing.T) {
+	for _, changes := range []bool{false, true} {
+		s := newStore(t)
+		if err := s.Save(liveBinding()); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+		d := testDB(t, s)
+		cur, err := s.live(d, "api")
+		if err != nil || cur == nil {
+			t.Fatalf("live: %v, %v", cur, err)
+		}
+		later := cur.live.ViewedAt.Add(time.Hour)
+		if err := putViewed(d, cur.row.ID, "api", later); err != nil {
+			t.Fatalf("putViewed: %v", err)
+		}
+
+		next := cur.b
+		next.Builder.StreamOffset++
+		version, err := putLive(d, cur.row.ID, cur, next, changes)
+		if err != nil {
+			t.Fatalf("putLive: %v", err)
+		}
+		raw, err := d.LiveGet(cur.row.ID)
+		if err != nil {
+			t.Fatalf("LiveGet: %v", err)
+		}
+		for _, v := range []uint64{cur.version, version} {
+			if got, ok := liveAt(raw, v, "api"); !ok || !got.ViewedAt.Equal(later) {
+				t.Errorf("changes %v: version %d was viewed %s (%v), want %s", changes, v, got.ViewedAt, ok, later)
+			}
+		}
+		if got, _ := liveAt(raw, version, "api"); got.StreamOffset != next.Builder.StreamOffset {
+			t.Errorf("changes %v: offset = %d, want the saved %d", changes, got.StreamOffset, next.Builder.StreamOffset)
+		}
 	}
 }

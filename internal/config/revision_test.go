@@ -11,7 +11,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/db/dbtest"
-	"github.com/fuad-daoud/relevo/internal/sync"
 )
 
 func TestPutRecordsRevision(t *testing.T) {
@@ -94,12 +93,12 @@ func TestFirstRevisionAddsBaseline(t *testing.T) {
 	// Seed the section with raw Txs: no Store, so no revision. Two writes put
 	// the config version at 2.
 	if err := s.db.Tx(func(t *db.Tx) error {
-		if err := t.ConfigPut(string(Policy), []byte(`{"max_switches":0}`), revAt); err != nil {
+		if err := putRaw(t, Policy, []byte(`{"max_switches":0}`)); err != nil {
 			return err
 		}
-		return t.ConfigPut(string(Policy), []byte(`{"max_switches":1}`), revAt)
+		return putRaw(t, Policy, []byte(`{"max_switches":1}`))
 	}); err != nil {
-		t.Fatalf("seed ConfigPut: %v", err)
+		t.Fatalf("seed the rows: %v", err)
 	}
 
 	if _, err := s.As("cli", "config set policy").Put(Policy, []byte(`{"max_switches":2}`)); err != nil {
@@ -169,7 +168,7 @@ func TestPutDocOneRevision(t *testing.T) {
 	doc := Doc{
 		Candidates: json.RawMessage(`[{"harness":"claude","provider":"p","model":"m","roles":["builder"]}]`),
 		Policy:     json.RawMessage(`{"order":{"builder":["claude/p/m"]}}`),
-		Hooks:      json.RawMessage(`{"state_changed":[["/bin/true"]]}`),
+		Servers:    json.RawMessage(docServers),
 	}
 	if _, err := s.As("cli", "config edit").PutDoc(doc); err != nil {
 		t.Fatalf("PutDoc: %v", err)
@@ -199,7 +198,7 @@ func TestSecretRevisionHasNoValue(t *testing.T) {
 	s := openStore(t).WithClock(atTime(revAt))
 	value := []byte("super-secret-shared-value")
 
-	if err := s.As("cli", "config secret set r2.bucket").PutSecret(sync.SecretR2Bucket, value); err != nil {
+	if err := s.As("cli", "config secret set other.secret").PutSecret(otherSecret, value); err != nil {
 		t.Fatalf("PutSecret: %v", err)
 	}
 
@@ -211,7 +210,7 @@ func TestSecretRevisionHasNoValue(t *testing.T) {
 		t.Fatalf("Log = %d rows, want 1", len(rows))
 	}
 	cs := revChanges(t, rows[0])
-	want := []Change{{Path: "secret." + sync.SecretR2Bucket, Op: "set"}}
+	want := []Change{{Path: "secret." + otherSecret, Op: "set"}}
 	if !reflect.DeepEqual(cs, want) {
 		t.Errorf("changes = %#v, want %#v", cs, want)
 	}
@@ -227,11 +226,11 @@ func TestSecretRevisionHasNoValue(t *testing.T) {
 	}
 }
 
-func TestRevisionInsertFailureRollsBackWrite(t *testing.T) {
+func TestAFailedHistoryLineRollsBackTheWrite(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "relevo.db")
-	d, err := db.Open(path)
+	path := filepath.Join(t.TempDir(), "stores")
+	d, err := db.Open(path, db.Options{Machine: thisMachine})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -240,22 +239,22 @@ func TestRevisionInsertFailureRollsBackWrite(t *testing.T) {
 
 	// Seed a section so the write is a real change, not a no-op.
 	if err := s.db.Tx(func(t *db.Tx) error {
-		return t.ConfigPut(string(Policy), []byte(`{"max_switches":1}`), revAt)
+		return putRaw(t, Policy, []byte(`{"max_switches":1}`))
 	}); err != nil {
-		t.Fatalf("seed ConfigPut: %v", err)
+		t.Fatalf("seed the rows: %v", err)
 	}
 
 	// Drop the revision table through a separate connection, so the write's
 	// insert fails and the whole transaction must roll back.
-	raw := dbtest.RawOpen(t, path)
-	if _, err := raw.Exec(`DROP TABLE config_revision`); err != nil {
+	raw := dbtest.RawOpen(t, db.SharedPath(path))
+	if _, err := raw.Exec(`DROP TABLE setting_revision`); err != nil {
 		_ = raw.Close()
-		t.Fatalf("drop config_revision: %v", err)
+		t.Fatalf("drop setting_revision: %v", err)
 	}
 	_ = raw.Close()
 
 	if _, err := s.As("cli", "config set policy").Put(Policy, []byte(`{"max_switches":2}`)); err == nil {
-		t.Fatal("Put with no config_revision table: want an error, got nil")
+		t.Fatal("Put with no setting_revision table: want an error, got nil")
 	}
 
 	body, ok, err := s.Body(Policy)

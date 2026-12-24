@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -67,12 +69,12 @@ func TestIdleTickSkipsQuietDoneBindings(t *testing.T) {
 	if err := d.Tick(context.Background()); err != nil {
 		t.Fatalf("converge Tick: %v", err)
 	}
-	rev, err := rt.Store.Revision("donea")
+	state, err := rt.Store.TickState("donea")
 	if err != nil {
-		t.Fatalf("Revision: %v", err)
+		t.Fatalf("TickState: %v", err)
 	}
-	if d.tickPassed["donea"] != rev {
-		t.Fatalf("the pin after convergence = %q, revision %q, want the pass to pin the current revision", d.tickPassed["donea"], rev)
+	if d.tickPassed["donea"] != state.Rev {
+		t.Fatalf("the pin after convergence = %q, revision %q, want the pass to pin the current revision", d.tickPassed["donea"], state.Rev)
 	}
 
 	reads := map[string]int{}
@@ -91,7 +93,7 @@ func TestIdleTickSkipsQuietDoneBindings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load donea after: %v", err)
 	}
-	if !store.SameBinding(beforeA, afterA) {
+	if !sameBinding(t, beforeA, afterA) {
 		t.Error("a skipped binding must be left byte-identical")
 	}
 }
@@ -158,6 +160,41 @@ func TestIdleTickSettlesAnAdmittedPayload(t *testing.T) {
 	if reads2["admitd"] != 0 {
 		t.Errorf("a settled done binding decoded its log %d times, want the skip back", reads2["admitd"])
 	}
+}
+
+// TestIdleTickTellsWhatAPassCouldNot pins a done binding that owes news: a pass that fails
+// to add the entry changes nothing the revision reads, so only the round that still owes it
+// brings the next pass.
+func TestIdleTickTellsWhatAPassCouldNot(t *testing.T) {
+	t.Parallel()
+	w := newToldWorld(t)
+	b := w.bindAndSend(t, "")
+	w.closeRound(t, "webshop", "it is done")
+	w.exit(t, b.Builder.PID, w.rt.Store.StreamPath("webshop", 1))
+	w.now = w.now.Add(markerRusageGrace)
+	w.ticks(t, 3)
+	if _, err := Done(context.Background(), w.rt, "webshop"); err != nil {
+		t.Fatalf("Done: %v", err)
+	}
+	w.ticks(t, 5)
+	w.seen = len(dbtest.Entries(t, w.db))
+
+	raw := dbtest.RawOpen(t, db.SharedPath(w.db.Dir()))
+	if _, err := raw.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON entry BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.rt.Store.AppendLog("webshop", store.LogEntry{Round: 1, Direction: store.DirToMasterMind, Kind: store.KindSwitch, Note: "late"}); err != nil {
+		t.Fatalf("AppendLog: %v", err)
+	}
+	w.ticks(t, 3)
+	if st, err := w.rt.Store.TickState("webshop"); err != nil || st.RoundsOwing != 1 || st.RoundsOnDisk != 0 || w.daemon.tickPassed["webshop"] != st.Rev {
+		t.Fatalf("TickState = %+v, %v after a pass at %q, want a round that owes and nothing else to do", st, err, w.daemon.tickPassed["webshop"])
+	}
+	if _, err := raw.Exec(`DROP TRIGGER refuse`); err != nil {
+		t.Fatal(err)
+	}
+	w.ticks(t, 1)
+	w.want(t, "a pass that can", "round webshop 1 later")
 }
 
 // TestDeadBuilderWithStillRevisionIsStillReconciled pins the amendment's
@@ -228,7 +265,7 @@ func TestDeadBuilderWithStillRevisionIsStillReconciled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load after direct reconcile: %v", err)
 	}
-	if !sameReconcileResult(gotA, gotB) {
+	if !sameReconcileResult(t, gotA, gotB) {
 		t.Errorf("the dead builder reconciled differently under the daemon: %+v vs %+v", gotA, gotB)
 	}
 	if gotB.State != store.StateNeedsYou {
@@ -259,10 +296,11 @@ func TestDeadBuilderWithStillRevisionIsStillReconciled(t *testing.T) {
 // sameReconcileResult compares the two paths' verdicts on one binding. The
 // stores stamp CreatedAt and UpdatedAt from the wall clock at save time, so
 // those -- not the verdict -- are what differ between two fixtures.
-func sameReconcileResult(a, b store.Binding) bool {
+func sameReconcileResult(t *testing.T, a, b store.Binding) bool {
+	t.Helper()
 	a.CreatedAt, a.UpdatedAt = time.Time{}, time.Time{}
 	b.CreatedAt, b.UpdatedAt = time.Time{}, time.Time{}
-	return store.SameBinding(a, b)
+	return sameBinding(t, a, b)
 }
 
 // TestDoneTickSkipRefusesEveryOtherBinding pins the predicate itself: only a
@@ -319,11 +357,11 @@ func TestDoneTickSkipRefusesEveryOtherBinding(t *testing.T) {
 		OwedHalt: &store.OwedHalt{Round: 1, Text: "the owed halt"}}); err != nil {
 		t.Fatalf("save owed: %v", err)
 	}
-	owedRev, err := rt.Store.Revision("owed")
+	owedState, err := rt.Store.TickState("owed")
 	if err != nil {
-		t.Fatalf("Revision owed: %v", err)
+		t.Fatalf("TickState owed: %v", err)
 	}
-	d.tickPassed["owed"] = owedRev
+	d.tickPassed["owed"] = owedState.Rev
 	if rev, skip := d.doneTickSkip(load("owed")); skip || rev != "" {
 		t.Errorf("owed halt: (rev %q, skip %v), want the full path before any read", rev, skip)
 	}
@@ -333,11 +371,11 @@ func TestDoneTickSkipRefusesEveryOtherBinding(t *testing.T) {
 		Consults: []store.Consult{{ID: "abcd1234", Round: 1, State: store.ConsultRunning}}}); err != nil {
 		t.Fatalf("save consult: %v", err)
 	}
-	consultRev, err := rt.Store.Revision("consult")
+	consultState, err := rt.Store.TickState("consult")
 	if err != nil {
-		t.Fatalf("Revision consult: %v", err)
+		t.Fatalf("TickState consult: %v", err)
 	}
-	d.tickPassed["consult"] = consultRev
+	d.tickPassed["consult"] = consultState.Rev
 	if rev, skip := d.doneTickSkip(load("consult")); skip || rev != "" {
 		t.Errorf("open consult: (rev %q, skip %v), want the full path before any read", rev, skip)
 	}
@@ -349,11 +387,11 @@ func TestDoneTickSkipRefusesEveryOtherBinding(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rt.Store.Dir("unsealed"), "001-report.md"), []byte("r"), 0o644); err != nil {
 		t.Fatalf("write round file: %v", err)
 	}
-	unsealedRev, err := rt.Store.Revision("unsealed")
+	unsealedState, err := rt.Store.TickState("unsealed")
 	if err != nil {
-		t.Fatalf("Revision unsealed: %v", err)
+		t.Fatalf("TickState unsealed: %v", err)
 	}
-	d.tickPassed["unsealed"] = unsealedRev
+	d.tickPassed["unsealed"] = unsealedState.Rev
 	if rev, skip := d.doneTickSkip(load("unsealed")); skip || rev == "" {
 		t.Errorf("unsealed round: (rev %q, skip %v), want the full path: the seal may still be waiting on a clock or the cap", rev, skip)
 	}
@@ -364,15 +402,15 @@ func TestDoneTickSkipRefusesEveryOtherBinding(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendLog: %v", err)
 	}
-	admitRev, err := rt.Store.Revision("openadmit")
+	admitState, err := rt.Store.TickState("openadmit")
 	if err != nil {
-		t.Fatalf("Revision openadmit: %v", err)
+		t.Fatalf("TickState openadmit: %v", err)
 	}
 	if err := rt.Store.AdmitIndex("openadmit", 0); err != nil {
 		t.Fatalf("AdmitIndex: %v", err)
 	}
-	d.tickPassed["openadmit"] = admitRev
-	if rev, skip := d.doneTickSkip(load("openadmit")); skip || rev != admitRev {
+	d.tickPassed["openadmit"] = admitState.Rev
+	if rev, skip := d.doneTickSkip(load("openadmit")); skip || rev != admitState.Rev {
 		t.Errorf("admitted payload: (rev %q, skip %v), want the full path on the live count alone", rev, skip)
 	}
 

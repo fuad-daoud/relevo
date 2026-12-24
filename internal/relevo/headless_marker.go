@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
-	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/reporttail"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -145,7 +144,7 @@ func holdReaderOnMarker(ctx context.Context, rt Runtime, b store.Binding) (prese
 // appearing inside one tick is handled by one implementation. closed and
 // gating are the two bools reported: a read with no marker comes back
 // unchanged with both false.
-func markerClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, markerNote string, wantVerify bool) (store.Binding, bool, bool, error) {
+func markerClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, markerNote string) (store.Binding, bool, bool, error) {
 	out, note, closed, gating, done, err := markerCloseReader(ctx, rt, tx, b, entries, markerNote)
 	if err != nil {
 		return b, false, false, err
@@ -159,7 +158,7 @@ func markerClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	if holdWriterOnMarker(ctx, rt, out) {
 		return out, false, false, nil
 	}
-	next, closed, gating, rec, err := markerCloseVerify(ctx, rt, tx, out, entries, note, wantVerify)
+	next, closed, gating, rec, err := markerCloseVerify(ctx, rt, tx, out, entries, note)
 	if err != nil {
 		return next, closed, gating, err
 	}
@@ -204,8 +203,7 @@ func markerCloseReader(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 // sequence: the served-round record, the scope end, the verify consult and
 // the delivery. rec is the gate record the repair below reads; it is nil on
 // the paths that return before the close.
-func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, markerNote string, wantVerify bool) (next store.Binding, closed, gating bool, rec *store.GateRecord, err error) {
-	base := b.RoundBaselineTree
+func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, markerNote string) (next store.Binding, closed, gating bool, rec *store.GateRecord, err error) {
 	next, closed, gating, rec, err = closeOnMarker(ctx, rt, tx, b, entries, markerNote)
 	if err != nil {
 		return b, false, false, nil, err
@@ -218,7 +216,6 @@ func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	if next.Owner != "" && rt.CloseServedRound != nil {
 		next = rt.CloseServedRound(ctx, rt, next)
 	}
-	next.Builder = clearProcess(next.Builder)
 	// A runner that wrote its marker and died inside the same tick is gone;
 	// end its scope now, best effort. A live runner is left to its own
 	// supervisor, and the scope check leads so a scopes-off close pays for no
@@ -229,12 +226,8 @@ func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	next.StalledSince = time.Time{}
 	// Verify starts after the gate and before the mastermind is told, as the
 	// pane path orders it, so the reviewer sees the gate's output.
-	if wantVerify && next.Shape != store.ShapeReader {
-		gateLogPath := ""
-		if rec != nil {
-			gateLogPath = rec.LogPath
-		}
-		next, err = consult.StartVerify(ctx, consultDeps(rt), tx, next, closedRound, consult.VerifyDiffCommand(base, next.RoundClosedTree), gateLogPath)
+	if next.OwedVerify != "" {
+		next, err = payVerify(ctx, rt, tx, next, closedRound, rec)
 		if err != nil {
 			return next, true, false, nil, err
 		}
@@ -246,12 +239,19 @@ func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	return next, true, false, rec, nil
 }
 
-// markerCloseRepair runs the repair decision after a marked close: a halt the
-// environment gate owes, then a failing gate's repair round. b is the binding
-// as the tick read it, naming the member and round the wiring decided on;
-// next is the closed binding the repair stages onto.
+// markerCloseRepair runs the repair decision after a marked close. b is the binding
+// as the tick read it, naming the member and round the wiring decided on; next is the
+// closed binding the repair stages onto.
 func markerCloseRepair(ctx context.Context, rt Runtime, tx *store.Tx, b, next store.Binding, rec *store.GateRecord) (store.Binding, bool, bool, error) {
-	closedRound := b.Round
+	next, err := payRepair(ctx, rt, tx, b.Name, b.Round, next, rec)
+	return next, true, false, err
+}
+
+// payRepair carries out the repair decision that the close of closedRound owes: a halt
+// the environment gate owes, then a failing gate's repair round. It clears the mark of
+// it on next, so the save of what it decided is the one that ends it.
+func payRepair(ctx context.Context, rt Runtime, tx *store.Tx, name string, closedRound int, next store.Binding, rec *store.GateRecord) (store.Binding, error) {
+	next.OwedRepair = 0
 	// The report is queued; a failing gate may now open round N+1, exactly as
 	// Send would. A chain member's red gate is the chain's to spend: the
 	// wiring already decided this tick whether a repair can run, on this
@@ -262,23 +262,19 @@ func markerCloseRepair(ctx context.Context, rt Runtime, tx *store.Tx, b, next st
 	// halted, blocked or unstructured halts the chain instead, whatever its
 	// gate says.
 	if halted, ok, herr := housekeep.HaltOnEnvironmentGate(ctx, HousekeepDeps(rt), tx, next, rec, closedRound); ok || herr != nil {
-		return halted, true, false, herr
+		return halted, herr
 	}
 	if rec != nil && rec.Result == "fail" && next.Regate > 0 && next.State != store.StateNeedsYou {
 		repair := true
-		if chain.OwnsMember(tx, b.Name) {
+		if chain.OwnsMember(tx, name) {
 			repair, _ = repairDecision(next, gateSignature(rt.Store.ReadFile, rec.LogPath))
-			repair = repair && closedReportOutcome(tx, b.Name, closedRound) == reporttail.OutcomeDone
+			repair = repair && closedReportOutcome(tx, name, closedRound) == reporttail.OutcomeDone
 		}
 		if repair {
-			var err error
-			next, err = startRepairRound(ctx, rt, tx, next, *rec, closedRound)
-			if err != nil {
-				return next, true, false, err
-			}
+			return startRepairRound(ctx, rt, tx, next, *rec, closedRound)
 		}
 	}
-	return next, true, false, nil
+	return next, nil
 }
 
 // closedReportOutcome is the outcome the just-closed round's report entry

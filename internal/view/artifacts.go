@@ -22,11 +22,24 @@ type ArtifactFile struct {
 	MTime time.Time `json:"mtime"`
 }
 
-// RoundArtifacts is the listing without the Runtime, so a caller that
-// already holds a *store.Store (the daemon's seal pass) can list the same
-// files.
+// RoundArtifacts lists round's artifact files in the directory of actor: those of the
+// live binding name, or of the one that left the live list last.
 func RoundArtifacts(st *store.Store, name string, round int, actor, output string) ([]ArtifactFile, error) {
-	rels, err := ArtifactRels(st, name, round, actor)
+	_, err := st.Load(name)
+	if errors.Is(err, store.ErrNotFound) {
+		removed, found, rerr := st.Removed(name)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !found {
+			return nil, fmt.Errorf("binding %q not found (live or archived): %w", name, store.ErrNotFound)
+		}
+		return SavedArtifacts(st, removed.RecordID, round, actor, output)
+	}
+	if err != nil {
+		return nil, err
+	}
+	rels, err := artifactRels(st, name, round, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -46,48 +59,46 @@ func RoundArtifacts(st *store.Store, name string, round int, actor, output strin
 	return out, nil
 }
 
-// ArtifactRels lists the Rel names of round's artifact files for actor in
-// binding name, from the live binding or the newest archived record.
-func ArtifactRels(st *store.Store, name string, round int, actor string) ([]string, error) {
-	prefix := fmt.Sprintf("%03d-%s/", round, actor)
-
-	var names []string
-	if _, err := st.Load(name); err == nil {
-		all, lerr := st.RoundFiles(name)
-		if lerr != nil {
-			return nil, lerr
-		}
-		names = all
-	} else if errors.Is(err, store.ErrNotFound) {
-		archived, aerr := st.ListArchived()
-		if aerr != nil {
-			return nil, aerr
-		}
-		recordID := ""
-		for i := range archived {
-			if archived[i].Binding.Name == name {
-				recordID = archived[i].RecordID
-			}
-		}
-		if recordID == "" {
-			return nil, fmt.Errorf("binding %q not found (live or archived): %w", name, store.ErrNotFound)
-		}
-		sealed, lerr := st.ArchivedFiles(recordID)
-		if lerr != nil {
-			return nil, lerr
-		}
-		names = sealed
-	} else {
+// SavedArtifacts is RoundArtifacts for the binding with this id, live or not: what was
+// saved of it, whoever has its name now.
+func SavedArtifacts(st *store.Store, id string, round int, actor, output string) ([]ArtifactFile, error) {
+	files, err := st.SavedFiles(id)
+	if err != nil {
 		return nil, err
 	}
+	out := make([]ArtifactFile, 0, len(files))
+	for _, f := range files {
+		if rel, ok := artifactRel(f.Name, round, actor); ok {
+			out = append(out, ArtifactFile{Rel: rel, Size: f.Bytes, MTime: f.MTime})
+		}
+	}
+	SortArtifacts(out, output)
+	return out, nil
+}
 
+// ArtifactName is the round file name of rel in round's artifact directory of actor.
+func ArtifactName(round int, actor, rel string) string {
+	return fmt.Sprintf("%03d-%s/%s", round, actor, rel)
+}
+
+// artifactRel undoes ArtifactName, for a file that is in that directory.
+func artifactRel(name string, round int, actor string) (string, bool) {
+	rel, ok := strings.CutPrefix(name, ArtifactName(round, actor, ""))
+	return rel, ok && rel != ""
+}
+
+// artifactRels lists the Rel names of round's artifact files for actor in the live
+// binding name.
+func artifactRels(st *store.Store, name string, round int, actor string) ([]string, error) {
+	names, err := st.RoundFiles(name)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]string, 0, len(names))
 	for _, n := range names {
-		rel, ok := strings.CutPrefix(n, prefix)
-		if !ok || rel == "" {
-			continue
+		if rel, ok := artifactRel(n, round, actor); ok {
+			out = append(out, rel)
 		}
-		out = append(out, rel)
 	}
 	return out, nil
 }
@@ -131,7 +142,7 @@ func ArtifactDirSize(st *store.Store, b store.Binding, round int) (int64, error)
 
 // ArtifactCapExceeded reports whether round's artifact directory is over
 // artifactMaxBytes. A size that cannot be read is logged and treated as under
-// the cap: a read failure must never block a seal or a close.
+// the cap: a read failure must never block a close.
 func ArtifactCapExceeded(st *store.Store, b store.Binding, round int, artifactMaxBytes int64) (bool, int64) {
 	total, err := ArtifactDirSize(st, b, round)
 	if err != nil {
@@ -143,7 +154,7 @@ func ArtifactCapExceeded(st *store.Store, b store.Binding, round int, artifactMa
 
 // ArtifactCapReason is the NEEDS YOU reason for an artifact directory over cap.
 func ArtifactCapReason(total, cap int64) string {
-	return fmt.Sprintf("artifacts over the cap: %s > %d MB; raise policy.artifact_max_mb to seal them",
+	return fmt.Sprintf("artifacts over the cap: %s > %d MB; all of them are saved. Check that the round should write that much, or raise policy.artifact_max_mb",
 		FormatMB(total), cap/(1<<20))
 }
 

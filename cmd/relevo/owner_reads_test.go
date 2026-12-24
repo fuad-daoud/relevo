@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/tmpdir"
@@ -78,23 +78,21 @@ func seedServeOwnerState(t *testing.T, label string) (*store.Store, string) {
 		t.Fatalf("DefaultRoot: %v", err)
 	}
 	serveRoot := filepath.Join(root, "serve")
-	d, err := openDB(filepath.Join(root, "relevo.db"))
+	d, err := openDB(root)
 	if err != nil {
 		t.Fatalf("openDB: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 
-	// The enrolled clients are machine-local, so the fixture reads the file the
-	// serve verbs enroll into.
-	clients, err := serve.LoadClients(d.LocalOrSelf())
+	clients, err := serve.LoadClients(d)
 	if err != nil {
 		t.Fatalf("LoadClients: %v", err)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	cl, err := clients.Add(label, remote.MarshalPublic(kp.Public, label), "", time.Now())
+	cl, err := clients.Add(label, keys.MarshalPublic(kp.Public, label), time.Now())
 	if err != nil {
 		t.Fatalf("clients.Add: %v", err)
 	}

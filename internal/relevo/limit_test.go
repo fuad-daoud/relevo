@@ -228,6 +228,10 @@ func TestGateOnLimitWithAPassedResetEndsInNeedsYou(t *testing.T) {
 		if got.RoundSwitches != i {
 			t.Errorf("switch %d: RoundSwitches = %d, want %d", i, got.RoundSwitches, i)
 		}
+		// The tick saves what the switch returned.
+		if err := rt.Store.WithLock(func(tx *store.Tx) error { return tx.Save(got) }); err != nil {
+			t.Fatal(err)
+		}
 		b = got
 	}
 
@@ -416,9 +420,9 @@ func TestGateOnLimit(t *testing.T) {
 	t.Run("ledger write failure", func(t *testing.T) {
 		fr := newFakeRunner()
 		rt, b := gateOnLimitSetup(t, fr)
-		// A KV whose ledger put fails: the record cannot be written, so the
+		// A store whose write fails: the record cannot be written, so the
 		// switch must proceed anyway.
-		rt.Gates = failPutKV{inner: rt.Gates, key: "ledger"}
+		rt.Gates = failRecordGates{rt.Gates}
 
 		_, _, handled, err := gateHeadless(t, rt, b, gateFixtureLine, 0, false)
 		if err != nil {

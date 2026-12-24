@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/store/storetest"
@@ -49,44 +50,21 @@ func seedReadVerbStore(t *testing.T) (*store.Store, relevo.Runtime, []store.LogE
 	return s, relevo.Runtime{Store: s, Now: time.Now}, log
 }
 
-// assertIngestMirrorEmpty asserts that the database at path holds no ingest
-// mirror rows: binding, event and round are all empty. A database that does
-// not exist passes too, since these verbs must not create one. relevo.db is
-// the store's own record file, which the fixture's Save creates, and these
-// read verbs must still write nothing into the ingest mirror.
-func assertIngestMirrorEmpty(t *testing.T, path string) {
+// requireNoWrites fails when a row of the store's database changed.
+func requireNoWrites(t *testing.T, writes *dbtest.Writes) {
 	t.Helper()
-
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		t.Fatalf("stat %s: %v", path, err)
-	}
-	d, err := openDB(path)
-	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
-	}
-	defer func() { _ = d.Close() }()
-
-	stats, err := d.Stats()
-	if err != nil {
-		t.Fatalf("Stats: %v", err)
-	}
-	for _, tbl := range []string{"binding", "event", "round"} {
-		if n := stats.Rows[tbl]; n != 0 {
-			t.Errorf("ingest mirror %s has %d rows, want 0", tbl, n)
-		}
+	if got := writes.Rows(t); len(got) != 0 {
+		t.Errorf("a read wrote %v, want nothing", got)
 	}
 }
 
 // TestPrintLogAndPrintShowWriteNothing pins the read-only contract at the
 // helper level: with markViewed=false the same text a client verb prints
-// comes out, no viewed mark appears, and printShow with allowDB=false
-// creates no database. markViewed=true is the control that proves the
+// comes out, no viewed mark appears, and no row of the database changes. markViewed=true is the control that proves the
 // assertion can fail.
 func TestPrintLogAndPrintShowWriteNothing(t *testing.T) {
 	s, rt, log := seedReadVerbStore(t)
+	writes := dbtest.CountWrites(t, s.StoresDir())
 
 	stdout, _, err := captureOutput(t, func() error {
 		return printLog(rt, "api", 0, 0, false, false, false)
@@ -118,7 +96,7 @@ func TestPrintLogAndPrintShowWriteNothing(t *testing.T) {
 	if _, ok := s.ViewedAt("api"); ok {
 		t.Error("printShow with markViewed=false must not stamp .viewed")
 	}
-	assertIngestMirrorEmpty(t, s.DBPath())
+	requireNoWrites(t, writes)
 
 	// Control: markViewed=true does stamp, so the assertion above is not
 	// passing for want of a sidecar either way.
@@ -130,17 +108,21 @@ func TestPrintLogAndPrintShowWriteNothing(t *testing.T) {
 	if _, ok := s.ViewedAt("api"); !ok {
 		t.Error("printLog with markViewed=true must stamp .viewed (the control)")
 	}
+	if len(writes.Rows(t)) == 0 {
+		t.Error("the stamp is no recorded write; the recorder may be dead")
+	}
 }
 
 // TestPrintShowAllowDBFalseRefusesAnUnknownName pins the other half of
 // allowDB=false: a binding that is not live is store.ErrNotFound, not a
-// database read that would create relevo.db as a side effect.
+// read of the history.
 func TestPrintShowAllowDBFalseRefusesAnUnknownName(t *testing.T) {
 	s, rt, _ := seedReadVerbStore(t)
+	writes := dbtest.CountWrites(t, s.StoresDir())
 
 	err := printShow(rt, relevo.ShowOptions{Name: "nosuch", Section: relevo.ShowReport}, false, false, "")
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("printShow(allowDB=false) on an unknown name = %v, want store.ErrNotFound", err)
 	}
-	assertIngestMirrorEmpty(t, s.DBPath())
+	requireNoWrites(t, writes)
 }

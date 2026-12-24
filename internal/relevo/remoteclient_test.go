@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -14,13 +15,13 @@ import (
 func TestNewRemoteClient(t *testing.T) {
 	t.Parallel()
 
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
-		t.Fatalf("remote.Generate: %v", err)
+		t.Fatalf("keys.Generate: %v", err)
 	}
-	pem, err := remote.MarshalPrivate(kp)
+	pem, err := keys.MarshalPrivate(kp)
 	if err != nil {
-		t.Fatalf("remote.MarshalPrivate: %v", err)
+		t.Fatalf("keys.MarshalPrivate: %v", err)
 	}
 	servers := remote.Servers{"zen": {URL: "https://zen:7777", Fingerprint: "sha256:00"}}
 

@@ -951,3 +951,70 @@ func TestRunPushStateLineWaitsForEntryAck(t *testing.T) {
 		t.Fatal("RunPush did not return after its context was cancelled")
 	}
 }
+
+// refreshGateClaims holds the holder's first claim refresh inside Write until
+// the test releases it, so a test can end the holder while that write is in
+// flight.
+type refreshGateClaims struct {
+	guardedClaimStore
+	writes     int
+	refreshing chan struct{}
+	release    chan struct{}
+}
+
+func (r *refreshGateClaims) Write(c Claim, now time.Time) error {
+	r.mu.Lock()
+	r.writes++
+	refresh := r.writes == 2
+	r.mu.Unlock()
+	if refresh {
+		close(r.refreshing)
+		<-r.release
+	}
+	return r.guardedClaimStore.Write(c, now)
+}
+
+// TestRunPushWaitsForItsRefreshBeforeRemovingTheClaim pins the holder's exit
+// order: a refresh still writing when the holder is cancelled finishes before
+// the claim is removed and RunPush returns, so the removed claim is not
+// written back and nothing of the holder writes after it returned.
+func TestRunPushWaitsForItsRefreshBeforeRemovingTheClaim(t *testing.T) {
+	t.Parallel()
+
+	rt := routeRuntime(t)
+	claims := &refreshGateClaims{refreshing: make(chan struct{}), release: make(chan struct{})}
+	rt.Channels = claims
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- RunPush(ctx, rt, testClaimMasterMind, io.Discard) }()
+
+	select {
+	case <-claims.refreshing:
+	case <-time.After(pushRefreshEvery + 5*time.Second):
+		close(claims.release)
+		t.Fatal("the holder never refreshed its claim")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		close(claims.release)
+		t.Fatalf("RunPush returned (err %v) while its claim refresh was still writing", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	close(claims.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunPush: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunPush did not return after its refresh finished")
+	}
+	if c, err := claims.Live(testClaimMasterMind, rt.Now()); err != nil || c != nil {
+		t.Errorf("claim after the holder returned = %+v (err %v), want it removed", c, err)
+	}
+}

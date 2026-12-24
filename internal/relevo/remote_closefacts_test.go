@@ -66,9 +66,7 @@ func TestServerUnmarkedCloseWaitsAsUnmarked(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &catchUpAck{
-			Server: "zen", Name: b.Name, Round: closed, BindingRound: cur.Round, View: view,
-		})
+		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &closedRound{View: view})
 		return err
 	}); err != nil {
 		t.Fatalf("applyCatchUpReport: %v", err)
@@ -124,9 +122,7 @@ func TestServerMarkedCloseStillWaitsAsClosed(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &catchUpAck{
-			Server: "zen", Name: b.Name, Round: closed, BindingRound: cur.Round, View: view,
-		})
+		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &closedRound{View: view})
 		return err
 	}); err != nil {
 		t.Fatalf("applyCatchUpReport: %v", err)
@@ -176,9 +172,7 @@ func TestPreNoteServerStillWaitsAsClosed(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &catchUpAck{
-			Server: "zen", Name: b.Name, Round: closed, BindingRound: cur.Round, View: view,
-		})
+		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &closedRound{View: view})
 		return err
 	}); err != nil {
 		t.Fatalf("applyCatchUpReport: %v", err)
@@ -219,7 +213,7 @@ func TestServedViewCarriesReportNoteAndSwitchHistory(t *testing.T) {
 
 	b := store.Binding{
 		Name: "shop", Owner: "alice", Round: 2,
-		Serve: &store.ServeFacts{ClosedRound: 1, AckedRound: 0},
+		Serve: &store.ServeFacts{ClosedRound: 1, ConfirmedRound: 0},
 	}
 	view := ServedView(b, entries, "rec-1", "install-1")
 	if view.ReportNote != "unmarked" {
@@ -425,9 +419,7 @@ func remoteCloseReport(t *testing.T, serverSwitches ...string) string {
 		if err != nil {
 			return err
 		}
-		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &catchUpAck{
-			Server: "zen", Name: b.Name, Round: closed, BindingRound: cur.Round, View: view,
-		})
+		_, err = applyCatchUpReport(context.Background(), rt, tx, cur, &closedRound{View: view})
 		return err
 	}); err != nil {
 		t.Fatalf("applyCatchUpReport: %v", err)

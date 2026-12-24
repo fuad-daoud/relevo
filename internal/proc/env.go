@@ -17,8 +17,9 @@ var TmpDirEnv = []string{"TMPDIR", "GOTMPDIR"}
 // own secret and identities, not the harness's provider credentials. The
 // identity names are denied so a spawned child cannot inherit a MasterMind,
 // planner or runner it is not: a round's own marker is appended after this
-// filter and therefore survives, while a parent's stale one cannot shadow it.
-var DeniedEnv = []string{"TYPESAFE_API_KEY", "RELEVO_MASTERMIND", "RELEVO_PLANNER", "RELEVO_RUNNER", "RELEVO_BASE"}
+// filter and therefore survives, while a parent's stale one cannot shadow it. A
+// parent's token would name two processes.
+var DeniedEnv = []string{"TYPESAFE_API_KEY", "RELEVO_MASTERMIND", "RELEVO_PLANNER", "RELEVO_RUNNER", spawn.TokenEnv, "RELEVO_BASE"}
 
 // ChildEnv returns parent with every denied name removed, then extra appended
 // verbatim. A name matches as "NAME=..." or exactly "NAME"; extra is not

@@ -65,7 +65,7 @@ func TestStartRoundPromptCopy(t *testing.T) {
 	launchPromptText := fmt.Sprintf("relevo: round 1\nRead: %s\nReport to: out\n", origPath)
 	copyPath := rt.Store.PromptCopyPath(b.Name, b.Round)
 
-	_, err := startRound(context.Background(), rt, nil, b, launchPromptText, false)
+	_, err := startSaved(rt, b, launchPromptText, false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestStartRoundPromptCopy(t *testing.T) {
 	copyPath2 := rt.Store.PromptCopyPath(b.Name, b.Round)
 	launchPrompt2 := fmt.Sprintf("relevo: round 2\nRead: %s\nReport to: out\n", origPath2)
 
-	_, err = startRound(context.Background(), rt, nil, b, launchPrompt2, false)
+	_, err = startSaved(rt, b, launchPrompt2, false)
 	if err != nil {
 		t.Fatalf("startRound read: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestStartRoundPromptCopy(t *testing.T) {
 	copyPath3 := rt.Store.PromptCopyPath(b.Name, b.Round)
 	launchPrompt3 := fmt.Sprintf("relevo: round 3\nRead: %s\nReport to: out\n", origPath3)
 
-	_, err = startRound(context.Background(), rt, nil, b, launchPrompt3, true)
+	_, err = startSaved(rt, b, launchPrompt3, true)
 	if err != nil {
 		t.Fatalf("startRound yolo: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestStartRoundPromptCopy(t *testing.T) {
 	copyPath4 := rt.Store.PromptCopyPath(b.Name, b.Round)
 	launchPrompt4 := fmt.Sprintf("relevo: round 4\nRead: %s\nReport to: out\n", origPath4)
 
-	_, err = startRound(context.Background(), rt, nil, b, launchPrompt4, false)
+	_, err = startSaved(rt, b, launchPrompt4, false)
 	if err != nil {
 		t.Fatalf("startRound harness: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestStartRoundPromptCopy(t *testing.T) {
 	copyPathClaude := rt.Store.PromptCopyPath(bClaude.Name, bClaude.Round)
 	launchClaude := fmt.Sprintf("relevo: round 1\nRead: %s\nReport to: out\n", origPathClaude)
 
-	_, err = startRound(context.Background(), rt, nil, bClaude, launchClaude, false)
+	_, err = startSaved(rt, bClaude, launchClaude, false)
 	if err != nil {
 		t.Fatalf("startRound claude read: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestResumeAndSecondStartRoundRewritesCopy(t *testing.T) {
 	copyPath := rt.Store.PromptCopyPath(b.Name, b.Round)
 
 	// First start: copy created
-	_, err := startRound(context.Background(), rt, nil, b, launchPromptText, false)
+	_, err := startSaved(rt, b, launchPromptText, false)
 	if err != nil {
 		t.Fatalf("first startRound: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestResumeAndSecondStartRoundRewritesCopy(t *testing.T) {
 	}
 
 	// Second startRound for the same round (relaunch / switch)
-	_, err = startRound(context.Background(), rt, nil, b, launchPromptText, false)
+	_, err = startSaved(rt, b, launchPromptText, false)
 	if err != nil {
 		t.Fatalf("second startRound: %v", err)
 	}
@@ -278,7 +278,7 @@ func TestResumeAndSecondStartRoundRewritesCopy(t *testing.T) {
 	}
 
 	// resumeRound for the same round
-	_, err = resumeRound(context.Background(), rt, nil, b, "test-session-id", launchPromptText, false)
+	_, err = resumeSaved(rt, b, "test-session-id", launchPromptText, false)
 	if err != nil {
 		t.Fatalf("resumeRound: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestStartRoundPlantedSymlinkRefused(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	_, err := startRound(context.Background(), rt, nil, b, launchPromptText, false)
+	_, err := startSaved(rt, b, launchPromptText, false)
 	if err != nil {
 		t.Fatalf("startRound: %v", err)
 	}

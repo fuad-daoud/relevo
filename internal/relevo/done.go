@@ -8,7 +8,6 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/delivery"
-	"github.com/fuad-daoud/relevo/internal/hooks"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -63,6 +62,9 @@ func Done(ctx context.Context, rt Runtime, name string) (DoneResult, error) {
 		if err := chain.RefuseRunningMember(tx, name); err != nil {
 			return err
 		}
+		if err := refuseUnsettled(tx, name); err != nil {
+			return err
+		}
 
 		// A served binding still queued has no process to stop and no
 		// completed round to hand back; refuse the same way the wire does, so
@@ -115,6 +117,9 @@ func doneRemoteClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 		}
 		view, derr := rt.Remote.Done(ctx, b.Builder.Server, b.Name)
 		if derr != nil {
+			if refused := unsettledFromWire(derr, ErrStartUnsettled); refused != nil {
+				return "", "", refused
+			}
 			var httpErr *client.HTTPError
 			if errors.As(derr, &httpErr) && httpErr.Status == 409 {
 				return "", "", fmt.Errorf("round %d is running on %s; relevo stop %s to stop it and keep the binding, or relevo unbind %s to drop it", b.Round, b.Builder.Server, b.Name, b.Name)
@@ -188,6 +193,8 @@ func doneSettleWorktree(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 		return DoneResult{}, err
 	}
 	b.State = store.StateDone
+	// A finished binding starts nothing more, so what its last close owed ends here.
+	b = b.WithoutOwedSteps()
 
 	// A headless round's process is stopped here: the
 	// mastermind has declared the work finished, so a builder still
@@ -196,13 +203,24 @@ func doneSettleWorktree(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 	// the pid stays on the endpoint so the human can find it.
 	pid, stopErr := stopProcess(ctx, rt, b, "done")
 	if stopErr == nil {
-		b.Builder = clearProcess(b.Builder)
+		b.Builder = b.Builder.WithoutProcess()
 		if pid != 0 {
 			b = abandonSession(b)
 		}
 	}
 
-	if err := tx.Save(b); err != nil {
+	// The stop is recorded in the ledger in the same shape relevo stop
+	// uses (closeStopped), with no log marker: the round's own record of
+	// why the process went away is here. It is one save with the state, because the round
+	// ends by it and what is told of a finished round should be all of it.
+	var stopped []store.LogEntry
+	if stopErr == nil && oldState != store.StateDone && (pid != 0 || roundOpen) {
+		stopped = append(stopped, store.LogEntry{
+			TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind,
+			Kind: store.KindStop, Note: "stopped/done", Confirmed: true,
+		})
+	}
+	if err := tx.SaveWithLog(b, stopped...); err != nil {
 		return DoneResult{}, err
 	}
 
@@ -210,29 +228,6 @@ func doneSettleWorktree(ctx context.Context, rt Runtime, tx *store.Tx, b store.B
 	// human's "this binding is finished", so nothing of it is left behind.
 	removeReaderScratch(ctx, rt, b, b.Round)
 	housekeep.RemoveRoundTmp(HousekeepDeps(rt), b, b.Round)
-
-	// The stop is recorded in the ledger in the same shape relevo stop
-	// uses (closeStopped), with no log marker: the round's own record of
-	// why the process went away is here.
-	if stopErr == nil && oldState != store.StateDone && (pid != 0 || roundOpen) {
-		if err := tx.AppendLog(b.Name, store.LogEntry{
-			TS: rt.Now().UTC(), Round: b.Round, Direction: store.DirToMasterMind,
-			Kind: store.KindStop, Note: "stopped/done", Confirmed: true,
-		}); err != nil {
-			return DoneResult{}, err
-		}
-	}
-
-	if rt.Hooks != nil && oldState != store.StateDone {
-		rt.Hooks.Dispatch(ctx, hooks.Event{
-			Type:      hooks.EventStateChanged,
-			BindingID: b.Name,
-			State:     string(store.StateDone),
-			OldState:  string(oldState),
-			Round:     b.Round,
-			Timestamp: rt.Now().UTC(),
-		})
-	}
 
 	out.Branch = b.Branch
 	switch {

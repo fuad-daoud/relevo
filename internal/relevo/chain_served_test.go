@@ -1,11 +1,15 @@
 package relevo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,12 +35,24 @@ func servedChainRuntime(t *testing.T) (Runtime, *fakeGit, *fakeRunner) {
 }
 
 // servedChainRequest is the wire request a server's HTTP layer would build for
-// name: one plan, the default actors and no security phase.
-func servedChainRequest(name string) ServedChainRequest {
+// name: one plan, the default workflow with params on it, and what rt's own
+// config says every actor of it runs with.
+func servedChainRequest(t *testing.T, rt Runtime, name string, params map[string]string) ServedChainRequest {
+	t.Helper()
+	return servedWorkflowRequest(t, rt, name, "default", params, nil)
+}
+
+// servedWorkflowRequest is servedChainRequest for the shipped workflow wf, with
+// the candidates a person named by actor.
+func servedWorkflowRequest(t *testing.T, rt Runtime, name, wf string, params, named map[string]string) ServedChainRequest {
+	t.Helper()
+	body := postedWorkflow(t, wf, params)
 	return ServedChainRequest{
 		Name:        name,
 		Plans:       []string{"build it"},
-		Settings:    remote.ChainSettings{MaxCorrections: 2, ReviewerActor: "reviewer", PlannerActor: "lite-planner"},
+		Workflow:    body,
+		Settings:    sentRounds(t, rt, body, named),
+		Named:       slices.Sorted(maps.Keys(named)),
 		Feature:     "auth",
 		Owner:       "alice",
 		Bare:        "/bare/" + name + ".git",
@@ -45,6 +61,97 @@ func servedChainRequest(name string) ServedChainRequest {
 		AuthorName:  "Test User",
 		AuthorEmail: "test@example.com",
 	}
+}
+
+// sentRounds is what a machine with rt's config sends for the workflow body.
+func sentRounds(t *testing.T, rt Runtime, body []byte, named map[string]string) remote.ChainRoundSettings {
+	t.Helper()
+	def, err := workflow.Parse(body)
+	if err != nil {
+		t.Fatalf("parse workflow: %v", err)
+	}
+	rounds, err := buildChainRounds(rt, def, named, nil)
+	if err != nil {
+		t.Fatalf("buildChainRounds: %v", err)
+	}
+	return rounds
+}
+
+// servedResume resumes a chain the way the machine that sent it asks for it: its
+// current settings for the workflow params leave, and the candidates it names by
+// actor.
+func servedResume(t *testing.T, rt Runtime, name string, params, named map[string]string) (ChainResult, error) {
+	t.Helper()
+	def, err := chain.WorkflowDef(chainStoredRow(t, rt, name))
+	if err != nil {
+		t.Fatalf("WorkflowDef: %v", err)
+	}
+	if def, err = workflow.WithParams(def, params); err != nil {
+		t.Fatalf("WithParams: %v", err)
+	}
+	body, err := json.Marshal(def)
+	if err != nil {
+		t.Fatalf("marshal workflow: %v", err)
+	}
+	return ChainResume(context.Background(), rt, ResumeOptions{
+		Name: name, Params: params, Rounds: sentRounds(t, rt, body, named), Named: slices.Sorted(maps.Keys(named)),
+	})
+}
+
+// postedWorkflow is the workflow a client posts for name: the shipped
+// definition with servedChainRequest's actors and then params on it, pruned as a
+// chain with no cleanup is.
+func postedWorkflow(t *testing.T, name string, params map[string]string) []byte {
+	t.Helper()
+	def, ok := workflow.Shipped(name)
+	if !ok {
+		t.Fatalf("no shipped workflow %q", name)
+	}
+	values := map[string]string{"reviewer": "reviewer", "planner": "lite-planner", "scan": "false", "max_corrections": "2"}
+	maps.Copy(values, params)
+	def, err := workflow.WithParams(def, values)
+	if err != nil {
+		t.Fatalf("WithParams: %v", err)
+	}
+	raw, err := json.Marshal(workflow.PruneEmptyCleanup(def))
+	if err != nil {
+		t.Fatalf("marshal %s: %v", name, err)
+	}
+	return raw
+}
+
+// TestServedChainPreflightRefusesAWorkflowThatIsNotShipped pins that a server
+// takes the shipped workflows alone: one an older client saved is refused
+// naming the two there are, and nothing is created.
+func TestServedChainPreflightRefusesAWorkflowThatIsNotShipped(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"custom", ""} {
+		rt, _, _ := servedChainRuntime(t)
+		req := servedChainRequest(t, rt, "shop", nil)
+		req.Workflow = fmt.Appendf(nil, `{"name":%q,"inputs":{"plans":"required","task":"none"},"params":{},"start":"build","steps":{"build":{"run":"builder","on":{"done":"done"}}}}`, name)
+		_, err := ServedChainPreflight(rt, req)
+		want := fmt.Sprintf("there is no workflow %q; the workflows are default and direct-fix", name)
+		if err == nil || err.Error() != want || !errors.Is(err, refusal.ErrRefused) {
+			t.Errorf("ServedChainPreflight(%q) = %v, want the refusal %q", name, err, want)
+		}
+		assertServedChainAbsent(t, rt, "shop")
+	}
+}
+
+// TestServedChainPreflightRefusesAShippedNameWithMoreInIt pins that a shipped
+// name does not carry a step this server cannot run past the check.
+func TestServedChainPreflightRefusesAShippedNameWithMoreInIt(t *testing.T) {
+	t.Parallel()
+
+	rt, _, _ := servedChainRuntime(t)
+	req := servedChainRequest(t, rt, "shop", nil)
+	req.Workflow = bytes.Replace(postedWorkflow(t, "default", nil), []byte(`"steps":{`), []byte(`"steps":{"split":{"fork":{},"on":{"joined":"done"}},`), 1)
+	_, err := ServedChainPreflight(rt, req)
+	if want := `workflow "default" has parts this relevo cannot run`; err == nil || err.Error() != want || !errors.Is(err, refusal.ErrRefused) {
+		t.Errorf("ServedChainPreflight = %v, want the refusal %q", err, want)
+	}
+	assertServedChainAbsent(t, rt, "shop")
 }
 
 // servedChainStart preflights and creates one served chain, returning what the
@@ -89,7 +196,7 @@ func TestServedChainPreflightRefusesBeforeAnythingExists(t *testing.T) {
 		if err := rt.Store.Save(store.Binding{Name: "shop-rev", CWD: "/repo", Round: 1}); err != nil {
 			t.Fatalf("seed the taken member: %v", err)
 		}
-		_, err := ServedChainPreflight(rt, servedChainRequest("shop"))
+		_, err := ServedChainPreflight(rt, servedChainRequest(t, rt, "shop", nil))
 		if err == nil || !strings.Contains(err.Error(), "shop-rev") {
 			t.Fatalf("err = %v, want the taken-member refusal", err)
 		}
@@ -102,8 +209,7 @@ func TestServedChainPreflightRefusesBeforeAnythingExists(t *testing.T) {
 		t.Parallel()
 
 		rt, _, _ := servedChainRuntime(t)
-		req := servedChainRequest("shop")
-		req.BuilderActor = "reviewer"
+		req := servedChainRequest(t, rt, "shop", map[string]string{"builder": "reviewer"})
 
 		_, err := ServedChainPreflight(rt, req)
 		if err == nil || !strings.Contains(err.Error(), `actor "reviewer" must be a writer actor, not a reader`) {
@@ -116,8 +222,8 @@ func TestServedChainPreflightRefusesBeforeAnythingExists(t *testing.T) {
 		t.Parallel()
 
 		rt, _, _ := servedChainRuntime(t)
-		req := servedChainRequest("shop")
-		req.Settings.ReviewerActor = "ghost"
+		req := servedChainRequest(t, rt, "shop", nil)
+		req.Workflow = postedWorkflow(t, "default", map[string]string{"reviewer": "ghost"})
 
 		_, err := ServedChainPreflight(rt, req)
 		if err == nil || !strings.Contains(err.Error(), "ghost") {
@@ -134,7 +240,7 @@ func TestServedChainPreflightRefusesAnArchivedName(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	req := servedChainRequest("shop")
+	req := servedChainRequest(t, rt, "shop", nil)
 	res := servedChainStart(t, rt, req)
 	for _, m := range res.Members {
 		if _, err := rt.Store.Archive(m.Name); err != nil {
@@ -186,13 +292,11 @@ func TestServedChainPreflightRefusesAnAllGatedMemberPick(t *testing.T) {
 	rt, _, _ := servedChainRuntime(t)
 	// Every actor in the chain fixture places testClaudeRef, whose provider
 	// is "test": one rate limit gates every member's only candidate.
-	if err := availability.SaveLedger(rt.Gates, availability.Ledger{Entries: []availability.Entry{
-		{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"},
-	}}); err != nil {
+	if err := rt.Gates.Record(availability.Entry{Kind: availability.RateLimited, Subject: "test", At: baseTime, Source: "planner"}); err != nil {
 		t.Fatalf("gate the only candidate's provider: %v", err)
 	}
 
-	_, err := ServedChainPreflight(rt, servedChainRequest("shop"))
+	_, err := ServedChainPreflight(rt, servedChainRequest(t, rt, "shop", nil))
 	if !errors.Is(err, resolve.ErrAllGated) {
 		t.Fatalf("err = %v, want the resolve.ErrAllGated refusal", err)
 	}
@@ -207,7 +311,7 @@ func TestServedChainCreateWritesTheChainAndMembersAtomically(t *testing.T) {
 	t.Parallel()
 
 	rt, _, fr := servedChainRuntime(t)
-	req := servedChainRequest("shop")
+	req := servedChainRequest(t, rt, "shop", nil)
 	res := servedChainStart(t, rt, req)
 
 	row := chainStoredRow(t, rt, "shop")
@@ -253,9 +357,7 @@ func TestServedChainCreateWritesTheChainAndMembersAtomically(t *testing.T) {
 		t.Parallel()
 
 		rt, _, _ := servedChainRuntime(t)
-		req := servedChainRequest("shop")
-		req.Settings.Security = true
-		req.Settings.SecurityActor = "security"
+		req := servedChainRequest(t, rt, "shop", map[string]string{"scan": "true", "security": "security"})
 		res := servedChainStart(t, rt, req)
 		if len(res.Members) != 4 {
 			t.Fatalf("members = %d, want 4 with the security phase on", len(res.Members))
@@ -270,7 +372,7 @@ func TestServedChainCreateWritesTheChainAndMembersAtomically(t *testing.T) {
 		t.Parallel()
 
 		rt, _, _ := servedChainRuntime(t)
-		req := servedChainRequest("shop")
+		req := servedChainRequest(t, rt, "shop", nil)
 		plan, err := ServedChainPreflight(rt, req)
 		if err != nil {
 			t.Fatalf("ServedChainPreflight: %v", err)
@@ -284,22 +386,21 @@ func TestServedChainCreateWritesTheChainAndMembersAtomically(t *testing.T) {
 			t.Fatal("ServedChainCreate = nil, want the transaction refusal")
 		}
 		assertServedChainAbsent(t, rt, "shop")
+		if _, err := os.Stat(rt.Store.ChainDir("shop")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the chain's folder exists after the failed create: %v", err)
+		}
 	})
 }
 
-// TestServedChainCreateMapsSettingsToDefaultParams pins the served create's
-// settings mapping: the wire settings land on the shipped default's params, so
-// the chain's stored definition is what its engine run reads.
-func TestServedChainCreateMapsSettingsToDefaultParams(t *testing.T) {
+// TestServedChainCreateStoresTheParamsItWasSent pins that the posted params are
+// what the chain's engine run reads and what its view shows as its settings.
+func TestServedChainCreateStoresTheParamsItWasSent(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	req := servedChainRequest("shop")
-	req.Settings.Security = true
-	req.Settings.SecurityActor = "security"
-	req.Settings.Gate = "make test"
-	req.Settings.Regate = 3
-	servedChainStart(t, rt, req)
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", map[string]string{
+		"scan": "true", "security": "security", "gate": "make test", "regate": "3",
+	}))
 
 	row := chainStoredRow(t, rt, "shop")
 	def, err := workflow.Parse(row.WorkflowJSON)
@@ -323,6 +424,17 @@ func TestServedChainCreateMapsSettingsToDefaultParams(t *testing.T) {
 	if got := def.Params["max_corrections"].Int; got != 2 {
 		t.Errorf("max_corrections = %d, want 2", got)
 	}
+	view, err := ServedChainView(rt, "shop", func(string) string { return "" }, "")
+	if err != nil {
+		t.Fatalf("ServedChainView: %v", err)
+	}
+	want := remote.ChainSettings{MaxCorrections: 2, ReviewerActor: "reviewer", PlannerActor: "lite-planner", SecurityActor: "security", Security: true, Gate: "make test", Regate: 3}
+	if view.Settings != want {
+		t.Errorf("view settings = %+v, want %+v", view.Settings, want)
+	}
+	if gate := chainBinding(t, rt, "shop").Gate; gate != "" {
+		t.Errorf("builder gate = %q, want none: the check is a step of the workflow", gate)
+	}
 }
 
 // TestServedMemberNamesMatchClientMirror pins the member names a served create
@@ -333,10 +445,7 @@ func TestServedMemberNamesMatchClientMirror(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	req := servedChainRequest("shop")
-	req.Settings.Security = true
-	req.Settings.SecurityActor = "security"
-	servedChainStart(t, rt, req)
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", map[string]string{"scan": "true", "security": "security"}))
 
 	row := chainStoredRow(t, rt, "shop")
 	def, err := workflow.Parse(row.WorkflowJSON)
@@ -352,7 +461,10 @@ func TestServedMemberNamesMatchClientMirror(t *testing.T) {
 		engineNames[m.Name] = m.Actor
 	}
 	mirrorNames := map[string]string{}
-	for _, m := range chainMembersFor(ChainOptions{Name: "shop"}, chainSettingsFromWire(req.Settings), RepoSettings{}) {
+	for _, m := range []chainMember{
+		{name: "shop", actor: "builder"}, {name: "shop-rev", actor: "reviewer"},
+		{name: "shop-plan", actor: "lite-planner"}, {name: "shop-sec", actor: "security"},
+	} {
 		mirrorNames[m.name] = m.actor
 	}
 	if !reflect.DeepEqual(engineNames, mirrorNames) {
@@ -372,7 +484,7 @@ func TestServedChainViewFillsLegacyFields(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 
 	// The row's legacy columns are overwritten so a view that read them would
 	// report the wrong position.
@@ -406,7 +518,7 @@ func TestServedChainReadersShareTheBuilderTree(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 
 	builder := chainBinding(t, rt, "shop")
 	if builder.Worktree != rt.Store.WorktreePath("shop") || builder.Branch != "relevo/shop" {
@@ -433,7 +545,7 @@ func TestServedChainMemberSendQueues(t *testing.T) {
 		t.Parallel()
 
 		rt, _, fr := servedChainRuntime(t)
-		servedChainStart(t, rt, servedChainRequest("shop"))
+		servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 
 		// The builder's close routes build -> check (empty, so green with no
 		// run) -> review, which queues the served reviewer's round.
@@ -489,7 +601,7 @@ func TestWorkflowDirtyServedWriterCloseHalts(t *testing.T) {
 	t.Parallel()
 
 	rt, fg, _ := servedChainRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 	fg.dirtyResult = true
 
 	var ev workflow.Event
@@ -530,7 +642,7 @@ func TestWorkflowCleanServedWriterCloseStillAdvances(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 
 	var ev workflow.Event
 	if err := rt.Store.WithLock(func(tx *store.Tx) error {
@@ -570,7 +682,7 @@ func TestServedChainEndQueuesNoDelivery(t *testing.T) {
 		t.Parallel()
 
 		rt, _, _ := servedChainRuntime(t)
-		servedChainStart(t, rt, servedChainRequest("shop"))
+		servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 
 		// The builder's close routes build -> check (empty, so green) ->
 		// review, and the reviewer's pass exhausts the one plan and finishes.
@@ -610,18 +722,16 @@ func TestServedChainEndQueuesNoDelivery(t *testing.T) {
 	})
 }
 
-// longServedChainRequest is servedChainRequest with seven plans, three
-// corrections and the security phase, so every member's scaled cap exceeds the
-// default.
-func longServedChainRequest(name string) ServedChainRequest {
-	req := servedChainRequest(name)
+// longServedChainRequest is servedChainRequest with seven plans and three
+// corrections, so every member's scaled cap exceeds the default. scan is whether
+// the security phase is on.
+func longServedChainRequest(t *testing.T, rt Runtime, name, scan string) ServedChainRequest {
+	t.Helper()
+	req := servedChainRequest(t, rt, name, map[string]string{"scan": scan, "security": "security", "max_corrections": "3"})
 	req.Plans = make([]string, 7)
 	for i := range req.Plans {
 		req.Plans[i] = "build it"
 	}
-	req.Settings.MaxCorrections = 3
-	req.Settings.Security = true
-	req.Settings.SecurityActor = "security"
 	return req
 }
 
@@ -631,10 +741,10 @@ func TestServedChainCreateGivesEveryMemberAScaledCap(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	req := longServedChainRequest("shop")
+	req := longServedChainRequest(t, rt, "shop", "true")
 	res := servedChainStart(t, rt, req)
 
-	set := chainSettingsFromWire(req.Settings)
+	set := chain.Settings{MaxCorrections: 3, Security: true, Regate: 1}
 	for name, part := range map[string]string{
 		"shop": chain.MemberBuilder, "shop-rev": chain.MemberReviewer,
 		"shop-plan": chain.MemberPlanner, "shop-sec": chain.MemberSecurity,
@@ -656,8 +766,7 @@ func TestServedChainResumeGivesAnAddedMemberAScaledCap(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	req := longServedChainRequest("shop")
-	req.Settings.Security = false
+	req := longServedChainRequest(t, rt, "shop", "false")
 	servedChainStart(t, rt, req)
 
 	builder := chainBinding(t, rt, "shop")
@@ -686,11 +795,11 @@ func TestServedChainResumeGivesAnAddedMemberAScaledCap(t *testing.T) {
 		t.Fatalf("halt the chain: %v", err)
 	}
 
-	if _, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop", Security: ptr(true)}); err != nil {
+	if _, err := servedResume(t, rt, "shop", map[string]string{"scan": "true"}, nil); err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}
 
-	want := chainMemberRoundCap(chain.MemberSecurity, len(req.Plans), chainSettingsFromWire(req.Settings))
+	want := chainMemberRoundCap(chain.MemberSecurity, len(req.Plans), chain.Settings{MaxCorrections: 3, Security: true, Regate: 1})
 	if want <= store.DefaultRoundCap {
 		t.Fatalf("test setup: want %d must exceed the default %d", want, store.DefaultRoundCap)
 	}
@@ -706,7 +815,7 @@ func TestServedChainResumeCreatesAServedSecurityMember(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 
 	// Free the builder's round so the resume has a member round to re-send:
 	// advance it, the shape a collected close leaves.
@@ -737,7 +846,7 @@ func TestServedChainResumeCreatesAServedSecurityMember(t *testing.T) {
 		t.Fatalf("halt the chain: %v", err)
 	}
 
-	if _, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop", Security: ptr(true)}); err != nil {
+	if _, err := servedResume(t, rt, "shop", map[string]string{"scan": "true"}, nil); err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}
 
@@ -790,7 +899,7 @@ func TestServedRoundFactsAreThatRounds(t *testing.T) {
 
 	b := store.Binding{
 		Name: "shop", Owner: "alice", Round: 2,
-		Serve: &store.ServeFacts{ClosedRound: 2, AckedRound: 0},
+		Serve: &store.ServeFacts{ClosedRound: 2, ConfirmedRound: 0},
 	}
 	view := ServedView(b, entries, "rec-1", "install-1")
 	if view.ClosedRound != 2 || view.ReportOutcome != "halted" || view.GateResult != "fail" ||
@@ -807,10 +916,10 @@ func TestServedChainViewCarriesRoundsAndTrace(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 
 	b := chainBinding(t, rt, "shop")
-	b.Serve.ClosedRound = 1
+	b.Serve.ClosedRound, b.Round = 1, 2
 	if err := rt.Store.Save(b); err != nil {
 		t.Fatalf("save the builder close: %v", err)
 	}
@@ -859,30 +968,14 @@ func TestServedChainViewCarriesRoundsAndTrace(t *testing.T) {
 	}
 }
 
-// TestServedChainPreflightCustomWorkflow pins the preflight for a custom
+// TestServedChainPreflightPostedWorkflow pins the preflight for a posted
 // workflow: the hand-built request yields a plan whose members match
 // chain.MemberNames.
-func TestServedChainPreflightCustomWorkflow(t *testing.T) {
+func TestServedChainPreflightPostedWorkflow(t *testing.T) {
 	t.Parallel()
 
 	rt, _, _ := servedChainRuntime(t)
-	const customYAML = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: r
-  r:
-    run: reviewer
-    on:
-      verdict=pass: done
-      else: done
-`
-	req := servedChainRequest("custom")
-	req.Workflow = []byte(customYAML)
+	req := servedWorkflowRequest(t, rt, "custom", "direct-fix", nil, nil)
 	req.ClientActorIDs = map[string]string{
 		"builder":  "b-link-id",
 		"reviewer": "r-link-id",
@@ -932,8 +1025,7 @@ func TestServedChainPreflightPinsMemberCandidate(t *testing.T) {
 	t.Parallel()
 
 	rt := servedPinRuntime(t)
-	req := servedChainRequest("shop")
-	req.Candidates = map[string]string{"builder": "opencode/test/m", "reviewer": "claude/test/alt"}
+	req := servedWorkflowRequest(t, rt, "shop", "default", nil, map[string]string{"builder": "opencode/test/m", "reviewer": "claude/test/alt"})
 	servedChainStart(t, rt, req)
 
 	if got := chainBinding(t, rt, "shop").BuilderCandidate; got != "opencode/test/m" {
@@ -954,27 +1046,10 @@ func TestServedChainPreflightPinsWorkflowMemberCandidate(t *testing.T) {
 	t.Parallel()
 
 	rt := servedPinRuntime(t)
-	const customYAML = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: r
-  r:
-    run: reviewer
-    on:
-      verdict=pass: done
-      else: done
-`
-	req := servedChainRequest("custom")
-	req.Workflow = []byte(customYAML)
-	req.Candidates = map[string]string{"reviewer": "claude/test/alt"}
+	req := servedWorkflowRequest(t, rt, "custom", "direct-fix", nil, map[string]string{"reviewer": "claude/test/alt"})
 	servedChainStart(t, rt, req)
 
-	if got := chainBinding(t, rt, "custom-reviewer").BuilderCandidate; got != "claude/test/alt" {
+	if got := chainBinding(t, rt, "custom-rev").BuilderCandidate; got != "claude/test/alt" {
 		t.Errorf("reviewer candidate = %q, want the pinned claude/test/alt", got)
 	}
 	if got := chainBinding(t, rt, "custom").BuilderCandidate; got == "claude/test/alt" {
@@ -994,7 +1069,7 @@ const windowedPinCandidatesJSON = `[
 // TestServedChainBuilderPinSurvivesAWindowRepick pins a served builder pin
 // through round 1: the first builder's window is open, so an unpinned member
 // moves onto it when its round is sent, but a pinned one keeps the token the
-// owner named, on the settings create and on the workflow create alike.
+// owner named, whichever workflow was posted.
 func TestServedChainBuilderPinSurvivesAWindowRepick(t *testing.T) {
 	t.Parallel()
 
@@ -1007,16 +1082,6 @@ func TestServedChainBuilderPinSurvivesAWindowRepick(t *testing.T) {
 		rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
 		return rt
 	}
-	const flow = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: done
-`
 	for _, tc := range []struct {
 		name     string
 		workflow string
@@ -1024,18 +1089,15 @@ steps:
 		want     string
 		pinned   bool
 	}{
-		{name: "settings pin", pins: map[string]string{"builder": "claude/test/m"}, want: "claude/test/m", pinned: true},
-		{name: "workflow pin", workflow: flow, pins: map[string]string{"builder": "claude/test/m"}, want: "claude/test/m", pinned: true},
-		{name: "no pin follows the window", want: "opencode/test/m"},
+		{name: "default pin", workflow: "default", pins: map[string]string{"builder": "claude/test/m"}, want: "claude/test/m", pinned: true},
+		{name: "direct-fix pin", workflow: "direct-fix", pins: map[string]string{"builder": "claude/test/m"}, want: "claude/test/m", pinned: true},
+		{name: "no pin follows the window", workflow: "default", want: "opencode/test/m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			rt := windowed(t)
-			req := servedChainRequest("shop")
-			req.Workflow = []byte(tc.workflow)
-			req.Candidates = tc.pins
-			servedChainStart(t, rt, req)
+			servedChainStart(t, rt, servedWorkflowRequest(t, rt, "shop", tc.workflow, nil, tc.pins))
 
 			b := chainBinding(t, rt, "shop")
 			if b.QueuedAt.IsZero() {
@@ -1063,13 +1125,10 @@ func TestServedChainResumeBuilderPinSurvivesAWindowRepick(t *testing.T) {
 	rows["builder"] = roles.Row{Candidates: []string{"opencode/test/m", "claude/test/m"}}
 	rows["reviewer"] = roles.Row{Candidates: []string{"claude/test/m", "claude/test/alt"}}
 	rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, rows)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 	haltServedChain(t, rt, "shop")
 
-	if _, err := ChainResume(context.Background(), rt, ResumeOptions{
-		Name:       "shop",
-		Candidates: map[string]string{"builder": "claude/test/m"},
-	}); err != nil {
+	if _, err := servedResume(t, rt, "shop", nil, map[string]string{"builder": "claude/test/m"}); err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}
 
@@ -1079,81 +1138,22 @@ func TestServedChainResumeBuilderPinSurvivesAWindowRepick(t *testing.T) {
 	}
 }
 
-// TestServedChainPreflightRefusesAnUnknownPin pins the served refusal: a pin
-// serving only another actor refuses the preflight with bind's own wording,
-// and nothing is created -- the default pick is never silently substituted.
-func TestServedChainPreflightRefusesAnUnknownPin(t *testing.T) {
+// TestServedChainPreflightRefusesANameWithoutAMember pins that a candidate named
+// for an actor the chain does not run is refused before anything is created,
+// never dropped without a word.
+func TestServedChainPreflightRefusesANameWithoutAMember(t *testing.T) {
 	t.Parallel()
 
 	rt := servedPinRuntime(t)
-	req := servedChainRequest("shop")
-	req.Candidates = map[string]string{"builder": "claude/test/alt"}
-
-	_, err := ServedChainPreflight(rt, req)
-	if err == nil {
-		t.Fatal("ServedChainPreflight(cross-part pin) = nil, want a refusal")
-	}
-	if !strings.Contains(err.Error(), `does not serve actor "builder"`) {
-		t.Errorf("err = %q, want bind's does-not-serve-actor wording", err.Error())
-	}
-	assertServedChainAbsent(t, rt, "shop")
-}
-
-// TestServedChainPreflightRefusesAPinWithoutMember pins the unknown-key
-// refusal: a pin naming a part no member fills is refused before anything is
-// created, on both the settings and the workflow preflight.
-func TestServedChainPreflightRefusesAPinWithoutMember(t *testing.T) {
-	t.Parallel()
-
-	t.Run("settings create", func(t *testing.T) {
-		t.Parallel()
-
-		rt := servedPinRuntime(t)
-		req := servedChainRequest("shop")
-		req.Candidates = map[string]string{"security": "claude/test/m"}
-
+	for _, wf := range []string{"default", "direct-fix"} {
+		req := servedWorkflowRequest(t, rt, "shop", wf, nil, nil)
+		req.Named = []string{"security"}
 		_, err := ServedChainPreflight(rt, req)
-		if err == nil {
-			t.Fatal("ServedChainPreflight(security pin without a member) = nil, want a refusal")
-		}
-		if !strings.Contains(err.Error(), "has no security member to pin") {
-			t.Errorf("err = %q, want it to name the missing security member", err.Error())
+		if err == nil || !strings.Contains(err.Error(), "has no security member to pin") {
+			t.Errorf("%s: err = %v, want it to name the missing security member", wf, err)
 		}
 		assertServedChainAbsent(t, rt, "shop")
-	})
-
-	t.Run("workflow create", func(t *testing.T) {
-		t.Parallel()
-
-		rt := servedPinRuntime(t)
-		const customYAML = `name: custom-flow
-inputs:
-  plans: required
-start: b
-steps:
-  b:
-    run: builder
-    on:
-      done: r
-  r:
-    run: reviewer
-    on:
-      verdict=pass: done
-      else: done
-`
-		req := servedChainRequest("custom")
-		req.Workflow = []byte(customYAML)
-		req.Candidates = map[string]string{"security": "claude/test/m"}
-
-		_, err := ServedChainPreflight(rt, req)
-		if err == nil {
-			t.Fatal("ServedChainPreflight(security pin without a member) = nil, want a refusal")
-		}
-		if !strings.Contains(err.Error(), "has no security member to pin") {
-			t.Errorf("err = %q, want it to name the missing security member", err.Error())
-		}
-		assertServedChainAbsent(t, rt, "custom")
-	})
+	}
 }
 
 // haltServedChain leaves a served chain halted with its builder on round 2,
@@ -1207,14 +1207,11 @@ func TestServedChainResumeRepinsReviewerCandidate(t *testing.T) {
 	t.Parallel()
 
 	rt := servedPinRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 	before := servedCandidates(t, rt)
 	haltServedChain(t, rt, "shop")
 
-	res, err := ChainResume(context.Background(), rt, ResumeOptions{
-		Name:       "shop",
-		Candidates: map[string]string{"reviewer": "claude/test/alt"},
-	})
+	res, err := servedResume(t, rt, "shop", nil, map[string]string{"reviewer": "claude/test/alt"})
 	if err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}
@@ -1240,11 +1237,11 @@ func TestServedChainResumeWithoutCandidateKeepsStoredCandidates(t *testing.T) {
 	t.Parallel()
 
 	rt := servedPinRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 	before := servedCandidates(t, rt)
 	haltServedChain(t, rt, "shop")
 
-	if _, err := ChainResume(context.Background(), rt, ResumeOptions{Name: "shop"}); err != nil {
+	if _, err := servedResume(t, rt, "shop", nil, nil); err != nil {
 		t.Fatalf("ChainResume: %v", err)
 	}
 
@@ -1254,14 +1251,13 @@ func TestServedChainResumeWithoutCandidateKeepsStoredCandidates(t *testing.T) {
 }
 
 // TestServedChainResumeBadPinRefusesBeforeAnyWrite pins the served bad pin: a
-// builder pin that serves only the reviewer refuses the resume with the
-// server's own error, and the member rows and stored candidates are
-// unchanged.
+// candidate named for an actor the chain does not run refuses the resume, and the
+// member rows and stored candidates are unchanged.
 func TestServedChainResumeBadPinRefusesBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
 
 	rt := servedPinRuntime(t)
-	servedChainStart(t, rt, servedChainRequest("shop"))
+	servedChainStart(t, rt, servedChainRequest(t, rt, "shop", nil))
 	before := servedCandidates(t, rt)
 	rowsBefore, err := rt.Store.ChainMembers("shop")
 	if err != nil {
@@ -1270,14 +1266,10 @@ func TestServedChainResumeBadPinRefusesBeforeAnyWrite(t *testing.T) {
 	haltServedChain(t, rt, "shop")
 
 	_, err = ChainResume(context.Background(), rt, ResumeOptions{
-		Name:       "shop",
-		Candidates: map[string]string{"builder": "claude/test/alt"},
+		Name: "shop", Rounds: servedChainRequest(t, rt, "shop", nil).Settings, Named: []string{"security"},
 	})
-	if err == nil {
-		t.Fatal("ChainResume(cross-part pin) = nil, want a refusal")
-	}
-	if !strings.Contains(err.Error(), `does not serve actor "builder"`) {
-		t.Errorf("err = %q, want bind's does-not-serve-actor wording", err.Error())
+	if err == nil || !strings.Contains(err.Error(), "has no security member to pin") {
+		t.Fatalf("err = %v, want it to name the missing security member", err)
 	}
 
 	if row := chainStoredRow(t, rt, "shop"); row.Status != string(chain.StatusHalted) {

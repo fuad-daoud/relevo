@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"reflect"
 	"regexp"
 	"strings"
@@ -48,9 +49,9 @@ func TestValidateRule3HintDefaultWorkflow(t *testing.T) {
 			t.Fatalf("hint %q does not match config set command pattern", hint)
 		}
 		jsonStr := m[1]
-		parsed, err := ParseOutputs([]byte(jsonStr))
-		if err != nil {
-			t.Fatalf("ParseOutputs(%q) failed: %v", jsonStr, err)
+		var parsed Outputs
+		if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
+			t.Fatalf("reading %q failed: %v", jsonStr, err)
 		}
 		wantReviewerContract := Outputs{
 			"findings": {Kind: OutputArtifact},
@@ -92,18 +93,15 @@ func TestValidateRule3HintActorDeclaringOnlyFindings(t *testing.T) {
 }
 
 func TestValidateRule3HintUnknownOutcomeNoJSON(t *testing.T) {
-	const wfYAML = `
-name: test-wf
-inputs:
-  plans: none
-  task: none
-steps:
-  review:
-    run: reviewer
-    on:
-      custom=val: done
+	const body = `{
+  "name": "test-wf",
+  "inputs": {"plans": "none", "task": "none"},
+  "steps": {
+    "review": {"run": "reviewer", "on": {"custom=val": "done"}}
+  }
+}
 `
-	def := mustParse(t, wfYAML)
+	def := mustParse(t, body)
 	env := shippedEnv()
 	env.Actors["reviewer"] = ActorInfo{Shape: ShapeReader, Outputs: nil}
 
@@ -127,19 +125,15 @@ steps:
 }
 
 func TestValidateRule3HintCountMatch(t *testing.T) {
-	const wfYAML = `
-name: test-wf
-inputs:
-  plans: none
-  task: none
-steps:
-  scan:
-    run: sec-agent
-    on:
-      findings>0: done
-      findings=0: done
+	const body = `{
+  "name": "test-wf",
+  "inputs": {"plans": "none", "task": "none"},
+  "steps": {
+    "scan": {"run": "sec-agent", "on": {"findings>0": "done", "findings=0": "done"}}
+  }
+}
 `
-	def := mustParse(t, wfYAML)
+	def := mustParse(t, body)
 	env := shippedEnv()
 	env.Actors["sec-agent"] = ActorInfo{Shape: ShapeReader, Outputs: nil}
 

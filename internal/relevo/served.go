@@ -15,7 +15,7 @@ import (
 )
 
 // ServedView is the wire view of an owned binding. recordID is the
-// server's binding_record id and installation the server's own installation id;
+// server's binding id and installation the server's own installation id;
 // both are what a client records to link its row to this server's copy, and
 // both are "" for a caller that holds neither.
 func ServedView(b store.Binding, entries []store.LogEntry, recordID, installation string) remote.BindingView {
@@ -27,7 +27,7 @@ func ServedView(b store.Binding, entries []store.LogEntry, recordID, installatio
 		halt = b.Halt
 	}
 	var resultCommit, dirtyCommit string
-	if rState == remote.RoundClosed && b.Serve != nil {
+	if b.Serve != nil && b.Serve.ClosedRound > 0 {
 		resultCommit = b.Serve.ResultCommit
 		dirtyCommit = b.Serve.DirtyCommit
 	}
@@ -42,10 +42,8 @@ func ServedView(b store.Binding, entries []store.LogEntry, recordID, installatio
 			facts.RoundStartedAt = b.RoundStartedAt
 		}
 	}
-	var ackedRound int
 	var closedRound int
 	if b.Serve != nil {
-		ackedRound = b.Serve.AckedRound
 		closedRound = b.Serve.ClosedRound
 	}
 	return remote.BindingView{
@@ -68,7 +66,7 @@ func ServedView(b store.Binding, entries []store.LogEntry, recordID, installatio
 		DiffNote:       facts.DiffNote,
 		DiffCommits:    facts.DiffCommits,
 		DiffTree:       facts.DiffTree,
-		AckedRound:     ackedRound,
+		Rounds:         waitingRounds(b, entries),
 		Candidate:      b.BuilderCandidate,
 		Account:        b.BuilderAccount,
 		RoundStartedAt: chainServedRoundStart(b, facts.RoundStartedAt),
@@ -82,6 +80,19 @@ func ServedView(b store.Binding, entries []store.LogEntry, recordID, installatio
 		Rusage:         facts.Rusage,
 		StalledSince:   b.StalledSince,
 	}
+}
+
+// waitingRounds are the facts of the closed rounds before the newest one that the
+// client has not confirmed, which it may not even have heard of.
+func waitingRounds(b store.Binding, entries []store.LogEntry) []remote.ClosedRoundView {
+	if b.Serve == nil {
+		return nil
+	}
+	var out []remote.ClosedRoundView
+	for n := b.Serve.ConfirmedRound + 1; n < b.Serve.ClosedRound; n++ {
+		out = append(out, servedRoundFacts(entries, n))
+	}
+	return out
 }
 
 // chainServedRoundStart is the start ServedView ships: the closed round's own

@@ -24,7 +24,7 @@ import (
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/chain"
-	"github.com/fuad-daoud/relevo/internal/db/dbtest"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/mastermind"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/relevo"
@@ -61,12 +61,6 @@ func TestChainServerE2E(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("CLAUDECODE", "1")
 
-	ownerCleanup, err := dbtest.InstallOwner()
-	if err != nil {
-		t.Fatalf("install the in-process owner: %v", err)
-	}
-	t.Cleanup(ownerCleanup)
-
 	t.Setenv("PATH", writeFakeHarness(t)+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	configDir := filepath.Join(home, ".config", "relevo")
@@ -79,7 +73,7 @@ func TestChainServerE2E(t *testing.T) {
 		c.Registry = newServerChainRegistry(t, c.Candidates, c.Policy)
 	})
 	rt, reg, kp := newChainRemoteClient(t, url, fp, home)
-	owner := enroll(remote.MarshalPublic(kp.Public, "test client"))
+	owner := enroll(keys.MarshalPublic(kp.Public, "test client"))
 
 	repo := newRepo(t)
 	t.Chdir(repo)
@@ -349,14 +343,17 @@ func TestChainServerE2E(t *testing.T) {
 		}
 	}
 
-	// Every server member is fully acked.
+	// Every round of every server member is collected and confirmed.
+	if _, err := relevo.CollectServer(ctx, rt, "zen"); err != nil {
+		t.Fatalf("CollectServer: %v", err)
+	}
 	for _, name := range []string{builderName, reviewerName, plannerName} {
 		m, err := serverStore.Load(name)
 		if err != nil {
 			t.Fatalf("load server %s: %v", name, err)
 		}
-		if m.Serve == nil || m.Serve.AckedRound != m.Serve.ClosedRound {
-			t.Errorf("server %s acked/closed = %+v, want acked == closed", name, m.Serve)
+		if m.Serve == nil || m.Serve.ConfirmedRound != m.Serve.ClosedRound {
+			t.Errorf("server %s confirmed/closed = %+v, want confirmed == closed", name, m.Serve)
 		}
 	}
 

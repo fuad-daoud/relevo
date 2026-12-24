@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/availability"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
 
@@ -29,14 +30,14 @@ func rateLimitedEntries(t *testing.T, s *Server) []availability.Entry {
 }
 
 // postUnavailable sends one server-wide unavailable and returns the status.
-func postUnavailable(t *testing.T, s *Server, kp remote.Keypair, reason string) int {
+func postUnavailable(t *testing.T, s *Server, kp keys.Keypair, reason string) int {
 	t.Helper()
 	return postUnavailableReq(t, s, kp, remote.UnavailableRequest{Token: "claude/anthropic/haiku", Reason: reason})
 }
 
 // postUnavailableReq sends one server-wide unavailable request and returns
 // the status.
-func postUnavailableReq(t *testing.T, s *Server, kp remote.Keypair, req remote.UnavailableRequest) int {
+func postUnavailableReq(t *testing.T, s *Server, kp keys.Keypair, req remote.UnavailableRequest) int {
 	t.Helper()
 	body, _ := json.Marshal(req)
 	rec := httptest.NewRecorder()
@@ -174,6 +175,25 @@ func TestUnavailableDoublePostRecordsOneGate(t *testing.T) {
 
 	if entries := rateLimitedEntries(t, s); len(entries) != 1 {
 		t.Fatalf("rate-limit entries = %d, want 1 after the same gate twice: %+v", len(entries), entries)
+	}
+}
+
+// TestUnavailableDoublePostOfASecretRecordsOneGate pins that the same gate is known
+// again by its stored reason, which is not the posted one when that held a key.
+func TestUnavailableDoublePostOfASecretRecordsOneGate(t *testing.T) {
+	s, kpA := newAvailableServer(t)
+	req := remote.UnavailableRequest{
+		Token:  "claude/anthropic/haiku",
+		Reason: "429 for token=abc123",
+		Until:  time.Now().Add(2 * time.Hour).UTC(),
+	}
+	for range 2 {
+		if code := postUnavailableReq(t, s, kpA, req); code != http.StatusOK {
+			t.Fatalf("unavailable status = %d, want 200", code)
+		}
+	}
+	if entries := rateLimitedEntries(t, s); len(entries) != 1 || entries[0].Note != "429 for <redacted>" {
+		t.Fatalf("entries = %+v, want one without the key", entries)
 	}
 }
 

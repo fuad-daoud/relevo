@@ -59,8 +59,6 @@ type Policy struct {
 	Gate *GatePolicy `json:"gate,omitempty"`
 	// Verify configures the default for `relevo send --verify`.
 	Verify *VerifyPolicy `json:"verify,omitempty"`
-	// Notify configures webhook sinks for lifecycle events.
-	Notify *NotifyPolicy `json:"notify,omitempty"`
 	// Serve configures relevo serve; nil is every default.
 	Serve *ServePolicy `json:"serve,omitempty"`
 	// Scope is the systemd scope template for rounds this host runs;
@@ -70,6 +68,10 @@ type Policy struct {
 	Chain *ChainPolicy `json:"chain,omitempty"`
 	// Accounts configures the account pools; nil is every default.
 	Accounts *AccountsPolicy `json:"accounts,omitempty"`
+
+	// isolation is what the body still asks for at serve.isolation, "" for
+	// nothing; only RefuseIsolation reads it.
+	isolation string
 }
 
 // AccountsPolicy configures how the pick rotates among the accounts of a pool.
@@ -90,19 +92,6 @@ type ServePolicy struct {
 	MemoryBudget string `json:"memory_budget,omitempty"`
 	// Scope is the per-round systemd scope; nil is defaults.
 	Scope *ScopePolicy `json:"scope,omitempty"`
-	// Isolation is the tenant-isolation mode: "none" (the default), "user"
-	// or "container". It is the literal enum, not isolate.Mode, because
-	// policy must not import isolate (isolate imports spawn, and spawn
-	// imports policy). "" is "none".
-	Isolation string `json:"isolation,omitempty"`
-	// IsolationImage names the container image; it is required when
-	// Isolation is "container", and accepted but unused in the other modes.
-	IsolationImage string `json:"isolation_image,omitempty"`
-	// IsolationSharedLogins, when true, keeps the server's account-home
-	// entries (CLAUDE_CONFIG_DIR, CODEX_HOME, ...) in a user-mode round's
-	// environment instead of stripping them. It defaults to false and is only
-	// meaningful in user mode; the doctor warns when it is on.
-	IsolationSharedLogins bool `json:"isolation_shared_logins,omitempty"`
 }
 
 // ScopePolicy configures the per-round systemd scope a served headless
@@ -145,26 +134,6 @@ type ChainPolicy struct {
 	// Security is whether the security phase runs; nil is false.
 	Security *bool `json:"security,omitempty"`
 }
-
-// NotifyPolicy configures webhook delivery of lifecycle events.
-type NotifyPolicy struct {
-	Webhooks []Webhook `json:"webhooks,omitempty"`
-}
-
-// Webhook is one HTTP sink that receives a JSON POST for each event it
-// matches.
-type Webhook struct {
-	URL string `json:"url"` // required, http:// or https://
-	// Events filters which events reach this webhook; empty means every event.
-	Events []string `json:"events,omitempty"`
-	// Format shapes the POST body: "json" (default), "slack", or "discord".
-	Format string `json:"format,omitempty"`
-}
-
-// WebhookEvents is every event name a webhook may subscribe to, in the order
-// Parse's own error message lists them. A subscription for state_changed may
-// also carry a ":<state>" suffix naming one target state.
-var WebhookEvents = []string{"state_changed", "round_started", "fork_created", "builder_stalled", "binding_stale"}
 
 // VerifyPolicy configures the default verify flag for `relevo send`.
 type VerifyPolicy struct {
@@ -411,34 +380,6 @@ func (p Policy) ChainSecurityOn() bool {
 		return false
 	}
 	return *p.Chain.Security
-}
-
-// ServeIsolation returns the configured serve.isolation value, "" when the
-// serve block is absent or the key is unset. It is the raw value: callers
-// parse it, so a hand-built unknown reads as a refusal rather than a default.
-func (p Policy) ServeIsolation() string {
-	if p.Serve == nil {
-		return ""
-	}
-	return p.Serve.Isolation
-}
-
-// ServeIsolationImage returns the configured serve.isolation_image, "" when
-// the serve block is absent or the key is unset. It matters only in container
-// mode.
-func (p Policy) ServeIsolationImage() string {
-	if p.Serve == nil {
-		return ""
-	}
-	return p.Serve.IsolationImage
-}
-
-// ServeIsolationSharedLogins reports whether the server keeps its own
-// account-home entries in a user-mode round's environment. It defaults to
-// false, which strips them; only a host that deliberately shares one login pool
-// sets it.
-func (p Policy) ServeIsolationSharedLogins() bool {
-	return p.Serve != nil && p.Serve.IsolationSharedLogins
 }
 
 func (p Policy) MaxBuildersOrDefault() int {

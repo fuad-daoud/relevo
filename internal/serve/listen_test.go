@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
-	"github.com/fuad-daoud/relevo/internal/remote/client"
 )
 
 func waitForAddr(s *Server) (net.Addr, error) {
@@ -38,7 +38,7 @@ func pinnedClient(wantFP string) *http.Client {
 					if len(rawCerts) == 0 {
 						return errors.New("no peer certificates presented")
 					}
-					if gotFP := client.FingerprintOf(rawCerts[0]); gotFP != wantFP {
+					if gotFP := keys.Fingerprint(rawCerts[0]); gotFP != wantFP {
 						return fmt.Errorf("fingerprint mismatch: got %s, want %s", gotFP, wantFP)
 					}
 					return nil
@@ -67,7 +67,7 @@ func listenTLSConfig(t *testing.T, dir string, now time.Time) (*tls.Certificate,
 // whoAmILabel signs a whoami request with now -- the server's clock is pinned to
 // the same instant, so the signature's nonce window is valid -- and returns the
 // label it answers.
-func whoAmILabel(t *testing.T, client *http.Client, scheme string, addr net.Addr, kp remote.Keypair, now time.Time) string {
+func whoAmILabel(t *testing.T, client *http.Client, scheme string, addr net.Addr, kp keys.Keypair, now time.Time) string {
 	t.Helper()
 	req, err := http.NewRequest("GET", fmt.Sprintf("%s://%s/v1/whoami", scheme, addr.String()), nil)
 	if err != nil {
@@ -127,11 +127,11 @@ func TestListenWhoAmI(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			kp, err := remote.Generate()
+			kp, err := keys.Generate()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := srv.clients.Add(tc.label, remote.MarshalPublic(kp.Public, tc.label), "", now); err != nil {
+			if _, err := srv.clients.Add(tc.label, keys.MarshalPublic(kp.Public, tc.label), now); err != nil {
 				t.Fatal(err)
 			}
 			trackOwnerTmp(t, srv, remote.IDOf(kp.Public))

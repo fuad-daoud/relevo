@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/capture"
 	"github.com/fuad-daoud/relevo/internal/chain"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/installation"
@@ -55,15 +57,19 @@ func addRemoteMasterMind(t *testing.T) *mastermind.DBRegistry {
 	return reg
 }
 
+// haikuSet is the one candidate the remote adds here send.
+func haikuSet(t *testing.T) *candidate.Set {
+	t.Helper()
+	return candidateSet(t, `[{"harness":"claude","provider":"anthropic","model":"haiku","roles":["builder"]}]`)
+}
+
 type fakeRemote struct {
 	calls []string
 
 	whoAmIResp          remote.WhoAmI
 	whoAmIErr           error
-	actorResp           map[string]remote.ActorView
-	actorErr            map[string]error
-	candidatesResp      remote.CandidatesResponse
-	candidatesErr       error
+	noRoundSettings     bool // a server from before rounds carried their settings
+	noChainSettings     bool
 	createBindingResp   remote.BindingView
 	createBindingErr    error
 	createBindingReq    remote.CreateBindingRequest
@@ -72,6 +78,7 @@ type fakeRemote struct {
 	startRoundResp      remote.BindingView
 	startRoundErr       error
 	startRoundPlan      []byte
+	startRoundSettings  []byte
 	startRoundTier      string
 	startRoundCandidate string
 	startRoundForce     bool
@@ -95,8 +102,13 @@ type fakeRemote struct {
 	roundArtifactFunc   func(ctx context.Context, server, name string, round int, rel string) (io.ReadCloser, error)
 	roundFileFunc       func(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error)
 	roundBundleFunc     func(ctx context.Context, server, name string, round int, since string) (io.ReadCloser, error)
-	ackResp             remote.BindingView
-	ackErr              error
+	unconfirmedResp     []remote.UnconfirmedRound
+	unconfirmedErr      error
+	manifestFunc        func(binding string, round int) (remote.Manifest, error)
+	manifestErr         error
+	contentFunc         func(hash string, from int64) (io.ReadCloser, error)
+	confirmed           []remote.ConfirmRequest
+	confirmErr          error
 	unavailableErr      error
 	// unavailableErrFor, when set, answers each per-binding Unavailable by
 	// name so a test can fail one binding and succeed the rest.
@@ -148,31 +160,20 @@ type fakeRemote struct {
 }
 
 func (f *fakeRemote) WhoAmI(ctx context.Context, server string) (remote.WhoAmI, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "WhoAmI:"+server)
-	return f.whoAmIResp, f.whoAmIErr
-}
-
-func (f *fakeRemote) Candidates(ctx context.Context, server string) (remote.CandidatesResponse, error) {
-	f.calls = append(f.calls, "Candidates:"+server)
-	return f.candidatesResp, f.candidatesErr
-}
-
-// Actor answers from the per-server canned view, and defaults to accepted:
-// a server a test configured is a server that serves the actor unless the
-// case says otherwise. The same server-keyed error map lets a case make one
-// placement unreachable while another answers.
-func (f *fakeRemote) Actor(ctx context.Context, server, actor, candidate string) (remote.ActorView, error) {
-	f.calls = append(f.calls, "Actor:"+server+":"+actor+":"+candidate)
-	if err, ok := f.actorErr[server]; ok {
-		return remote.ActorView{}, err
+	who := f.whoAmIResp
+	if !f.noRoundSettings {
+		who.Features = append(slices.Clone(who.Features), remote.FeatureRoundSettings)
 	}
-	if view, ok := f.actorResp[server]; ok {
-		return view, nil
+	if !f.noChainSettings {
+		who.Features = append(slices.Clone(who.Features), remote.FeatureChainSettings)
 	}
-	return remote.ActorView{Actor: actor, Accepted: true}, nil
+	return who, f.whoAmIErr
 }
 
 func (f *fakeRemote) CreateBinding(ctx context.Context, server string, req remote.CreateBindingRequest) (remote.BindingView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "CreateBinding:"+server+":"+req.Name)
 	f.createBindingReq = req
 	if f.onCreateBinding != nil {
@@ -182,6 +183,7 @@ func (f *fakeRemote) CreateBinding(ctx context.Context, server string, req remot
 }
 
 func (f *fakeRemote) GetBinding(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	call := "GetBinding:" + server + ":" + name
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -194,13 +196,15 @@ func (f *fakeRemote) GetBinding(ctx context.Context, server, name string) (remot
 	return f.getBindingResp, f.getBindingErr
 }
 
-func (f *fakeRemote) StartRound(ctx context.Context, server, name string, round int, plan []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
+func (f *fakeRemote) StartRound(ctx context.Context, server, name string, round int, plan, settings []byte, bundle io.Reader, tier, candidate string, force bool, tags []remote.TagRef, retryOnUnreachable bool, verify *bool) (remote.BindingView, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("StartRound:%s:%s:%d", server, name, round)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
 	}
 	f.calls = append(f.calls, call)
 	f.startRoundPlan = plan
+	f.startRoundSettings = settings
 	f.startRoundTier = tier
 	f.startRoundCandidate = candidate
 	f.startRoundForce = force
@@ -211,6 +215,7 @@ func (f *fakeRemote) StartRound(ctx context.Context, server, name string, round 
 }
 
 func (f *fakeRemote) RoundFile(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundFile:%s:%s:%d:%s", server, name, round, kind)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -223,6 +228,7 @@ func (f *fakeRemote) RoundFile(ctx context.Context, server, name string, round i
 }
 
 func (f *fakeRemote) RoundFileFrom(ctx context.Context, server, name string, round int, kind string, from int64) (io.ReadCloser, remote.FileRange, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundFileFrom:%s:%s:%d:%s:%d", server, name, round, kind, from)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -239,6 +245,7 @@ func (f *fakeRemote) RoundFileFrom(ctx context.Context, server, name string, rou
 }
 
 func (f *fakeRemote) RoundArtifacts(ctx context.Context, server, name string, round int) (remote.ArtifactList, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundArtifacts:%s:%s:%d", server, name, round)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -251,6 +258,7 @@ func (f *fakeRemote) RoundArtifacts(ctx context.Context, server, name string, ro
 }
 
 func (f *fakeRemote) RoundArtifact(ctx context.Context, server, name string, round int, rel string) (io.ReadCloser, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundArtifact:%s:%s:%d:%s", server, name, round, rel)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -263,6 +271,7 @@ func (f *fakeRemote) RoundArtifact(ctx context.Context, server, name string, rou
 }
 
 func (f *fakeRemote) RoundBundle(ctx context.Context, server, name string, round int, since string) (io.ReadCloser, error) {
+	dbtest.TxLint()
 	call := fmt.Sprintf("RoundBundle:%s:%s:%d:%s", server, name, round, since)
 	if f.beforeCall != nil {
 		f.beforeCall(call)
@@ -274,16 +283,36 @@ func (f *fakeRemote) RoundBundle(ctx context.Context, server, name string, round
 	return f.roundBundleResp, f.roundBundleErr
 }
 
-func (f *fakeRemote) Ack(ctx context.Context, server, name string, round int) (remote.BindingView, error) {
-	call := fmt.Sprintf("Ack:%s:%s:%d", server, name, round)
-	if f.beforeCall != nil {
-		f.beforeCall(call)
+func (f *fakeRemote) Unconfirmed(ctx context.Context, server string) ([]remote.UnconfirmedRound, error) {
+	dbtest.TxLint()
+	f.calls = append(f.calls, "Unconfirmed:"+server)
+	return f.unconfirmedResp, f.unconfirmedErr
+}
+
+func (f *fakeRemote) RoundManifest(ctx context.Context, server, binding string, round int) (remote.Manifest, error) {
+	dbtest.TxLint()
+	f.calls = append(f.calls, fmt.Sprintf("RoundManifest:%s:%s:%d", server, binding, round))
+	if f.manifestFunc != nil {
+		return f.manifestFunc(binding, round)
 	}
-	f.calls = append(f.calls, call)
-	return f.ackResp, f.ackErr
+	return remote.Manifest{}, f.manifestErr
+}
+
+func (f *fakeRemote) RoundContent(ctx context.Context, server, binding string, round int, hash string, from int64) (io.ReadCloser, error) {
+	dbtest.TxLint()
+	f.calls = append(f.calls, fmt.Sprintf("RoundContent:%s:%s:%d:%s:%d", server, binding, round, hash, from))
+	return f.contentFunc(hash, from)
+}
+
+func (f *fakeRemote) ConfirmRound(ctx context.Context, server, binding string, round int, req remote.ConfirmRequest) error {
+	dbtest.TxLint()
+	f.calls = append(f.calls, fmt.Sprintf("ConfirmRound:%s:%s:%d:%s", server, binding, round, req.Manifest))
+	f.confirmed = append(f.confirmed, req)
+	return f.confirmErr
 }
 
 func (f *fakeRemote) Unavailable(ctx context.Context, server, name, token, reason string, until time.Time) error {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Unavailable:%s:%s:%s", server, name, token))
 	if f.unavailableErrFor != nil {
 		return f.unavailableErrFor(server, name, token)
@@ -292,6 +321,7 @@ func (f *fakeRemote) Unavailable(ctx context.Context, server, name, token, reaso
 }
 
 func (f *fakeRemote) Available(ctx context.Context, server, subject string) (remote.AvailableResponse, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Available:%s:%s", server, subject))
 	if f.availableErrFor != nil {
 		return remote.AvailableResponse{}, f.availableErrFor(server, subject)
@@ -300,11 +330,13 @@ func (f *fakeRemote) Available(ctx context.Context, server, subject string) (rem
 }
 
 func (f *fakeRemote) Done(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Done:%s:%s", server, name))
 	return f.doneResp, f.doneErr
 }
 
 func (f *fakeRemote) Unbind(ctx context.Context, server, name string, force bool) (remote.UnbindResponse, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Unbind:%s:%s", server, name))
 	f.unbindForce = append(f.unbindForce, force)
 	if f.onUnbind != nil {
@@ -314,16 +346,19 @@ func (f *fakeRemote) Unbind(ctx context.Context, server, name string, force bool
 }
 
 func (f *fakeRemote) Resume(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Resume:%s:%s", server, name))
 	return f.resumeResp, f.resumeErr
 }
 
 func (f *fakeRemote) Stop(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, fmt.Sprintf("Stop:%s:%s", server, name))
 	return f.stopResp, f.stopErr
 }
 
 func (f *fakeRemote) CreateChain(ctx context.Context, server string, req remote.CreateChainRequest, bundle io.Reader) (remote.ChainView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "CreateChain:"+server+":"+req.Name)
 	f.createChainReq = req
 	if bundle != nil {
@@ -337,33 +372,39 @@ func (f *fakeRemote) CreateChain(ctx context.Context, server string, req remote.
 }
 
 func (f *fakeRemote) GetChain(ctx context.Context, server, name string) (remote.ChainView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "GetChain:"+server+":"+name)
 	return f.getChainResp, f.getChainErr
 }
 
 func (f *fakeRemote) ChainStop(ctx context.Context, server, name string) (remote.ChainStopResponse, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "ChainStop:"+server+":"+name)
 	return f.chainStopResp, f.chainStopErr
 }
 
 func (f *fakeRemote) ChainResume(ctx context.Context, server, name string, req remote.ChainResumeRequest) (remote.ChainView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "ChainResume:"+server+":"+name)
 	f.chainResumeReq = req
 	return f.chainResumeResp, f.chainResumeErr
 }
 
 func (f *fakeRemote) ChainDone(ctx context.Context, server, name string) (remote.ChainView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "ChainDone:"+server+":"+name)
 	return f.chainDoneResp, f.chainDoneErr
 }
 
 func (f *fakeRemote) CreateCheck(ctx context.Context, server, name string, req remote.CreateCheckRequest) (remote.CheckView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "CreateCheck:"+server+":"+name+":"+req.ID)
 	f.createCheckReq = req
 	return f.createCheckResp, f.createCheckErr
 }
 
 func (f *fakeRemote) GetCheck(ctx context.Context, server, name, id string) (remote.CheckView, error) {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "GetCheck:"+server+":"+name+":"+id)
 	if len(f.getCheckIDs) > 0 {
 		if view, ok := f.getCheckIDs[id]; ok {
@@ -375,6 +416,7 @@ func (f *fakeRemote) GetCheck(ctx context.Context, server, name, id string) (rem
 }
 
 func (f *fakeRemote) SetGate(ctx context.Context, server, name string, req remote.SetGateRequest) error {
+	dbtest.TxLint()
 	f.calls = append(f.calls, "SetGate:"+server+":"+name)
 	f.setGateReq = req
 	return f.setGateErr
@@ -660,7 +702,7 @@ func TestRenderServersBuilders(t *testing.T) {
 			Name: "seat", URL: "https://seat:7777", State: "enrolled", Label: "vps",
 			QueueAware: true, Builders: &remote.BuildersView{
 				Running: 2, Queued: 1, Cap: 3, Scopes: false,
-				ReservedBytes: 4831838208, BudgetBytes: 12992276029, K: 2,
+				ReservedBytes: 4831838208, BudgetBytes: 12992276029,
 			},
 		},
 		{
@@ -670,7 +712,7 @@ func TestRenderServersBuilders(t *testing.T) {
 	out := RenderServers(probes)
 	for _, want := range []string{
 		"runners 2/3, 1 queued, scopes off",
-		"runners 2 (ceiling 3), 1 queued, scopes off, 4.5 GiB/12.1 GiB reserved, K=2",
+		"runners 2 (ceiling 3), 1 queued, scopes off, 4.5 GiB/12.1 GiB reserved",
 		"runners 2/3, 1 queued, scopes on (relevo.slice, 200%)",
 		"runners 1/3, 0 queued, scopes on (150%)",
 		"runners 1/3, 0 queued, scopes on (relevo.slice)",
@@ -719,10 +761,10 @@ func TestAddRemoteCreatesBranchAfterServerAgrees(t *testing.T) {
 	// We wrap CreateBranch call via the custom tracker
 	rt := Runtime{
 		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    fg,
+		Remote: fr,
+		Now:    time.Now,
 	}
 
 	opts := AddOptions{
@@ -761,8 +803,8 @@ func TestAddRemoteCreatesBranchAfterServerAgrees(t *testing.T) {
 			pickNote = e.Note
 		}
 	}
-	if pickNote != "picked claude/anthropic/haiku on zen: server's pick; placement zen (explicit)" {
-		t.Fatalf("pick note = %q, want it to name the server's own pick and the explicit placement", pickNote)
+	if pickNote != "picked claude/anthropic/haiku on zen: in the actor's order; placement zen (explicit)" {
+		t.Fatalf("pick note = %q, want it to name the order it came from and the explicit placement", pickNote)
 	}
 }
 
@@ -777,6 +819,7 @@ func TestAddRemoteRecordsMasterMind(t *testing.T) {
 
 	ctx := context.Background()
 	rt := newRuntime(t)
+	rt.Candidates = haikuSet(t)
 	rt.Git = &fakeGit{
 		headCommitID:  "1111111111111111111111111111111111111111",
 		rootCommitSHA: "2222222222222222222222222222222222222222",
@@ -860,6 +903,7 @@ func TestAddRemoteNoMasterMindIsHardError(t *testing.T) {
 func TestStatusShowsRemoteBindingForItsMasterMind(t *testing.T) {
 	ctx := context.Background()
 	rt := newRuntime(t)
+	rt.Candidates = haikuSet(t)
 	rt.Git = &fakeGit{
 		headCommitID:  "1111111111111111111111111111111111111111",
 		rootCommitSHA: "2222222222222222222222222222222222222222",
@@ -919,7 +963,7 @@ func TestAddRemoteTierPreTierServerRefused(t *testing.T) {
 			Candidate: "claude/anthropic/haiku",
 		},
 	}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	_, err := Add(ctx, rt, AddOptions{
 		Name:   "api",
@@ -955,7 +999,7 @@ func TestAddRemoteTierWiresRequestAndEchoesBinding(t *testing.T) {
 			Tier:      "edit",
 		},
 	}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	res, err := Add(ctx, rt, AddOptions{
 		Name:   "api",
@@ -981,13 +1025,12 @@ func TestAddRemoteTierWiresRequestAndEchoesBinding(t *testing.T) {
 	}
 }
 
-// TestAddRemoteNoTierProbesOnceAndSkipsTier pins the probe's shape: every add
+// TestAddRemoteNoTierProbesOnceAndSendsTheActors pins the probe's shape: every add
 // asks WhoAmI exactly once, because the server's features decide which wire
-// fields may travel (the link needs FeatureOrigin), and omitting --tier sends
-// no Tier on the wire, so a pre-tier server is unaffected by a plain `relevo
-// bind --server`. A server whose features omit FeatureOrigin is also the
+// fields may travel (the link needs FeatureOrigin), and that omitting --tier
+// sends the tier its rounds will send. A server whose features omit FeatureOrigin is also the
 // old-server case: no Client* fields travel and the stored row has no link.
-func TestAddRemoteNoTierProbesOnceAndSkipsTier(t *testing.T) {
+func TestAddRemoteNoTierProbesOnceAndSendsTheActors(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
 	fg := &fakeGit{
@@ -1000,7 +1043,7 @@ func TestAddRemoteNoTierProbesOnceAndSkipsTier(t *testing.T) {
 			Candidate: "claude/anthropic/haiku",
 		},
 	}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	if _, err := Add(ctx, rt, AddOptions{
 		Name:   "api",
@@ -1018,8 +1061,8 @@ func TestAddRemoteNoTierProbesOnceAndSkipsTier(t *testing.T) {
 	if probes != 1 {
 		t.Fatalf("WhoAmI probes = %d, want exactly 1: %v", probes, fr.calls)
 	}
-	if fr.createBindingReq.Tier != "" {
-		t.Fatalf("CreateBindingRequest.Tier = %q, want empty", fr.createBindingReq.Tier)
+	if fr.createBindingReq.Tier != "harness" {
+		t.Fatalf("CreateBindingRequest.Tier = %q, want the actor's harness", fr.createBindingReq.Tier)
 	}
 	if fr.createBindingReq.ClientInstallation != "" || fr.createBindingReq.ClientBindingID != "" {
 		t.Fatalf("Client* fields = %q/%q, want none for a server without FeatureOrigin",
@@ -1034,50 +1077,9 @@ func TestAddRemoteNoTierProbesOnceAndSkipsTier(t *testing.T) {
 	}
 }
 
-// TestAddRemoteRolePreRolesServerRefused pins the pre-roles refusal: a server
-// that does not advertise remote.FeatureRoles refuses a custom --actor before
-// any binding is created there. An old server would ignore the field and run
-// its builder, so the add is refused with no CreateBinding call and no branch
-// or worktree.
-func TestAddRemoteRolePreRolesServerRefused(t *testing.T) {
-	ctx := context.Background()
-	st := storetest.New(t)
-	fg := &fakeGit{
-		headCommitID:  "1111111111111111111111111111111111111111",
-		rootCommitSHA: "2222222222222222222222222222222222222222",
-	}
-	fr := &fakeRemote{whoAmIResp: remote.WhoAmI{}} // Features nil: a server without roles
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
-
-	_, err := Add(ctx, rt, AddOptions{
-		Name:   "api",
-		Server: "zen",
-		Repo:   "/fake/repo",
-		Role:   "ui-builder",
-	})
-	if err == nil {
-		t.Fatal("Add(--role on a pre-roles server) = nil, want a refusal")
-	}
-	want := `server zen does not run custom actors (actor "ui-builder"); upgrade it`
-	if !strings.Contains(err.Error(), want) {
-		t.Fatalf("err = %q, want %q", err.Error(), want)
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "CreateBinding") {
-			t.Fatalf("calls = %v, want no CreateBinding", fr.calls)
-		}
-	}
-	if len(fg.createBranchCalls) != 0 || len(fg.addWorktreeCalls) != 0 {
-		t.Fatalf("git calls = %v / %v, want no branch or worktree", fg.createBranchCalls, fg.addWorktreeCalls)
-	}
-}
-
-// TestAddRemoteRoleWiresRequest pins the roles-aware wire half: a roles-aware
-// server gets Role on the CreateBindingRequest, and the local mirror records
-// it so `relevo status` shows it. The client's registry names only the
-// builder, so an add the client's own roles.json cannot explain still
-// succeeds: the client never checks its own roles for a server add.
-func TestAddRemoteRoleWiresRequest(t *testing.T) {
+// TestAddRemoteRecordsTheActor pins that the mirror keeps the actor every round
+// of it sends, so `relevo status` shows it.
+func TestAddRemoteRecordsTheActor(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
 	fg := &fakeGit{
@@ -1093,8 +1095,12 @@ func TestAddRemoteRoleWiresRequest(t *testing.T) {
 	}
 	rt := Runtime{
 		Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t),
+		Candidates: candidateSet(t, testCandidatesJSON),
 		Registry: rolesFileRegistry(t, candidateSet(t, testCandidatesJSON), policy.Policy{}, map[string]roles.Row{
-			"builder": {Candidates: []string{testClaudeRef}},
+			"ui-builder": {
+				Shape: ptr("writer"), Candidates: []string{testClaudeRef},
+				Definitions: map[string]roles.DefRow{"claude": {Agent: "plan-executor"}},
+			},
 		}),
 	}
 
@@ -1106,9 +1112,6 @@ func TestAddRemoteRoleWiresRequest(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Add --server --role: %v", err)
-	}
-	if fr.createBindingReq.Role != "ui-builder" {
-		t.Fatalf("CreateBindingRequest.Role = %q, want ui-builder", fr.createBindingReq.Role)
 	}
 	if res.Binding.Role != "ui-builder" {
 		t.Fatalf("res.Binding.Role = %q, want ui-builder", res.Binding.Role)
@@ -1122,49 +1125,7 @@ func TestAddRemoteRoleWiresRequest(t *testing.T) {
 	}
 }
 
-// TestCreateBindingRequestCarriesTheActor pins the actor wire contract: the
-// client always names the actor on create, "builder" for a default binding and
-// the custom actor otherwise.
-func TestCreateBindingRequestCarriesTheActor(t *testing.T) {
-	cases := []struct {
-		name string
-		role string
-		want string
-	}{
-		{"default binding sends builder", "", "builder"},
-		{"custom binding sends its actor", "designer", "designer"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			st := storetest.New(t)
-			fg := &fakeGit{
-				headCommitID:  "1111111111111111111111111111111111111111",
-				rootCommitSHA: "2222222222222222222222222222222222222222",
-			}
-			fr := &fakeRemote{
-				whoAmIResp: remote.WhoAmI{Features: []string{remote.FeatureRoles}},
-				createBindingResp: remote.BindingView{
-					Name:      "api",
-					Candidate: "claude/anthropic/haiku",
-				},
-			}
-			rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
-
-			if _, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Role: tc.role}); err != nil {
-				t.Fatalf("Add: %v", err)
-			}
-			if fr.createBindingReq.Role != tc.want {
-				t.Fatalf("CreateBindingRequest.Role = %q, want %q", fr.createBindingReq.Role, tc.want)
-			}
-		})
-	}
-}
-
-// TestAddRemoteBuilderUnchanged pins that a default add to a server that lacks
-// remote.FeatureRoles still succeeds: the client names the default actor
-// "builder" on the wire (an old server ignores the field), and the local mirror
-// keeps "" as the default.
+// TestAddRemoteBuilderUnchanged pins that a default add runs the builder.
 func TestAddRemoteBuilderUnchanged(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
@@ -1173,20 +1134,16 @@ func TestAddRemoteBuilderUnchanged(t *testing.T) {
 		rootCommitSHA: "2222222222222222222222222222222222222222",
 	}
 	fr := &fakeRemote{
-		whoAmIResp: remote.WhoAmI{}, // Features nil: a server without roles
 		createBindingResp: remote.BindingView{
 			Name:      "api",
 			Candidate: "claude/anthropic/haiku",
 		},
 	}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	res, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
 	if err != nil {
 		t.Fatalf("Add --server (builder) failed: %v", err)
-	}
-	if fr.createBindingReq.Role != "builder" {
-		t.Fatalf("CreateBindingRequest.Role = %q, want builder", fr.createBindingReq.Role)
 	}
 	if res.Binding.Role != "builder" {
 		t.Fatalf("res.Binding.Role = %q, want builder", res.Binding.Role)
@@ -1204,8 +1161,10 @@ func readerAddRuntime(t *testing.T, fr *fakeRemote) (Runtime, *store.Store) {
 	}
 	rt := Runtime{
 		Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t),
+		Candidates: candidateSet(t, testCandidatesJSON),
 		Registry: rolesFileRegistry(t, candidateSet(t, testCandidatesJSON), policy.Policy{}, map[string]roles.Row{
-			"builder": {Candidates: []string{testClaudeRef}},
+			"builder":  {Candidates: []string{testClaudeRef}},
+			"reviewer": {Candidates: []string{testClaudeRef}},
 		}),
 	}
 	return rt, st
@@ -1254,9 +1213,6 @@ func TestAddRemoteReaderRecordsShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Add(reader): %v", err)
 	}
-	if fr.createBindingReq.Role != "reviewer" {
-		t.Fatalf("CreateBindingRequest.Role = %q, want reviewer", fr.createBindingReq.Role)
-	}
 	if res.Binding.Shape != store.ShapeReader {
 		t.Fatalf("res.Binding.Shape = %q, want %q", res.Binding.Shape, store.ShapeReader)
 	}
@@ -1287,7 +1243,7 @@ func TestAddRemoteSendsGitAuthor(t *testing.T) {
 			Candidate: "claude/anthropic/haiku",
 		},
 	}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	if _, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"}); err != nil {
 		t.Fatalf("Add failed: %v", err)
@@ -1321,7 +1277,7 @@ func TestAddRemoteRefusesWithoutGitIdentity(t *testing.T) {
 			Candidate: "claude/anthropic/haiku",
 		},
 	}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	_, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
 	if !errors.Is(err, remote.ErrNoGitIdentity) {
@@ -1360,10 +1316,10 @@ func TestAddRemoteTwicePerRepo(t *testing.T) {
 	}
 	rt := Runtime{
 		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    fg,
+		Remote: fr,
+		Now:    time.Now,
 	}
 
 	if _, err := Add(ctx, rt, AddOptions{Name: "e2e2", Server: "zen", Repo: "/fake/repo"}); err != nil {
@@ -1379,10 +1335,10 @@ func TestAddRemoteRefusesCWD(t *testing.T) {
 	st := storetest.New(t)
 	rt := Runtime{
 		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         &fakeGit{},
-		Remote:      &fakeRemote{},
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    &fakeGit{},
+		Remote: &fakeRemote{},
+		Now:    time.Now,
 	}
 
 	opts := AddOptions{
@@ -1421,10 +1377,10 @@ func TestAddRemoteServerConflict(t *testing.T) {
 	}
 	rt := Runtime{
 		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    fg,
+		Remote: fr,
+		Now:    time.Now,
 	}
 
 	opts := AddOptions{
@@ -1461,10 +1417,10 @@ func TestAddRemoteCreateFailurePerformsNoCleanup(t *testing.T) {
 		fr := &fakeRemote{createBindingErr: createErr}
 		rt := Runtime{
 			Store:       st,
-			MasterMinds: addRemoteMasterMind(t),
-			Git:         fg,
-			Remote:      fr,
-			Now:         time.Now,
+			MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+			Git:    fg,
+			Remote: fr,
+			Now:    time.Now,
 		}
 		return rt, fg, fr
 	}
@@ -1539,10 +1495,10 @@ func TestAddRemoteCleansUpServerOnSaveFailure(t *testing.T) {
 	}
 	rt := Runtime{
 		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    fg,
+		Remote: fr,
+		Now:    time.Now,
 	}
 
 	opts := AddOptions{
@@ -1576,10 +1532,10 @@ func TestAddRemoteBranchExistsUnbindsServer(t *testing.T) {
 	}
 	rt := Runtime{
 		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    fg,
+		Remote: fr,
+		Now:    time.Now,
 	}
 
 	opts := AddOptions{
@@ -1617,10 +1573,10 @@ func TestAddRemoteTakenBranchNeverReachesTheServer(t *testing.T) {
 	fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "api"}}
 	rt := Runtime{
 		Store:       storetest.New(t),
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    fg,
+		Remote: fr,
+		Now:    time.Now,
 	}
 
 	_, err := Add(context.Background(), rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
@@ -1642,10 +1598,10 @@ func TestAddRemoteRefusesANameBoundHere(t *testing.T) {
 	fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "api"}}
 	rt := Runtime{
 		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         &fakeGit{headCommitID: "1111111111111111111111111111111111111111", rootCommitSHA: "2222222222222222222222222222222222222222"},
-		Remote:      fr,
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    &fakeGit{headCommitID: "1111111111111111111111111111111111111111", rootCommitSHA: "2222222222222222222222222222222222222222"},
+		Remote: fr,
+		Now:    time.Now,
 	}
 
 	_, err := Add(context.Background(), rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
@@ -1671,7 +1627,7 @@ func TestAddRemoteExistingBranch(t *testing.T) {
 			rootCommitSHA: "2222222222222222222222222222222222222222",
 		}
 		fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "x"}}
-		rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+		rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 		got, err := Add(ctx, rt, AddOptions{
 			Name: "x", Branch: "feature/x", Server: "zen", Repo: "/fake/repo",
@@ -1705,7 +1661,7 @@ func TestAddRemoteExistingBranch(t *testing.T) {
 			rootCommitSHA: "2222222222222222222222222222222222222222",
 		}
 		fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "x"}}
-		rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+		rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 		// Same provocation as TestAddRemoteCleansUpLocalBranchOnSaveFailure:
 		// the lock file exists, then the state root goes read-only, so the
@@ -1770,10 +1726,10 @@ func TestAddRemoteCleansUpLocalBranchOnSaveFailure(t *testing.T) {
 
 	rt := Runtime{
 		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
+		MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t),
+		Git:    fg,
+		Remote: fr,
+		Now:    time.Now,
 	}
 
 	opts := AddOptions{
@@ -1879,19 +1835,18 @@ func TestSendDryRunRemoteContactsNoServer(t *testing.T) {
 // remoteBinding is a minimal active remote binding, round 1, mastermind
 // pointed at mastermindAgent()'s pane so deliverAndSettle's FindAgent succeeds
 // and does not turn the binding orphaned.
-// openStoreDB opens the store's own database with the installation origin the
-// store writes through, so a test can read the rows the store wrote. A handle
-// opened without that origin sees only the rows written before the origin
-// column existed.
+// openStoreDB opens the store's own database as the machine the store writes
+// for, so a test can read the rows the store wrote. A handle opened for no
+// machine sees none of them.
 func openStoreDB(t *testing.T, st *store.Store) *db.DB {
 	t.Helper()
-	inst, err := installation.Load(filepath.Dir(st.DBPath()))
+	inst, err := installation.Load(st.Root())
 	if err != nil {
 		t.Fatalf("installation.Load: %v", err)
 	}
-	d, err := db.OpenWith(st.DBPath(), db.Options{Origin: inst.ID})
+	d, err := db.Open(st.StoresDir(), db.Options{Machine: inst.ID})
 	if err != nil {
-		t.Fatalf("db.OpenWith(%s): %v", st.DBPath(), err)
+		t.Fatalf("db.Open(%s): %v", st.StoresDir(), err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d
@@ -2202,89 +2157,6 @@ func TestGCRemoteOnlyWhenDone(t *testing.T) {
 	}
 }
 
-// TestServerCandidateMatchesInOrder pins each rule of serverCandidate in order:
-// exact token; same provider+model; same provider, another model; same name
-// under another provider; an unnamed view with the same harness+model (pre-Name
-// server); a named view with the same harness+model but different name (must not
-// match); and no common element.
-func TestServerCandidateMatchesInOrder(t *testing.T) {
-	t.Parallel()
-
-	views := []remote.CandidateView{
-		{Token: "opencode/same-group/same-model", Name: "same-model"},
-		{Token: "opencode/same-group/other-model", Name: "other-model"},
-		{Token: "opencode/other-group/name-match-model", Name: "my-name"},
-		{Token: "opencode/another-group/harness-model", Name: ""},
-		{Token: "opencode/yet-another-group/harness-model", Name: "different-name"},
-	}
-
-	tests := []struct {
-		name      string
-		token     string
-		candName  string
-		wantToken string
-		wantOK    bool
-	}{
-		{
-			name:      "rule 1: exact token",
-			token:     "opencode/same-group/same-model",
-			wantToken: "opencode/same-group/same-model",
-			wantOK:    true,
-		},
-		{
-			name:      "rule 2a: same provider and same model",
-			token:     "opencode/same-group/same-model",
-			wantToken: "opencode/same-group/same-model",
-			wantOK:    true,
-		},
-		{
-			name:      "rule 2b: same provider, another model",
-			token:     "opencode/same-group/unknown-model",
-			wantToken: "opencode/same-group/same-model",
-			wantOK:    true,
-		},
-		{
-			name:      "rule 3: same name under another provider",
-			token:     "claude/laptop-group/name-match-model",
-			candName:  "my-name",
-			wantToken: "opencode/other-group/name-match-model",
-			wantOK:    true,
-		},
-		{
-			name:      "rule 4: unnamed view with same harness and model",
-			token:     "opencode/renamed-group/harness-model",
-			candName:  "",
-			wantToken: "opencode/another-group/harness-model",
-			wantOK:    true,
-		},
-		{
-			name:      "rule 4: named view with same harness+model but different name must not match over unnamed",
-			token:     "opencode/renamed-group/harness-model",
-			candName:  "other-name",
-			wantToken: "opencode/another-group/harness-model",
-			wantOK:    true,
-		},
-		{
-			name:     "nothing in common",
-			token:    "agy/unknown-group/unknown-model",
-			candName: "",
-			wantOK:   false,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := serverCandidate(views, tc.token, tc.candName)
-			if ok != tc.wantOK {
-				t.Fatalf("serverCandidate ok = %v, want %v (got token %q)", ok, tc.wantOK, got)
-			}
-			if ok && got != tc.wantToken {
-				t.Errorf("serverCandidate = %q, want %q", got, tc.wantToken)
-			}
-		})
-	}
-}
-
 func TestReconcileRemoteRunningMirrorsLog(t *testing.T) {
 	t.Parallel()
 
@@ -2501,8 +2373,9 @@ func TestMirrorLogUnchangedLogWritesNothing(t *testing.T) {
 	}
 }
 
-// TestMirrorLogWritesNoRowWhileRunning pins why the mirror is a file: a row
-// would be re-encoded and exported to sync whole on every tick.
+// TestMirrorLogWritesNoRowWhileRunning pins that the mirror is a working copy only:
+// each save stores the whole log again as a new file, which on every tick would cost
+// the whole log and keep every version.
 func TestMirrorLogWritesNoRowWhileRunning(t *testing.T) {
 	t.Parallel()
 
@@ -2541,11 +2414,11 @@ func TestMirrorLogWritesNoRowWhileRunning(t *testing.T) {
 		t.Fatalf("roundFileFromCalls = %v, want [0, 3]", fr.roundFileFromCalls)
 	}
 	d := openStoreDB(t, st)
-	rec, ok, err := d.RecordGet("", "api")
+	rec, ok, err := d.LiveBinding("", "api")
 	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
+		t.Fatalf("LiveBinding: ok=%v err=%v", ok, err)
 	}
-	if _, _, ok, err := d.RoundFileGet(rec.ID, filepath.Base(logPath)); err != nil || ok {
+	if _, ok, err := d.RoundFileGet(rec.ID, filepath.Base(logPath)); err != nil || ok {
 		t.Fatalf("log row while running: ok=%v err=%v, want none", ok, err)
 	}
 }
@@ -4063,10 +3936,8 @@ func TestCatchUpOrderAndIdempotence(t *testing.T) {
 	// First tick: the server hands back a bundle that carries an extra ref
 	// the client never allowed (view.DirtyCommit == "", so only the branch
 	// itself is permitted). A real Absorb genuinely fails on this --
-	// ErrUnexpectedRef -- which is what lets this test tell "Ack moved
-	// before Absorb" apart from "Ack never runs at all": the RPC round-trip
-	// (RoundFile, RoundBundle) succeeds, catchUp actually reaches Absorb, and
-	// only Absorb itself rejects the bundle.
+	// ErrUnexpectedRef -- and it is the first thing to fail: the files and the
+	// bundle arrive, and only Absorb rejects the bundle.
 	badResultDir := t.TempDir()
 	runGit(t, badResultDir, "clone", clientRepo, ".")
 	runGit(t, badResultDir, "checkout", "relevo/api")
@@ -4099,11 +3970,6 @@ func TestCatchUpOrderAndIdempotence(t *testing.T) {
 	if got.Round != 1 {
 		t.Fatalf("Round = %d after a failed absorb, want unchanged 1", got.Round)
 	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			t.Fatalf("Ack called before a successful absorb: %v", fr.calls)
-		}
-	}
 	entries, err := st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
@@ -4133,16 +3999,6 @@ func TestCatchUpOrderAndIdempotence(t *testing.T) {
 	if got.Round != 2 {
 		t.Fatalf("Round = %d, want 2 after the round closed", got.Round)
 	}
-	foundAck := false
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			foundAck = true
-		}
-	}
-	if !foundAck {
-		t.Fatalf("Ack never called after a successful absorb: %v", fr.calls)
-	}
-
 	entries, err = st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
@@ -4169,8 +4025,8 @@ func TestCatchUpOrderAndIdempotence(t *testing.T) {
 // client's own mirror is re-based onto it, and the round still closes.
 //
 // Mutation: drop the retry and the round stays ACTIVE; drop the re-base and the
-// absorb refuses a non-fast-forward, so the failure is counted and no Ack goes
-// out.
+// absorb refuses a non-fast-forward, so the failure is counted and the round
+// stays open.
 func TestCatchUpClosesRoundAfterHistoryRewrite(t *testing.T) {
 	t.Parallel()
 
@@ -4278,22 +4134,15 @@ func TestCatchUpClosesRoundAfterHistoryRewrite(t *testing.T) {
 	}
 
 	// The rewritten round's own requests: the refused incremental one, then the
-	// whole branch. One ack closes it.
+	// whole branch.
 	var sinces []string
-	acks := 0
 	for _, c := range fr.calls[before:] {
 		if strings.HasPrefix(c, "RoundBundle:") {
 			sinces = append(sinces, c[strings.LastIndex(c, ":")+1:])
 		}
-		if strings.HasPrefix(c, "Ack:") {
-			acks++
-		}
 	}
 	if !slices.Equal(sinces, []string{r1, ""}) {
 		t.Fatalf("round 2 bundle requests = %v, want [%s, \"\"]", sinces, r1)
-	}
-	if acks != 1 {
-		t.Fatalf("Ack calls in the rewritten round = %d, want 1", acks)
 	}
 
 	entries, err := st.ReadLog("api")
@@ -4326,10 +4175,10 @@ func readBundle(t *testing.T, ctx context.Context, transport remote.TreeTranspor
 
 // TestObserveRemoteIdleCatchUpRecoversLostReport pins the Idle catch-up: the
 // server says Idle with this round closed and the client holds no report
-// entry, so the round's report is collected and acked again -- the recovery
-// for an /ack reply that never reached the client.
+// entry, so the round's report is collected -- the recovery for a close that
+// another machine confirmed before this one had its report.
 //
-// Mutation: drop the Idle catch-up and no report entry or Ack appears.
+// Mutation: drop the Idle catch-up and no report entry appears.
 func TestObserveRemoteIdleCatchUpRecoversLostReport(t *testing.T) {
 	t.Parallel()
 
@@ -4354,9 +4203,6 @@ func TestObserveRemoteIdleCatchUpRecoversLostReport(t *testing.T) {
 		t.Fatalf("SyncRemote: %v", err)
 	}
 
-	if !slices.Contains(fr.calls, "Ack:zen:api:1") {
-		t.Fatalf("Ack was not called after an Idle catch-up: %v", fr.calls)
-	}
 	entries, err := st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
@@ -4374,8 +4220,7 @@ func TestObserveRemoteIdleCatchUpRecoversLostReport(t *testing.T) {
 }
 
 // TestObserveRemoteIdleWithReportDoesNotCatchUp is the guard beside it: a
-// report entry already on disk means the ack (or the local bookkeeping) got
-// through, so an Idle view must not collect the round a second time.
+// report entry already on disk means the close was brought home, so an Idle view must not collect the round a second time.
 func TestObserveRemoteIdleWithReportDoesNotCatchUp(t *testing.T) {
 	t.Parallel()
 
@@ -4403,7 +4248,7 @@ func TestObserveRemoteIdleWithReportDoesNotCatchUp(t *testing.T) {
 	}
 
 	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") || strings.HasPrefix(c, "RoundFile:") {
+		if strings.HasPrefix(c, "RoundFile:") {
 			t.Fatalf("a round with a report entry was caught up again: %v", fr.calls)
 		}
 	}
@@ -4805,7 +4650,9 @@ func TestCatchUpAdoptedBranchAbsorbsServerRef(t *testing.T) {
 	}
 }
 
-func TestCatchUpFetchesStream(t *testing.T) {
+// TestCatchUpLeavesTheStreamForLater pins that the report does not wait for the runner's
+// raw output, which can be any size and is collected with the rest of the round.
+func TestCatchUpLeavesTheStreamForLater(t *testing.T) {
 	t.Parallel()
 
 	st := storetest.New(t)
@@ -4835,68 +4682,15 @@ func TestCatchUpFetchesStream(t *testing.T) {
 		t.Fatalf("Reconcile: %v", err)
 	}
 
-	got, err := os.ReadFile(st.RunnerStreamPath("api", 1))
-	if err != nil {
-		t.Fatalf("read stream file: %v", err)
+	if n := countCalls(fr, "RoundFile:zen:api:1:stream"); n != 0 {
+		t.Errorf("the catch-up fetched the stream: %v", fr.calls)
 	}
-	if string(got) != streamBody {
-		t.Fatalf("stream file = %q, want %q", string(got), streamBody)
-	}
-	found := false
-	for _, c := range fr.calls {
-		if c == "RoundFile:zen:api:1:stream" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("catch-up never fetched the stream file: %v", fr.calls)
-	}
-}
-
-func TestCatchUpStreamMissingIsFine(t *testing.T) {
-	t.Parallel()
-
-	st := storetest.New(t)
-	b := remoteBinding("zen")
-	if err := st.Save(b); err != nil {
-		t.Fatal(err)
-	}
-
-	fr := &fakeRemote{
-		getBindingResp: remote.BindingView{RoundState: remote.RoundClosed, ClosedRound: 1},
-		roundFileFunc: func(ctx context.Context, server, name string, round int, kind string) (io.ReadCloser, error) {
-			if kind == "report" {
-				return io.NopCloser(strings.NewReader("Finished round 1\n")), nil
-			}
-			return nil, &client.HTTPError{Status: 404, Body: remote.ErrorBody{Code: "not_found", Message: "no " + kind}}
-		},
-	}
-	fg := &fakeGit{}
-	rt := Runtime{Store: st, Remote: fr, Git: fg, Now: func() time.Time { return baseTime }}
-
-	got, err := reconcile(t, rt, b)
-	if err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	if got.State == store.StateNeedsYou {
-		t.Fatalf("a missing stream file must not halt: %+v", got)
-	}
-	if _, err := os.Stat(st.RunnerStreamPath("api", 1)); !os.IsNotExist(err) {
-		t.Fatalf("stream file exists (stat err = %v), want none", err)
-	}
-
 	entries, err := st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
 	}
-	hasReport := false
-	for _, e := range entries {
-		if e.Kind == store.KindReport {
-			hasReport = true
-		}
-	}
-	if !hasReport {
-		t.Fatal("no report entry: catch-up must still complete")
+	if !HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
+		t.Errorf("no report entry: %+v", entries)
 	}
 }
 
@@ -4989,11 +4783,11 @@ func TestCatchUpReplacesTheMirrorFileWithARow(t *testing.T) {
 		t.Fatalf("mirror file still on disk after the close: %v", err)
 	}
 	d := openStoreDB(t, st)
-	rec, ok, err := d.RecordGet("", "api")
+	rec, ok, err := d.LiveBinding("", "api")
 	if err != nil || !ok {
-		t.Fatalf("RecordGet: ok=%v err=%v", ok, err)
+		t.Fatalf("LiveBinding: ok=%v err=%v", ok, err)
 	}
-	body, _, ok, err := d.RoundFileGet(rec.ID, filepath.Base(logPath))
+	body, ok, err := st.ArchivedFile(rec.ID, filepath.Base(logPath))
 	if err != nil || !ok {
 		t.Fatalf("log row: ok=%v err=%v", ok, err)
 	}
@@ -5325,16 +5119,11 @@ func TestCatchUpBranchCheckedOutRetries(t *testing.T) {
 	if got.State == store.StateNeedsYou {
 		t.Fatal("a checked-out branch must retry quietly, not halt")
 	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			t.Fatalf("Ack called despite the absorb never completing: %v", fr.calls)
-		}
-	}
 }
 
 // TestCatchUpRewriteOnCheckedOutBaseRetries pins the re-base's refusal: the
 // mirror is the repo's own current branch, so git will not delete it. The round
-// retries quietly -- no failure count, no halt, no ack and no absorb -- exactly
+// retries quietly -- no failure count, no halt, no report and no absorb -- exactly
 // as a checked-out absorb always has.
 //
 // Mutation: match only "checked out" and the wording git gives a branch held by
@@ -5400,11 +5189,6 @@ func TestCatchUpRewriteOnCheckedOutBaseRetries(t *testing.T) {
 	}
 	if len(ft.absorbCalls) != 0 {
 		t.Fatalf("Absorb calls = %d, want 0: the refused reset comes first", len(ft.absorbCalls))
-	}
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			t.Fatalf("Ack called though the round never closed: %v", fr.calls)
-		}
 	}
 	if head, ok, _ := g.RefSHA(ctx, clientRepo, "refs/heads/relevo/api"); !ok || head != r1 {
 		t.Fatalf("mirror = %q (ok=%v), want the untouched %q", head, ok, r1)
@@ -5595,11 +5379,11 @@ func TestCatchUpBundleFailuresHaltAtTen(t *testing.T) {
 
 // TestCatchUpAbsorbIgnoresAFailureWhenTheBranchHoldsTheRound pins the
 // verified-store gate: an absorb error for a round the binding's branch
-// already holds is not counted, because the catch-up can still ack, report
+// already holds is not counted, because the catch-up can still report
 // and close the round.
 //
 // Mutation: make absorbHoldsRound always false and the failure is counted
-// instead, so no Ack and no report entry appear.
+// instead, so no report entry appears.
 func TestCatchUpAbsorbIgnoresAFailureWhenTheBranchHoldsTheRound(t *testing.T) {
 	t.Parallel()
 
@@ -5644,15 +5428,6 @@ func TestCatchUpAbsorbIgnoresAFailureWhenTheBranchHoldsTheRound(t *testing.T) {
 	if got.Round != 2 {
 		t.Fatalf("Round = %d, want 2: the round must close", got.Round)
 	}
-	foundAck := false
-	for _, c := range fr.calls {
-		if strings.HasPrefix(c, "Ack:") {
-			foundAck = true
-		}
-	}
-	if !foundAck {
-		t.Fatalf("Ack never called once the store held the round: %v", fr.calls)
-	}
 	entries, err := st.ReadLog("api")
 	if err != nil {
 		t.Fatal(err)
@@ -5662,14 +5437,14 @@ func TestCatchUpAbsorbIgnoresAFailureWhenTheBranchHoldsTheRound(t *testing.T) {
 	}
 }
 
-// TestCatchUpAbsorbRecoveryClearsTheHaltWithoutAdvancingTheRound pins the
+// TestCatchUpAbsorbRecoveryClearsTheHalt pins the
 // clear: an absorb that succeeds after the binding was halted on absorb
 // failures clears the halt at the absorb step, so the binding relays again
-// even when the ack is lost and the round cannot close.
+// and the round closes.
 //
 // Mutation: drop the clear and State/Halt stay NEEDS YOU with the failure
 // count still at the threshold.
-func TestCatchUpAbsorbRecoveryClearsTheHaltWithoutAdvancingTheRound(t *testing.T) {
+func TestCatchUpAbsorbRecoveryClearsTheHalt(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -5698,7 +5473,6 @@ func TestCatchUpAbsorbRecoveryClearsTheHaltWithoutAdvancingTheRound(t *testing.T
 			return nil, &client.HTTPError{Status: 404, Body: remote.ErrorBody{Code: "not_found", Message: "no " + kind}}
 		},
 		roundBundleResp: bundle,
-		ackErr:          errors.New("ack reply lost"),
 	}
 	rt := Runtime{
 		Store:     st,
@@ -5720,15 +5494,15 @@ func TestCatchUpAbsorbRecoveryClearsTheHaltWithoutAdvancingTheRound(t *testing.T
 	if got.RemoteAbsorbFailures != 0 {
 		t.Fatalf("RemoteAbsorbFailures = %d, want 0", got.RemoteAbsorbFailures)
 	}
-	if got.Round != 1 {
-		t.Fatalf("Round = %d, want 1: the clear does not advance the round", got.Round)
+	if got.Round != 2 {
+		t.Fatalf("Round = %d, want 2: the round that got through closes", got.Round)
 	}
 }
 
 // TestCatchUpBundleFailureRecoveryClearsTheHalt is the bundle half of the
 // recovery rule: a fetch that succeeds after the binding was halted on bundle
-// failures clears the halt at the absorb step, so the binding relays again even
-// when the ack is lost and the round cannot close.
+// failures clears the halt at the absorb step, so the binding relays again and
+// the round closes.
 //
 // Mutation: drop the bundle counter from clearAbsorbHalt and State/Halt stay
 // NEEDS YOU.
@@ -5761,7 +5535,6 @@ func TestCatchUpBundleFailureRecoveryClearsTheHalt(t *testing.T) {
 			return nil, &client.HTTPError{Status: 404, Body: remote.ErrorBody{Code: "not_found", Message: "no " + kind}}
 		},
 		roundBundleResp: bundle,
-		ackErr:          errors.New("ack reply lost"),
 	}
 	rt := Runtime{
 		Store:     st,
@@ -5783,8 +5556,8 @@ func TestCatchUpBundleFailureRecoveryClearsTheHalt(t *testing.T) {
 	if got.RemoteBundleFailures != 0 {
 		t.Fatalf("RemoteBundleFailures = %d, want 0", got.RemoteBundleFailures)
 	}
-	if got.Round != 1 {
-		t.Fatalf("Round = %d, want 1: the clear does not advance the round", got.Round)
+	if got.Round != 2 {
+		t.Fatalf("Round = %d, want 2: the round that got through closes", got.Round)
 	}
 }
 
@@ -5867,46 +5640,59 @@ func TestResumeRemoteRefusesRebind(t *testing.T) {
 	}
 }
 
-// TestAddRemoteMatchesCandidateByName pins the candidate-name rule:
-// --candidate may name a server candidate by its short name, and the canonical
-// token is what the server is asked to run. An unknown value with no "/" is
-// refused, naming the server's candidates as `name (token)`.
-func TestAddRemoteMatchesCandidateByName(t *testing.T) {
+// TestAddRemoteNamesItsOwnCandidate pins that --candidate is read against this
+// machine's actor, whatever the server holds: the mirror keeps it for the rounds
+// to send, and one the actor does not list is refused before any create.
+func TestAddRemoteNamesItsOwnCandidate(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.New(t)
 	fg := &fakeGit{
 		headCommitID:  "1111111111111111111111111111111111111111",
 		rootCommitSHA: "2222222222222222222222222222222222222222",
 	}
-	fr := &fakeRemote{
-		candidatesResp: remote.CandidatesResponse{Candidates: []remote.CandidateView{
-			{Token: "claude/anthropic/haiku", Name: "haiku", Kind: "claude"},
-			{Token: "codex/openai/gpt-5.6-terra:high", Name: "gpt-5.6-terra", Kind: "codex"},
-		}},
-		createBindingResp: remote.BindingView{Name: "api", Candidate: "claude/anthropic/haiku"},
-	}
+	fr := &fakeRemote{createBindingResp: remote.BindingView{Name: "api"}}
 	rt := Runtime{
-		Store:       st,
-		MasterMinds: addRemoteMasterMind(t),
-		Git:         fg,
-		Remote:      fr,
-		Now:         time.Now,
+		Store: st, MasterMinds: addRemoteMasterMind(t), Git: fg, Remote: fr, Now: time.Now,
+		Candidates: haikuSet(t),
 	}
 
-	if _, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Candidate: "haiku"}); err != nil {
+	res, err := Add(ctx, rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Candidate: "haiku"})
+	if err != nil {
 		t.Fatalf("Add(haiku): %v", err)
 	}
-	if fr.createBindingReq.Candidate != "claude/anthropic/haiku" {
-		t.Errorf("CreateBinding candidate = %q, want the canonical token", fr.createBindingReq.Candidate)
+	if b := res.Binding; b.BuilderCandidate != "claude/anthropic/haiku" || b.Builder.Kind != "claude" || !b.BuilderPinned {
+		t.Errorf("mirror = %q on %q pinned %t, want the named candidate", b.BuilderCandidate, b.Builder.Kind, b.BuilderPinned)
 	}
 
-	_, err := Add(ctx, rt, AddOptions{Name: "api2", Server: "zen", Repo: "/fake/repo", Candidate: "nope"})
-	if err == nil {
-		t.Fatal("Add(nope) = nil error, want a refusal")
+	fr.calls = nil
+	if _, err := Add(ctx, rt, AddOptions{Name: "api2", Server: "zen", Repo: "/fake/repo", Candidate: "nope"}); !errors.Is(err, ErrBadBuilder) {
+		t.Fatalf("Add(nope) err = %v, want ErrBadBuilder", err)
 	}
-	want := `candidate "nope" not available on zen (available: haiku (claude/anthropic/haiku), gpt-5.6-terra (codex/openai/gpt-5.6-terra:high))`
-	if !strings.Contains(err.Error(), want) {
-		t.Errorf("Add(nope) err = %q, want it containing %q", err.Error(), want)
+	for _, c := range fr.calls {
+		if strings.HasPrefix(c, "CreateBinding") {
+			t.Fatalf("calls = %v, want no CreateBinding for a refused candidate", fr.calls)
+		}
+	}
+}
+
+// TestAddRemoteRefusesAServerThatTakesNoSettings pins the one sentence an older
+// server gets, before anything is made on either side.
+func TestAddRemoteRefusesAServerThatTakesNoSettings(t *testing.T) {
+	fg := &fakeGit{
+		headCommitID:  "1111111111111111111111111111111111111111",
+		rootCommitSHA: "2222222222222222222222222222222222222222",
+	}
+	fr := &fakeRemote{noRoundSettings: true}
+	rt := Runtime{
+		Store: storetest.New(t), MasterMinds: addRemoteMasterMind(t), Git: fg, Remote: fr, Now: time.Now,
+		Candidates: haikuSet(t),
+	}
+	_, err := Add(context.Background(), rt, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
+	if want := "server zen does not take a round's settings; upgrade relevo on server zen"; err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if len(fg.createBranchCalls) != 0 || slices.ContainsFunc(fr.calls, func(c string) bool { return strings.HasPrefix(c, "CreateBinding") }) {
+		t.Errorf("branches %v, calls %v: want nothing made", fg.createBranchCalls, fr.calls)
 	}
 }
 
@@ -5935,129 +5721,6 @@ func TestReconcileRemoteUnknownServerIsNotRunning(t *testing.T) {
 	}
 	if got.Builder.RemoteStatus != "unknown server" {
 		t.Fatalf("RemoteStatus = %q, want the unknown-server status", got.Builder.RemoteStatus)
-	}
-}
-
-// TestCatchUpAckFailureLeavesTheReportUnqueued pins that the report waits for
-// the ack: a failed ack leaves the absorbed bookkeeping committed but queues
-// nothing, and the next pass re-collects the still-closed round and retries.
-func TestCatchUpAckFailureLeavesTheReportUnqueued(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	st := storetest.New(t)
-	if err := st.Save(remoteBinding("zen")); err != nil {
-		t.Fatal(err)
-	}
-	fr := roundClosedRemote()
-	fr.roundBundleResp = nil
-	fr.ackErr = errors.New("boom")
-	rt := Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
-
-	if err := NewDaemon(rt, time.Second).Tick(ctx); err != nil {
-		t.Fatalf("Tick: %v", err)
-	}
-
-	entries, err := st.ReadLog("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
-		t.Fatalf("report queued despite the ack failure: %+v", entries)
-	}
-	got, err := st.Load("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Round != 1 {
-		t.Errorf("Round = %d after the failed ack, want 1", got.Round)
-	}
-	if got.Builder.LastKnown != "c0ffee" {
-		t.Errorf("LastKnown = %q, want the committed result commit", got.Builder.LastKnown)
-	}
-	if n := countCalls(fr, "Ack:"); n != 1 {
-		t.Errorf("Ack calls = %d, want 1", n)
-	}
-
-	fr.ackErr = nil
-	if err := NewDaemon(rt, time.Second).Tick(ctx); err != nil {
-		t.Fatalf("Tick (retry): %v", err)
-	}
-
-	entries, err = st.ReadLog("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reports := 0
-	for _, e := range entries {
-		if e.Kind == store.KindReport {
-			reports++
-		}
-	}
-	if reports != 1 {
-		t.Errorf("report entries = %d, want exactly 1 after the retry", reports)
-	}
-	got, err = st.Load("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Round != 2 {
-		t.Errorf("Round = %d after the retry, want 2", got.Round)
-	}
-	if n := countCalls(fr, "Ack:"); n != 2 {
-		t.Errorf("Ack calls = %d, want 2", n)
-	}
-}
-
-// TestCatchUpSettleSkipsAChangedBinding pins the phase-B guard: a binding that
-// moved on between the ack and the report keeps its new state and gets no
-// report entry. The downloaded report file stays in place; the Idle recovery
-// collects a live binding on its next pass.
-func TestCatchUpSettleSkipsAChangedBinding(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	st := storetest.New(t)
-	if err := st.Save(remoteBinding("zen")); err != nil {
-		t.Fatal(err)
-	}
-	fr := roundClosedRemote()
-	fr.roundBundleResp = nil
-	fr.beforeCall = func(call string) {
-		if !strings.HasPrefix(call, "Ack:") {
-			return
-		}
-		cur, err := st.Load("api")
-		if err != nil {
-			t.Fatalf("load during ack: %v", err)
-		}
-		cur.State = store.StateDone
-		if err := st.Save(cur); err != nil {
-			t.Fatalf("mark done during ack: %v", err)
-		}
-	}
-	rt := Runtime{Store: st, Remote: fr, Now: func() time.Time { return baseTime }}
-
-	if _, err := SyncRemote(ctx, rt); err != nil {
-		t.Fatalf("SyncRemote: %v", err)
-	}
-
-	got, err := st.Load("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.State != store.StateDone {
-		t.Fatalf("state = %s, want done: a binding that moved on must keep its state", got.State)
-	}
-	if got.Round != 1 {
-		t.Errorf("Round = %d, want 1", got.Round)
-	}
-	entries, err := st.ReadLog("api")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if HasEntry(entries, 1, store.DirToMasterMind, store.KindReport) {
-		t.Fatalf("report queued for a binding that moved on: %+v", entries)
 	}
 }
 
@@ -6111,7 +5774,7 @@ func TestAddRemoteLabelsWiresRequestAndMirror(t *testing.T) {
 			Candidate: "claude/anthropic/haiku",
 		},
 	}
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	res, err := Add(ctx, rt, AddOptions{
 		Name:    "api",
@@ -6152,7 +5815,7 @@ func TestAddRemoteLabelsPreLabelsServerRefused(t *testing.T) {
 		rootCommitSHA: "2222222222222222222222222222222222222222",
 	}
 	fr := &fakeRemote{whoAmIResp: remote.WhoAmI{}} // Features nil: a pre-labels server
-	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t)}
+	rt := Runtime{Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t), Candidates: haikuSet(t)}
 
 	_, err := Add(ctx, rt, AddOptions{
 		Name:   "api",
@@ -6428,12 +6091,12 @@ func TestRemoteStoppedCloseStopsTheChain(t *testing.T) {
 	}
 }
 
-// TestAddRemoteCarriesTheGate pins item 7: the client resolves the gate exactly
-// as the local add does and puts it on the create request and the mirror
-// binding -- an unnamed flag takes policy gate.default, an explicit --gate
-// travels as given, --no-gate sends "", and a reader role is still refused
-// before any create.
-func TestAddRemoteCarriesTheGate(t *testing.T) {
+// TestAddRemoteKeepsTheGate pins that the client resolves the gate exactly as
+// the local add does and keeps it on the mirror, which is what every round sends
+// -- an unnamed flag takes policy gate.default, an explicit --gate is kept as
+// given, --no-gate keeps "", and a reader role is still refused before any
+// create.
+func TestAddRemoteKeepsTheGate(t *testing.T) {
 	ctx := context.Background()
 
 	pol := policy.Policy{Gate: &policy.GatePolicy{Default: "make check"}}
@@ -6443,7 +6106,7 @@ func TestAddRemoteCarriesTheGate(t *testing.T) {
 			"builder": {Candidates: []string{testClaudeRef}},
 		})
 	}
-	add := func(t *testing.T, opts AddOptions) (*fakeRemote, store.Binding) {
+	add := func(t *testing.T, opts AddOptions) store.Binding {
 		t.Helper()
 		st := storetest.New(t)
 		fg := &fakeGit{
@@ -6455,7 +6118,7 @@ func TestAddRemoteCarriesTheGate(t *testing.T) {
 		}
 		rt := Runtime{
 			Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t),
-			Policy: pol, Registry: registry(t),
+			Policy: pol, Candidates: candidateSet(t, testCandidatesJSON), Registry: registry(t),
 		}
 		if _, err := Add(ctx, rt, opts); err != nil {
 			t.Fatalf("Add %+v: %v", opts, err)
@@ -6464,34 +6127,25 @@ func TestAddRemoteCarriesTheGate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load %s: %v", opts.Name, err)
 		}
-		return fr, stored
+		return stored
 	}
 
 	t.Run("an unnamed flag takes gate.default", func(t *testing.T) {
-		fr, stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
-		if fr.createBindingReq.Gate != "make check" {
-			t.Errorf("CreateBindingRequest.Gate = %q, want make check", fr.createBindingReq.Gate)
-		}
+		stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
 		if stored.Gate != "make check" {
 			t.Errorf("mirror Gate = %q, want make check", stored.Gate)
 		}
 	})
 
-	t.Run("an explicit --gate travels", func(t *testing.T) {
-		fr, stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Gate: "go test ./..."})
-		if fr.createBindingReq.Gate != "go test ./..." {
-			t.Errorf("CreateBindingRequest.Gate = %q, want go test ./...", fr.createBindingReq.Gate)
-		}
+	t.Run("an explicit --gate is kept", func(t *testing.T) {
+		stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Gate: "go test ./..."})
 		if stored.Gate != "go test ./..." {
 			t.Errorf("mirror Gate = %q, want go test ./...", stored.Gate)
 		}
 	})
 
-	t.Run("--no-gate sends none", func(t *testing.T) {
-		fr, stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", NoGate: true})
-		if fr.createBindingReq.Gate != "" {
-			t.Errorf("CreateBindingRequest.Gate = %q, want none", fr.createBindingReq.Gate)
-		}
+	t.Run("--no-gate keeps none", func(t *testing.T) {
+		stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", NoGate: true})
 		if stored.Gate != "" {
 			t.Errorf("mirror Gate = %q, want none", stored.Gate)
 		}
@@ -6512,12 +6166,11 @@ func TestAddRemoteCarriesTheGate(t *testing.T) {
 	})
 }
 
-// TestAddRemoteCarriesTheRegate pins the repair budget on a plain remote bind:
-// the client resolves --regate exactly as the local add does and puts it on the
-// create request and the mirror binding -- an unnamed flag takes policy
-// gate.regate, and an explicit value travels as given, 0 included (0 disables
-// repairs, which is why the wire field is a pointer).
-func TestAddRemoteCarriesTheRegate(t *testing.T) {
+// TestAddRemoteKeepsTheRegate pins the repair budget on a plain remote bind:
+// the client resolves --regate exactly as the local add does and keeps it on the
+// mirror for the rounds to send -- an unnamed flag takes policy gate.regate, and
+// an explicit value is kept as given, 0 included (0 disables repairs).
+func TestAddRemoteKeepsTheRegate(t *testing.T) {
 	ctx := context.Background()
 
 	pol := policy.Policy{Gate: &policy.GatePolicy{Regate: ptr(2)}}
@@ -6527,7 +6180,7 @@ func TestAddRemoteCarriesTheRegate(t *testing.T) {
 			"builder": {Candidates: []string{testClaudeRef}},
 		})
 	}
-	add := func(t *testing.T, opts AddOptions) (*fakeRemote, store.Binding) {
+	add := func(t *testing.T, opts AddOptions) store.Binding {
 		t.Helper()
 		st := storetest.New(t)
 		fg := &fakeGit{
@@ -6539,7 +6192,7 @@ func TestAddRemoteCarriesTheRegate(t *testing.T) {
 		}
 		rt := Runtime{
 			Store: st, Git: fg, Remote: fr, Now: time.Now, MasterMinds: addRemoteMasterMind(t),
-			Policy: pol, Registry: registry(t),
+			Policy: pol, Candidates: candidateSet(t, testCandidatesJSON), Registry: registry(t),
 		}
 		if _, err := Add(ctx, rt, opts); err != nil {
 			t.Fatalf("Add %+v: %v", opts, err)
@@ -6548,34 +6201,25 @@ func TestAddRemoteCarriesTheRegate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load %s: %v", opts.Name, err)
 		}
-		return fr, stored
+		return stored
 	}
 
 	t.Run("an unnamed flag takes gate.regate", func(t *testing.T) {
-		fr, stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
-		if fr.createBindingReq.Regate == nil || *fr.createBindingReq.Regate != 2 {
-			t.Errorf("CreateBindingRequest.Regate = %v, want 2", fr.createBindingReq.Regate)
-		}
+		stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo"})
 		if stored.Regate != 2 {
 			t.Errorf("mirror Regate = %d, want 2", stored.Regate)
 		}
 	})
 
-	t.Run("an explicit --regate travels", func(t *testing.T) {
-		fr, stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Regate: ptr(5)})
-		if fr.createBindingReq.Regate == nil || *fr.createBindingReq.Regate != 5 {
-			t.Errorf("CreateBindingRequest.Regate = %v, want 5", fr.createBindingReq.Regate)
-		}
+	t.Run("an explicit --regate is kept", func(t *testing.T) {
+		stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Regate: ptr(5)})
 		if stored.Regate != 5 {
 			t.Errorf("mirror Regate = %d, want 5", stored.Regate)
 		}
 	})
 
 	t.Run("--regate 0 disables repairs", func(t *testing.T) {
-		fr, stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Regate: ptr(0)})
-		if fr.createBindingReq.Regate == nil || *fr.createBindingReq.Regate != 0 {
-			t.Errorf("CreateBindingRequest.Regate = %v, want 0", fr.createBindingReq.Regate)
-		}
+		stored := add(t, AddOptions{Name: "api", Server: "zen", Repo: "/fake/repo", Regate: ptr(0)})
 		if stored.Regate != 0 {
 			t.Errorf("mirror Regate = %d, want 0", stored.Regate)
 		}

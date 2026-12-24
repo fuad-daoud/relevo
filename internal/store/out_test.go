@@ -251,6 +251,41 @@ func TestReadRunnerOutputRefusesSymlinks(t *testing.T) {
 	}
 }
 
+// TestAReportThatCannotBeReadIsNamedAsSuch covers both homes of a report, and that a
+// reader can tell what its runner left there from a report that is not there.
+func TestAReportThatCannotBeReadIsNamedAsSuch(t *testing.T) {
+	t.Parallel()
+
+	for leftName, leave := range map[string]func(path string) error{
+		"directory": func(path string) error { return os.Mkdir(path, bindingDirMode) },
+		"closed file": func(path string) error {
+			return os.WriteFile(path, []byte("the report\n"), 0)
+		},
+	} {
+		for _, home := range []string{"", outDirName} {
+			t.Run(leftName+" in "+home+"/", func(t *testing.T) {
+				if leftName == "closed file" && os.Geteuid() == 0 {
+					t.Skip("root opens every file")
+				}
+				s, name := seedBinding(t)
+				path := filepath.Join(s.Dir(name), home, "001-report.md")
+				if err := os.MkdirAll(filepath.Dir(path), bindingDirMode); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.ReadFile(path); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUnreadableOutput) {
+					t.Errorf("ReadFile with no report = %v, want fs.ErrNotExist alone", err)
+				}
+				if err := leave(path); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.ReadFile(path); !errors.Is(err, ErrUnreadableOutput) || errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("ReadFile = %v, want ErrUnreadableOutput", err)
+				}
+			})
+		}
+	}
+}
+
 // TestReadRunnerOutputRefusesSymlinkedIntermediateDir pins that a nested
 // NNN-<actor> directory swapped for a symlink out of out/ is refused by the
 // reads, the stat and the resolver, and its outside target is never touched.
@@ -353,7 +388,7 @@ func TestSealedRunnerOutputReadsThroughNewPath(t *testing.T) {
 // TestMigrateOutLayoutWithNothingToMoveKeepsTheRevision pins that a binding with
 // no runner output left in its directory -- a finished one whose out/ the seal
 // already removed -- is not touched: the tick runs the migration on every
-// binding, and a revision that moved would re-run its mirror every tick.
+// binding, and a revision that moved would run its whole pass every tick.
 func TestMigrateOutLayoutWithNothingToMoveKeepsTheRevision(t *testing.T) {
 	t.Parallel()
 
@@ -368,9 +403,9 @@ func TestMigrateOutLayoutWithNothingToMoveKeepsTheRevision(t *testing.T) {
 	if err := os.Remove(s.OutDir(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
-	before, err := s.Revision(name)
+	before, err := s.TickState(name)
 	if err != nil {
-		t.Fatalf("Revision: %v", err)
+		t.Fatalf("TickState: %v", err)
 	}
 
 	if moved, err := s.MigrateOutLayout(name); err != nil || moved != 0 {
@@ -380,7 +415,7 @@ func TestMigrateOutLayoutWithNothingToMoveKeepsTheRevision(t *testing.T) {
 	if _, err := os.Lstat(s.OutDir(name)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("out/ exists after a migration with nothing to move: %v", err)
 	}
-	if after, err := s.Revision(name); err != nil || after != before {
-		t.Errorf("Revision after a migration with nothing to move = %q, %v; want %q", after, err, before)
+	if after, err := s.TickState(name); err != nil || after != before {
+		t.Errorf("state after a migration with nothing to move = %+v, %v; want %+v", after, err, before)
 	}
 }

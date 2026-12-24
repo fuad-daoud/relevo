@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/spawn"
@@ -92,17 +93,15 @@ type mergeCall struct {
 	Dir, Ref string
 }
 
-type pushCall struct {
-	Dir, Remote, Branch string
-	ForceWithLease      bool
-}
-
 type remoteBranchExistsCall struct {
 	Dir, Remote, Branch string
 }
 
 // fakeGit is the in-memory Git used by tests in this package.
 type fakeGit struct {
+	// onDirty runs in Dirty, before its answer.
+	onDirty func()
+
 	// calls counts every method call, whatever the method. A test that asks
 	// "did this tick touch git at all" reads it; the per-method counters
 	// below stay for the tests that ask which method.
@@ -110,10 +109,6 @@ type fakeGit struct {
 
 	// remotes is what Remotes answers; nil means a repo with just origin.
 	remotes []string
-
-	// remoteURLs is what RemoteURL answers; nil means origin is
-	// repoFactsOrigin and any other remote is unknown.
-	remoteURLs map[string]string
 
 	snapshotTreeID  string
 	snapshotTreeErr error
@@ -297,7 +292,7 @@ type fakeGit struct {
 	// The land primitives: rebaseConflicts/mergeConflicts are scripted
 	// as the conflict set: setting either makes the corresponding call return
 	// those paths with git.ErrMergeConflict. remoteBranchExists is what
-	// RemoteBranchExists reports, which decides whether Push gets the lease.
+	// RemoteBranchExists reports.
 	currentBranchResult string
 	currentBranchErr    error
 	currentBranchCalls  []currentBranchCall
@@ -318,17 +313,6 @@ type fakeGit struct {
 	mergeConflicts []string
 	mergeErr       error
 
-	// mergeKeepConflicts is MergeKeep's conflict set per ref: a ref named here
-	// merges to those paths with git.ErrMergeConflict, any other ref merges
-	// clean, so a test can script which child of a fork is the conflicting
-	// one. mergeKeepErr makes every MergeKeep call fail instead.
-	mergeKeepCalls     []mergeCall
-	mergeKeepConflicts map[string][]string
-	mergeKeepErr       error
-
-	pushCalls []pushCall
-	pushErr   error
-
 	remoteBranchExists      bool
 	remoteBranchExistsErr   error
 	remoteBranchExistsCalls []remoteBranchExistsCall
@@ -337,6 +321,7 @@ type fakeGit struct {
 type repoFactsCall struct{ Dir string }
 
 func (f *fakeGit) SnapshotTree(ctx context.Context, dir string) (string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.snapshotCalls++
 	f.lastSnapshotDir = dir
@@ -353,6 +338,7 @@ func (f *fakeGit) SnapshotTree(ctx context.Context, dir string) (string, error) 
 }
 
 func (f *fakeGit) DiffTrees(ctx context.Context, dir, from, to string) (git.Diff, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.diffCalls++
 	f.lastDiffDir = dir
@@ -368,6 +354,7 @@ func (f *fakeGit) DiffTrees(ctx context.Context, dir, from, to string) (git.Diff
 }
 
 func (f *fakeGit) DiffWorktreeStat(ctx context.Context, dir, tree string) (git.Stat, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.worktreeStatCalls++
 	f.lastWorktreeStatDir = dir
@@ -384,6 +371,7 @@ func (f *fakeGit) DiffWorktreeStat(ctx context.Context, dir, tree string) (git.S
 // ChangedFiles answers the scope check's raw diff: the fixed list, or
 // changedFilesFunc's per-call answer.
 func (f *fakeGit) ChangedFiles(ctx context.Context, dir, from, to string) ([]pathscope.Change, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.changedFilesCalls++
 	f.lastChangedFilesDir = dir
@@ -401,6 +389,7 @@ func (f *fakeGit) ChangedFiles(ctx context.Context, dir, from, to string) ([]pat
 // BlobAt answers from blobPaths, a path -> object id map; blobAtRefs records
 // the ref each lookup read.
 func (f *fakeGit) BlobAt(ctx context.Context, dir, ref, path string) (string, bool, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.blobAtRefs = append(f.blobAtRefs, ref)
 	oid, ok := f.blobPaths[path]
@@ -410,6 +399,7 @@ func (f *fakeGit) BlobAt(ctx context.Context, dir, ref, path string) (string, bo
 // ShowPrefix answers showPrefixResult, empty unless a test set it, so every
 // existing test reads a bind started at the root; showPrefixCalls counts.
 func (f *fakeGit) ShowPrefix(ctx context.Context, dir string) (string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.showPrefixCalls++
 	f.lastShowPrefixDir = dir
@@ -423,6 +413,7 @@ func (f *fakeGit) ShowPrefix(ctx context.Context, dir string) (string, error) {
 // unless the test says the directory is there; dirAtCalls counts and
 // lastDirAtRef records the commit each check read.
 func (f *fakeGit) DirAt(ctx context.Context, dir, ref, path string) (bool, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.dirAtCalls++
 	f.dirAtRefs = append(f.dirAtRefs, ref)
@@ -434,6 +425,7 @@ func (f *fakeGit) DirAt(ctx context.Context, dir, ref, path string) (bool, error
 
 // ReadBlob answers the comment judge's blob read.
 func (f *fakeGit) ReadBlob(ctx context.Context, dir, oid string) ([]byte, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.blobCalls++
 	if f.blobErr != nil {
@@ -443,6 +435,7 @@ func (f *fakeGit) ReadBlob(ctx context.Context, dir, oid string) ([]byte, error)
 }
 
 func (f *fakeGit) HeadCommit(ctx context.Context, dir string) (string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.headCalls++
 	f.lastHeadDir = dir
@@ -453,6 +446,7 @@ func (f *fakeGit) HeadCommit(ctx context.Context, dir string) (string, error) {
 }
 
 func (f *fakeGit) BranchExists(ctx context.Context, dir, branch string) (bool, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.branchCalls++
 	f.lastBranchDir = dir
@@ -464,6 +458,7 @@ func (f *fakeGit) BranchExists(ctx context.Context, dir, branch string) (bool, e
 }
 
 func (f *fakeGit) CreateBranch(ctx context.Context, dir, branch, commit string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.createBranchCalls = append(f.createBranchCalls, createBranchCall{
 		Dir: dir, Branch: branch, Commit: commit,
@@ -475,6 +470,7 @@ func (f *fakeGit) CreateBranch(ctx context.Context, dir, branch, commit string) 
 }
 
 func (f *fakeGit) CreateTrackingBranch(ctx context.Context, dir, branch, upstream string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.createTrackingBranchCalls = append(f.createTrackingBranchCalls, createTrackingBranchCall{
 		Dir: dir, Branch: branch, Upstream: upstream,
@@ -483,6 +479,7 @@ func (f *fakeGit) CreateTrackingBranch(ctx context.Context, dir, branch, upstrea
 }
 
 func (f *fakeGit) Remotes(ctx context.Context, dir string) ([]string, error) {
+	dbtest.TxLint()
 	f.calls++
 	if f.remotes == nil {
 		return []string{"origin"}, nil
@@ -490,18 +487,8 @@ func (f *fakeGit) Remotes(ctx context.Context, dir string) ([]string, error) {
 	return f.remotes, nil
 }
 
-func (f *fakeGit) RemoteURL(ctx context.Context, dir, remote string) (string, error) {
-	f.calls++
-	if u, ok := f.remoteURLs[remote]; ok {
-		return u, nil
-	}
-	if remote == "origin" {
-		return f.repoFactsOrigin, nil
-	}
-	return "", fmt.Errorf("no such remote: %s", remote)
-}
-
 func (f *fakeGit) DeleteBranch(ctx context.Context, dir, branch string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.deleteBranchCalls = append(f.deleteBranchCalls, deleteBranchCall{
 		Dir: dir, Branch: branch,
@@ -513,6 +500,7 @@ func (f *fakeGit) DeleteBranch(ctx context.Context, dir, branch string) error {
 }
 
 func (f *fakeGit) AddWorktree(ctx context.Context, dir, path, branch, commit string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.addWorktreeCalls = append(f.addWorktreeCalls, addWorktreeCall{
 		Dir: dir, Path: path, Branch: branch, Commit: commit,
@@ -524,6 +512,7 @@ func (f *fakeGit) AddWorktree(ctx context.Context, dir, path, branch, commit str
 }
 
 func (f *fakeGit) AddDetachedWorktree(ctx context.Context, dir, path, commit string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.addDetachedWorktreeCalls = append(f.addDetachedWorktreeCalls, addDetachedWorktreeCall{
 		Dir: dir, Path: path, Commit: commit,
@@ -537,12 +526,14 @@ func (f *fakeGit) AddDetachedWorktree(ctx context.Context, dir, path, commit str
 // MaterializeTree records the call and touches no disk, like the other
 // worktree methods here.
 func (f *fakeGit) MaterializeTree(ctx context.Context, dir, tree string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.materializeCalls = append(f.materializeCalls, struct{ dir, tree string }{dir, tree})
 	return f.materializeErr
 }
 
 func (f *fakeGit) CheckoutWorktree(ctx context.Context, dir, path, branch string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.checkoutWorktreeCalls = append(f.checkoutWorktreeCalls, checkoutWorktreeCall{
 		Dir: dir, Path: path, Branch: branch,
@@ -554,6 +545,7 @@ func (f *fakeGit) CheckoutWorktree(ctx context.Context, dir, path, branch string
 }
 
 func (f *fakeGit) RemoveWorktree(ctx context.Context, dir, path string, force bool) error {
+	dbtest.TxLint()
 	f.calls++
 	f.removeWorktreeCalls = append(f.removeWorktreeCalls, removeWorktreeCall{
 		Dir: dir, Path: path, Force: force,
@@ -565,9 +557,13 @@ func (f *fakeGit) RemoveWorktree(ctx context.Context, dir, path string, force bo
 }
 
 func (f *fakeGit) Dirty(ctx context.Context, dir string) (bool, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.dirtyCalls++
 	f.lastDirtyDir = dir
+	if f.onDirty != nil {
+		f.onDirty()
+	}
 	if f.dirtyErr != nil {
 		return false, f.dirtyErr
 	}
@@ -575,6 +571,7 @@ func (f *fakeGit) Dirty(ctx context.Context, dir string) (bool, error) {
 }
 
 func (f *fakeGit) RevListCount(ctx context.Context, dir, from, to string) (int, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.revListCalls++
 	f.lastRevListDir = dir
@@ -586,7 +583,14 @@ func (f *fakeGit) RevListCount(ctx context.Context, dir, from, to string) (int, 
 	return f.revListCount, nil
 }
 
+func (f *fakeGit) RevList(ctx context.Context, dir, from, to string) ([]string, error) {
+	dbtest.TxLint()
+	f.calls++
+	return nil, f.revListErr
+}
+
 func (f *fakeGit) RefSHA(ctx context.Context, dir, ref string) (string, bool, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.refSHACalls = append(f.refSHACalls, refSHACall{Dir: dir, Ref: ref})
 	if f.refSHAErr != nil {
@@ -600,6 +604,7 @@ func (f *fakeGit) RefSHA(ctx context.Context, dir, ref string) (string, bool, er
 }
 
 func (f *fakeGit) UpdateRef(ctx context.Context, dir, ref, newSHA, oldSHA string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.updateRefCalls = append(f.updateRefCalls, updateRefCall{
 		Dir: dir, Ref: ref, NewSHA: newSHA, OldSHA: oldSHA,
@@ -611,12 +616,14 @@ func (f *fakeGit) UpdateRef(ctx context.Context, dir, ref, newSHA, oldSHA string
 }
 
 func (f *fakeGit) DeleteRef(ctx context.Context, dir, ref string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.deleteRefCalls = append(f.deleteRefCalls, deleteRefCall{Dir: dir, Ref: ref})
 	return f.deleteRefErr
 }
 
 func (f *fakeGit) ListRefs(ctx context.Context, dir, prefix string) ([]string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.listRefsCalls = append(f.listRefsCalls, listRefsCall{Dir: dir, Prefix: prefix})
 	if f.listRefsErr != nil {
@@ -629,6 +636,7 @@ func (f *fakeGit) ListRefs(ctx context.Context, dir, prefix string) ([]string, e
 }
 
 func (f *fakeGit) RefOnRemote(ctx context.Context, dir, ref string) (bool, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.refOnRemoteCalls = append(f.refOnRemoteCalls, refOnRemoteCall{Dir: dir, Ref: ref})
 	if f.refOnRemoteErr != nil {
@@ -638,12 +646,14 @@ func (f *fakeGit) RefOnRemote(ctx context.Context, dir, ref string) (bool, error
 }
 
 func (f *fakeGit) InitBare(ctx context.Context, path string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.initBareCalls = append(f.initBareCalls, path)
 	return f.initBareErr
 }
 
 func (f *fakeGit) CommitTree(ctx context.Context, dir, tree, parent, message string) (string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.commitTreeCalls = append(f.commitTreeCalls, commitTreeCall{
 		Dir: dir, Tree: tree, Parent: parent, Message: message,
@@ -658,6 +668,7 @@ func (f *fakeGit) CommitTree(ctx context.Context, dir, tree, parent, message str
 }
 
 func (f *fakeGit) CommitAll(ctx context.Context, dir, message string) (string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.commitAllCalls = append(f.commitAllCalls, commitAllCall{Dir: dir, Message: message})
 	if f.commitAllErr != nil {
@@ -667,12 +678,14 @@ func (f *fakeGit) CommitAll(ctx context.Context, dir, message string) (string, e
 }
 
 func (f *fakeGit) MergeFF(ctx context.Context, dir, ref string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.mergeFFCalls = append(f.mergeFFCalls, mergeFFCall{Dir: dir, Ref: ref})
 	return f.mergeFFErr
 }
 
 func (f *fakeGit) RootCommit(ctx context.Context, dir string) (string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.rootCommitCalls = append(f.rootCommitCalls, rootCommitCall{Dir: dir})
 	if f.rootCommitErr != nil {
@@ -685,6 +698,7 @@ func (f *fakeGit) RootCommit(ctx context.Context, dir string) (string, error) {
 }
 
 func (f *fakeGit) ListTags(ctx context.Context, dir string) (map[string]string, error) {
+	dbtest.TxLint()
 	f.calls++
 	if f.listTagsErr != nil {
 		return nil, f.listTagsErr
@@ -693,6 +707,7 @@ func (f *fakeGit) ListTags(ctx context.Context, dir string) (map[string]string, 
 }
 
 func (f *fakeGit) RepoFacts(ctx context.Context, dir string) (originURL, commonDir string, err error) {
+	dbtest.TxLint()
 	f.calls++
 	f.repoFactsCalls = append(f.repoFactsCalls, repoFactsCall{Dir: dir})
 	if f.repoFactsErr != nil {
@@ -708,6 +723,7 @@ func (f *fakeGit) RepoFacts(ctx context.Context, dir string) (originURL, commonD
 // Identity returns the configured identity, or the defaults when no
 // identity was configured at all (see the field comment above).
 func (f *fakeGit) Identity(ctx context.Context, dir string) (name, email string, err error) {
+	dbtest.TxLint()
 	f.calls++
 	if f.identityErr != nil {
 		return "", "", f.identityErr
@@ -721,6 +737,7 @@ func (f *fakeGit) Identity(ctx context.Context, dir string) (name, email string,
 // TreeFingerprint returns the next configured fingerprint; the last repeats
 // once the sequence is exhausted. No entries means "".
 func (f *fakeGit) TreeFingerprint(ctx context.Context, dir string) (string, error) {
+	dbtest.TxLint()
 	f.calls++
 	if f.treeFingerprintErr != nil {
 		return "", f.treeFingerprintErr
@@ -737,6 +754,7 @@ func (f *fakeGit) TreeFingerprint(ctx context.Context, dir string) (string, erro
 }
 
 func (f *fakeGit) CurrentBranch(ctx context.Context, dir string) (string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.currentBranchCalls = append(f.currentBranchCalls, currentBranchCall{Dir: dir})
 	if f.currentBranchErr != nil {
@@ -746,6 +764,7 @@ func (f *fakeGit) CurrentBranch(ctx context.Context, dir string) (string, error)
 }
 
 func (f *fakeGit) Fetch(ctx context.Context, dir, remote, ref string) error {
+	dbtest.TxLint()
 	f.calls++
 	f.fetchCalls = append(f.fetchCalls, fetchCall{Dir: dir, Remote: remote, Ref: ref})
 	if f.fetchErr != nil {
@@ -768,6 +787,7 @@ func (f *fakeGit) Fetch(ctx context.Context, dir, remote, ref string) error {
 }
 
 func (f *fakeGit) Rebase(ctx context.Context, dir, onto string) ([]string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.rebaseCalls = append(f.rebaseCalls, rebaseCall{Dir: dir, Onto: onto})
 	if f.rebaseErr != nil {
@@ -780,6 +800,7 @@ func (f *fakeGit) Rebase(ctx context.Context, dir, onto string) ([]string, error
 }
 
 func (f *fakeGit) Merge(ctx context.Context, dir, ref string) ([]string, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.mergeCalls = append(f.mergeCalls, mergeCall{Dir: dir, Ref: ref})
 	if f.mergeErr != nil {
@@ -791,27 +812,8 @@ func (f *fakeGit) Merge(ctx context.Context, dir, ref string) ([]string, error) 
 	return nil, nil
 }
 
-func (f *fakeGit) MergeKeep(ctx context.Context, dir, ref string) ([]string, error) {
-	f.calls++
-	f.mergeKeepCalls = append(f.mergeKeepCalls, mergeCall{Dir: dir, Ref: ref})
-	if f.mergeKeepErr != nil {
-		return nil, f.mergeKeepErr
-	}
-	if paths := f.mergeKeepConflicts[ref]; len(paths) > 0 {
-		return paths, git.ErrMergeConflict
-	}
-	return nil, nil
-}
-
-func (f *fakeGit) Push(ctx context.Context, dir, remote, branch string, forceWithLease bool) error {
-	f.calls++
-	f.pushCalls = append(f.pushCalls, pushCall{
-		Dir: dir, Remote: remote, Branch: branch, ForceWithLease: forceWithLease,
-	})
-	return f.pushErr
-}
-
 func (f *fakeGit) RemoteBranchExists(ctx context.Context, dir, remote, branch string) (bool, error) {
+	dbtest.TxLint()
 	f.calls++
 	f.remoteBranchExistsCalls = append(f.remoteBranchExistsCalls,
 		remoteBranchExistsCall{Dir: dir, Remote: remote, Branch: branch})
@@ -930,6 +932,31 @@ type fakeRunner struct {
 	// countdown.
 	lingerProbes int
 	lingerLeft   int
+
+	// diesAt makes the Start with this number, counted from one, panic once its process
+	// is there: the relevo dies before it can save it. See runner_record_test.go.
+	diesAt int
+	// findErr is what FindByToken returns for every start.
+	findErr error
+}
+
+func (f *fakeRunner) Site() string {
+	dbtest.TxLint()
+	return "here"
+}
+
+// FindByToken finds what Start made. A process is asked for by its script, as Alive is.
+func (f *fakeRunner) FindByToken(_ context.Context, q spawn.TokenQuery) (spawn.ProcHandle, bool, error) {
+	dbtest.TxLint()
+	if f.findErr != nil {
+		return spawn.ProcHandle{}, false, f.findErr
+	}
+	for i, spec := range f.specs {
+		if q.Token != "" && spec.Token == q.Token {
+			return f.handles[i], f.answerFor(f.handles[i].PID), nil
+		}
+	}
+	return spawn.ProcHandle{}, false, nil
 }
 
 func newFakeRunner() *fakeRunner {
@@ -953,6 +980,7 @@ func (f *fakeRunner) setRusage(pid int, r spawn.ProcRusage) {
 }
 
 func (f *fakeRunner) Start(_ context.Context, spec spawn.ProcSpec) (spawn.ProcHandle, error) {
+	dbtest.TxLint()
 	if f.onStart != nil {
 		f.onStart()
 	}
@@ -970,10 +998,14 @@ func (f *fakeRunner) Start(_ context.Context, spec spawn.ProcSpec) (spawn.ProcHa
 	if _, scripted := f.alive[h.PID]; !scripted {
 		f.alive[h.PID] = []bool{true}
 	}
+	if f.started == f.diesAt {
+		panic(errRelevoDied)
+	}
 	return h, nil
 }
 
 func (f *fakeRunner) Alive(_ context.Context, h spawn.ProcHandle) (bool, error) {
+	dbtest.TxLint()
 	f.aliveCalls++
 	if f.onAlive != nil {
 		f.onAlive()
@@ -991,6 +1023,7 @@ func (f *fakeRunner) Alive(_ context.Context, h spawn.ProcHandle) (bool, error) 
 // directly rather than through Alive, so aliveCalls counts only the
 // single-handle probes a test is measuring.
 func (f *fakeRunner) AliveBatch(_ context.Context, handles []spawn.ProcHandle) (map[int]spawn.AliveFact, error) {
+	dbtest.TxLint()
 	f.batchCalls++
 	f.batchSizes = append(f.batchSizes, len(handles))
 	if f.batchErr != nil {
@@ -1022,12 +1055,14 @@ func (f *fakeRunner) answerFor(pid int) bool {
 }
 
 func (f *fakeRunner) ExitCode(_ context.Context, h spawn.ProcHandle, path string) (int, bool) {
+	dbtest.TxLint()
 	f.exitPaths = append(f.exitPaths, path)
 	code, ok := f.exits[h.PID]
 	return code, ok
 }
 
 func (f *fakeRunner) Kill(_ context.Context, h spawn.ProcHandle, streamPath string) error {
+	dbtest.TxLint()
 	if f.killErr != nil {
 		return f.killErr
 	}
@@ -1038,6 +1073,7 @@ func (f *fakeRunner) Kill(_ context.Context, h spawn.ProcHandle, streamPath stri
 }
 
 func (f *fakeRunner) Rusage(_ context.Context, h spawn.ProcHandle, _ string) (spawn.ProcRusage, bool) {
+	dbtest.TxLint()
 	r, ok := f.rusages[h.PID]
 	return r, ok
 }
@@ -1046,6 +1082,7 @@ func (f *fakeRunner) Rusage(_ context.Context, h spawn.ProcHandle, _ string) (sp
 // scopeActive, so a send test can prove both that the guard fired and that
 // scopes-off never probes.
 func (f *fakeRunner) ScopeActive(_ context.Context, unit string) (bool, error) {
+	dbtest.TxLint()
 	f.scopeQueries = append(f.scopeQueries, unit)
 	// A unit told to stop answers true until its linger runs out: the host
 	// has been asked, not yet finished. The countdown ticks on the probe,
@@ -1066,6 +1103,7 @@ func (f *fakeRunner) ScopeActive(_ context.Context, unit string) (bool, error) {
 // answers from scopeResults, so a test can prove that oom detection ran, what
 // it asked for, and what it found.
 func (f *fakeRunner) ScopeResult(_ context.Context, unit string, since time.Time) (spawn.ScopeResult, error) {
+	dbtest.TxLint()
 	f.scopeResultQueries = append(f.scopeResultQueries, unit)
 	f.scopeResultSince = append(f.scopeResultSince, since)
 	if f.scopeResultErr != nil {
@@ -1078,6 +1116,7 @@ func (f *fakeRunner) ScopeResult(_ context.Context, unit string, since time.Time
 // and, unless a test scripted an error, clears that unit's active flag so a
 // later probe sees it gone.
 func (f *fakeRunner) StopScope(_ context.Context, unit string) error {
+	dbtest.TxLint()
 	if len(f.scopeStops) == 0 {
 		f.scopeStopsAt = f.started
 	}

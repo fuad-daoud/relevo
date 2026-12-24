@@ -6,7 +6,7 @@ BIN     := $(HOME)/.local/bin/relevo
 BUILD_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo devel)
 LDFLAGS := -X main.version=$(if $(VERSION),$(VERSION),$(BUILD_VERSION))
 
-.PHONY: check check-quick check-affected check-static check-scripts check-test lint build install service uninstall release release-bump release-tag mod-test
+.PHONY: check check-quick check-affected check-static check-scripts check-test converge lint build install service uninstall release release-bump release-tag mod-test
 
 # lint runs golangci-lint with .golangci.yml. The binary is not vendored and
 # CI installs it in a setup step, so a machine without it still gets the rest
@@ -98,19 +98,29 @@ check-quick:
 	$(MAKE) check-static
 	go test $(PKGS)
 
+# SQLite is Go code here, so the race detector would track every step inside the
+# engine: several times the run, for code that is not ours. The flag turns it off
+# for the engine's modules only; a race in relevo's own code is still reported.
+# internal/relevo alone takes some eight minutes on eight slow cores, too near go test's
+# limit of ten for a package that is not stuck.
 check-test:
-	@go test -race -count=1 -cover ./... > .coverage.txt 2>&1; st=$$?; cat .coverage.txt; exit $$st
+	@go test -race -count=1 -timeout 20m '-gcflags=modernc.org/...=-race=false' -cover ./... > .coverage.txt 2>&1; st=$$?; cat .coverage.txt; exit $$st
 	sh scripts/check-coverage.sh
 
 # e2e runs relevo's headless end-to-end scenarios (internal/e2e): one round on
 # its own, a chain of two plans with the security phase, a chain whose builder
-# runs on a served member, a chain the server drives end to end with a
-# correction, and a fork chain whose two children are merged back into their
-# parent.
+# runs on a served member, and a chain the server drives end to end with a
+# correction.
 # CI runs it; it needs no session manager on PATH and is not part
 # of check.
 e2e:
-	go test ./internal/e2e/ -run 'TestHeadlessE2E|TestChainE2E|TestChainTriageE2E|TestChainForkE2E|TestChainRemoteBuilderE2E|TestChainServerE2E' -count=1
+	go test ./internal/e2e/ -run 'TestHeadlessE2E|TestChainE2E|TestChainRemoteBuilderE2E|TestChainServerE2E' -count=1
+
+# converge lets two and three machines change things at random and meet at random, and wants
+# the same rows on all of them at the end. go test makes a few of these runs, CI these many. A
+# failure prints the one to repeat.
+converge:
+	go test ./internal/machinesync -run 'Converge' -count=1 -timeout 30m -seeds 200
 
 build: check
 	go build -ldflags "$(LDFLAGS)" -o relevo ./cmd/relevo

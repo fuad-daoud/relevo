@@ -58,11 +58,6 @@ type RepoRef struct {
 	CommonDir string `json:"common_dir,omitempty"`
 }
 
-type ForkRef struct {
-	Name  string `json:"name"`
-	Round int    `json:"round"`
-}
-
 // Rusage is the cgroup's usage_usec and memory.peak for a round's systemd
 // scope, read after the builder exits. The pointer fields are nil when the
 // supervisor could not read them; a measured zero is non-nil, so it reads
@@ -173,29 +168,17 @@ type OOMRequeue struct {
 	PeakBytes int64 `json:"peak_bytes,omitempty"`
 }
 
-// OwedHalt is one halt notification a binding still owes its MasterMind: the
-// round the entry is filed under and the text it carries.
-//
-// It exists because the binding log's append can fail after a round has already
-// been reported. The round close is committed to the log before the halt that
-// follows it, so a failed halt entry cannot be retried by closing the round
-// again; the close records what it owes here instead and a later tick writes it.
-type OwedHalt struct {
-	// Round is the round that closed, which is not the binding's current round:
-	// a halt that fires after the advance is about the round that just ended.
-	Round int `json:"round"`
-	// Text is the halt reason as the binding records it, name-stripped.
-	Text string `json:"text"`
-}
-
 type ServeFacts struct {
-	RepoID       string    `json:"repo_id"`
-	BareRepo     string    `json:"bare_repo"`
-	ClosedRound  int       `json:"closed_round,omitempty"`
-	ResultCommit string    `json:"result_commit,omitempty"`
-	DirtyCommit  string    `json:"dirty_commit,omitempty"`
-	AckedRound   int       `json:"acked_round,omitempty"`
-	LastSeen     time.Time `json:"last_seen,omitempty"`
+	RepoID       string `json:"repo_id"`
+	BareRepo     string `json:"bare_repo"`
+	ClosedRound  int    `json:"closed_round,omitempty"`
+	ResultCommit string `json:"result_commit,omitempty"`
+	DirtyCommit  string `json:"dirty_commit,omitempty"`
+	// ConfirmedRound is the round up to which the client's machines hold every one. It
+	// is read and never saved: a round is confirmed with Tx.ConfirmRound. Its key is the
+	// one that older records carry.
+	ConfirmedRound int       `json:"acked_round,omitempty"`
+	LastSeen       time.Time `json:"last_seen,omitempty"`
 	// AuthorName and AuthorEmail are the client's git identity, so every
 	// builder relevo starts for this binding commits as the client.
 	AuthorName  string `json:"author_name,omitempty"`
@@ -212,13 +195,15 @@ type Binding struct {
 	// refuses to overwrite a Format it does not know.
 	Format int `json:"format,omitempty"`
 
-	// ViewedAt is the binding's .viewed stamp: nil when this machine has not
-	// displayed it. It is not part of the stored document, so it is excluded
-	// from the JSON this struct marshals. List and Load fill it from the row
-	// they just read, so a reader with the binding needs no second RecordGet:
-	// the machine-local overlay wins when it holds a stamp, and viewed_at is
-	// only the row's seed otherwise.
+	// ViewedAt is when this machine last displayed the binding's newest report: nil
+	// when it has not. It is not part of the stored document, so it is excluded
+	// from the JSON this struct marshals. List and Load fill it from the live
+	// document they read anyway.
 	ViewedAt *time.Time `json:"-"`
+
+	// Archived is set when the binding is taken off the live list with its work kept,
+	// and not only unbound: a chain refuses the name of an archived one.
+	Archived bool `json:"archived,omitempty"`
 
 	Name string `json:"name"`
 	CWD  string `json:"cwd"`
@@ -319,6 +304,19 @@ type Binding struct {
 	// for a human without having said so in the log yet.
 	OwedHalt *OwedHalt `json:"owed_halt,omitempty"`
 
+	// OwedChain is the close of the previous round that its chain is still to be moved on
+	// by, and OwedRepair the previous round whose gate may still buy a repair round, or the
+	// halt that a gate the machine failed asks a person by, 0 for none. The close saves
+	// them, and what carries each out clears it in the save of what it did, so it is done
+	// once whoever does it. A round sent by hand, an unbind and a done end them, and a stop
+	// ends all but the halt. They are this machine's work, so no other machine reads them.
+	OwedChain  *OwedChainClose `json:"owed_chain,omitempty"`
+	OwedRepair int             `json:"owed_repair,omitempty"`
+	// OwedVerify is the diff that the reviewer of the previous round is still to be asked
+	// about, "" when none is owed. It is owed as those two are, but a stop leaves it: it
+	// checks work that is done.
+	OwedVerify string `json:"owed_verify,omitempty"`
+
 	RoundSwitches int `json:"round_switches,omitempty"`
 
 	// RoundExcluded are candidate tokens that exited without a report during
@@ -354,8 +352,8 @@ type Binding struct {
 	StopGraceMS     int       `json:"stop_grace_ms,omitempty"`
 	Progress        *Progress `json:"progress,omitempty"`
 
-	// ExploringSince is a label only -- no hook event -- because some plans
-	// are read-heavy.
+	// ExploringSince is a label only, never a reason to act, because some
+	// plans are read-heavy.
 	ExploringSince time.Time `json:"exploring_since,omitempty"`
 
 	// StaleSince is when a NEEDS YOU binding last changed state once it has
@@ -401,7 +399,7 @@ type Binding struct {
 	// Repo empty disables worktree-escape detection.
 	Repo string `json:"repo,omitempty"`
 
-	// RepoRef is distinct from Repo, the add/fork source checkout.
+	// RepoRef is distinct from Repo, the checkout a worktree is cut from.
 	RepoRef *RepoRef `json:"repo_ref,omitempty"`
 
 	// Link names the other copy of a remote binding; nil on a local binding,
@@ -410,9 +408,9 @@ type Binding struct {
 	// not stamp: a binary that drops it loses only the link.
 	Link *RemoteLink `json:"link,omitempty"`
 
-	// RecordID is the binding_record id a save should use, set only by a
+	// RecordID is the id the binding's row should get, set only by a
 	// caller that must know the id before the save -- addRemote pre-mints it
-	// so the server can be told its client's id. It is not part of bind.json:
+	// so the server can be told its client's id. It is not part of the document:
 	// the row already carries the id.
 	RecordID string `json:"-"`
 
@@ -459,6 +457,10 @@ type Binding struct {
 	// absorb counter so a halt names the stage that actually failed.
 	RemoteBundleFailures int `json:"remote_bundle_failures,omitempty"`
 
+	// RemoteFileFailures counts the same of the round's files, whichever of them it
+	// was, and of writing them here.
+	RemoteFileFailures int `json:"remote_file_failures,omitempty"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -469,6 +471,27 @@ func (b Binding) WriterRole() string {
 		return "builder"
 	}
 	return b.Role
+}
+
+// WithoutHalt drops the halt a binding carries, every field of it: the
+// reason a human reads, the time it began, the per-round notification key and
+// the kind naming the episode. Clearing a halt means clearing all four, because
+// each answers a question the binding no longer has. A kind left behind names
+// an episode for a halt that is gone: the next answering view then clears a
+// halt nothing wrote. A key left behind silences the next halt of the round it
+// still names.
+func (b Binding) WithoutHalt() Binding {
+	b.Halt = ""
+	b.HaltAt = time.Time{}
+	b.HaltNotifiedRound = 0
+	b.RemoteHaltKind = ""
+	return b
+}
+
+// WithoutOwedSteps is b owing nothing more of what was to follow its last close.
+func (b Binding) WithoutOwedSteps() Binding {
+	b.OwedChain, b.OwedRepair, b.OwedVerify = nil, 0, ""
+	return b
 }
 
 // bindingAlias is Binding without its methods, so UnmarshalJSON decodes the

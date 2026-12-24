@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fuad-daoud/relevo/internal/db"
 )
 
 // historyNow is the fixed clock every test in this package reasons from.
@@ -20,6 +22,20 @@ func historyDeps(t *testing.T) Deps {
 	return d
 }
 
+// addEvents writes events straight into the histories they belong to.
+func addEvents(t *testing.T, d Deps, events ...Event) {
+	t.Helper()
+	for _, e := range events {
+		file, add := d.History, (*db.Tx).UsageLimitEventAdd
+		if e.Kind == SpawnFailed {
+			file, add = d.History.Private(), (*db.Tx).LocalLimitEventAdd
+		}
+		if err := file.Tx(func(tx *db.Tx) error { return add(tx, eventRow(e)) }); err != nil {
+			t.Fatalf("write the event %+v: %v", e, err)
+		}
+	}
+}
+
 // An event written as a row reads back as the event it was, in the order it was
 // written: the row read is what every display takes, so the conversion is the
 // whole claim.
@@ -30,9 +46,7 @@ func TestRoundTrip(t *testing.T) {
 	h := History{}.
 		Append(Event{At: historyNow, Kind: RateLimited, Provider: "anthropic", Source: "planner", Note: "5h"}).
 		Append(Event{At: historyNow.Add(time.Minute), Kind: SpawnFailed, Provider: "anthropic", Token: "claude/anthropic/sonnet", Source: "relevo", Binding: "webshop"})
-	for _, e := range h.Events {
-		recordEvent(d, e)
-	}
+	addEvents(t, d, h.Events...)
 
 	got, err := LoadHistory(d)
 	if err != nil {
@@ -66,8 +80,8 @@ func TestLoadMissingPath(t *testing.T) {
 }
 
 func TestPruneWindow(t *testing.T) {
-	kept := Event{At: historyNow.Add(-HistoryRetainWindow), Kind: RateLimited, Provider: "test", Source: "planner"}
-	dropped := Event{At: historyNow.Add(-HistoryRetainWindow - time.Second), Kind: RateLimited, Provider: "test", Source: "planner"}
+	kept := Event{At: historyNow.Add(-HistoryShownWindow), Kind: RateLimited, Provider: "test", Source: "planner"}
+	dropped := Event{At: historyNow.Add(-HistoryShownWindow - time.Second), Kind: RateLimited, Provider: "test", Source: "planner"}
 
 	h := History{}.Append(kept).Append(dropped)
 	pruned := h.Prune(historyNow)
@@ -189,9 +203,7 @@ func TestSinceOmittedWhenZero(t *testing.T) {
 		Source:   "planner",
 		Since:    historyNow.Add(-5 * time.Hour),
 	})
-	for _, e := range h.Events {
-		recordEvent(d, e)
-	}
+	addEvents(t, d, h.Events...)
 
 	got, err := LoadHistory(d)
 	if err != nil {

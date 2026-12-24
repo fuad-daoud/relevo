@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/git"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/store"
+	"github.com/fuad-daoud/relevo/internal/store/storetest"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
@@ -102,12 +104,8 @@ func TestListOwnerStraysListsOnlyUnownedTrees(t *testing.T) {
 	if _, err := rt.Store.Load("gone"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("Load(gone) = %v, want NotFound: the fixture needs an archived row", err)
 	}
-	archived, err := rt.Store.ListArchived()
-	if err != nil {
-		t.Fatalf("ListArchived: %v", err)
-	}
-	if !slices.ContainsFunc(archived, func(a store.ArchivedBinding) bool { return a.Binding.Name == "gone" }) {
-		t.Fatal("ListArchived lacks gone: the fixture needs an archived row that owns nothing")
+	if !slices.Contains(storetest.Archived(t, rt.Store), "gone") {
+		t.Fatal("gone is not archived: the fixture needs an archived row that owns nothing")
 	}
 
 	if err := os.WriteFile(filepath.Join(dirtyWT, "dirty.txt"), []byte("dirty\n"), 0o644); err != nil {
@@ -677,7 +675,7 @@ func TestStrayOwnerRefUsesLabelOrFullID(t *testing.T) {
 	if got := strayOwnerRef(s, alice); got != "alice" {
 		t.Errorf("labeled owner ref = %q, want alice", got)
 	}
-	kp, err := remote.Generate()
+	kp, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,12 +683,12 @@ func TestStrayOwnerRefUsesLabelOrFullID(t *testing.T) {
 	if got, want := strayOwnerRef(s, ghost), string(ghost); got != want {
 		t.Errorf("unknown owner ref = %q, want %q", got, want)
 	}
-	kp2, err := remote.Generate()
+	kp2, err := keys.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	plain := remote.IDOf(kp2.Public)
-	if _, err := s.clients.Add("", remote.MarshalPublic(kp2.Public, ""), "", time.Now()); err != nil {
+	if _, err := s.clients.Add("", keys.MarshalPublic(kp2.Public, ""), time.Now()); err != nil {
 		t.Fatalf("Add unlabeled client: %v", err)
 	}
 	if got := strayOwnerRef(s, plain); got != string(plain) {

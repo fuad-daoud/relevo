@@ -248,3 +248,47 @@ func TestResumeSameRoundCloseNeedsItsFlag(t *testing.T) {
 		t.Error("SameRound accepted a newer round")
 	}
 }
+
+func TestResumeFeedsTheCloseOfTheAwaitedCheck(t *testing.T) {
+	def := tdef("check", map[string]Step{
+		"check": {Check: "true", On: map[string]Target{"green": DoneTarget(), "red": HaltTarget("red")}},
+	})
+	halted := haltedRun("check", "", 0)
+	halted.Awaiting = Awaiting{Step: "check", Run: 2}
+	halted.Reason = "something"
+	closed := Event{Kind: EventCheckClosed, Step: "check", Run: 2, Result: "green"}
+
+	got, _, err := Resume(def, halted, ResumeOpts{Closed: &closed, SameRound: true})
+	if err != nil || got.Status != StatusDone || got.Reason != "" {
+		t.Errorf("Resume = %s (%q), %v, want done", got.Status, got.Reason, err)
+	}
+	if _, _, err := Resume(def, halted, ResumeOpts{Closed: &closed}); err == nil {
+		t.Error("a check's close without SameRound was accepted")
+	}
+	closed.Run = 1
+	if _, _, err := Resume(def, halted, ResumeOpts{Closed: &closed, SameRound: true}); err == nil {
+		t.Error("the close of another run was accepted")
+	}
+}
+
+// TestAwaitedActionIsTheOneThatLedThere: a chain that was broken off in a start makes it
+// from its state alone.
+func TestAwaitedActionIsTheOneThatLedThere(t *testing.T) {
+	def := tdef("build", map[string]Step{
+		"build": {Run: "builder", Seed: "go", On: map[string]Target{"done": StepTarget("check")}},
+		"check": {Check: "make check", On: map[string]Target{"green": StepTarget("clean"), "red": HaltTarget("red")}},
+		"clean": {Cleanup: "make clean", On: map[string]Target{"done": DoneTarget()}},
+	})
+	for _, step := range []string{"build", "check", "clean"} {
+		state, acts, err := Resume(def, haltedRun("build", "", 0), ResumeOpts{From: step})
+		if err != nil || len(acts) != 1 {
+			t.Fatalf("Resume from %s = %v, %v", step, acts, err)
+		}
+		if act, ok := AwaitedAction(def, state); !ok || act != acts[0] {
+			t.Errorf("AwaitedAction at %s = %+v, %t, want %+v", step, act, ok, acts[0])
+		}
+	}
+	if act, ok := AwaitedAction(def, State{Awaiting: Awaiting{Step: "gone"}}); ok {
+		t.Errorf("AwaitedAction = %+v for a step the workflow has not", act)
+	}
+}

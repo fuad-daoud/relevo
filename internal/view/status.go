@@ -213,9 +213,10 @@ type BindingStatus struct {
 	// row, and omitted from JSON with it, so a live row's document keeps
 	// exactly the keys it always had.
 	//
-	// A chain row's step is `relevo chain --resume`, not `serve gc` or
-	// `serve unbind`: those two walk Store.List() and Store.Load(name), which
-	// a chain row is in neither of, so neither verb could remove it.
+	// A chain row's step is `relevo chain --resume`, or `relevo done` for a
+	// chain that cannot be resumed, not `serve gc` or `serve unbind`: those two
+	// walk Store.List() and Store.Load(name), which a chain row is in neither
+	// of, so neither verb could remove it.
 	GoneStep string `json:"gone_step,omitempty"`
 }
 
@@ -287,19 +288,18 @@ type Report struct {
 	// when nothing is gated, so a consumer that never learned the field
 	// sees the document it always did.
 	Gated []availability.Gate `json:"gated,omitempty"`
-	// HandedOver lists the bindings this machine gave to another machine or lost
-	// to a takeover. Absent from JSON when there are none.
-	HandedOver []HandedOverRow `json:"handed_over,omitempty"`
-}
-
-type HandedOverRow struct {
-	Name string `json:"name"`
-	// To is the label of the machine that writes it, or its id.
-	To string `json:"to"`
-	// Kind is "handover" or "takeover".
-	Kind string `json:"kind"`
-	// NotExported is true while the flip still waits in this machine's outbox.
-	NotExported bool `json:"not_exported,omitempty"`
+	// Uncollected is why a server still keeps finished rounds that this machine should
+	// have by now. Such a round's binding may be done, or off the list.
+	Uncollected []store.CollectProblem `json:"uncollected,omitempty"`
+	// SettingConflicts is what this machine and another one both edited and the owner has not
+	// been shown by `relevo config conflicts`.
+	SettingConflicts []SettingConflict `json:"setting_conflicts,omitempty"`
+	// OldCopy is whether another machine has more of this machine's own changes than it has.
+	OldCopy bool `json:"old_copy,omitempty"`
+	// Machines are the paired machines, and Elsewhere the live bindings that the owner's other
+	// machines write. Only `relevo status` fills them, the second with --all.
+	Machines  []MachineStatus    `json:"machines,omitempty"`
+	Elsewhere []ElsewhereBinding `json:"elsewhere,omitempty"`
 }
 
 func ApplyRemoteLive(row *BindingStatus, lf *store.LiveFacts, stalled bool, logPath string, now time.Time) {
@@ -458,12 +458,10 @@ func HideDone(r Report) Report {
 	out := Report{
 		Bindings:   make([]BindingStatus, 0, len(r.Bindings)),
 		DoneHidden: 0,
-		// Gated is machine-wide, not per binding: hiding DONE rows must not
+		// These are machine-wide, not per binding: hiding DONE rows must not
 		// hide a rate limit.
-		Gated: r.Gated,
-		// HandedOver is machine-wide: handed-over bindings are not live bindings
-		// and must not be hidden by HideDone.
-		HandedOver: r.HandedOver,
+		Gated: r.Gated, Uncollected: r.Uncollected, SettingConflicts: r.SettingConflicts, OldCopy: r.OldCopy,
+		Machines: r.Machines, Elsewhere: r.Elsewhere,
 	}
 	for _, b := range r.Bindings {
 		if b.State == string(store.StateDone) {

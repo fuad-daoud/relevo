@@ -8,5 +8,8 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if mode := os.Getenv(childModeEnv); mode != "" {
+		os.Exit(runChild(mode))
+	}
 	os.Exit(dbtest.Main(m))
 }

@@ -84,7 +84,7 @@ func assertBindingReEncodesNewKeys(t *testing.T, got Binding) {
 	if err := s.Save(got); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	raw := bindingRecordJSON(t, s, "webshop")
+	raw := bindingDocs(t, s, "webshop")
 	for _, wantKey := range []string{fmt.Sprintf(`"format":%d`, BindingFormat), `"shape":"writer"`, `"runner":`, `"candidate":"opencode/openai/gpt-4o"`, `"actor":"designer"`, `"runner_missing_since":`, `"runner_screen":`, `"runner_screen_at":`, `"actor":"reviewer"`} {
 		if !bytes.Contains(raw, []byte(wantKey)) {
 			t.Errorf("re-encoded record lacks %s:\n%s", wantKey, raw)
@@ -134,7 +134,7 @@ func TestBindingEmptyRoleReadsAsBuilder(t *testing.T) {
 // read it, so nothing may break on the way in.
 func TestBindingDropsARemovedKey(t *testing.T) {
 	s := newStore(t)
-	putRecordJSON(t, s, "webshop", fmt.Sprintf(
+	putDoc(t, s, "webshop", fmt.Sprintf(
 		`{"format":%d,"name":"webshop","cwd":"/repo","actor":"builder","state":"needs_you","stale_since":"2026-10-01T09:00:00Z","stale_notified_at":"2026-10-01T09:30:00Z"}`,
 		BindingFormat))
 
@@ -148,7 +148,7 @@ func TestBindingDropsARemovedKey(t *testing.T) {
 	if err := s.Save(loaded); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	raw := bindingRecordJSON(t, s, "webshop")
+	raw := bindingDocs(t, s, "webshop")
 	if bytes.Contains(raw, []byte(`"stale_notified_at"`)) {
 		t.Errorf("re-encoded record still carries the removed key:\n%s", raw)
 	}

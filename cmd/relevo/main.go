@@ -44,8 +44,6 @@ Commands:
   stop      kill the runner process and close its round without a report unless one is already on disk
   unbind    forget a binding, deleting or archiving its directory
               --done clears every binding the MasterMind marked DONE [--delete] [--dry-run]
-  handover  give a binding to another machine: push its branch, release the tree, flip the writer [--to M]
-  takeover  make this machine the writer of a binding another machine writes (--force fences the old writer)
   daemon    run the long-running reconciler (daemon stop stops the daemon this CLI started)
   service   install|uninstall the daemon's service unit (systemd user unit or launchd agent) [--force] [--json]
   setup     the first-run wizard: probe the machine, ask what is still open, then write the starter configuration,
@@ -58,14 +56,9 @@ Commands:
   doctor    preflight check: plugin, daemon, harness binaries, roles
   bugreport assemble a local, redacted bug-report bundle and print the gh line
   db        query '<SQL>' [--json]
-            read relevo.db with one read-only SQL statement, through the daemon
-            when it runs; use it instead of sqlite3, which the daemon's lock
-            keeps out
-  db sync   enable|disable|status|push|pull
-            turn this machine's cloud sync on and off; enable names the remote
-            with --url and reads the token with --token-stdin, both stored in the
-            machine-local file, never in the database that leaves this machine
-            (stop the daemon first)
+            read the shared database with one read-only SQL statement
+  convert   convert an older relevo's data, which every command does first by itself [--state DIR] [--leave-unsent] [--json]
+              --set-aside takes the stores out of use, before an older relevo is installed again
   chain     start a chain: build, review and correct across an ordered list of plans
               --plan F (repeatable) --feature L | --no-feature [--security[=false]] [--base R]
   update    replace this release binary with the latest release, checksum-verified [--check] [--to vX.Y.Z] [--release]
@@ -77,7 +70,9 @@ Commands:
   config server add|rm|list|key
             this machine's remote-builder identity and server list
   config secret set|rm|list
-            store or forget the client.key secret
+            store or replace the client.key secret, until this machine was paired
+  machine   the machines of one owner: list, invite, join, rename or remove one;
+              a paired machine can decide what runs here
   mastermind  register this MasterMind (or re-attach an existing one), and list, rename or forget records
   gate      list this machine's active gates; gate a provider: relevo gate <token> [--for D] [--reason S];
             clear one: relevo gate --clear <provider|token>; relevo gate --serve [--state DIR] acts on the
@@ -126,12 +121,18 @@ func main() {
 	// the XDG roots from the muse host before any path is resolved from them.
 	applyMuseHostEnv()
 
-	args := os.Args[1:]
+	os.Exit(runCommand(os.Args[1:]))
+}
+
+// runCommand runs one command line with everything that follows the verb, and
+// returns the process's exit code.
+func runCommand(args []string) int {
 	err := run(args)
+	ensureDaemonAtExit(args)
 	recordInternal(args, err)
 	code := report(os.Stderr, err, jsonRequested(args))
 	setup.FlushHint()
-	os.Exit(code)
+	return code
 }
 
 // report renders run's error on w and returns the process exit code: a coded
@@ -190,7 +191,7 @@ func jsonRequested(args []string) bool {
 
 // prepareRun applies run's pre-dispatch handling: the bare invocation's
 // usage, the agy capture, the sandbox banner and the active verb. It
-// returns the args the dispatch table runs.
+// returns the args the dispatch table runs, nil when there is nothing left to do.
 func prepareRun(args []string) ([]string, error) {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
@@ -198,10 +199,13 @@ func prepareRun(args []string) ([]string, error) {
 	}
 
 	// Every verb captures the calling agy session's credentials, since
-	// whichever runs after an agy restart refreshes them. The route is
-	// installed first: the peek verbs must not capture, which opens and can
-	// migrate the database.
-	if peek := installRouteForArgs(args); !peek {
+	// whichever runs after an agy restart refreshes them. The peek verbs must
+	// not: the capture writes to the database.
+	verbArgs = args
+	if answered, err := convertFirst(args); answered || err != nil {
+		return nil, err
+	}
+	if !isPeekArgs(args) {
 		captureAgyEnv()
 	}
 
@@ -222,7 +226,7 @@ func prepareRun(args []string) ([]string, error) {
 
 func run(args []string) error {
 	var err error
-	if args, err = prepareRun(args); err != nil {
+	if args, err = prepareRun(args); err != nil || args == nil {
 		return err
 	}
 
@@ -235,10 +239,6 @@ func run(args []string) error {
 		return cmdBind(args[1:])
 	case "unbind":
 		return cmdUnbind(args[1:])
-	case "handover":
-		return cmdHandover(args[1:])
-	case "takeover":
-		return cmdTakeover(args[1:])
 	case "send":
 		return cmdSend(args[1:])
 	case "status":
@@ -269,20 +269,22 @@ func run(args []string) error {
 		return cmdBugreport(args[1:])
 	case "db":
 		return cmdDB(args[1:])
+	case "convert":
+		return cmdConvert(args[1:])
 	case "chain":
 		return cmdChain(args[1:])
 	case "update":
 		return cmdUpdate(args[1:])
 	case "config":
 		return cmdConfig(args[1:])
+	case "machine":
+		return cmdMachine(args[1:])
 	case "mastermind":
 		return cmdMasterMind(args[1:])
 	case "gate":
 		return cmdGate(args[1:])
 	case "serve":
 		return cmdServe(args[1:])
-	case "sync-worker":
-		return cmdSyncWorker(args[1:])
 	default:
 		return runRemovedOrUnknown(args[0])
 	}

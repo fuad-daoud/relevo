@@ -8,32 +8,22 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
-	"github.com/fuad-daoud/relevo/internal/db/wire"
 	"github.com/fuad-daoud/relevo/internal/sanitize"
-	"github.com/fuad-daoud/relevo/internal/tmpdir"
 )
 
 // dbUsage is what a bare `relevo db` prints: the verb only dispatches subcommands.
 const dbUsage = "usage: relevo db query '<SQL>' [--json] [--limit N] [--timeout D] [--max-bytes N]\n" +
-	"       relevo db sync <enable|disable|status|push|pull>\n" +
 	"       relevo db rename-repo --from <url> --to <url> [--adopt-cwd <prefix>]... [--dry-run] [--json]\n" +
 	"       relevo db relabel (--file <tsv> | --binding <id> --feature <label>) [--overwrite] [--dry-run] [--json]\n\n" +
-	"One read-only statement: SELECT, WITH or a read-only PRAGMA. RECURSIVE is\n" +
-	"refused as a cheap first line, not as the guarantee: SQLite decides recursion\n" +
-	"structurally, so a runaway statement is ended by the owner, which refuses\n" +
-	"ad-hoc reads and reaps the daemon. --limit caps the rows printed (default\n" +
-	"1000); --max-bytes caps the value bytes held (default 16777216, 16 MiB, at\n" +
-	"most 67108864, the owner's ad-hoc value ceiling); --timeout bounds dial, open\n" +
-	"and read (default 10s, at most 12s).\n\n" +
-	"sync turns this machine's cloud sync on and off. It writes the machine-local\n" +
-	"file beside the database, so the daemon must not be running; run `relevo db\n" +
-	"sync --help` for the verbs.\n\n" +
+	"One read-only statement: SELECT, WITH or a read-only PRAGMA. --limit caps\n" +
+	"the rows printed (default 1000); --max-bytes caps the value bytes held\n" +
+	"(default 16777216, 16 MiB, at most 67108864, 64 MiB); --timeout bounds the\n" +
+	"open and the read (default and at most 10s).\n\n" +
 	"rename-repo folds the repo row of a renamed remote into the row of its new\n" +
 	"URL, or renames it, and rewrites the tickets and records that name the old\n" +
 	"owner/repo. --adopt-cwd P (repeatable) attaches repo-less bindings whose cwd\n" +
@@ -43,12 +33,13 @@ const dbUsage = "usage: relevo db query '<SQL>' [--json] [--limit N] [--timeout 
 	"already carries a different label is skipped unless --overwrite is given;\n" +
 	"an unknown id refuses the whole batch. --dry-run lists what would change.\n"
 
-// The db query defaults: a row cap and a byte cap that keep a broad SELECT from
-// filling memory, and a hold budget that leaves the owner's open-lock wait a margin.
+// The db query bounds: a row cap and a byte cap that keep a broad SELECT from
+// filling memory, and a deadline that ends a statement that would run on.
 const (
 	dbQueryDefaultLimit    = 1000
-	dbQueryDefaultTimeout  = 10 * time.Second
+	dbQueryMaxTimeout      = 10 * time.Second
 	dbQueryDefaultMaxBytes = 16 * 1024 * 1024
+	dbQueryMaxBytesCeiling = 64 * 1024 * 1024
 )
 
 // errQueryLimitReached stops the read once the row cap or the byte cap is hit;
@@ -86,7 +77,7 @@ func dbQueryFlagSet(fs *flag.FlagSet) *dbQueryFlagValues {
 	v := &dbQueryFlagValues{}
 	v.asJSON = fs.Bool("json", false, "print the rows as a JSON document")
 	v.limit = fs.Int("limit", dbQueryDefaultLimit, "print at most this many rows")
-	v.timeout = fs.Duration("timeout", dbQueryDefaultTimeout, "bound the dial, open and read")
+	v.timeout = fs.Duration("timeout", dbQueryMaxTimeout, "bound the open and the read")
 	v.maxBytes = fs.Int("max-bytes", dbQueryDefaultMaxBytes, "print at most this many value bytes")
 	return v
 }
@@ -96,8 +87,6 @@ func cmdDB(args []string) error {
 	switch {
 	case len(args) > 0 && args[0] == "query":
 		return cmdDBQuery(args[1:])
-	case len(args) > 0 && args[0] == "sync":
-		return cmdDBSync(args[1:])
 	case len(args) > 0 && args[0] == "rename-repo":
 		return cmdDBRenameRepo(args[1:])
 	case len(args) > 0 && args[0] == "relabel":
@@ -108,8 +97,7 @@ func cmdDB(args []string) error {
 }
 
 // cmdDBQuery runs one read-only SQL statement and prints its rows: a table by
-// default, the columns/rows document under --json. It replaces `sqlite3
-// relevo.db`, which the daemon's lock keeps out while the daemon runs.
+// default, the columns/rows document under --json.
 func cmdDBQuery(args []string) error {
 	fs := flag.NewFlagSet("db query", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -127,13 +115,8 @@ func cmdDBQuery(args []string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *v.timeout)
 	defer cancel()
-	if ctx.Err() != nil {
-		// The deadline was already past before anything ran: refuse rather than
-		// fall through to an open the caller's budget no longer covers.
-		return dbQueryTimeout(*v.timeout)
-	}
 
-	d, err := openDBQuery(ctx)
+	d, err := openDBQuery()
 	if err != nil {
 		return err
 	}
@@ -149,8 +132,8 @@ func cmdDBQuery(args []string) error {
 		return err
 	}
 
-	// Release the file before the rows go out: a stalled stdout must not hold
-	// relevo.db.lock through the print.
+	// Release the file before the rows go out: a stalled stdout must not keep
+	// the database open through the print.
 	_ = d.Close()
 	closed = true
 
@@ -195,8 +178,8 @@ func readDBQueryRows(ctx context.Context, d *db.DB, stmt string, limit, maxBytes
 	}
 
 	// The read runs on its own goroutine so the deadline ends the command even
-	// when the engine ignores ctx inside a step. main's os.Exit then ends the
-	// process, and with it the direct flock the abandoned read still holds.
+	// while the engine is inside one step, where it does not look at ctx. main's
+	// os.Exit then ends the process, and the abandoned read with it.
 	readErr := make(chan error, 1)
 	go func() { readErr <- dbQueryRead(ctx, d, stmt, onRow) }()
 
@@ -215,20 +198,20 @@ func readDBQueryRows(ctx context.Context, d *db.DB, stmt string, limit, maxBytes
 }
 
 // checkDBQueryBounds refuses a limit or byte cap below one and a timeout that
-// is not positive or exceeds ReadOnlyHoldBudget. The open-lock wait outlasts
-// the budget, so a longer deadline could hold the lock past it.
+// is not positive or exceeds dbQueryMaxTimeout: an open read keeps SQLite from
+// folding the write-ahead log back, so the file grows for as long as one lasts.
 func checkDBQueryBounds(limit int, timeout time.Duration, maxBytes int) error {
 	switch {
 	case limit < 1:
 		return fail(codeUsage, "relevo db query --limit must be at least 1, got %d", limit)
 	case maxBytes < 1:
 		return fail(codeUsage, "relevo db query --max-bytes must be at least 1, got %d", maxBytes)
-	case maxBytes > wire.AdHocReadCeiling:
-		return fail(codeUsage, "relevo db query --max-bytes must be at most %d, the owner's ad-hoc value ceiling, got %d", wire.AdHocReadCeiling, maxBytes)
+	case maxBytes > dbQueryMaxBytesCeiling:
+		return fail(codeUsage, "relevo db query --max-bytes must be at most %d, got %d", dbQueryMaxBytesCeiling, maxBytes)
 	case timeout <= 0:
 		return fail(codeUsage, "relevo db query --timeout must be positive, got %s", timeout)
-	case timeout > db.ReadOnlyHoldBudget:
-		return fail(codeUsage, "relevo db query --timeout must be at most %s, got %s", db.ReadOnlyHoldBudget, timeout)
+	case timeout > dbQueryMaxTimeout:
+		return fail(codeUsage, "relevo db query --timeout must be at most %s, got %s", dbQueryMaxTimeout, timeout)
 	}
 	return nil
 }
@@ -252,7 +235,7 @@ func dbQueryRowBytes(values []any) int {
 }
 
 // dbQueryTimeout is the refusal a passed deadline produces: the statement did
-// not finish in time, and no fallback to a direct open follows.
+// not finish in time.
 func dbQueryTimeout(timeout time.Duration) error {
 	return fail(codeRefused, "relevo db query: the statement did not finish within %s", timeout)
 }
@@ -261,51 +244,28 @@ func dbQueryTimeout(timeout time.Duration) error {
 // query argument that is not one statement is a usage error, and anything the
 // seam or the engine refused is refused with the engine's own message.
 func classifyDBQuery(err error) error {
-	if errors.Is(err, db.ErrNotOneStatement) || errors.Is(err, db.ErrPragmaNotReadOnly) || errors.Is(err, db.ErrRecursive) {
+	if errors.Is(err, db.ErrNotOneStatement) || errors.Is(err, db.ErrPragmaNotReadOnly) {
 		return failNext(codeUsage, "relevo help", "%v", err)
 	}
 	return failWrap(codeRefused, err, "%v", err)
 }
 
-// openDBQuery reaches relevo.db read-only: the owner when its socket answers,
-// the file itself when it does not, and one re-dial when the direct open finds
-// the daemon holding the file. It never starts the owner. ctx bounds the dial,
-// and an expired ctx refuses rather than falling back to a direct open.
-func openDBQuery(ctx context.Context) (*db.DB, error) {
-	root, err := tmpdir.DefaultRoot()
+// openDBQuery opens the stores read-only. It creates nothing and starts no daemon.
+// The statement runs on the shared database alone, and nothing attaches the
+// private one to it: that file holds the credentials.
+func openDBQuery() (*db.DB, error) {
+	root := machineRoot()
+	if root == "" {
+		return nil, fail(codeRefused, "no state root: set XDG_STATE_HOME or HOME")
+	}
+	if !storesExist(root) {
+		return nil, fail(codeRefused, "no relevo data at %s", db.StoresDir(root))
+	}
+	d, err := openReadOnlyDB(root, "")
 	if err != nil {
-		return nil, err
+		return nil, failWrap(codeInternal, err, "open %s", db.StoresDir(root))
 	}
-	path := filepath.Join(root, "relevo.db")
-	if !fileExists(path) {
-		return nil, fail(codeRefused, "no relevo.db at %s", path)
-	}
-
-	if d, derr := dialOwnerAdHoc(ctx, root, verbDialBudget); derr == nil {
-		return d, nil
-	} else if ctx.Err() != nil {
-		return nil, failWrap(codeRefused, ctx.Err(), "relevo db query: the deadline passed before the owner answered")
-	}
-	d, err := openReadOnlyDB(path, db.Options{})
-	if err == nil {
-		return d, nil
-	}
-	if errors.Is(err, db.ErrNotConverted) {
-		return nil, failWrap(codeRefused, err, "open %s", path)
-	}
-	if !errors.Is(err, db.ErrLocked) {
-		return nil, failWrap(codeInternal, err, "open %s", path)
-	}
-	// One more dial covers a daemon that bound its socket between the first
-	// attempt and the open.
-	if d, derr := dialOwnerAdHoc(ctx, root, verbDialBudget); derr == nil {
-		return d, nil
-	}
-	if sock, sockErr := ownerSocket(root); sockErr != nil {
-		return nil, failWrap(codeConflict, err, "relevo.db is locked (%s) and no owner socket is available: %v", path+".lock", sockErr)
-	} else {
-		return nil, failWrap(codeConflict, err, "relevo.db is locked (%s) and the owner socket at %s did not answer", path+".lock", sock)
-	}
+	return d, nil
 }
 
 // dbQueryDoc is the --json shape: the statement's columns and one array of
@@ -328,7 +288,7 @@ func writeDBQueryJSON(w io.Writer, columns []string, rows [][]any) error {
 }
 
 // writeDBQueryTable prints one tabwriter row per record, the header first. Every
-// cell is sanitised: a value or a column name in relevo.db is untrusted text,
+// cell is sanitised: a value or a column name in the database is untrusted text,
 // and a raw ESC would let it manipulate the terminal. --json stays the machine
 // form and is not sanitised.
 func writeDBQueryTable(w io.Writer, columns []string, rows [][]any) error {

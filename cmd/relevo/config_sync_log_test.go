@@ -2,18 +2,19 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/fuad-daoud/relevo/internal/config"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/config"
+
 	"github.com/fuad-daoud/relevo/internal/db"
 )
 
-// The rules for applying a synced item live in internal/config and
-// internal/synclog. What a test here pins is what the CLI shows of a revision
-// that arrived from another machine. No test here reaches a network or spawns
-// a harness: the synced revisions are written straight through the config doc.
+// The rules for applying a synced item live in internal/config. What a test here
+// pins is what the CLI shows of a revision that arrived from another machine. No
+// test here reaches a network or spawns a harness: the synced revisions are
+// written straight through the config doc.
 
 const (
 	syncZenA = `{"zen":{"url":"https://zen:1111","fingerprint":"sha256:abcd"}}`
@@ -38,12 +39,13 @@ func seedSyncedRevisions(t *testing.T) {
 		t.Fatalf("DB: %v", err)
 	}
 	doc := config.Open(d).Doc()
-	if err := d.LocalOrSelf().Tx(func(tx *db.Tx) error {
-		refusal, err := doc.ApplyIn(tx, "servers/zen", json.RawMessage(syncZenB), "laptop")
+	if err := d.Tx(func(tx *db.Tx) error {
+		refusal, err := doc.ApplyIn(tx, "servers/zen", json.RawMessage(syncZenB), config.Arrival{Stamp: 1 << 40, Machine: "01PEER", Label: "laptop"})
 		if err != nil || refusal != nil {
 			t.Fatalf("ApplyIn: refusal %v, err %v", refusal, err)
 		}
-		return doc.SupersedeIn(tx, "servers/zen", json.RawMessage(syncZenA), "contabo", "older than the value in force")
+		_, err = doc.LoseIn(tx, "servers/zen", json.RawMessage(syncZenA), "contabo", "older than the value in force")
+		return err
 	}); err != nil {
 		t.Fatalf("seed synced revisions: %v", err)
 	}
@@ -161,10 +163,11 @@ func TestConfigLogRendersAHostilePeerLabelInert(t *testing.T) {
 	}
 	doc := config.Open(d).Doc()
 	const label = "evil\x1b[2J\nforged line"
-	if err := d.LocalOrSelf().Tx(func(tx *db.Tx) error {
-		return doc.SupersedeIn(tx, "servers/zen", json.RawMessage(syncZenA), label, "why\x1b[31m\nforged message")
+	if err := d.Tx(func(tx *db.Tx) error {
+		_, err = doc.LoseIn(tx, "servers/zen", json.RawMessage(syncZenA), label, "why\x1b[31m\nforged message")
+		return err
 	}); err != nil {
-		t.Fatalf("SupersedeIn: %v", err)
+		t.Fatalf("LoseIn: %v", err)
 	}
 	raw := revisionOf(t, "sync-superseded:"+label)
 

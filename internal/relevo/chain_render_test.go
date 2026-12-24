@@ -2,7 +2,6 @@ package relevo
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -114,45 +113,5 @@ func TestRenderSeedSingleRefHandsBytes(t *testing.T) {
 	got := renderSeed(t, rt, c, workflow.Default(), chainRenderState(key), "{{build.diff}}")
 	if got != chainRenderBody {
 		t.Fatalf("single-reference seed = %q, want the file's bytes %q", got, chainRenderBody)
-	}
-}
-
-// TestRenderSeedTaskInline pins the task reference: it renders the task file's
-// text inline, the one input that is never a path.
-func TestRenderSeedTaskInline(t *testing.T) {
-	t.Parallel()
-	rt, c, _ := chainRenderFixture(t)
-	taskPath := rt.Store.ChainTaskPath("shop")
-	if err := os.MkdirAll(filepath.Dir(taskPath), 0o755); err != nil {
-		t.Fatalf("make the chain dir: %v", err)
-	}
-	if err := os.WriteFile(taskPath, []byte("do the thing"), 0o644); err != nil {
-		t.Fatalf("write the task: %v", err)
-	}
-	got := renderSeed(t, rt, c, workflow.Default(), workflow.State{}, "Task: {{task}}")
-	if got != "Task: do the thing" {
-		t.Fatalf("task seed = %q, want %q", got, "Task: do the thing")
-	}
-}
-
-// TestRenderSeedAllWritesListFile pins the list reference: it writes one file
-// under the chain's input directory holding every item, and the seed names that
-// file.
-func TestRenderSeedAllWritesListFile(t *testing.T) {
-	t.Parallel()
-	rt, c, _ := chainRenderFixture(t)
-	st := workflow.State{Iter: map[string]workflow.Iter{"plans": {Index: 0, Items: []string{"plan-1.md", "plan-2.md"}}}}
-	got := renderSeed(t, rt, c, workflow.Default(), st, "Plans: {{plans.all}}")
-
-	path := filepath.Join(rt.Store.ChainInputDir("shop"), "plans-all.list")
-	if !strings.Contains(got, path) {
-		t.Fatalf("seed does not name the list file %s:\n%s", path, got)
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the list file: %v", err)
-	}
-	if want := "plan-1.md\nplan-2.md\n"; string(body) != want {
-		t.Fatalf("list file = %q, want %q", body, want)
 	}
 }

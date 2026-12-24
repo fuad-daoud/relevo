@@ -1,0 +1,35 @@
+{
+  "sources": [
+    {
+      "name": "contabo",
+      "held": 12,
+      "waiting": 3,
+      "waiting_for": [
+        "zen"
+      ],
+      "left": [
+        {
+          "reason": "zen takes it",
+          "rounds": 4
+        }
+      ],
+      "problems": [
+        {
+          "binding": "api",
+          "round": 2,
+          "reason": "binding \"api\" names no repository here to put the round's commits in"
+        }
+      ],
+      "error": ""
+    },
+    {
+      "name": "berlin",
+      "held": 0,
+      "waiting": 0,
+      "waiting_for": [],
+      "left": [],
+      "problems": [],
+      "error": "it does not know the question for old rounds: upgrade relevo there"
+    }
+  ]
+}

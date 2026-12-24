@@ -31,7 +31,6 @@ jobs:
     timeout-minutes: 90
     env:
       COUNT: ${{ github.event_name == 'pull_request' && '1' || inputs.count || '20' }}
-      RELEVO_DBTEST_OWNER: ${{ matrix.suite.owner }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,27 +38,16 @@ jobs:
         suite:
           - name: db
             pkg: ./internal/db
-            run: '^(TestDrainOutboxIsOneTransaction|TestOutboxDrainIsOneSnapshot|TestTxRetriesABusyBegin|TestTxBusyBeginLeavesTheConnectionUsable|TestTxGivesUpOnABusyBeginLeavesTheConnectionUsable|TestCancelledExecIsNotRetried|TestReexecNewImageOpensTheDatabaseAtOnce)$'
+            run: '^(TestTxRetriesABusyBegin|TestTxBusyBeginLeavesTheConnectionUsable|TestTxGivesUpOnABusyBeginLeavesTheConnectionUsable)$'
           - name: e2e
             pkg: ./internal/e2e
             run: '^(TestChainRemoteBuilderE2E|TestChainServerE2E)$'
           - name: gitshim
             pkg: ./internal/relevo
             run: '^(TestGitShimRefusesEveryStashForm|TestGitShimPassesEverythingElseThrough|TestGitShimRewritesNetworkURLsForEveryPushForm|TestGitShimRefusesANetworkPushButNotALocalOne|TestGitShimSkipsItselfWhenListedTwiceOrSymlinked|TestGitShimNestedUnderAnotherShimReachesTheRealGit|TestGitShimPATH)$'
-          - name: sync
-            pkg: ./internal/sync ./internal/syncworker ./internal/git
-            run: '^(TestWithinStopsTheStepAtItsBound|TestWithinStopsAStepBeforeItsFirstCall|TestCompactIsNotQuadratic|TestMergeFF)$'
-          - name: syncpipe
-            pkg: ./internal/syncpipe
-            run: '^TestFakeWorkerHangHitsTheDeadline$'
-        include:
-          # ci.yml's owner-mode job, ubuntu only, is where this test failed.
-          - os: ubuntu-latest
-            suite:
-              name: db-owner
-              pkg: ./internal/db
-              run: '^TestCancelledExecIsNotRetried$'
-              owner: '1'
+          - name: git
+            pkg: ./internal/git
+            run: '^TestMergeFF$'
     steps:
       - uses: actions/checkout@v4
 
@@ -68,4 +56,4 @@ jobs:
           go-version: stable
 
       - name: hunt
-        run: go test -race -count="$COUNT" -timeout 80m -run '${{ matrix.suite.run }}' ${{ matrix.suite.pkg }}
+        run: go test -race '-gcflags=modernc.org/...=-race=false' -count="$COUNT" -timeout 80m -run '${{ matrix.suite.run }}' ${{ matrix.suite.pkg }}

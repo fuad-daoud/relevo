@@ -43,16 +43,21 @@ func chainPlanPaths(c db.ChainRow) ([]string, error) {
 // not the awaited one, or that arrives once the chain stopped, changes
 // nothing and writes no trace row.
 //
-// It returns the closing binding as the caller should save it: the workflow
-// arm returns the value it wrote, so a remote member's staged repair, which
-// sets the chain's own bookkeeping on the member record, is what persists.
+// It returns the closing binding as the caller should save it, which is what the
+// store holds by then: where the next step is the same member's, its next round has
+// been saved already, and the binding from before would take its process off record.
+//
+// The close saved wf on the binding, which this clears: once the close is on the
+// chain's row, that is where a later relevo finds it. A failure leaves it there.
 func chainApply(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, wf *chainCloseWF) (store.Binding, error) {
+	owed := b
+	b.OwedChain = nil
 	c, err := tx.ChainByMember(b.Name)
 	if errors.Is(err, store.ErrNotFound) {
 		return b, nil
 	}
 	if err != nil {
-		return b, err
+		return owed, err
 	}
 	// A chain that runs on a server is advanced by that server's daemon, not by
 	// a close here: this machine mirrors it, and the chain pull moves the
@@ -65,14 +70,21 @@ func chainApply(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, 
 	}
 	fev, ferr := chainEventFromCloseWF(ctx, rt, tx, c, b, *wf)
 	if ferr != nil {
-		return b, ferr
+		return owed, ferr
 	}
-	// The seed reads the closing member's closed tree, so persist the advanced
-	// round first.
+	// The round does not close a second time once the binding has left it, so the close
+	// is on the chain's row before the binding forgets it. The seed reads the closing
+	// member's closed tree, so persist the advanced round before the chain moves.
+	if c, err = chainKeepClose(tx, c, fev); err != nil {
+		return owed, err
+	}
 	if err := tx.Save(b); err != nil {
+		return owed, err
+	}
+	if err := chainAdvance(ctx, rt, tx, c, fev); err != nil {
 		return b, err
 	}
-	return b, chainAdvance(ctx, rt, tx, c, fev)
+	return tx.Load(b.Name)
 }
 
 // chainSeedView builds one send's inputs: the plan copies the chain holds and
@@ -154,13 +166,13 @@ func chainSeedView(rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definit
 
 // chainDeliveryMember names the member carrying a chain's end delivery: the
 // first surviving member binding in builder, reviewer, planner, security
-// order. ok is false when every record is gone, the one case a chain ends
+// order. ok is false when every member is gone, the one case a chain ends
 // silently. A read failure that is not "gone" is returned, not treated as
 // missing.
 func chainDeliveryMember(tx *store.Tx, c db.ChainRow) (name string, b store.Binding, ok bool, err error) {
 	for _, member := range view.EndMembers(tx, c) {
 		mb, lerr := tx.Load(member)
-		if errors.Is(lerr, store.ErrNotFound) {
+		if memberGone(lerr) {
 			continue
 		}
 		if lerr != nil {
@@ -175,7 +187,8 @@ func chainDeliveryMember(tx *store.Tx, c db.ChainRow) (name string, b store.Bind
 // it ended, where it got to, and the resume command on a halt. The phase, plan
 // and correction counts are the row's projected legacy columns, kept in step
 // with the state. A halt on a repair arm one check feeds names both resumes
-// with their --from steps; any other halt keeps the plain resume.
+// with their --from steps; any other halt keeps the plain resume. A chain that
+// cannot run again names only the close, since its resume is always refused.
 func chainTerminalPayload(c db.ChainRow, findings int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "chain %s %s: status %s, phase %s, plan %d/%d, corrections %d, findings %d.",
@@ -184,7 +197,9 @@ func chainTerminalPayload(c db.ChainRow, findings int) string {
 		fmt.Fprintf(&b, " Reason: %s", reasonSentence(c.Reason))
 	}
 	if c.Status == string(chain.StatusHalted) {
-		if check, arm := legacyRepairFrom(c); check != "" {
+		if chain.CannotResume(c) {
+			fmt.Fprintf(&b, " `relevo done %s` closes it.", c.Name)
+		} else if check, arm := legacyRepairFrom(c); check != "" {
 			fmt.Fprintf(&b, " relevo chain --resume --name %s --from %s re-runs the check, or --from %s sends the repair round again; `relevo done %s` closes it instead.", c.Name, check, arm, c.Name)
 		} else {
 			fmt.Fprintf(&b, " relevo chain --resume --name %s resumes it once the cause is fixed; `relevo done %s` closes it instead.", c.Name, c.Name)

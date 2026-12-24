@@ -10,9 +10,10 @@ import (
 )
 
 // replacementText stands in for a byte sequence that is not valid UTF-8. relevo
-// stores harness output, which can carry any bytes; Turso refuses to write
-// invalid UTF-8 and cannot read a database that holds it, so every string
-// argument is repaired before either engine sees the value.
+// stores harness output, which can carry any bytes, and the engine would store
+// them as they came. A stored value is later encoded as JSON and signed, and the
+// encoder rewrites invalid bytes, so every string argument is repaired before
+// the engine sees it: what is signed is then what is stored.
 const replacementText = "\uFFFD"
 
 // repairConn wraps a driver connection so a string argument bound to a
@@ -31,20 +32,7 @@ func (c repairConn) CheckNamedValue(nv *driver.NamedValue) error {
 	return nil
 }
 
-// repairConnector wraps a driver.Connector so every connection it opens repairs
-// string arguments. database/sql asks the connection for its NamedValueChecker,
-// so wrapping Connect is enough to cover Exec, Query and prepared statements.
-type repairConnector struct{ driver.Connector }
-
-func (c repairConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.Connector.Connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return repairConn{Conn: conn}, nil
-}
-
-// ColumnRepair is one column's share of a conversion repair: how many values
+// ColumnRepair is one column's share of a repair: how many values
 // held invalid UTF-8 and were rewritten.
 type ColumnRepair struct {
 	Table    string
@@ -54,9 +42,7 @@ type ColumnRepair struct {
 
 // repairInvalidText rewrites every TEXT value that is not valid UTF-8 with the
 // replacement character, in one transaction, and returns the per-column count.
-// It runs under modernc, the only engine that can still read such a value: Turso
-// refuses to read a database that holds one. The one-time conversion must
-// call this after its checkpoint and before Turso's first open, and log the
+// It is for a file whose writer did not repair its arguments; a caller logs the
 // counts.
 func repairInvalidText(conn *sql.Conn) ([]ColumnRepair, error) {
 	ctx := context.Background()
@@ -116,10 +102,11 @@ func textColumns(ctx context.Context, conn *sql.Conn) ([]textColumn, error) {
 }
 
 // tableNames reads the ordinary tables from sqlite_master; sqlite_'s own tables
-// carry no application text.
+// carry no application text. The entries of the lists of changes are left out: each is
+// hashed and signed as it is, so one that was repaired would no longer be genuine.
 func tableNames(ctx context.Context, conn *sql.Conn) ([]string, error) {
 	rows, err := conn.QueryContext(ctx,
-		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'entry' ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("db: repair text: tables: %w", err)
 	}

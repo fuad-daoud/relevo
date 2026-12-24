@@ -1,26 +1,24 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/roles"
-	"github.com/fuad-daoud/relevo/internal/sync"
 	"github.com/fuad-daoud/relevo/internal/usage"
 )
 
 type ImportResult struct {
-	Imported []string // files and "hooks" consumed
+	Imported []string // files consumed
 	Removed  []string // paths deleted after the commit
 }
 
@@ -32,21 +30,19 @@ type pendingSection struct {
 
 type pendingImport struct {
 	sections      []pendingSection
-	clientKey     []byte
+	clientKey     keys.Keypair
 	haveClientKey bool
-	hooks         HooksMap
-	importHooks   bool
 }
 
 // ImportFiles is the one-time migration and the way config is dropped in
-// (provisioning, tests). A present file is validated and stored with its raw
-// bytes, removed only after the commit, so a crash leaves the files and the
-// next verb re-imports the same bytes idempotently.
+// (provisioning, tests). A present file is validated, stored, and removed only
+// after the commit, so a crash leaves the files and the next verb re-imports the
+// same bytes idempotently. The fields that name things on this machine go to the
+// local layer, as in every other write.
 func (s *Store) ImportFiles(configDir string, now time.Time) (ImportResult, error) {
 	// Every revision this import writes is stamped with the time the caller
 	// gave, and labelled "import" unless the caller labelled it.
 	s = s.WithClock(func() time.Time { return now })
-	s.unstamped = true
 	if s.source == "" {
 		s.source = "import"
 	}
@@ -62,14 +58,7 @@ func (s *Store) ImportFiles(configDir string, now time.Time) (ImportResult, erro
 		return ImportResult{}, err
 	}
 
-	hooksDir := filepath.Join(configDir, "hooks")
-	hooksStored, err := s.Has(Hooks)
-	if err != nil {
-		return ImportResult{}, err
-	}
-	importHooks := dirExists(hooksDir) && !hooksStored
-
-	if len(sections) == 0 && !haveClientKey && !importHooks {
+	if len(sections) == 0 && !haveClientKey {
 		return ImportResult{}, nil
 	}
 
@@ -77,27 +66,13 @@ func (s *Store) ImportFiles(configDir string, now time.Time) (ImportResult, erro
 		sections:      sections,
 		clientKey:     clientKey,
 		haveClientKey: haveClientKey,
-		importHooks:   importHooks,
 	}
-	if importHooks {
-		pending.hooks, err = readHooksDir(hooksDir)
-		if err != nil {
-			return ImportResult{}, err
-		}
-	}
-
-	if err := s.commitImport(pending, now); err != nil {
+	if err := s.commitImport(pending); errors.Is(err, db.ErrPairedBefore) {
+		return ImportResult{}, fmt.Errorf("%s: %w; remove that file", clientKeyPath, err)
+	} else if err != nil {
 		return ImportResult{}, err
 	}
-	res, err := s.afterImport(configDir, pending, clientKeyPath)
-	if err != nil {
-		return ImportResult{}, err
-	}
-	// The capture runs afterwards and stores what it found: the scripts under
-	// the config dir are the document's contents, not only its argv rows. A
-	// config dir with no hooks dir changes nothing and captures nothing.
-	s.captureAfterHooksWrite(Hooks)
-	return res, nil
+	return s.afterImport(configDir, pending, clientKeyPath)
 }
 
 func readConfigSections(configDir string) ([]pendingSection, error) {
@@ -118,59 +93,51 @@ func readConfigSections(configDir string) ([]pendingSection, error) {
 		if _, err := Validate(sec, data); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		if sec == Candidates {
+			// An item is stored under its name, and a file may leave names out.
+			if data, _, err = fillCandidateNames(data); err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+		}
 		sections = append(sections, pendingSection{sec: sec, path: path, data: data})
 	}
 	return sections, nil
 }
 
-func (s *Store) commitImport(p pendingImport, now time.Time) error {
+// commitImport stores the files read. The client key goes first and by itself,
+// because it is in the other database; its file is still there until afterImport,
+// so an import that stops between the two is run again whole by the next verb.
+func (s *Store) commitImport(p pendingImport) error {
+	var extra []Change
+	if p.haveClientKey {
+		if err := s.db.ClientKeyPut(s.now().UTC(), p.clientKey, nil); err != nil {
+			return err
+		}
+		extra = append(extra, secretChange(SecretClientKey, "set"))
+	}
 	return s.db.Tx(func(t *db.Tx) error {
 		before, err := readSnapshot(t)
 		if err != nil {
 			return err
 		}
 		for _, sf := range p.sections {
-			if err := t.ConfigPut(string(sf.sec), sf.data, now); err != nil {
-				return err
-			}
-			if err := t.ConfigImportRecord(filepath.Base(sf.path), sf.path, sf.data, now); err != nil {
-				return err
-			}
-		}
-		extra, err := s.commitSecrets(t, p, now)
-		if err != nil {
-			return err
-		}
-		if p.importHooks {
-			body, err := json.Marshal(p.hooks)
+			overrides, err := readLocalPatches(t, sf.sec)
 			if err != nil {
 				return err
 			}
-			if err := t.ConfigPut(string(Hooks), body, now); err != nil {
+			body, taken, err := splitMachineFields(sf.sec, sf.data)
+			if err != nil {
+				return err
+			}
+			if err := s.writeMachineFields(t, overrides, taken); err != nil {
+				return err
+			}
+			if err := s.writeSection(t, sf.sec, body); err != nil {
 				return err
 			}
 		}
 		return s.record(t, before, extra)
 	})
-}
-
-// commitSecrets stores the secret file the import carried, and returns the
-// changes to record alongside the sections.
-//
-// A secret file in the import stamps and signals as `relevo config secret
-// set` does, though every other write here is unstamped: otherwise an
-// imported client key would sit unstamped and never reach a joiner.
-func (s *Store) commitSecrets(t *db.Tx, p pendingImport, now time.Time) ([]Change, error) {
-	if !p.haveClientKey {
-		return nil, nil
-	}
-	if err := t.SecretPut(SecretClientKey, p.clientKey, now); err != nil {
-		return nil, err
-	}
-	if err := sync.StampSecretWrites(t, []string{SecretClientKey}, s.now); err != nil {
-		return nil, err
-	}
-	return []Change{{Path: "secret." + SecretClientKey, Op: "set"}}, nil
 }
 
 func (s *Store) afterImport(configDir string, p pendingImport, clientKeyPath string) (ImportResult, error) {
@@ -194,9 +161,6 @@ func (s *Store) afterImport(configDir string, p pendingImport, clientKeyPath str
 		res.Imported = append(res.Imported, clientKeyFile)
 		remove(clientKeyPath)
 	}
-	if p.importHooks {
-		res.Imported = append(res.Imported, "hooks")
-	}
 
 	// client.pub is dead once the client key is in the database: remove it
 	// when this run imported the key, or when one is already stored.
@@ -209,26 +173,26 @@ func (s *Store) afterImport(configDir string, p pendingImport, clientKeyPath str
 	// aliases.json is never read or rewritten.
 	remove(filepath.Join(configDir, aliasesFile))
 
-	// The hooks scripts are never removed, so a config dir holding them stays.
-	// Remove the directory itself only when nothing is left in it.
+	// Remove the directory itself only when nothing is left in it: whatever else
+	// it holds is the owner's own.
 	_ = os.Remove(configDir)
 	return res, nil
 }
 
 // readClientKey validates the client key file; an absent file is no data, not
 // an error.
-func readClientKey(path string) (data []byte, ok bool, err error) {
-	raw, rerr := os.ReadFile(path)
-	if errors.Is(rerr, os.ErrNotExist) {
-		return nil, false, nil
+func readClientKey(path string) (key keys.Keypair, ok bool, err error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return key, false, nil
 	}
-	if rerr != nil {
-		return nil, false, fmt.Errorf("%s: %w", path, rerr)
+	if err == nil {
+		key, err = keys.ParsePrivate(raw)
 	}
-	if _, perr := remote.ParsePrivate(raw); perr != nil {
-		return nil, false, fmt.Errorf("%s: %w", path, perr)
+	if err != nil {
+		return keys.Keypair{}, false, fmt.Errorf("%s: %w", path, err)
 	}
-	return raw, true, nil
+	return key, true, nil
 }
 
 // LoadFiles is the read-only file load daemon --preflight and --check use:
@@ -272,13 +236,8 @@ func LoadFiles(configDir string) (Loaded, error) {
 		return Loaded{}, fmt.Errorf("%s: %w", filepath.Join(configDir, FileName(Servers)), err)
 	}
 
-	L.Hooks, err = readHooksDir(filepath.Join(configDir, "hooks"))
-	if err != nil {
-		return Loaded{}, err
-	}
-
 	if raw, err := os.ReadFile(filepath.Join(configDir, clientKeyFile)); err == nil {
-		if _, perr := remote.ParsePrivate(raw); perr != nil {
+		if _, perr := keys.ParsePrivate(raw); perr != nil {
 			return Loaded{}, fmt.Errorf("%s: %w", filepath.Join(configDir, clientKeyFile), perr)
 		}
 		L.ClientKey = raw
@@ -293,55 +252,4 @@ func LoadFiles(configDir string) (Loaded, error) {
 	L.Registry = reg
 
 	return L, nil
-}
-
-// readHooksDir builds the hooks section from <hooksDir>/<event>.d, taking the
-// executable files in each directory in file-name order.
-func readHooksDir(hooksDir string) (HooksMap, error) {
-	hooks := HooksMap{}
-	entries, err := os.ReadDir(hooksDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return hooks, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", hooksDir, err)
-	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasSuffix(entry.Name(), ".d") {
-			continue
-		}
-		event := strings.TrimSuffix(entry.Name(), ".d")
-		if event == "" {
-			continue
-		}
-		sub := filepath.Join(hooksDir, entry.Name())
-		files, err := os.ReadDir(sub)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", sub, err)
-		}
-		var argv [][]string
-		for _, f := range files {
-			if f.IsDir() {
-				continue
-			}
-			info, err := f.Info()
-			if err != nil {
-				continue
-			}
-			if info.Mode()&0o111 == 0 {
-				continue
-			}
-			argv = append(argv, []string{filepath.Join(sub, f.Name())})
-		}
-		if len(argv) > 0 {
-			hooks[event] = argv
-		}
-	}
-	return hooks, nil
-}
-
-func dirExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }

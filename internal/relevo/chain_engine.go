@@ -15,8 +15,8 @@ import (
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
 
-// A chain that runs a user workflow stores its definition and engine state
-// on the row: a non-empty workflow column selects the engine path.
+// A chain stores the definition it runs and its engine state on the row: a
+// non-empty workflow column selects the engine path.
 
 // chainResumeWorkflowRow is the resume path's read of a chain row's engine
 // definition and state. A row the migration sweep has not reached yet converts here, through
@@ -96,6 +96,7 @@ func chainAdvance(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, 
 	// The transition mutates the state's maps in place, so it runs on a clone:
 	// before stays the state the trace row records, including its plan.
 	next, acts := workflow.Next(def, cloneFlowState(before), ev)
+	next.Closed, next.Starting = nil, nil
 	if len(acts) == 0 {
 		return nil
 	}
@@ -133,6 +134,23 @@ func cloneFlowState(s workflow.State) workflow.State {
 // chainRunAction performs one transition action in the caller's critical
 // section.
 func chainRunAction(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, before workflow.State, next *workflow.State, ev workflow.Event, act workflow.Action) error {
+	if act.Kind == workflow.ActionSend || act.Kind == workflow.ActionRunCheck {
+		why := chain.CannotRun(c)
+		r, err := chainUnsettled(tx, c)
+		if err != nil {
+			return err
+		}
+		if r != nil && why == "" {
+			why = chainUnsettledText(c, *r)
+			// The close is kept for the resume: it leads to the start that is unsettled,
+			// or to one beside it.
+			*next = chainWithClose(before, ev)
+		}
+		if why != "" {
+			next.Status, next.Reason = workflow.StatusHalted, why
+			act = workflow.Action{Kind: workflow.ActionHalt, Reason: why}
+		}
+	}
 	switch act.Kind {
 	case workflow.ActionSend:
 		return chainFlowSend(ctx, rt, tx, c, def, before, next, ev, act)
@@ -140,76 +158,9 @@ func chainRunAction(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow
 		return chainFlowCheck(ctx, rt, tx, c, def, before, next, ev, act)
 	case workflow.ActionFinish, workflow.ActionHalt, workflow.ActionStop:
 		return chainTerminalWF(ctx, rt, tx, c, def, before, *next, ev, act)
-	case workflow.ActionFork:
-		return chainFlowFork(ctx, rt, tx, c, def, before, next, ev, act)
-	case workflow.ActionMerge:
-		return chainFlowMerge(ctx, rt, tx, c, def, before, next, ev, act)
 	default:
 		return fmt.Errorf("chain %s: unhandled action %q", c.Name, string(act.Kind))
 	}
-}
-
-// chainFlowSend renders a run step's seed and starts the member's round. A
-// member that cannot start halts the chain with its own reason.
-func chainFlowSend(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, before workflow.State, next *workflow.State, ev workflow.Event, act workflow.Action) error {
-	name, err := chainFlowMemberName(tx, c, act.Actor)
-	if err != nil {
-		return err
-	}
-	text, err := chainRenderSeed(rt, tx, c, def, *next, act.Seed)
-	if err != nil {
-		return err
-	}
-	return chainFlowSendText(ctx, rt, tx, c, def, before, next, ev, act, name, text)
-}
-
-// chainFlowSendText starts a member round with the text it is handed: the
-// rendered seed, or the staged prompt for a resume re-sending a round under
-// way. A member that cannot start halts the chain with its own reason.
-func chainFlowSendText(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definition, before workflow.State, next *workflow.State, ev workflow.Event, act workflow.Action, name, text string) error {
-	member, err := tx.Load(name)
-	if err != nil {
-		return err
-	}
-	sent, err := chainSendMember(ctx, rt, tx, member, text)
-	if err != nil {
-		next.Status = workflow.StatusHalted
-		// A member whose actor was deleted after the start names the resume
-		// that swaps in another: this reason is the one wait and status print.
-		reason := fmt.Sprintf("member %s could not start: %v", name, err)
-		next.Reason = chainDeletedActorHalt(chain.PartOf(c, name), c.Name, member.WriterRole(), err, reason)
-		return chainTerminalWF(ctx, rt, tx, c, def, before, *next, ev, workflow.Action{Kind: workflow.ActionHalt, Reason: next.Reason})
-	}
-	next.Awaiting.Round = sent.Round
-	// A resume's needs_you row names the round the resume sent, so the trace
-	// records the round the member was handed.
-	if ev.Kind == workflow.EventNeedsYou {
-		ev.Round = sent.Round
-	}
-	// A send that opens a plan records the commit it began at, so the plan's
-	// review can diff its whole span.
-	if chainFlowPlanStart(def, before, act.Step) {
-		c.PlanStartCommit = sent.RoundBaselineHead
-	}
-	return chainSaveFlow(rt, tx, c, def, before, *next, ev, act, name)
-}
-
-// chainFixSeedName is the shipped seed the fix planner renders; the send
-// after it opens a new plan scope.
-const chainFixSeedName = "shipped:fix"
-
-// chainFlowPlanStart reports whether a send opens a plan.
-func chainFlowPlanStart(def workflow.Definition, before workflow.State, step string) bool {
-	for _, s := range def.Steps {
-		if s.ForEach != "plans" {
-			continue
-		}
-		if t, ok := s.On["next"]; ok && t.Kind == workflow.TargetStep && t.Step == step {
-			return true
-		}
-	}
-	prev, ok := def.Steps[before.At]
-	return ok && prev.Seed == chainFixSeedName
 }
 
 func chainNextPlacedCheckRun(rt Runtime, c db.ChainRow) int {
@@ -270,15 +221,14 @@ func chainFlowCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRow
 			return chainFlowPullCheck(ctx, rt, tx, c, def, before, next, ev, act, member)
 		}
 	}
+	run, err := chainFlowStartRun(ctx, rt, tx, c, def, before, ev, act)
 	if isCleanupStep(def, act.Step) {
-		run, rerr := chainStartOrAdoptCleanup(ctx, rt, tx, c, act.Step, act.Command)
-		if rerr != nil {
-			return chainSkipCleanup(ctx, rt, tx, c, def, before, next, ev, act, member, chainCleanupStartFailWarning(rerr))
+		if err != nil {
+			return chainSkipCleanup(ctx, rt, tx, c, def, before, next, ev, act, member, chainCleanupStartFailWarning(err))
 		}
 		next.Awaiting.Run = run
 		return chainSaveFlow(rt, tx, c, def, before, *next, ev, act, member)
 	}
-	run, err := chainStartOrAdoptCheck(ctx, rt, tx, c, act.Step, act.Command)
 	if err != nil {
 		next.Status = workflow.StatusHalted
 		next.Reason = chainCheckStartReason(act.Step, err)
@@ -524,8 +474,7 @@ func chainSaveFlow(rt Runtime, tx *store.Tx, c db.ChainRow, def workflow.Definit
 	row.StateJSON = stateJSON
 	applyChainLegacy(&row, def, next)
 	// A start's send has no event of its own: the row's state is the record.
-	// A fork writes its trace row so the trace records the fork.
-	if ev.Kind == "" && act.Kind != workflow.ActionFork {
+	if ev.Kind == "" {
 		return tx.ChainPut(row)
 	}
 	trace := db.ChainEventRow{

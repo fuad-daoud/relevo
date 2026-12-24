@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/db/dbtest"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -28,6 +29,7 @@ type silentRemote struct {
 }
 
 func (s *silentRemote) GetBinding(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	s.gets.Add(1)
 	<-ctx.Done()
 	return remote.BindingView{}, fmt.Errorf("%w: %w", client.ErrUnreachable, ctx.Err())
@@ -1149,6 +1151,7 @@ type slowOneRemote struct {
 }
 
 func (s *slowOneRemote) GetBinding(_ context.Context, _, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	s.reads[name]++
 	if name == s.slow {
 		return remote.BindingView{}, fmt.Errorf("%w: %w", client.ErrUnreachable, context.DeadlineExceeded)
@@ -1210,6 +1213,7 @@ type returningRemote struct {
 }
 
 func (r *returningRemote) GetBinding(ctx context.Context, server, name string) (remote.BindingView, error) {
+	dbtest.TxLint()
 	r.dials = append(r.dials, name)
 	if !r.up {
 		return remote.BindingView{}, fmt.Errorf("%w: connection refused", client.ErrUnreachable)

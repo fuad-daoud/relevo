@@ -243,6 +243,10 @@ func configRepoSet(args []string) error {
 	if err != nil {
 		return failWrap(codeConfigInvalid, err, "%v", err)
 	}
+	read, err := config.EncodeRepos(entries)
+	if err != nil {
+		return failWrap(codeConfigInvalid, err, "%v", err)
+	}
 	entry := entries[id]
 	*repoEntryField(&entry, key) = repoValueString(raw)
 	if entry == (config.RepoEntry{}) {
@@ -254,7 +258,7 @@ func configRepoSet(args []string) error {
 	if err != nil {
 		return failWrap(codeConfigInvalid, err, "%v", err)
 	}
-	if _, err := rt.Config.As("cli", "config repo set "+key).Put(config.Repos, updated); err != nil {
+	if _, err := rt.Config.As("cli", "config repo set "+key).EditOf(config.Doc{config.Repos: read}).Put(config.Repos, updated); err != nil {
 		return outcomeError(err)
 	}
 
@@ -296,6 +300,10 @@ func configRepoUnset(args []string) error {
 		return err
 	}
 	entries, id := target.entries, target.id
+	read, err := config.EncodeRepos(entries)
+	if err != nil {
+		return failWrap(codeConfigInvalid, err, "%v", err)
+	}
 	entry, ok := entries[id]
 	if !ok {
 		return fail(codeConfigInvalid, "repos.%s.%s: not set", id, key)
@@ -315,7 +323,7 @@ func configRepoUnset(args []string) error {
 	if err != nil {
 		return failWrap(codeConfigInvalid, err, "%v", err)
 	}
-	if _, err := rt.Config.As("cli", "config repo unset "+key).Put(config.Repos, updated); err != nil {
+	if _, err := rt.Config.As("cli", "config repo unset "+key).EditOf(config.Doc{config.Repos: read}).Put(config.Repos, updated); err != nil {
 		return outcomeError(err)
 	}
 

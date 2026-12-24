@@ -3,7 +3,7 @@ package store
 import "testing"
 
 // TestRoundOpenIsTheSingleDefinition pins the predicate the daemon, the served
-// view, `stop` and the history ingest all read. Every case here is a shape one
+// view, `stop` and the round rows all read. Every case here is a shape one
 // of those readers gets wrong when it spells the condition its own way.
 func TestRoundOpenIsTheSingleDefinition(t *testing.T) {
 	t.Parallel()
@@ -77,5 +77,35 @@ func TestHasPromptAndHasKindAgreeWithRoundOpen(t *testing.T) {
 	}
 	if RoundOpen([]LogEntry{prompt, report}, 3) {
 		t.Error("RoundOpen = true once the report landed")
+	}
+}
+
+// TestARemoteRoundWithNoPromptHereIsInFlight pins where RoundInFlight and
+// RoundOpen part: a round a server prompted itself leaves no prompt in this log.
+func TestARemoteRoundWithNoPromptHereIsInFlight(t *testing.T) {
+	t.Parallel()
+
+	prompt := LogEntry{Round: 1, Direction: DirToBuilder, Kind: KindPrompt}
+	switched := LogEntry{Round: 1, Direction: DirToMasterMind, Kind: KindSwitch}
+	report := LogEntry{Round: 1, Direction: DirToMasterMind, Kind: KindReport}
+	for _, c := range []struct {
+		name    string
+		mode    Mode
+		round   int
+		entries []LogEntry
+		want    bool
+	}{
+		{"remote, no prompt", ModeRemote, 1, []LogEntry{switched}, true},
+		{"remote, reported", ModeRemote, 1, []LogEntry{report}, false},
+		{"remote, reported an earlier round", ModeRemote, 2, []LogEntry{report}, true},
+		{"remote, no round yet", ModeRemote, 0, nil, false},
+		{"local, no prompt", ModeHeadless, 1, []LogEntry{switched}, false},
+		{"local, prompted", ModeHeadless, 1, []LogEntry{prompt}, true},
+		{"local, reported", ModeHeadless, 1, []LogEntry{prompt, report}, false},
+	} {
+		b := Binding{Round: c.round, Builder: Endpoint{Mode: c.mode}}
+		if got := RoundInFlight(b, c.entries); got != c.want {
+			t.Errorf("%s: RoundInFlight = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

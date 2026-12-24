@@ -3,11 +3,9 @@ package main
 import (
 	"flag"
 	"os"
-	"time"
 
 	"github.com/fuad-daoud/relevo/internal/doctor"
 	"github.com/fuad-daoud/relevo/internal/relevo"
-	relevosync "github.com/fuad-daoud/relevo/internal/sync"
 )
 
 type doctorFlagValues struct {
@@ -31,11 +29,8 @@ func doctorDeps(rt relevo.Runtime) doctor.Deps {
 		ChatResolver:     chatResolver(),
 		RestartCheck:     restartCheck,
 		InsertRestartRow: insertRestartRow,
-		SyncMeter: func(rt relevo.Runtime) (relevosync.QuotaReading, bool, relevosync.ExportHour, bool) {
-			return syncMeter(rt.Store, time.Now())
-		},
-		RepoOf:    mastermindRepoOf,
-		RepoKnown: mastermindRepoKnown,
+		RepoOf:           mastermindRepoOf,
+		RepoKnown:        mastermindRepoKnown,
 	}
 	if root, err := userConfigRoot(); err == nil {
 		d.ConfigRoot = root

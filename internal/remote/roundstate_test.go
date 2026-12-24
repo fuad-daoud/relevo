@@ -31,13 +31,13 @@ func TestRoundStateOf(t *testing.T) {
 		t.Fatalf("arm 2 (running): got %v, want %v", got, RoundRunning)
 	}
 
-	// Arm 3: RoundClosed (Serve.ClosedRound > Serve.AckedRound)
+	// Arm 3: RoundClosed (Serve.ClosedRound > Serve.ConfirmedRound)
 	b3 := store.Binding{
 		State: store.StateActive,
 		Round: 2,
 		Serve: &store.ServeFacts{
-			ClosedRound: 1,
-			AckedRound:  0,
+			ClosedRound:    1,
+			ConfirmedRound: 0,
 		},
 	}
 	// Entries has both plan and report for round 1
@@ -54,8 +54,8 @@ func TestRoundStateOf(t *testing.T) {
 		State: store.StateActive,
 		Round: 2,
 		Serve: &store.ServeFacts{
-			ClosedRound: 1,
-			AckedRound:  1,
+			ClosedRound:    1,
+			ConfirmedRound: 1,
 		},
 	}
 	if got := RoundStateOf(b4, entries3); got != RoundIdle {
@@ -64,11 +64,11 @@ func TestRoundStateOf(t *testing.T) {
 }
 
 // TestRoundStateOfBroken pins the broken arm: a binding whose builder is gone
-// reports broken with its round open, and an un-acked close still outranks it,
-// so a broken binding whose close the owner has not collected reports closed.
+// reports broken with its round open, and also beside a close that is not
+// confirmed yet, which the owner collects by the view's ClosedRound and not by
+// this word: a confirmation can take long, and nobody would hear of the break.
 //
-// Mutation check: delete the broken arm from RoundStateOf and the first case
-// fails; the closed case passes either way.
+// Mutation check: delete the broken arm from RoundStateOf and both cases fail.
 func TestRoundStateOfBroken(t *testing.T) {
 	t.Parallel()
 
@@ -88,12 +88,12 @@ func TestRoundStateOfBroken(t *testing.T) {
 		State: store.StateBroken,
 		Round: 2,
 		Serve: &store.ServeFacts{
-			ClosedRound: 1,
-			AckedRound:  0,
+			ClosedRound:    1,
+			ConfirmedRound: 0,
 		},
 	}
-	if got := RoundStateOf(closed, entries); got != RoundClosed {
-		t.Fatalf("broken + un-acked close: got %v, want %v (close outranks broken)", got, RoundClosed)
+	if got := RoundStateOf(closed, entries); got != RoundBroken {
+		t.Fatalf("broken + unconfirmed close: got %v, want %v", got, RoundBroken)
 	}
 }
 

@@ -1,20 +1,22 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
 
-// The one key vocabulary the config doc uses. A doc entry addresses a single
-// key, so the keys an entry names, the rows config_local holds and the
+// The one key vocabulary the settings use. The rows of the shared settings, the
+// rows of the local layer, the keys an arriving entry names and the
 // machine-field patches all write against the same strings here rather than
-// three derivations that could drift apart.
+// derivations that could drift apart.
 
-// perItemSections sync as one key per item, so two machines editing two
-// different accounts converge on one entry each instead of displacing each
-// other's under one entry per section.
+// perItemSections are stored as one row per item, so two machines, or two
+// processes, editing two different accounts each keep their edit instead of
+// displacing the other's.
 var perItemSections = map[Section]bool{
 	Candidates: true,
 	Agents:     true,
@@ -69,28 +71,65 @@ func itemName(row map[string]json.RawMessage) (string, error) {
 	return name, nil
 }
 
-// splits writes the body of a per-item section into its items, keyed by the
-// item's own name. Candidates and accounts are arrays of named rows, so
-// their index is not an identity two machines agree on; agents, actors and
-// servers are objects keyed by name already.
-func splits(sec Section, body json.RawMessage) (map[string]json.RawMessage, error) {
-	if !perItemSections[sec] {
-		return map[string]json.RawMessage{string(sec): body}, nil
+// item is one named value of a per-item section, or with no name the whole body of
+// any other section.
+type item struct {
+	name  string
+	value json.RawMessage
+}
+
+// itemList is the items of one section in their order.
+type itemList []item
+
+func (l itemList) index(name string) int {
+	return slices.IndexFunc(l, func(it item) bool { return it.name == name })
+}
+
+// get returns the value of one item, or nil when the section has none of the name.
+func (l itemList) get(name string) json.RawMessage {
+	if i := l.index(name); i >= 0 {
+		return l[i].value
 	}
-	if namedArraySection(sec) {
+	return nil
+}
+
+// with returns the list with one item set: in its place when it has one, so that an
+// edit never moves it, and last when it is new.
+func (l itemList) with(name string, value json.RawMessage) itemList {
+	if i := l.index(name); i >= 0 {
+		out := slices.Clone(l)
+		out[i].value = value
+		return out
+	}
+	return append(slices.Clone(l), item{name: name, value: value})
+}
+
+func (l itemList) without(name string) itemList {
+	return slices.DeleteFunc(slices.Clone(l), func(it item) bool { return it.name == name })
+}
+
+// splits takes a section's body apart into its items. Candidates and accounts are
+// lists whose order the owner chose, so their items come in it; the items of an
+// object have no order and come sorted.
+func splits(sec Section, body json.RawMessage) (itemList, error) {
+	switch {
+	case !perItemSections[sec]:
+		return itemList{{value: body}}, nil
+	case namedArraySection(sec):
 		return splitNamedArray(sec, body)
+	default:
+		return splitNamedObject(sec, body)
 	}
-	return splitNamedObject(sec, body)
 }
 
 func namedArraySection(sec Section) bool { return sec == Candidates || sec == Accounts }
 
-func splitNamedArray(sec Section, body json.RawMessage) (map[string]json.RawMessage, error) {
+func splitNamedArray(sec Section, body json.RawMessage) (itemList, error) {
 	var rows []json.RawMessage
 	if err := json.Unmarshal(body, &rows); err != nil {
 		return nil, fmt.Errorf("%s: %w", sec, err)
 	}
-	out := make(map[string]json.RawMessage, len(rows))
+	out := make(itemList, 0, len(rows))
 	for _, raw := range rows {
 		var row map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &row); err != nil {
@@ -100,46 +139,69 @@ func splitNamedArray(sec Section, body json.RawMessage) (map[string]json.RawMess
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", sec, err)
 		}
-		out[name] = raw
+		if out.index(name) >= 0 {
+			// Two items of one name would share a row, and one of them would be lost.
+			return nil, fmt.Errorf("%s: two items are named %q", sec, name)
+		}
+		out = append(out, item{name: name, value: raw})
 	}
 	return out, nil
 }
 
-func splitNamedObject(sec Section, body json.RawMessage) (map[string]json.RawMessage, error) {
+func splitNamedObject(sec Section, body json.RawMessage) (itemList, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return nil, fmt.Errorf("%s: %w", sec, err)
 	}
-	if obj == nil {
-		return nil, fmt.Errorf("%s: section is null", sec)
+	out := make(itemList, 0, len(obj))
+	for _, name := range slices.Sorted(maps.Keys(obj)) {
+		out = append(out, item{name: name, value: obj[name]})
 	}
-	return obj, nil
+	return out, nil
 }
 
-// joins rebuilds a per-item section's body from its items, in sorted name
-// order. The order is derived rather than remembered because a body built
-// from a map has no other order to keep: two machines then write the same
-// bytes for the same items, so an unchanged key does not diff as changed.
-func joins(sec Section, items map[string]json.RawMessage) (json.RawMessage, error) {
+// joins builds a section's body from its items. The values go in byte for byte:
+// what a person wrote is what they read back, and an encoder would escape the &&
+// of a command.
+func joins(sec Section, items itemList) json.RawMessage {
 	if !perItemSections[sec] {
-		return items[string(sec)], nil
-	}
-	names := make([]string, 0, len(items))
-	for name := range items {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	if !namedArraySection(sec) {
-		return json.Marshal(items)
-	}
-	rows := make([]json.RawMessage, 0, len(names))
-	for _, name := range names {
-		row, ok := items[name]
-		if !ok {
-			continue
+		if len(items) == 0 {
+			return nil
 		}
-		rows = append(rows, row)
+		return items[0].value
 	}
-	return json.Marshal(rows)
+	first, last := "{", "}"
+	if namedArraySection(sec) {
+		first, last = "[", "]"
+	} else {
+		items = slices.Clone(items)
+		slices.SortFunc(items, func(a, b item) int { return strings.Compare(a.name, b.name) })
+	}
+	if len(items) == 0 {
+		return json.RawMessage(first + last)
+	}
+	// The section is laid out as its items are, so a body that was indented comes
+	// back indented and a compact one compact.
+	open, next, end, colon := "", ",", "", ":"
+	if slices.ContainsFunc(items, func(it item) bool { return bytes.ContainsRune(it.value, '\n') }) {
+		open, next, end, colon = "\n  ", ",\n  ", "\n", ": "
+	}
+	var out bytes.Buffer
+	out.WriteString(first + open)
+	for i, it := range items {
+		if i > 0 {
+			out.WriteString(next)
+		}
+		if !namedArraySection(sec) {
+			out.Write(mustJSON(it.name))
+			out.WriteString(colon)
+		}
+		out.Write(it.value)
+	}
+	out.WriteString(end + last + end)
+	return out.Bytes()
 }
+
+// sameValue reports whether two JSON values say the same, by the rule the history
+// draws its lines with: an item the history calls unchanged is never written.
+func sameValue(a, b json.RawMessage) bool { return len(diffRaw("", a, b)) == 0 }

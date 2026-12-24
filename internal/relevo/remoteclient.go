@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
 )
@@ -23,7 +24,7 @@ func NewRemoteClient(servers remote.Servers, key []byte) (RemoteClient, error) {
 	if len(key) == 0 {
 		return nil, ErrNoClientKey
 	}
-	kp, err := remote.ParsePrivate(key)
+	kp, err := keys.ParsePrivate(key)
 	if err != nil {
 		return nil, err
 	}

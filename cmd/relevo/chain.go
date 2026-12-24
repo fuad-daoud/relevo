@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -71,8 +70,6 @@ type chainFlagValues struct {
 	workflow       *string
 	params         *paramSlice
 	candidates     *candidateSlice
-	task           *string
-	taskFile       *string
 	dryRun         *bool
 	from           *string
 }
@@ -105,13 +102,11 @@ func chainFlagSet(fs *flag.FlagSet) *chainFlagValues {
 	v.mastermind = fs.String("mastermind", "", "act as this mastermind (id or name; default: $RELEVO_MASTERMIND, else this session's host)")
 	v.asJSON = fs.Bool("json", false, "print the chain as a JSON document")
 	v.server = fs.String("server", "", "run the whole chain on this server; it continues when this machine is off")
-	v.workflow = fs.String("workflow", "", "run this workflow: a saved or shipped name, or a YAML/JSON file")
+	v.workflow = fs.String("workflow", "", "run this workflow: default or direct-fix (default: default)")
 	v.params = &paramSlice{}
 	fs.Var(v.params, "param", "fill a workflow param as key=value; repeatable")
 	v.candidates = &candidateSlice{}
 	fs.Var(v.candidates, "candidate", "pin one chain member to a candidate as part=value (parts: builder, reviewer, planner, security); repeatable")
-	v.task = fs.String("task", "", "the chain's task input text")
-	v.taskFile = fs.String("task-file", "", "read the chain's task input from this file")
 	v.dryRun = fs.Bool("dry-run", false, "resolve and validate the workflow and print its graph; start nothing")
 	v.from = fs.String("from", "", "re-enter a halted chain at this step; with --resume")
 	return v
@@ -208,8 +203,8 @@ func chainStartOptions(fs *flag.FlagSet, v *chainFlagValues) (relevo.ChainOption
 	if *v.security && *v.noSecurity {
 		return relevo.ChainOptions{}, fail(codeUsage, "--security and --no-security are exclusive")
 	}
-	if *v.task != "" && *v.taskFile != "" {
-		return relevo.ChainOptions{}, fail(codeUsage, "--task and --task-file are exclusive")
+	if _, err := relevo.ChainWorkflow(*v.workflow); err != nil {
+		return relevo.ChainOptions{}, refuseFlag(err)
 	}
 	params, err := parseChainParams(v.params)
 	if err != nil {
@@ -219,12 +214,6 @@ func chainStartOptions(fs *flag.FlagSet, v *chainFlagValues) (relevo.ChainOption
 	if err != nil {
 		return relevo.ChainOptions{}, fail(codeUsage, "%v", err)
 	}
-	if *v.server != "" && (*v.task != "" || *v.taskFile != "" || *v.from != "") {
-		return relevo.ChainOptions{}, fail(codeUsage, "relevo chain --server does not take --task, --task-file or --from: the server's workflow feature is not available yet")
-	}
-	if *v.server != "" && !relevo.ChainServerTakesWorkflow(*v.workflow) {
-		return relevo.ChainOptions{}, fail(codeUsage, "relevo chain --server does not take --workflow %q: the server's workflow feature is not available yet", *v.workflow)
-	}
 	if *v.from != "" {
 		return relevo.ChainOptions{}, fail(codeUsage, "relevo chain --from applies with --resume: it re-enters a halted chain at another step")
 	}
@@ -233,10 +222,6 @@ func chainStartOptions(fs *flag.FlagSet, v *chainFlagValues) (relevo.ChainOption
 		return relevo.ChainOptions{}, err
 	}
 	regate, err := regateFlag(fs, v.regate)
-	if err != nil {
-		return relevo.ChainOptions{}, err
-	}
-	task, err := chainTaskBody(v)
 	if err != nil {
 		return relevo.ChainOptions{}, err
 	}
@@ -264,7 +249,6 @@ func chainStartOptions(fs *flag.FlagSet, v *chainFlagValues) (relevo.ChainOption
 		Workflow:       *v.workflow,
 		Params:         params,
 		Candidates:     candidates,
-		Task:           task,
 		DryRun:         *v.dryRun,
 	}
 	// --security/--no-security are exclusive (refused above), so an explicit
@@ -328,19 +312,6 @@ func parseChainParams(params *paramSlice) (map[string]string, error) {
 	return out, nil
 }
 
-// chainTaskBody is the chain's task input: --task's text, or --task-file's
-// contents.
-func chainTaskBody(v *chainFlagValues) (string, error) {
-	if *v.taskFile == "" {
-		return *v.task, nil
-	}
-	body, err := os.ReadFile(*v.taskFile)
-	if err != nil {
-		return "", fail(codeUsage, "read task file %s: %v", *v.taskFile, err)
-	}
-	return string(body), nil
-}
-
 // chainResumeOptions turns the parsed flags into a resume request: only the
 // settings whose flags were given, so every unflagged setting keeps the value
 // the chain was started with.
@@ -360,7 +331,7 @@ func chainResumeOptions(fs *flag.FlagSet, v *chainFlagValues) (relevo.ResumeOpti
 	// A start's own flags have nothing to act on in a resume, so each is
 	// refused by name before any runtime is built: silently ignoring one would
 	// leave the caller believing it took effect.
-	for _, name := range []string{"plan", "base", "builder-actor", "cleanup", "no-cleanup", "cleanup-after", "ticket", "feature", "no-feature", "mastermind", "workflow", "task", "task-file", "dry-run"} {
+	for _, name := range []string{"plan", "base", "builder-actor", "cleanup", "no-cleanup", "cleanup-after", "ticket", "feature", "no-feature", "mastermind", "workflow", "dry-run"} {
 		if flagGiven(fs, name) {
 			return relevo.ResumeOptions{}, fail(codeUsage, "relevo chain --resume does not take --%s: a resume continues the chain it names, which already holds its plans, label, workflow and mastermind", name)
 		}
@@ -474,6 +445,7 @@ func chainStartedText(rt relevo.Runtime, res relevo.ChainResult) {
 	if res.CleanupWarning != "" {
 		fmt.Printf("  warning: %s\n", res.CleanupWarning)
 	}
+	chainNoticeText(res)
 	if res.Chain.Worktree != "" {
 		fmt.Printf("  worktree %s on %s (from %s)\n", res.Chain.Worktree, res.Chain.Branch, res.Chain.Base)
 	} else {
@@ -481,6 +453,13 @@ func chainStartedText(rt relevo.Runtime, res relevo.ChainResult) {
 			res.Chain.Builder, builderPlacement, res.Chain.Branch, res.Chain.Base)
 	}
 	fmt.Printf("  relevo wait --name %s\n", res.Chain.Name)
+}
+
+// chainNoticeText prints what the chain's server changed about what it was sent.
+func chainNoticeText(res relevo.ChainResult) {
+	if res.Notice != "" {
+		fmt.Printf("  warning: server %s: %s\n", res.Chain.Server, res.Notice)
+	}
 }
 
 // chainCheckText renders a resolved check: "none" when the builder ran no check,
@@ -511,6 +490,7 @@ func chainResumedText(rt relevo.Runtime, res relevo.ChainResult) {
 	for _, m := range res.Members {
 		fmt.Printf("  %-8s %-16s %-8s %s\n", chainPartOf(c, m.Name), m.Name, chainMemberPlacement(m), chainMemberActor(rt, m))
 	}
+	chainNoticeText(res)
 	fmt.Printf("  %s\n", relevo.ResumeAwaitingText(res.Chain, res.ManualRound))
 	fmt.Printf("  relevo wait --name %s\n", c.Name)
 }

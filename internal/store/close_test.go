@@ -28,14 +28,14 @@ func TestCloseReleasesTheDatabaseAWriteOpened(t *testing.T) {
 	if err := st.Save(Binding{Name: "webshop", CWD: "/repo"}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if !holdsHandle(t, st.DBPath()) {
-		t.Fatalf("no handle on %s after a write; the test cannot see a close", st.DBPath())
+	if !holdsHandle(t, db.SharedPath(st.StoresDir())) {
+		t.Fatalf("no handle on %s after a write; the test cannot see a close", st.StoresDir())
 	}
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if holdsHandle(t, st.DBPath()) {
-		t.Errorf("a handle on %s is still open after Close", st.DBPath())
+	if holdsHandle(t, db.SharedPath(st.StoresDir())) {
+		t.Errorf("a handle on %s is still open after Close", st.StoresDir())
 	}
 	if err := st.Close(); err != nil {
 		t.Errorf("second Close = %v, want nil", err)
@@ -53,15 +53,15 @@ func TestCloseBeforeAnyWriteKeepsTheStoreFromOpening(t *testing.T) {
 	if err := st.Save(Binding{Name: "webshop", CWD: "/repo"}); !errors.Is(err, ErrClosed) {
 		t.Errorf("Save after Close = %v, want ErrClosed", err)
 	}
-	if _, err := os.Stat(st.DBPath()); !os.IsNotExist(err) {
-		t.Errorf("the refused write created %s: stat error = %v, want not-exist", st.DBPath(), err)
+	if _, err := os.Stat(st.StoresDir()); !os.IsNotExist(err) {
+		t.Errorf("the refused write created %s: stat error = %v, want not-exist", st.StoresDir(), err)
 	}
 }
 
 // TestCloseLeavesASharedHandleOpen pins that a shared store's handle stays
 // the caller's: Close on the store does not close it.
 func TestCloseLeavesASharedHandleOpen(t *testing.T) {
-	d, err := db.Open(filepath.Join(t.TempDir(), "machine.db"))
+	d, err := db.Open(filepath.Join(t.TempDir(), "machine.db"), db.Options{})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
@@ -71,8 +71,8 @@ func TestCloseLeavesASharedHandleOpen(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := d.Version(); err != nil {
-		t.Errorf("the caller's handle after the store's Close: Version = %v, want it still open", err)
+	if _, err := d.Stats(); err != nil {
+		t.Errorf("the caller's handle after the store's Close: Stats = %v, want it still open", err)
 	}
 }
 

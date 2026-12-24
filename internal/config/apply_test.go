@@ -28,7 +28,7 @@ func TestConfigApplyRefusesAnInvalidItem(t *testing.T) {
 
 	// A candidate with no provider is a row candidate.Parse refuses, so the
 	// merged document would not resolve.
-	err = s.Doc().Apply("candidates/broken", json.RawMessage(`{"name":"broken","harness":"claude","model":"broken"}`))
+	err = arrive(s.Doc(), "candidates/broken", json.RawMessage(`{"name":"broken","harness":"claude","model":"broken"}`))
 	if err == nil {
 		t.Fatal("Apply of an unparseable candidate = nil, want a refusal")
 	}
@@ -50,7 +50,7 @@ func TestConfigApplyRefusesAnInvalidItem(t *testing.T) {
 	}
 	found := false
 	for _, row := range rows {
-		if strings.HasPrefix(row.Source, supersededSourcePrefix+"candidates/broken") {
+		if row.Source == supersededSourcePrefix+"peer" && strings.Contains(string(row.Changes), "candidates/broken") {
 			found = true
 		}
 	}
@@ -71,10 +71,10 @@ func TestAppliedItemNeverBreaksLoad(t *testing.T) {
 
 	// An agent an actor then names has to resolve: the actor names an agent
 	// the document has not held yet, which is what an arriving item does.
-	if err := doc.Apply("agents/later", json.RawMessage(`{"shape":"reader","native":{"claude":{"agent":"later"}}}`)); err != nil {
+	if err := arrive(doc, "agents/later", json.RawMessage(`{"shape":"reader","native":{"claude":{"agent":"later"}}}`)); err != nil {
 		t.Fatalf("Apply(agents/later): %v", err)
 	}
-	if err := doc.Apply("actors/builder-1", json.RawMessage(`{"shape":"writer","agent":"later"}`)); err != nil {
+	if err := arrive(doc, "actors/builder-1", json.RawMessage(`{"shape":"writer","agent":"later"}`)); err != nil {
 		t.Fatalf("Apply(actors/builder-1): %v", err)
 	}
 	L, err := s.Load()
@@ -89,7 +89,7 @@ func TestAppliedItemNeverBreaksLoad(t *testing.T) {
 	}
 
 	// A tombstone removes the item and leaves the rest of the section alone.
-	if err := doc.Apply("actors/builder-1", nil); err != nil {
+	if err := arrive(doc, "actors/builder-1", nil); err != nil {
 		t.Fatalf("Apply(actors/builder-1, nil): %v", err)
 	}
 	body, ok, err := s.Body(Actors)
@@ -130,7 +130,7 @@ func TestApplyRefusesAKeyItHasNoShapeFor(t *testing.T) {
 		"",
 	}
 	for _, key := range bad {
-		if err := doc.Apply(key, json.RawMessage(`{}`)); err == nil {
+		if err := arrive(doc, key, json.RawMessage(`{}`)); err == nil {
 			t.Errorf("Apply(%q) = nil, want a refusal", key)
 		}
 	}
@@ -156,7 +156,7 @@ func TestApplyNeverWritesTheLocalLayer(t *testing.T) {
 	s := openStore(t)
 	seedDocConfig(t, s)
 
-	if err := s.Doc().Apply("accounts/work", json.RawMessage(
+	if err := arrive(s.Doc(), "accounts/work", json.RawMessage(
 		`{"name":"work","harness":"claude","groups":["anthropic"],"config_dir":"/somewhere/else"}`)); err != nil {
 		t.Fatalf("Apply(accounts/work): %v", err)
 	}
@@ -174,7 +174,7 @@ func TestApplyNeverWritesTheLocalLayer(t *testing.T) {
 
 	var patch string
 	err = s.db.Tx(func(t *db.Tx) error {
-		raw, ok, err := t.ConfigLocalGet("accounts/work")
+		raw, ok, err := t.SettingLocalGet("accounts/work")
 		if err != nil || !ok {
 			return err
 		}
@@ -182,7 +182,7 @@ func TestApplyNeverWritesTheLocalLayer(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("ConfigLocalGet: %v", err)
+		t.Fatalf("SettingLocalGet: %v", err)
 	}
 	if !strings.Contains(patch, "/tmp/claude-work") {
 		t.Errorf("the local override for accounts/work = %s, want the machine's own directory", patch)
