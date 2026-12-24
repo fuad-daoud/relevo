@@ -119,8 +119,17 @@ func (s *Server) releaseQuiet(ctx context.Context, rt relevo.Runtime, b store.Bi
 	if err := teardownServed(ctx, rt, b); err != nil {
 		return err
 	}
-	_, err = relevo.Unbind(ctx, rt, b.Name, true)
+	res, err := relevo.Unbind(ctx, rt, b.Name, true)
+	warnUnstopped(b.Name, res)
 	return err
+}
+
+// warnUnstopped logs a process that outlived the removal of its binding. No client is there
+// to be told.
+func warnUnstopped(name string, res relevo.UnbindResult) {
+	if res.ProcessErr != "" {
+		slog.Warn("a process of a removed binding may still run", "binding", name, "process", res.ProcessErr)
+	}
 }
 
 // heldElsewhere reports whether the client holds all of the binding, and has done so for a

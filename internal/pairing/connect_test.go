@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/changes"
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/machinesync"
 	"github.com/fuad-daoud/relevo/internal/remote"
 )
@@ -114,6 +117,49 @@ func (h holding) Keep(ctx context.Context, _ string, send func(context.Context, 
 		_ = resp.Body.Close()
 	}
 	<-ctx.Done()
+}
+
+// asking is an exchange with one request, and tells how it went.
+type asking struct {
+	Exchange
+	went chan error
+}
+
+func (a asking) Keep(ctx context.Context, _ string, send func(context.Context, string, string, []byte) (*http.Response, error)) {
+	resp, err := send(ctx, http.MethodGet, "/v1/sync/wait", nil)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	a.went <- err
+	<-ctx.Done()
+}
+
+// TestARequestThatCannotBeMadeIsTold has the exchange send where this machine has no name to
+// sign for, and where the other one's address is none. The exchange gets the reason, and
+// nothing goes out.
+func TestARequestThatCannotBeMadeIsTold(t *testing.T) {
+	for name, c := range map[string]struct {
+		address string
+		damage  func(*home) error
+		says    string
+	}{
+		"no name":    {"127.0.0.1:1", func(h *home) error { return os.Remove(filepath.Join(h.root, installation.FileName)) }, installation.FileName},
+		"no address": {"not an address", func(*home) error { return nil }, "invalid character"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			zen := newHome(t, "zen")
+			went := make(chan error, 1)
+			zen.Exchange = asking{went: went}
+			if err := c.damage(zen); err != nil {
+				t.Fatal(err)
+			}
+			on := zen.stayConnected(t.Context(), Peer{ID: "x", Address: c.address})
+			t.Cleanup(on.end)
+			if err := <-went; err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Errorf("error = %v, want %q in it", err, c.says)
+			}
+		})
+	}
 }
 
 // TestARequestThatIsHeldDoesNotHoldTheListener stops a daemon that another machine waits on, and

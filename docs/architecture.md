@@ -13,7 +13,9 @@ the MasterMind's call.
 | CLI | every `relevo` verb; parses flags and maps errors to exit codes | `cmd/relevo` |
 | Engine | bind, send, round life, status, chains: the handoff policy | `internal/relevo` |
 | Daemon | ticks every binding: reconciles finished rounds, delivers reports, upgrades itself | `internal/relevo` (the tick), started by `cmd/relevo` |
-| Database | `.stores/shared.db` and `.stores/private.db`; every process opens both itself, and writers queue on a lock file | `internal/db`, `internal/flock` |
+| Databases | `.stores/shared.db` and `.stores/private.db`; every process opens both itself, and writers queue on a lock file | `internal/db`, `internal/flock` |
+| Saved files | `.stores/files`: what a closed round produced, each file once under its hash | `internal/filestore` |
+| Paired machines | the daemons of one owner's machines send each other their lists of changes and the files those name | `internal/pairing`, `internal/machinesync`, `internal/changes` |
 | Runners | the harness processes (Claude Code, OpenCode, Muse and others) a round starts | `internal/harness`, `internal/spawn`, `internal/proc` |
 | Remote server and client | run builders on another machine over HTTPS and git bundles | `internal/serve`, `internal/remote`, `internal/remote/client`, `internal/uplink` |
 
@@ -67,7 +69,7 @@ A new package goes into the table in the same change.
 | A shape a human reads (status, a listing) | `internal/view`; the engine computes the values |
 | A CLI verb | `cmd/relevo` for flags and exit codes, `internal/relevo` for the work |
 | A rule a CLI test needs to pin | a pure function in `internal/relevo` (CI has no harness or network) |
-| A database table or query | `internal/db`; only it opens the database |
+| A database table or query | `internal/db`; only it opens the two files |
 | A binding or round-log field | `internal/store` |
 | A remote route | `internal/serve`; shared request and reply shapes in `internal/remote` |
 | An engine operation (bind, send, round life) | `internal/relevo` |

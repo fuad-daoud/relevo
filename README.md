@@ -103,6 +103,10 @@ uninstall` removes it). A MasterMind session's `relevo mcp` notices the upgrade 
 appends a line to every tool result saying to reconnect it (`/mcp`), so the
 session loads the new server without a restart.
 
+The first command of a release that keeps its data in another way
+[converts what is there](docs/database.md#an-older-relevos-data), and leaves the old files as
+they were.
+
 ### The Claude Code plugin
 
 A Claude Code MasterMind installs relevo as a plugin. The plugin's MCP server,
@@ -377,7 +381,7 @@ gives a MasterMind a name of your own.
 - [Your machines](docs/machines.md) — pairing the machines of one owner.
 - [Candidates](docs/candidates.md) — models, policy, actors and permission tiers.
 - [Reader actors](docs/readers.md) — readers, planners, usage and the MasterMind.
-- [The database](docs/database.md) — the record and the daemon.
+- [The database](docs/database.md) — the record, the conversion of older data and the daemon.
 - [Harness setup](docs/hooks.md) — what each agent harness needs before its first round.
 - [Claude Code plugin](docs/plugin.md) — the MCP server, hooks and slash commands.
 

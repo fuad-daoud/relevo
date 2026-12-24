@@ -84,11 +84,11 @@ What the data could open is taken out before anything of relevo opens the copy:
 
 | Taken out or left behind | What it opens |
 | --- | --- |
-| every secret: the client key, the certificate and key of a served machine, the keys of the cloud store | servers, the cloud store |
-| the sections `servers`, `accounts` and `sync`, and what this machine added to them | servers, harness logins, the cloud store |
+| every secret: the client key, the certificate and key of a served machine, the keys of the store that v0.27.3 exchanged changes through | servers, that store |
+| the sections `servers`, `accounts` and `sync`, and what this machine added to them | servers, harness logins, that store |
 | every earlier version of the settings, which holds those sections too | the same, after a revert |
 | the settings files that relevo once imported, the list of servers among them | servers, harness logins |
-| `planners/`, the newer stores, the copy that cloud sync kept, links | logins, and folders outside the sandbox |
+| `planners/`, the newer stores, `relevo-sync.db`, links | logins, and folders outside the sandbox |
 | `.worktrees/`, a server's too | real repositories |
 
 No harness login, no agent definition and none of your settings is copied into such a
@@ -114,6 +114,34 @@ scripts/relevo-sandbox.sh pair one two
 `pair` names the machine of each sandbox after the sandbox, starts a daemon in each,
 and pairs them over a port on 127.0.0.1. It returns when both have the same data.
 `destroy` stops the daemon of a sandbox.
+
+## A whole switch
+
+`scripts/rehearse-switch.sh` makes such a sandbox for each computer of one owner, two machines
+and their servers, and goes through [the switch](runbook.md#the-switch) and
+[the way back](runbook.md#going-back) with them on 127.0.0.1. After each step it reads the
+databases without relevo and stops when something is lost or changed: a binding, a round, an
+event, a chain, a repository, a session, a setting, a secret or the contents of a file, with
+what its row says. While the two machines are paired, a value may only become the one that the
+other machine had: of a setting that is the newer edit, and of a binding, a chain or a
+repository without a remote what the machine said that made it. On a server every closed round of
+a client has to wait there to be collected, and what the older databases say has to outlast the
+conversion. A round before the last closed one can have neither a time nor an entry in the log
+that says it ended. No machine collects it, so it has to stay on its server, and the line of the
+collecting counts those and names one. It does not compare:
+
+- of a binding, more than its feature, ticket, branch, base, repository, worktree, gate, tier,
+  actor and shape;
+- the names of a round's files, and which mastermind a row names;
+- the usage limits that hold now, the notes of the earlier ones, whether v0.27.3 still has
+  those, which it forgets after 30 days, and the measured latencies;
+- the files of a server that are no round's, such as its repositories, before and after its
+  conversion, because the older server can write to them until then;
+- the history of the settings that the data had, which a copy leaves out as the table above
+  says: one made-up edit stands in for it;
+- what relevo notes for itself.
+
+It removes everything it made, however it ends, except when it is killed with `kill -9`.
 
 ## The guard line
 

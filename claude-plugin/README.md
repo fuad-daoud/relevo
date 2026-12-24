@@ -49,12 +49,13 @@ relevo never goes above `edit` unless you say so. The `max_tier` policy defaults
 
 relevo has no telemetry or analytics, and nothing is sent to its developer.
 
-- **Local state.** Everything relevo records is kept in two database files in `~/.local/state/relevo/.stores` (or `$XDG_STATE_HOME/relevo/.stores`). It is never synced anywhere.
+- **Local state.** Everything relevo records is kept in two database files and a folder of saved files in `~/.local/state/relevo/.stores` (or `$XDG_STATE_HOME/relevo/.stores`). Without paired machines or servers, relevo keeps no copy anywhere else.
+- **Your other machines.** Only when you pair them with `relevo machine invite`. relevo then sends its settings, rounds and saved files directly to the machines you paired, and never its secrets.
 - **Your conversation.** relevo never reads your own Claude Code conversation, its transcript or its title.
 - **Builders.** relevo starts the AI coding agents you configure: `opencode`, `codex`, `agy` and `claude`. Each sends your plans and code to its own model provider, under that provider's policy. relevo records the output of the agents it starts, including headless `claude -p` runs, to show you their transcripts and token usage. It never reads Claude Code's own session files.
 - **GitHub, automatically.** The relevo daemon checks `api.github.com` for the latest release on a timer. This is an ordinary HTTPS request that carries nothing about you or your code.
 - **GitHub, when you ask.** `relevo update` downloads the new release from GitHub.
-- **`relevo serve` servers.** Only when you configure them. relevo sends a round's work to the servers you chose.
+- **`relevo serve` servers.** Only when you configure them. relevo sends a round's work to the servers you chose, and a server keeps the rounds it ran until your machines have them.
 
 Privacy policy: https://relevo.sh/privacy
 

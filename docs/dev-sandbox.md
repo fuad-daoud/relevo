@@ -97,8 +97,10 @@ by another uid.
 - Sandboxes start at 7801 and go up, one number each. `create` refuses 7777 and
   refuses any number another sandbox's marker already records.
 
-`relevo daemon` opens no TCP port at all, so the port question applies to `relevo serve`. A
-sandbox that runs no `relevo serve` has nothing to collide with.
+`relevo daemon` opens a TCP port only for [paired machines](machines.md#where-a-machine-listens),
+7433 when none is given. Give each sandbox that you pair another one with
+`relevo machine invite --address <host>:<port>`. A sandbox that neither runs `relevo serve`
+nor invites a machine has nothing to collide with.
 
 The `port` doctor row warns when a sandbox's serve is on 7777, and when it is
 on a port other than the one the sandbox was created for. The fix is

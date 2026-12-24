@@ -288,6 +288,7 @@ func gcArchive(ctx context.Context, rt relevo.Runtime, id remote.ClientID, b sto
 		return false, nil
 	}
 	res, err := relevo.UnbindWith(ctx, rt, b.Name, true, true)
+	warnUnstopped(b.Name, res)
 	if err != nil {
 		return false, err
 	}

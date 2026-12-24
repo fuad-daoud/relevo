@@ -122,6 +122,19 @@ func TestJoinRefusals(t *testing.T) {
 	}
 }
 
+// TestAnAddressThatIsNoneIsTold joins an address that no request can be made to. The error is
+// about the address, and does not send the owner to look at the network.
+func TestAnAddressThatIsNoneIsTold(t *testing.T) {
+	laptop := newHome(t, "laptop")
+	_, err := laptop.join(Invitation{Address: "not an address:1"})
+	if err == nil || !strings.Contains(err.Error(), "not%20an%20address") || strings.Contains(err.Error(), "reach the other machine") {
+		t.Errorf("Join = %v, want the address named", err)
+	}
+	if peers, err := laptop.db.Peers(); err != nil || len(peers) != 0 {
+		t.Errorf("peers = %v, %v, want none", peers, err)
+	}
+}
+
 // TestARefusalNamesTheCommandToRun pins the reasons that only the owner can put right.
 func TestARefusalNamesTheCommandToRun(t *testing.T) {
 	for want, refusals := range map[string][]error{

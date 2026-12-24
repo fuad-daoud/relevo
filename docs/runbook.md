@@ -44,7 +44,7 @@ This is an ops step, not code.
   `cd ~/projects/servers && ssh home bash -s -- <sha> [base] < home/gate.sh`.
   It runs `make check-affected` from a fresh clone at `<sha>`, as a transient
   unit in `relevo.slice` capped by `GATE_MEM` (default `4G`), with lint
-  required, and it refuses to start beside a `relevo.db-shm`. It runs one gate
+  required, and it refuses to start beside a `.stores/shared.db-shm`. It runs one gate
   at a time. Killing the local `ssh` does not stop it; run
   `ssh home systemctl --user stop relevo-gate`.
 - A gate that falls back to every package (a change to the Makefile, `go.mod`
@@ -106,6 +106,157 @@ This is an ops step, not code.
   seeded binary's sha, so a new binary reads as new nodes and the old node
   rows drain. Expected after every upgrade, not a fault.
 - Deploy only when no chain round runs on that server.
+
+## The switch
+
+The switch takes the two machines, the laptop and zen, and every server from v0.27.3 to the
+release that keeps its data in [two databases of its own](database.md) and exchanges changes
+[between the machines](machines.md) directly. `scripts/rehearse-switch.sh` goes through this
+section and the next one on copies of the state directories, with the same commands in the
+same order:
+
+```sh
+sh scripts/rehearse-switch.sh --new <relevo> --old <relevo-v0.27.3> <zen> <laptop> <server>...
+```
+
+The first two are the binaries and the others the copies, which are only read. It refuses the
+state directory of the computer it runs on, a directory that is in use, and data whose
+repositories are there, so run it in a container without them.
+
+Three things differ. The script copies the binaries where you run `relevo update`, and starts
+`relevo serve` where you restart the unit. And no v0.27.3 daemon runs on its two machines when
+they convert, while on yours one does: the conversion stops it, as it stops the server in step 4,
+which the script does go through.
+
+Between the two sections the script also loses the laptop and pairs a new one in its place, as in
+[Taking a machine out](machines.md#taking-a-machine-out). That is no part of the switch.
+
+Before it begins, on every computer: no round, chain or check runs, and v0.27.3 has nothing
+left to send to the other machine or to take from it. The conversion looks at both and
+otherwise changes nothing and says what is in the way.
+
+**No machine is wiped, removed or renewed before step 6 is done.** Until then a round can be on
+one computer alone.
+
+1. **Convert both machines.** On each, with the release's version:
+
+   ```sh
+   relevo update --to <version>
+   relevo convert
+   ```
+
+   The daemon also converts by itself after the update, and `relevo convert` then says
+   `nothing to convert`. Read `.stores/conversion.txt` in the state directory for what was
+   left out or changed, and start every agent session that was open again.
+2. **Give them names and pair them.** On zen, then on the laptop:
+
+   ```sh
+   relevo machine rename zen
+   ```
+
+   ```sh
+   relevo machine rename laptop
+   ```
+
+   On zen, which the laptop can reach:
+
+   ```sh
+   relevo machine invite
+   ```
+
+   Run the `relevo machine join` command that it prints on the laptop. Both machines have one
+   key, so zen takes a new one and the join asks to be run once more: do so. Wait until
+   `relevo machine list` on both says `synced` with nothing to come or to send.
+3. **Collect what the machines keep.** On the laptop, then on zen:
+
+   ```sh
+   relevo machine collect --all
+   ```
+
+   zen ran a server once and still has the rounds of it. The servers answer `upgrade relevo
+   there` or do not know zen's new key yet: that is right at this point.
+4. **Convert each server.** Deploy the release to it as in
+   [Installing and deploying](#installing-and-deploying), and then run there:
+
+   ```sh
+   relevo convert
+   systemctl --user restart relevo-serve
+   ```
+
+   When it answers with a `relevo convert --state` command, run that one: the server has a
+   state directory of its own. The conversion stops the server, and only the restart brings it
+   back.
+5. **Enroll zen's new key.** `relevo machine list` on zen prints a
+   `relevo serve enroll --label zen --key` command for each server. Run it there, with the
+   same `--state` as above if there was one. Then check on both machines that every server
+   answers `enrolled`:
+
+   ```sh
+   relevo config server list
+   ```
+
+6. **Collect until nothing waits.** On the laptop, then on zen:
+
+   ```sh
+   relevo machine collect --all
+   relevo machine list
+   ```
+
+   Wait until the list says `synced`, and begin this step again until no line says `run this
+   again after that`. A round whose commits have no clone here stays on
+   its server and is named every time.
+
+## Going back
+
+Going back takes every computer to v0.27.3 and to the data it had on the day of its conversion.
+The old databases were only read, so it needs no copy. What was done since then is not in them:
+it stays in `.stores.aside-<time>` in the state directory, and `relevo` v0.27.3 does not read it.
+
+All computers go back, or none: v0.27.3 exchanges nothing with a newer machine. On each one,
+when no round runs there:
+
+1. Stop what has the stores open: `relevo daemon stop`, or `systemctl --user stop relevo` where
+   the unit runs the daemon, and on a server `systemctl --user stop relevo-serve`.
+2. Take the stores out of use:
+
+   ```sh
+   relevo convert --set-aside
+   ```
+
+3. Install the older release before any other relevo command, which would convert the data
+   again. On a server deploy the v0.27.3 binary instead.
+
+   ```sh
+   relevo update --to v0.27.3
+   ```
+
+4. Start the server again with `systemctl --user restart relevo-serve`, and every agent session
+   that was open.
+5. Check on both machines that every server answers `enrolled`, with the key that both had
+   before, and that the bindings are there:
+
+   ```sh
+   relevo config server list
+   relevo status --all --all-masterminds
+   ```
+
+The switch can be made again later, from its first step. The report of that conversion lists
+the rounds that only the stores set aside have.
+
+## Two weeks after the switch
+
+Until then nothing of the older relevo is deleted. After that, **ask the owner first**, for each
+line of the table. Going back is not possible any more once the first line is done.
+
+| Where | What is deleted |
+| --- | --- |
+| The state directory of every computer | `relevo.db`, `relevo-local.db`, `relevo-sync.db`, each with the files beside it whose names begin with its own, `relevo.sock` and `turso-go/` |
+| The same directory | `.stores.aside-<time>` and `.stores.failed-<time>`, if there are any and nothing in them is wanted |
+| The state directory of every server | `serve/costs/k-history.json`, which nothing reads |
+| The accounts of the owner | The Turso database, the R2 bucket, and their tokens |
+| The repository | The branch `r2-log` |
+
+`installation.json` and `.stores` stay: they are the machine and its data.
 
 ## Running chains
 

@@ -47,6 +47,13 @@ does not know that format does not open it.
 A process that may not write the state root, as inside a harness's sandbox,
 stops with `owner_sandbox_denied`.
 
+Closing a round and what follows the close are separate steps. The close saves with the
+binding what it owes: `owed_chain`, the move of its chain; `owed_verify`, the diff that the
+reviewer is to read; and `owed_repair`, the round that may get a repair round. All three are
+in the part of the binding's row in `shared.db` that no other machine is told. Each step
+takes its own mark out in the save of what it did, so when relevo dies in between, the next
+tick goes on there and does nothing twice.
+
 The state root holds only what cannot be a row:
 
 - `.stores/`, with `shared.db` and `private.db`, each with its `-wal`, `-shm` and
@@ -59,7 +66,14 @@ The state root holds only what cannot be a row:
   the shared rows it writes), authoritative;
 - `.daemon.lock` and the per-root `.lock`, the two flocks the daemon and every
   command take;
+- `.cut.lock`, which a command that starts a binding or a chain holds from cutting its
+  worktree until that is saved. A worktree that nobody saved, found under this lock, is one
+  whose command died: the next start with that name removes it, with its branch, as long as
+  nothing was changed or committed in it;
+- `.stores.lock`, which one [conversion](#an-older-relevos-data) at a time holds, and the
+  `.stores.failed-<time>/` and `.stores.aside-<time>/` that one can leave;
 - `.worktrees/`, the git worktrees relevo creates;
+- `.chains/`, one directory per chain with the copies of its plans;
 - one directory per binding, holding the files of a round that is still open and,
   until the round after it closes, the working copies of the one before. While a
   binding is removed its directory is called `.removed-<id>`; one that is left goes

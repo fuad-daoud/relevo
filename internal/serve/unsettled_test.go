@@ -1,7 +1,9 @@
 package serve
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -160,5 +162,46 @@ func TestAnUnbindTellsItsClientOfAProcessItCouldNotStop(t *testing.T) {
 	}
 	if !strings.Contains(got.ProcessErr, "the gate of round 1 of api") || strings.Contains(string(body), unsettledToken) {
 		t.Errorf("answer %s, want it to name the gate it could not stop and not its token", body)
+	}
+}
+
+// TestARemovalLogsAProcessItCouldNotStop: no client asks for a binding any more that the
+// server removes by itself, so nobody else is told.
+func TestARemovalLogsAProcessItCouldNotStop(t *testing.T) {
+	for name, remove := range map[string]func(*testing.T, *testEnv) error{
+		"collected": func(t *testing.T, env *testEnv) error {
+			recordID := confirmBinding(t, env, "api")
+			base := env.srv.cfg.Now
+			env.srv.cfg.Now = func() time.Time { return base().Add(2 * time.Hour) }
+			_, err := env.srv.collectSettled(t.Context())
+			requirePurged(t, env, recordID)
+			return err
+		},
+		"abandoned": func(t *testing.T, env *testEnv) error {
+			_, err := GCAbandoned(t.Context(), env.srv, time.Hour, time.Now().Add(48*time.Hour), false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := setupTestEnv(t)
+			seedServedBinding(t, env, "api", store.ServeFacts{RepoID: env.repoID, ClosedRound: 1})
+			rt := env.runtime(t)
+			b, err := rt.Store.Load("api")
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaveStart(t, rt, store.RunnerStart{Part: store.PartGate, Binding: &b})
+			var logged bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			if err := remove(t, env); err != nil {
+				t.Fatal(err)
+			}
+			if got := logged.String(); !strings.Contains(got, "may still run") || !strings.Contains(got, "the gate of round 2 of api") || strings.Contains(got, unsettledToken) {
+				t.Errorf("log %s, want it to name the gate that could not be stopped and not its token", got)
+			}
+		})
 	}
 }
