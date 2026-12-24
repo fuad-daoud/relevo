@@ -1,6 +1,7 @@
 package pairing
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -368,16 +369,19 @@ func TestLargeBodiesAreFew(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		if _, err := fmt.Fprintf(conn, "POST /x HTTP/1.1\r\nHost: zen\r\n%s: %s\r\nContent-Length: %d\r\n\r\n", remote.HeaderClient, remote.IDOf(laptop.self().Key.Public), changes.MaxMessage); err != nil {
+		if _, err := fmt.Fprintf(conn, "POST /x HTTP/1.1\r\nHost: zen\r\n%s: %s\r\nContent-Length: %d\r\nExpect: 100-continue\r\n\r\n", remote.HeaderClient, remote.IDOf(laptop.self().Key.Public), changes.MaxMessage); err != nil {
 			t.Fatal(err)
+		}
+		// The answer comes once the body is read, and so once the request counts.
+		if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || !strings.Contains(line, " 100 ") {
+			t.Fatalf("a request that sends nothing got %q, %v", line, err)
 		}
 	}
 	large := make([]byte, smallBody+1)
 	mine := zen.caller(to, laptop.self().Key)
-	eventually(t, "a third one is refused", func() bool {
-		status, _ := mine.send(http.MethodPost, "/x", large)
-		return status == http.StatusServiceUnavailable
-	})
+	if status, _ := mine.send(http.MethodPost, "/x", large); status != http.StatusServiceUnavailable {
+		t.Errorf("a third one = %d", status)
+	}
 	if status, _ := mine.send(http.MethodPost, "/x", large[1:]); status != http.StatusOK {
 		t.Errorf("a small one = %d", status)
 	}
