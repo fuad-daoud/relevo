@@ -62,6 +62,7 @@ type comparer struct {
 	looked map[string]bool
 
 	edits     map[string]edit
+	tells     map[string]bool
 	repos     map[string]repoRow
 	dirs      map[string]repoRow // what each directory of this machine is of
 	projects  map[string]bool    // the new ones

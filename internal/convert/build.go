@@ -29,6 +29,7 @@ type builder struct {
 	shared, private *sink
 
 	stamps   map[string]oldStamp
+	machines map[string]bool // those that will tell of what they made
 	all      []matched
 	offList  map[string]bool     // what sameNames found
 	projects map[string]project  // by the old row's id
@@ -123,10 +124,6 @@ func (b *builder) write(ctx context.Context) (err error) {
 // read takes in the bindings and their rounds, and what rows of several tables name.
 func (b *builder) read(ctx context.Context) error {
 	b.progress("reading the old databases")
-	var err error
-	if b.stamps, err = b.readStamps(ctx); err != nil {
-		return err
-	}
 	old, err := b.old.bindings(ctx)
 	if err != nil {
 		return err
@@ -138,6 +135,15 @@ func (b *builder) read(ctx context.Context) error {
 		return fmt.Errorf("%d rows belong to nothing, the first is %s %s of %s: %w", n, first.Table, first.Key, first.Parent, errOldValue)
 	}
 	if b.all, err = matchBindings(old); err != nil {
+		return err
+	}
+	b.machines = map[string]bool{b.old.self: true}
+	for _, m := range b.all {
+		if m.Record != nil && m.Record.Owner == "" {
+			b.machines[m.Record.Machine] = true
+		}
+	}
+	if b.stamps, err = b.readStamps(ctx); err != nil {
 		return err
 	}
 	if b.offList, err = b.sameNames(); err != nil {

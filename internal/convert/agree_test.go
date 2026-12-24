@@ -376,3 +376,45 @@ func TestAFinishedBindingIsAsExactAsItsColumns(t *testing.T) {
 		})
 	}
 }
+
+// A machine that is paired later hears only of what the list of another one tells. A server has
+// no list for it, so what a server made is told by this machine. What another machine made that
+// one tells itself, and a repository without a remote stays its server's.
+func TestWhatAServerMadeIsToldByThisMachine(t *testing.T) {
+	const server, urlOfServer, urlOfOther = "01JSERVER00000000000000000", "https://example.com/a/served", "https://example.com/a/other"
+	served, there := boundIn(t, "r1", 1, "", "/srv/a.git"), boundIn(t, "r2", 2, "", "/o/.git")
+	served.Machine, served.Record["owner"], there.Machine = server, "SHA256:client", oldfixture.Other
+	repo := func(id, machine, url, dir string) oldfixture.Row {
+		return row("repo", fieldz{"id": id, "common_dir": dir, "origin": machine, "first_seen": later(time.Hour), "origin_url": url})
+	}
+	edit := func(key, machine string) oldfixture.Row {
+		return row("shared_applied", fieldz{"doc": "config", "key": key, "origin": machine, "stamp": "117000000000000009"})
+	}
+	dir, _ := mustConvert(t, fixture(t, oldfixture.Spec{Shared: append(boundRows(t, served, there),
+		repo("repo-1", server, urlOfServer, "/srv/b.git"), repo("repo-2", oldfixture.Other, urlOfOther, "/o/b/.git"),
+		row("config_doc", fieldz{"name": "policy", "body": `{"max_rounds":3}`, "updated_at": later(0)}),
+		row("config_doc", fieldz{"name": "candidates", "body": `[{"name":"sonnet","harness":"claude","provider":"anthropic","model":"m"}]`, "updated_at": later(0)}),
+		edit("policy", server), edit("servers/gone", server), edit("candidates/sonnet", oldfixture.Other))}))
+
+	d, err := db.Open(dir, db.Options{Machine: oldfixture.Self})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }() // it was only read, but for the list
+	if _, err := d.ListOpen(clock()); err != nil {
+		t.Fatal(err)
+	}
+	told := map[string]bool{}
+	for _, e := range dbtest.Entries(t, d) {
+		told[string(e.Kind)+" "+e.Key] = true
+	}
+	for what, want := range map[string]bool{
+		"setting policy": true, "setting servers/gone": true, "setting candidates/sonnet": false,
+		"project " + db.ProjectID("", urlOfServer, ""): true, "project " + db.ProjectID("", urlOfOther, ""): false,
+		"project " + db.ProjectID(server, "", "/srv/a.git"): false,
+	} {
+		if told[what] != want {
+			t.Errorf("%s is told: %t, want %t", what, told[what], want)
+		}
+	}
+}

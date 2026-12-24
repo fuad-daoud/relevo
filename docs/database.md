@@ -150,6 +150,9 @@ relevo-serve` where [its unit](remote.md) runs it.
 A server with a state directory of its own names it with `--state`, as `relevo serve`
 does. `--leave-unsent` goes on without what was not exchanged with your other machines.
 
+A server tells your machines of no setting and no repository. So the ones that a server made,
+and that cloud sync brought here, are this machine's from then on, and it tells the others.
+
 To go back, stop the daemon and the server, run `relevo convert --set-aside`, and install
 the older release with `relevo update --to v0.27.3` before any other command. The stores
 are then in `.stores.aside-<time>`, and the older relevo goes on from the day of the

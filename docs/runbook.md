@@ -175,7 +175,8 @@ one computer alone.
 
    zen ran a server once and still has the rounds of it. The servers answer `upgrade relevo
    there` or do not know zen's new key yet: that is right at this point.
-4. **Convert each server.** Deploy the release to it as in
+4. **Convert each server**, also one that runs no rounds any more: only the server itself offers
+   its old rounds, although cloud sync gave the machines a copy of many. Deploy the release to it as in
    [Installing and deploying](#installing-and-deploying), and then run there:
 
    ```sh

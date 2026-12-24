@@ -83,6 +83,12 @@ func (c *comparer) readOwn(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := c.readMachines(ctx); err != nil {
+		return err
+	}
+	for key, e := range c.edits {
+		c.edits[key] = edit{e.stamp, c.toldBy(e.machine)}
+	}
 	c.repos = map[string]repoRow{}
 	repos, err := c.oldRows(ctx, "repo")
 	if err != nil {
@@ -93,6 +99,26 @@ func (c *comparer) readOwn(ctx context.Context) error {
 			seen: cellOf(row, "first_seen"), consent: textOrNone(cellOf(row, "mastermind_consent")), consentAt: momentOrNone(row.cell("consent_at"))}
 	}
 	return nil
+}
+
+// readMachines finds who runs bindings of its own. The others are servers, which tell no
+// machine of what they made.
+func (c *comparer) readMachines(ctx context.Context) error {
+	c.tells = map[string]bool{c.old.self: true}
+	records, err := c.oldRows(ctx, "binding_record")
+	for _, row := range records {
+		if cellOf(row, "owner") == "" {
+			c.tells[c.old.machineOf(row)] = true
+		}
+	}
+	return err
+}
+
+func (c *comparer) toldBy(machine string) string {
+	if c.tells[machine] {
+		return machine
+	}
+	return c.old.self
 }
 
 // repositoryNamed is what a record says of its repository, without a login.
@@ -264,7 +290,12 @@ func (c *comparer) projectOf(id string, group []repoRow) map[string]any {
 	}
 	want := map[string]any{"id": id, "origin_url": textOrNone(first.url), "label": db.ProjectLabel(first.url, first.dir), "first_seen": seen,
 		"consent": alike(func(r repoRow) any { return r.consent }), "consent_at": first.consentAt,
-		"machine": alike(func(r repoRow) any { return r.machine }), "stamp": 0}
+		"machine": alike(func(r repoRow) any {
+			if first.url == "" {
+				return r.machine
+			}
+			return c.toldBy(r.machine)
+		}), "stamp": 0}
 	if e, ok := c.edits["consent/"+first.url]; ok && first.url != "" {
 		want["machine"], want["stamp"] = e.machine, e.stamp
 	}

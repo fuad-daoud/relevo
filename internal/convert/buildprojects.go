@@ -56,7 +56,22 @@ func (b *builder) readStamps(ctx context.Context) (map[string]oldStamp, error) {
 		newer(key, oldStamp{hlc.Stamp(c.stamp("stamp")), cmp.Or(c.text("origin"), b.old.self)})
 		return c.err
 	})
+	for key, s := range out {
+		s.machine = b.teller(s.machine)
+		out[key] = s
+	}
 	return out, err
+}
+
+// teller is the machine that tells the others of what this one made. A server tells nobody,
+// and a machine that is paired later would never hear of it, so this one does it in its
+// place. Every machine does, and the same edit from two of them is one. A server is known by
+// having no binding of its own.
+func (b *builder) teller(machine string) string {
+	if b.machines[machine] {
+		return machine
+	}
+	return b.old.self
 }
 
 // project is a repository in the new store.
@@ -247,6 +262,9 @@ func (b *builder) claimDir(dir string, c dirClaim) {
 
 func (b *builder) putProject(ctx context.Context, p projectRow) error {
 	stamp := oldStamp{machine: p.machine}
+	if p.url != "" { // one without a remote is of its machine alone
+		stamp.machine = b.teller(p.machine)
+	}
 	if s, ok := b.stamps[answerKeys+p.url]; ok && p.url != "" {
 		stamp = s
 	}
