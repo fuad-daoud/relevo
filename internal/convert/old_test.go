@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -611,6 +612,26 @@ func TestAShadowFolderHasOneReader(t *testing.T) {
 	for _, path := range []string{s.dir, filepath.Join(root, shadowPrefix+"note")} {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("the sweep took %s: %v", path, err)
+		}
+	}
+}
+
+// Whatever a system says of a folder that is gone, it is swept, and one that is there and
+// cannot be locked is not.
+func TestAFolderThatIsGoneIsSwept(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		dir  string
+		err  error
+		want bool
+	}{
+		{filepath.Join(dir, "removed"), syscall.EINVAL, true},
+		{filepath.Join(dir, "removed"), fs.ErrNotExist, true},
+		{dir, syscall.EINVAL, false},
+		{dir, fs.ErrPermission, false},
+	} {
+		if got := gone(c.dir, c.err); got != c.want {
+			t.Errorf("gone(%s, %v) = %v, want %v", c.dir, c.err, got, c.want)
 		}
 	}
 }

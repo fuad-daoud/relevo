@@ -132,16 +132,26 @@ func sweepShadows(root string) error {
 // it closes, which may be at any moment.
 func sweepShadow(dir string) error {
 	lock, err := lockShadow(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
 	if err != nil {
+		if gone(dir, err) {
+			return nil
+		}
 		return fmt.Errorf("lock the reading folder %s: %w", dir, err)
 	}
 	if lock != nil {
 		(&shadow{dir: dir, lock: lock}).remove()
 	}
 	return nil
+}
+
+// gone tells whether err only says that dir was removed meanwhile. macOS calls it an invalid
+// argument to make a file in a folder that is just being removed, so the folder is looked for.
+func gone(dir string, err error) bool {
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	_, now := os.Lstat(dir)
+	return errors.Is(now, fs.ErrNotExist)
 }
 
 // link gives the database at path and the -wal beside that name second names
