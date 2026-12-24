@@ -176,8 +176,8 @@ one computer alone.
    zen ran a server once and still has the rounds of it. The servers answer `upgrade relevo
    there` or do not know zen's new key yet: that is right at this point.
 4. **Convert each server**, also one that runs no rounds any more: only the server itself offers
-   its old rounds, although cloud sync gave the machines a copy of many. Deploy the release to it as in
-   [Installing and deploying](#installing-and-deploying), and then run there:
+   its old rounds, although cloud sync gave the machines a copy of many. Deploy the release to
+   it as in [Installing and deploying](#installing-and-deploying), and then run there:
 
    ```sh
    relevo convert
@@ -206,6 +206,10 @@ one computer alone.
    Wait until the list says `synced`, and begin this step again until no line says `run this
    again after that`. A round whose commits have no clone here stays on
    its server and is named every time.
+
+   Then run `relevo doctor` on both. While it says that a server ran rounds that were not
+   collected, a machine that is paired later does not get those: wipe neither that server nor
+   the other machine.
 
 ## Going back
 

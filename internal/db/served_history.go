@@ -32,3 +32,26 @@ func (d *DB) OldFacts(bindingID string, number int) (json.RawMessage, error) {
 	}
 	return json.RawMessage(text), nil
 }
+
+// UncollectedCopies returns, by server, how many rounds of it have a file here that no round of a
+// machine has. An older relevo copied them here, and only the server hands them out.
+func (d *DB) UncollectedCopies() (map[string]int, error) {
+	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT machine, COUNT(*) FROM (
+			SELECT DISTINCT b.machine, f.binding_id, f.round FROM binding b JOIN round_file f ON f.binding_id = b.id
+			WHERE b.owner <> '' AND b.machine <> ? AND NOT EXISTS (
+				SELECT 1 FROM round_file g JOIN binding own ON own.id = g.binding_id WHERE g.hash = f.hash AND own.owner = ''))
+		GROUP BY machine`, d.machine)
+	if err != nil {
+		return nil, fmt.Errorf("db: rounds that were not collected: %w", mapBusy(err))
+	}
+	out := map[string]int{}
+	if _, err := collectRows(rows, func(s rowScanner) (id string, err error) {
+		n := 0
+		err = s.Scan(&id, &n)
+		out[id] = n
+		return id, err
+	}); err != nil {
+		return nil, fmt.Errorf("db: rounds that were not collected: %w", mapBusy(err))
+	}
+	return out, nil
+}

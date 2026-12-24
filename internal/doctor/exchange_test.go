@@ -112,6 +112,20 @@ func TestExchangeChecksAreRowsOnlyWhenThereIsNews(t *testing.T) {
 		"another version":                 {peer(db.PeerSync{Version: 2}), []want{{"machines", "upgrade this machine: it speaks sync 1, tower 2", false}}},
 		"bindings of another way": {func(d *db.DB) { peer(db.PeerSync{Version: 1})(d); untold(d) },
 			[]want{{"machines", "1 binding(s) of tower came here through an older relevo", false}, {"machines", "1 binding(s) of 01UNNAMED came", false}}},
+		"rounds of a server that nobody collected": {func(d *db.DB) {
+			peer(db.PeerSync{Version: 1})(d)
+			raw := dbtest.RawOpen(t, db.SharedPath(d.Dir()))
+			for _, stmt := range []string{
+				`INSERT INTO binding (id, machine, name, state, round, created_at, doc, updated_at, owner) VALUES
+					('S', '01SERVER', 'old', 'done', 2, '', '{}', '', 'client'), ('O', '01LAPTOP', 'old', 'done', 2, '', '{}', '', '')`,
+				`INSERT INTO round_file (binding_id, round, name, hash, bytes, mtime) VALUES
+					('S', 1, 'a', 'h1', 1, ''), ('S', 1, 'b', 'h2', 1, ''), ('S', 2, 'c', 'h3', 1, ''), ('O', 2, 'c', 'h3', 1, '')`,
+			} {
+				if _, err := raw.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, []want{{"machines", "1 round(s) that 01SERVER ran have files here that were not collected", false}}},
 		"bindings that may still be told of": {func(d *db.DB) { peer(db.PeerSync{Version: 1, Behind: 1})(d); untold(d) }, nil},
 		"machines that cannot be read": {func(d *db.DB) {
 			if _, err := dbtest.RawOpen(t, db.PrivatePath(d.Dir())).Exec(`DROP TABLE peer`); err != nil {

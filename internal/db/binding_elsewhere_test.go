@@ -61,5 +61,8 @@ func TestBindingsOfOtherMachinesAreListedApart(t *testing.T) {
 	if _, err := a.UntoldBindings(); err == nil {
 		t.Error("without a table the count says nothing")
 	}
+	if _, err := a.UncollectedCopies(); err == nil {
+		t.Error("without a table no round counts as collected")
+	}
 	exec(`ALTER TABLE broken RENAME TO binding`)
 }

@@ -38,14 +38,24 @@ func machineNews(d *db.DB) (out []string, err error) {
 	if err != nil {
 		return nil, err
 	}
+	copies, err := d.UncollectedCopies()
+	if err != nil {
+		return nil, err
+	}
 	names, err := d.MachineNames()
-	for _, id := range slices.Sorted(maps.Keys(untold)) {
-		name := names[id]
-		if name == "" {
-			name = id
+	named := func(id string) string {
+		if names[id] == "" {
+			return id
 		}
+		return names[id]
+	}
+	for _, id := range slices.Sorted(maps.Keys(untold)) {
 		out = append(out, fmt.Sprintf("%d binding(s) of %s came here through an older relevo and are not among its changes: "+
-			"no other machine gets them from this one", untold[id], name))
+			"no other machine gets them from this one", untold[id], named(id)))
+	}
+	for _, id := range slices.Sorted(maps.Keys(copies)) {
+		out = append(out, fmt.Sprintf("%d round(s) that %s ran have files here that were not collected from it, and a machine paired later "+
+			"does not get them: run `relevo machine collect --all`, and keep the data there until this is gone", copies[id], named(id)))
 	}
 	return out, err
 }
