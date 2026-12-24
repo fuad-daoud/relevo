@@ -86,7 +86,11 @@ func TestReassignedRoundsAreCollected(t *testing.T) {
 		}
 	}
 
-	clone := t.TempDir()
+	// Canonical, as the machine knows its clones: macOS resolves /var to /private/var.
+	clone, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	runGit(t, clone, "clone", repo, ".")
 	runGit(t, clone, "config", "user.name", "Test")
 	runGit(t, clone, "config", "user.email", "test@example.com")

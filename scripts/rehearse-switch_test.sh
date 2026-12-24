@@ -464,8 +464,12 @@ because no "binding \"api\" names no repository here to put the round's commits 
 
 # A program that was replaced while it runs.
 mkdir -p "$root/run/home"
-cp "$(command -v sleep)" "$root/run/relevo"
-HOME="$root/run/home" "$root/run/relevo" 60 &
+# A copy of the shell, which waits for a line that never comes: where one program is all of
+# coreutils, a copy of sleep does not run.
+cp "$(command -v sh)" "$root/run/relevo"
+mkfifo "$root/line"
+exec 8<>"$root/line"
+HOME="$root/run/home" "$root/run/relevo" -c 'read -r _' <&8 &
 older=$!
 sleep 0.2
 read_with stopped "$root/run" || wrong 'a program that is still there counts as replaced'
@@ -473,6 +477,7 @@ rm "$root/run/relevo"
 ! read_with stopped "$root/run" 2>/dev/null || wrong 'the older program is not seen'
 kill "$older"
 wait "$older" 2>/dev/null || :
+exec 8<&-
 read_with stopped "$root/run" || wrong 'a program that ended counts as running'
 
 # What a stop of the daemon says, one time after the other, and whether the daemon ended.
