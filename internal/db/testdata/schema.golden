@@ -9,6 +9,9 @@ CREATE UNIQUE INDEX binding_live_name ON binding(machine, owner, name) WHERE rem
 index binding_name binding
 CREATE INDEX binding_name ON binding(name)
 
+index chain_live_members chain
+CREATE INDEX chain_live_members ON chain(machine, owner, builder, reviewer, planner, security) WHERE removed_at IS NULL
+
 index chain_live_name chain
 CREATE UNIQUE INDEX chain_live_name ON chain(machine, owner, name) WHERE removed_at IS NULL
 
