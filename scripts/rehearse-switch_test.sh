@@ -475,6 +475,27 @@ kill "$older"
 wait "$older" 2>/dev/null || :
 read_with stopped "$root/run" || wrong 'a program that ended counts as running'
 
+# What a stop of the daemon says, one time after the other, and whether the daemon ended.
+{
+	cat <<'EOT'
+work=$1 says=$2
+as() { printf '%s\n' "$says"; }
+EOT
+	sed -n '/^stops_daemon() {$/,/^}$/p' "$here/rehearse-switch.sh"
+	echo 'stops_daemon zen'
+} >"$root/stops.sh"
+mkdir "$root/stop"
+# ends <yes or no> <what the stop says>
+ends() {
+	sh "$root/stops.sh" "$root/stop" "$2" && got=yes || got=no
+	[ "$got" = "$1" ] || wrong "the daemon ended, $got: $2"
+}
+ends no 'no daemon is running' # it has not started yet
+ends yes 'stopped daemon 7'
+ends no 'relevo: relevo daemon: pid 7 did not stop within 5s'
+ends no 'relevo: relevo daemon: a daemon holds the lock but its record could not be read'
+ends yes 'no daemon is running'
+
 printf 'another report' >"$root/a/.stores/files/$shard/$digest"
 ! read_with facts "$root/a" >/dev/null 2>&1 || wrong 'a damaged file is not seen'
 

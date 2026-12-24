@@ -353,7 +353,14 @@ go_back() {
 	[ -z "$_more" ] || die "$1 has files beside the old ones: $(printf '%s\n' "$_more" | head -n 3)"
 }
 
-stops_daemon() { as "$1" relevo daemon stop 2>&1 | tee "$work/$1.said" | grep -q '^stopped daemon'; }
+# stops_daemon tells whether a daemon that ran has ended. One with much data needs longer than a
+# stop waits for it, and can end between two of them: the next one then finds none.
+stops_daemon() {
+	as "$1" relevo daemon stop >"$work/$1.said" 2>&1 || :
+	if grep -q 'did not stop within' "$work/$1.said"; then : >"$work/$1.stopping"; fi
+	grep -q '^stopped daemon' "$work/$1.said" ||
+		{ [ -e "$work/$1.stopping" ] && grep -q '^no daemon is running' "$work/$1.said"; }
+}
 
 # old_again is v0.27.3 at work on its own data. A command of it starts the daemon.
 old_again() {
