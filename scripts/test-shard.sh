@@ -245,9 +245,10 @@ fi
 # job writes its output to OUTDIR and the log is replayed after all of them.
 # The gcflags leave SQLite, which is Go code here, out of the race detector: it
 # would multiply the run for code that is not ours.
+# The limit is the one of make check-test: a slow runner takes half as long again as others.
 if [ -s "$work/pkgs.txt" ]; then
 	# shellcheck disable=SC2046,SC2086 # word splitting is the point: one argument per package, and the toggle's flag
-	go test -race -count=1 '-gcflags=modernc.org/...=-race=false' $cover_flag $(cat "$work/pkgs.txt") > "$outdir/whole.txt" 2>&1 &
+	go test -race -count=1 -timeout 20m '-gcflags=modernc.org/...=-race=false' $cover_flag $(cat "$work/pkgs.txt") > "$outdir/whole.txt" 2>&1 &
 	printf '%s\t%s\n' "$!" "$outdir/whole.txt" >> "$joblog"
 else
 	: > "$outdir/whole.txt"
@@ -264,7 +265,7 @@ while [ "$k" -lt "$n" ]; do
 		coverprofile_flag="-coverprofile=$outdir/split-$base.out"
 	fi
 	# shellcheck disable=SC2086 # word splitting is the point: the toggle's flags
-	go test -race -count=1 '-gcflags=modernc.org/...=-race=false' $cover_flag $coverprofile_flag \
+	go test -race -count=1 -timeout 20m '-gcflags=modernc.org/...=-race=false' $cover_flag $coverprofile_flag \
 		-run "^($run_re)$" "$pkg" > "$outdir/split-$base.txt" 2>&1 &
 	printf '%s\t%s\n' "$!" "$outdir/split-$base.txt" >> "$joblog"
 done
