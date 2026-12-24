@@ -151,7 +151,7 @@ func (c *comparer) wantServed(s *subject, closed map[int]any, want expected) {
 	}
 	put := func(n int, at any) {
 		want[rowText(s.id, n)] = map[string]any{"binding_id": s.id, "number": int64(n), "closed_at": at, "manifest": "",
-			"confirmed_at": nil, "confirmed_by": nil, "needs": int64(2)}
+			"confirmed_at": nil, "needs": int64(2)}
 	}
 	if last > 0 {
 		put(last, moment(s.record.cell("updated_at")))

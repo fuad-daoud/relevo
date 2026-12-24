@@ -397,7 +397,7 @@ func (t *Tx) addRound(now time.Time, id string, n int, phase entry.Phase) error 
 	if err != nil {
 		return err
 	}
-	return t.add(now, entry.KindRound, fmt.Sprintf("%s/%d", id, n), value, files)
+	return t.add(now, entry.KindRound, roundKey(id, n), value, files)
 }
 
 func (t *Tx) tellChain(now time.Time, id string, was *entry.ChainState) error {

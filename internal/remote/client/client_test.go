@@ -140,7 +140,7 @@ func TestCreateStartFilesBundleConfirm(t *testing.T) {
 	if rest, err := io.ReadAll(body); err != nil || string(rest) != string(report[3:]) {
 		t.Fatalf("RoundContent from 3 = %q, %v, want the report's rest", rest, err)
 	}
-	if err := cl.ConfirmRound(ctx, "zen", waiting[0].Binding, 1, remote.ConfirmRequest{Manifest: m.Hash(), HeldBy: []string{"laptop"}, Machines: 1}); err != nil {
+	if err := cl.ConfirmRound(ctx, "zen", waiting[0].Binding, 1, remote.ConfirmRequest{Manifest: m.Hash()}); err != nil {
 		t.Fatalf("ConfirmRound: %v", err)
 	}
 	if waiting, err = cl.Unconfirmed(ctx, "zen"); err != nil || len(waiting) != 0 {

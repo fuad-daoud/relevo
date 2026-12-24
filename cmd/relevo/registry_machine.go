@@ -4,10 +4,19 @@ var registryMachineVerbs = []verbEntry{
 	{
 		Name:    "machine",
 		Summary: "pair the machines of one owner, and list, rename or remove them, and make this one a new one",
-		Args:    "list|invite|join|rename|remove|renew",
+		Args:    "list|invite|join|collect|rename|remove|renew",
 		Flags:   []string{},
 		Exit:    []int{0, 2},
 		Errors:  []string{"usage"},
+	},
+	{
+		Name:    "machine collect",
+		Summary: "bring home the old rounds that a server or another machine still holds",
+		Args:    "<server|machine>|--all [--json]",
+		Flags:   []string{"--all", "--json"},
+		Output:  "json:MachineCollectDoc",
+		Exit:    []int{0, 1, 2},
+		Errors:  []string{"config_invalid", "internal", "refused", "usage"},
 	},
 	{
 		Name:    "machine invite",

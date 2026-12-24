@@ -35,7 +35,9 @@ type fakeRounds struct {
 	log  []LogEntry
 	done map[int]bool
 	rows map[int]db.Round
-	fail string
+	// server says that every row had a server's copy merged into it.
+	server bool
+	fail   string
 }
 
 var errFake = errors.New("cannot read")
@@ -70,6 +72,16 @@ func (f *fakeRounds) hasDone(n int) (bool, error) {
 		return false, errFake
 	}
 	return f.done[n], nil
+}
+
+func (f *fakeRounds) merged(n int) (*db.Round, error) {
+	if f.fail == "merged" {
+		return nil, errFake
+	}
+	if row, ok := f.rows[n]; ok && f.server {
+		return &row, nil
+	}
+	return nil, nil
 }
 
 // wholeRows computes every row of b from everything there is.
@@ -207,9 +219,22 @@ func TestAChangeThatMovesNoRoundReadsNothing(t *testing.T) {
 	}
 }
 
+// TestAMergedRoundWithoutABuilderTakesTheBindings pins that a round whose builder neither side
+// named takes the binding's once that has one, as any other round does.
+func TestAMergedRoundWithoutABuilderTakesTheBindings(t *testing.T) {
+	was := Binding{Round: 2, State: StateActive}
+	now := was
+	now.BuilderCandidate = "claude/anthropic/opus"
+	f := &fakeRounds{server: true, log: []LogEntry{{Round: 1, Kind: KindPrompt, TS: at0}}, rows: map[int]db.Round{1: {Number: 1, Outcome: db.OutcomeOpen}}}
+	rows, err := roundChange{was: &was, now: now}.rows(f)
+	if err != nil || len(rows) != 1 || rows[0].Candidate == nil || *rows[0].Candidate != now.BuilderCandidate || *rows[0].Harness != "claude" {
+		t.Errorf("rows = %+v, %v, want round 1 with the binding's builder", rows, err)
+	}
+}
+
 func TestRowsReturnAFailedRead(t *testing.T) {
 	was := Binding{Round: 1, State: StateActive}
-	for _, read := range []string{"entries", "rounds", "done"} {
+	for _, read := range []string{"entries", "rounds", "done", "merged"} {
 		c := roundChange{was: &was, now: was, added: []LogEntry{{Round: 1, Kind: KindPick, Note: "picked a/b/c: x"}}}
 		if _, err := c.rows(&fakeRounds{fail: read}); !errors.Is(err, errFake) {
 			t.Errorf("with the %s unreadable: %v, want that error", read, err)

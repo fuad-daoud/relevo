@@ -315,7 +315,7 @@ func craftedDamages(t *testing.T) []damage {
 }
 
 // neverSaid are the columns nothing in an old database speaks of.
-var neverSaid = []string{"machine.introduced_by", "machine.removed_at", "served_round.confirmed_at", "served_round.confirmed_by"}
+var neverSaid = []string{"machine.introduced_by", "machine.removed_at", "served_round.confirmed_at"}
 
 // another is a value of the same kind that is not v.
 func another(v any, kind string) any {

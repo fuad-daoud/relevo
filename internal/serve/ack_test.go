@@ -272,7 +272,7 @@ func TestSettleAllServedBackfills(t *testing.T) {
 		}
 
 		if err := rt.Store.WithLock(func(tx *store.Tx) error {
-			return tx.ConfirmRound(recordID, 1, "hash", []string{"laptop"}, 1, time.Now())
+			return tx.ConfirmRound(recordID, 1, "hash", time.Now())
 		}); err != nil {
 			t.Fatalf("confirm for owner %d: %v", i, err)
 		}

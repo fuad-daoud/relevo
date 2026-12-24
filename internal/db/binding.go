@@ -162,6 +162,24 @@ func (d *DB) RemovedBinding(owner, name string) (Binding, bool, error) {
 			ORDER BY removed_at DESC, rowid DESC LIMIT 1`, d.machine, owner, name)
 }
 
+// OwnBinding is a machine's own binding: which machine's, and the id of the server's that it
+// is linked to, if any.
+type OwnBinding struct{ ID, Machine, LinkID string }
+
+// OwnBindings returns the own bindings of every machine that is known here, live or not. Those
+// that a server holds for its clients are not among them.
+func (d *DB) OwnBindings() ([]OwnBinding, error) {
+	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT id, machine, link_id FROM binding WHERE owner = ''`)
+	if err != nil {
+		return nil, fmt.Errorf("db: own bindings: %w", mapBusy(err))
+	}
+	out, err := collectRows(rows, func(s rowScanner) (b OwnBinding, err error) { return b, s.Scan(&b.ID, &b.Machine, &b.LinkID) })
+	if err != nil {
+		return nil, fmt.Errorf("db: own bindings: %w", mapBusy(err))
+	}
+	return out, nil
+}
+
 // HasArchived reports whether owner archived a binding of this name on this machine.
 func (d *DB) HasArchived(owner, name string) (bool, error) {
 	var has bool

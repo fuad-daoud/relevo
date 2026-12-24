@@ -9,8 +9,8 @@ import (
 )
 
 // Manifest names everything a server holds of one round. A server gives it only once
-// nothing writes the round any more, and deletes the round only after every machine it
-// waits for has confirmed this very list.
+// nothing writes the round any more, and deletes the round only after a client has
+// confirmed this very list.
 type Manifest struct {
 	// Binding is the server's record id. A name may be used again, the id may not.
 	Binding  string    `json:"binding"`
@@ -21,6 +21,9 @@ type Manifest struct {
 	Row    json.RawMessage   `json:"row,omitempty"`
 	Events []json.RawMessage `json:"events,omitempty"`
 	Files  []ManifestFile    `json:"files,omitempty"`
+	// Old is what an older relevo said otherwise of a round from before the conversion.
+	// The machine that collects it keeps it with the manifest and reads none of it.
+	Old json.RawMessage `json:"old,omitempty"`
 	// Commits are the round's own, oldest first, and DirtyCommit holds what it left
 	// uncommitted, empty when it left nothing.
 	Commits     []string `json:"commits,omitempty"`
@@ -36,7 +39,7 @@ type ManifestFile struct {
 	MTime time.Time `json:"mtime"`
 }
 
-// Hash is what a machine confirms. Both sides compute it from their own copy, so it
+// Hash is what a client confirms. Both sides compute it from their own copy, so it
 // must not depend on how the manifest was written down: times are compared in UTC and
 // marshalling takes the spaces out of the raw parts. A manifest whose raw parts are not
 // JSON has the empty hash, which nobody can confirm.
@@ -74,7 +77,8 @@ type UnconfirmedRound struct {
 	ClientInstallation string `json:"client_installation,omitempty"`
 	ClientBindingID    string `json:"client_binding_id,omitempty"`
 	// HandedOver is set on a round of a client that is lost, which the server's admin gave
-	// to this one. No machine of this client has a binding that asked for it.
+	// to this one, and on every round of /v1/history. The machine that collects one may
+	// have no binding that asked for it.
 	HandedOver *HandedOver `json:"handed_over,omitempty"`
 }
 
@@ -89,20 +93,18 @@ type HandedOver struct {
 	Ticket  string `json:"ticket,omitempty"`
 }
 
-// UnconfirmedRounds is the answer to GET /v1/unconfirmed, the oldest round first.
+// UnconfirmedRounds is the answer to GET /v1/unconfirmed, the oldest round first, and to
+// GET /v1/history, by binding and number.
 type UnconfirmedRounds struct {
 	Rounds []UnconfirmedRound `json:"rounds"`
 }
 
-// ConfirmRequest says that machines hold all of a round.
+// ConfirmRequest says that every machine of the sender's owner holds all of a round, so
+// that the server may delete it.
 type ConfirmRequest struct {
 	// Manifest is the hash of the manifest they hold. Any other than the one the server
 	// would give now confirms nothing.
 	Manifest string `json:"manifest"`
-	// HeldBy are the installation ids of the machines, and Machines is how many are
-	// paired now, the sender included: the server waits for that many.
-	HeldBy   []string `json:"held_by"`
-	Machines int      `json:"machines"`
 }
 
 // The codes a round's collection is refused with.

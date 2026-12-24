@@ -335,6 +335,34 @@ func TestARemovedBindingTellsWhatItsRoundsOwe(t *testing.T) {
 	})
 }
 
+// TestARoundIsToldByItsNewestEntryOnly pins which entry has a round as it is: the last one of
+// this machine's, and none while news of the round waits for a file.
+func TestARoundIsToldByItsNewestEntryOnly(t *testing.T) {
+	d := openedList(t)
+	write(t, d, savedBinding("b", func(w *db.BindingWrite) {
+		w.Binding.Round = 3
+		w.Rounds = []db.Round{{Number: 1, StartedAt: listedAt, Outcome: "reported"}}
+	}))
+	for _, s := range []struct {
+		name string
+		do   func(*db.Tx) error
+		told bool
+	}{
+		{"the round is closed", func(*db.Tx) error { return nil }, true},
+		{"a word while a file is written", lateWord("b", 1, 3, true), false},
+		{"the removal", func(tx *db.Tx) error { return tx.BindingRemove("b", listedAt) }, true},
+	} {
+		write(t, d, s.do)
+		head := int64(len(told(t, d)))
+		if _, at, ok, err := d.RoundTold("b", 1); err != nil || ok != s.told || ok && at != head {
+			t.Errorf("%s: the round is told by entry %d of %d, %t, %v, want %t", s.name, at, head, ok, err, s.told)
+		}
+	}
+	if _, _, ok, err := d.RoundTold("b", 2); err != nil || ok {
+		t.Errorf("a round nobody told of has an entry: %v", err)
+	}
+}
+
 // TestARoundWhoseRowAloneChangesIsNews: what is known of a closed round can change with no
 // line of its log and no file, and the same row once more is none.
 func TestARoundWhoseRowAloneChangesIsNews(t *testing.T) {

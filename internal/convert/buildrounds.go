@@ -66,7 +66,7 @@ func (b *builder) buildRounds(ctx context.Context, m matched, one newBinding) er
 	served := one.servedRounds(closed)
 	for _, n := range sortedRounds(served) {
 		b.rep.Counts["closed rounds held for a client"]++
-		if err := b.shared.put(ctx, "served_round", values{"binding_id": m.ID, "number": n, "closed_at": served[n], "manifest": "", "needs": 2}); err != nil {
+		if err := b.shared.put(ctx, "served_round", values{"binding_id": m.ID, "number": n, "closed_at": served[n], "manifest": "", "needs": db.HistoryNeeds}); err != nil {
 			return err
 		}
 	}

@@ -22,6 +22,14 @@ func (t *Tx) SaveRemoved(b Binding, label string) error {
 	if err != nil {
 		return err
 	}
+	if cur, held, err := d.BindingByID(b.RecordID); err != nil {
+		return err
+	} else if held {
+		if cur.Machine != d.Machine() || cur.Owner != b.Owner || cur.RemovedAt == nil {
+			return fmt.Errorf("binding %s is here already and is not this machine's to make", b.RecordID)
+		}
+		return nil // another collector made it a moment ago
+	}
 	taken, err := takenNames(d, b.Owner)
 	if err != nil {
 		return err
@@ -147,12 +155,7 @@ func takenNames(d *db.DB, owner string) (map[string]bool, error) {
 // freeName is name, or when that is taken name with label behind it, cut to what a name
 // may be.
 func freeName(name, label string, taken map[string]bool) string {
-	label = strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' {
-			return r
-		}
-		return '-'
-	}, strings.ToLower(label))
+	label = plainLabel(label)
 	label = "-" + label[:min(len(label), MaxAgentNameLen/2)]
 	next, suffix := name, label
 	for n := 2; taken[next]; n++ {
@@ -160,4 +163,14 @@ func freeName(name, label string, taken map[string]bool) string {
 		suffix = fmt.Sprintf("%s-%d", label, n)
 	}
 	return next
+}
+
+// plainLabel is label in the letters that the name of a binding or of a file may have.
+func plainLabel(label string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(label))
 }

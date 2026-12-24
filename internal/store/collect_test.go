@@ -247,11 +247,11 @@ func TestTakeRoundAddsToABindingThatIsGone(t *testing.T) {
 func TestTakeRoundGivesItsLogToABindingMadeToCollectIt(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
-	const given = "01GIVEN"
+	given := KeptID("01GIVEN", testDB(t, s).Machine())
 	if err := s.WithLock(func(tx *Tx) error {
 		return tx.SaveRemoved(Binding{
 			RecordID: given, Name: "api", CWD: t.TempDir(), State: StateDone, Round: 1,
-			Builder: Endpoint{Mode: ModeRemote, Server: "zen"}, Link: &RemoteLink{ID: given},
+			Builder: Endpoint{Mode: ModeRemote, Server: "zen"}, Link: &RemoteLink{ID: "01GIVEN"},
 		}, "zen")
 	}); err != nil {
 		t.Fatal(err)

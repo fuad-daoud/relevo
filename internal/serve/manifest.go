@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/db"
@@ -18,7 +18,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// maxConfirmBody bounds a confirmation, which is a hash and a few ids.
+// maxConfirmBody bounds a confirmation, which is a hash.
 const maxConfirmBody = 64 << 10
 
 // heldBinding finds a binding the caller owns by its name or by its record id. Under
@@ -63,6 +63,8 @@ func (s *Server) heldRound(w http.ResponseWriter, r *http.Request) (recordID str
 
 func writeCollectErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errManifestChanged):
+		writeErr(w, http.StatusConflict, remote.CodeManifestChanged, err.Error())
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, remote.CodeNotFound, "not found")
 	case errors.Is(err, store.ErrRoundNotSettled):
@@ -96,6 +98,13 @@ func roundManifest(ctx context.Context, rt relevo.Runtime, tx *store.Tx, recordI
 	if err != nil {
 		return remote.Manifest{}, err
 	}
+	if held.Served.Needs == db.HistoryNeeds && b.Serve != nil {
+		if _, err := os.Stat(b.Serve.BareRepo); errors.Is(err, os.ErrNotExist) {
+			// An older relevo deleted it with the commits. The repository of a round since
+			// then is only out of reach, and the round must not be told as one without any.
+			live, b.Serve = false, nil
+		}
+	}
 	if live {
 		rounds, err := rt.Store.ServedRounds(recordID)
 		if err != nil {
@@ -106,7 +115,7 @@ func roundManifest(ctx context.Context, rt relevo.Runtime, tx *store.Tx, recordI
 			return remote.Manifest{}, err
 		}
 	}
-	m := remote.Manifest{Binding: recordID, Round: round, ClosedAt: held.Served.ClosedAt}
+	m := remote.Manifest{Binding: recordID, Round: round, ClosedAt: held.Served.ClosedAt, Old: held.Old}
 	if held.Row != nil {
 		row := *held.Row
 		// The id is the server's, and the manifest has it already.
@@ -151,10 +160,13 @@ func (s *Server) handleRoundManifest(w http.ResponseWriter, r *http.Request) {
 // elsewhere opens nothing.
 func (s *Server) handleRoundContent(w http.ResponseWriter, r *http.Request) {
 	recordID, round, rt, ok := s.heldRound(w, r)
-	if !ok {
-		return
+	if ok {
+		sendContent(w, r, rt.Store, recordID, round)
 	}
-	files, err := rt.Store.SavedFiles(recordID)
+}
+
+func sendContent(w http.ResponseWriter, r *http.Request, st *store.Store, recordID string, round int) {
+	files, err := st.SavedFiles(recordID)
 	if err != nil {
 		writeCollectErr(w, err)
 		return
@@ -172,7 +184,7 @@ func (s *Server) handleRoundContent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	body, err := rt.Store.OpenSaved(file.Hash)
+	body, err := st.OpenSaved(file.Hash)
 	if err == nil {
 		defer func() { _ = body.Close() }()
 		_, err = io.CopyN(io.Discard, body, from)
@@ -205,26 +217,35 @@ func (s *Server) handleUnconfirmed(w http.ResponseWriter, r *http.Request) {
 	}
 	out := remote.UnconfirmedRounds{Rounds: make([]remote.UnconfirmedRound, 0, len(waiting))}
 	for _, round := range waiting {
-		handed, err := handedOver(rt, round)
-		if err != nil {
-			writeCollectErr(w, err)
-			return
+		one := unconfirmedOf(round)
+		if handedOver(round) {
+			one.HandedOver, err = described(rt.Store, round.BindingID)
+			if err != nil {
+				writeCollectErr(w, err)
+				return
+			}
+		} else if round.Needs == db.HistoryNeeds {
+			continue // /v1/history has it
 		}
-		out.Rounds = append(out.Rounds, remote.UnconfirmedRound{
-			Binding: round.BindingID, Name: round.Name, Round: round.Number, ClosedAt: round.ClosedAt,
-			ClientInstallation: round.LinkMachine, ClientBindingID: round.LinkID, HandedOver: handed,
-		})
+		out.Rounds = append(out.Rounds, one)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handedOver describes the binding of a round that came from a lost client, nil for any
-// other. Such a binding is linked to itself.
-func handedOver(rt relevo.Runtime, round db.WaitingRound) (*remote.HandedOver, error) {
-	if round.LinkID != round.BindingID {
-		return nil, nil
+func unconfirmedOf(round db.WaitingRound) remote.UnconfirmedRound {
+	return remote.UnconfirmedRound{
+		Binding: round.BindingID, Name: round.Name, Round: round.Number, ClosedAt: round.ClosedAt,
+		ClientInstallation: round.LinkMachine, ClientBindingID: round.LinkID,
 	}
-	held, err := rt.Store.Copy(round.BindingID)
+}
+
+// handedOver reports whether the round came from a lost client: its binding is linked to
+// itself then.
+func handedOver(round db.WaitingRound) bool { return round.LinkID == round.BindingID }
+
+// described is what a machine without a copy of the binding needs to make its own.
+func described(st *store.Store, recordID string) (*remote.HandedOver, error) {
+	held, err := st.Copy(recordID)
 	if err != nil {
 		return nil, err
 	}
@@ -236,9 +257,12 @@ func handedOver(rt relevo.Runtime, round db.WaitingRound) (*remote.HandedOver, e
 	return out, nil
 }
 
-var errNotClosed = errors.New("the round is not closed")
+var (
+	errNotClosed  = errors.New("the round is not closed")
+	errNoManifest = errors.New("a confirmation names the manifest")
+)
 
-var errManifestChanged = errors.New("the round is not the one that was confirmed any more")
+var errManifestChanged = fmt.Errorf("%w: it is not the one that was confirmed any more", store.ErrRoundNotSettled)
 
 // readConfirm reads a confirmation. A body without one is from a client that only says
 // it has the report, and confirms nothing.
@@ -250,15 +274,8 @@ func readConfirm(w http.ResponseWriter, r *http.Request) (req remote.ConfirmRequ
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return req, false, err
 	}
-	seen := make(map[string]bool, len(req.HeldBy))
-	for _, id := range req.HeldBy {
-		if strings.TrimSpace(id) == "" || seen[id] {
-			return req, false, errors.New("held_by must name each machine once")
-		}
-		seen[id] = true
-	}
-	if req.Manifest == "" || len(req.HeldBy) == 0 || req.Machines < 1 {
-		return req, false, errors.New("a confirmation names the manifest, the machines that hold it and how many are paired")
+	if req.Manifest == "" {
+		return req, false, errNoManifest
 	}
 	return req, true, nil
 }
@@ -299,10 +316,6 @@ func (s *Server) handleAckRound(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, remote.CodeRoundOpen, err.Error())
 		return
 	}
-	if errors.Is(err, errManifestChanged) {
-		writeErr(w, http.StatusConflict, remote.CodeManifestChanged, err.Error())
-		return
-	}
 	if err != nil {
 		writeCollectErr(w, err)
 		return
@@ -329,5 +342,5 @@ func confirmRound(ctx context.Context, rt relevo.Runtime, tx *store.Tx, recordID
 	if hash := m.Hash(); hash == "" || hash != req.Manifest {
 		return errManifestChanged
 	}
-	return tx.ConfirmRound(recordID, round, req.Manifest, req.HeldBy, req.Machines, now)
+	return tx.ConfirmRound(recordID, round, req.Manifest, now)
 }

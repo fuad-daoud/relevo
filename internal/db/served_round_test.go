@@ -10,7 +10,7 @@ import (
 // confirmRound confirms one round for the one machine there is.
 func confirmRound(t *testing.T, d *DB, id string, n int) {
 	t.Helper()
-	inTx(t, d, func(tx *Tx) error { return tx.ServedConfirm(id, n, "hash", []string{"m1"}, 1, repoSeenAt) })
+	inTx(t, d, func(tx *Tx) error { return tx.ServedConfirm(id, n, "hash", repoSeenAt) })
 }
 
 func execSQL(t *testing.T, d *DB, stmt string, args ...any) {
@@ -160,35 +160,35 @@ func TestWaitingRoundsAreTheOwnersOldestFirst(t *testing.T) {
 	}
 }
 
-// TestConfirmedOnlyWhenEnoughMachinesHoldIt pins the count a deletion depends on, and
-// what is no confirmation at all.
-func TestConfirmedOnlyWhenEnoughMachinesHoldIt(t *testing.T) {
+// TestAConfirmationKeepsTheMarkOfOldHistory pins what a confirmation writes, and what is none
+// at all.
+func TestAConfirmationKeepsTheMarkOfOldHistory(t *testing.T) {
 	d := openTestDB(t)
 	b := newTestBinding("api", repoSeenAt)
 	b.Owner, b.Round, b.ServedClosed = "c1", 2, 1
 	id := saveBinding(t, d, b)
-	confirm := func(n int, hash string, by []string, needs int) error {
-		return d.Tx(func(tx *Tx) error { return tx.ServedConfirm(id, n, hash, by, needs, repoSeenAt) })
-	}
-	if err := confirm(1, "h", []string{"m1"}, 2); err != nil {
+	if _, err := d.sqlDB.Exec(`UPDATE served_round SET needs = ?`, HistoryNeeds); err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := d.ServedRounds(id); r[0].ConfirmedAt != nil || r[0].Needs != 2 || !slices.Equal(r[0].ConfirmedBy, []string{"m1"}) {
-		t.Errorf("one of two machines: %+v, want it unconfirmed and m1 remembered", r[0])
+	confirm := func(n int, hash string) error {
+		return d.Tx(func(tx *Tx) error { return tx.ServedConfirm(id, n, hash, repoSeenAt) })
 	}
-	if err := confirm(1, "h", []string{"m1", "m2"}, 2); err != nil {
-		t.Fatal(err)
-	}
-	if r, _ := d.ServedRounds(id); r[0].ConfirmedAt == nil {
-		t.Error("both machines hold the round and it is not confirmed")
-	}
-	for what, err := range map[string]error{
-		"no manifest":        confirm(1, "", []string{"m1"}, 1),
-		"nobody to wait for": confirm(1, "h", nil, 0),
-		"no such round":      confirm(9, "h", []string{"m1"}, 1),
-	} {
+	for what, err := range map[string]error{"no manifest": confirm(1, ""), "no such round": confirm(9, "h")} {
 		if !errors.Is(err, ErrInvalid) {
 			t.Errorf("confirm with %s = %v, want a refusal", what, err)
 		}
+	}
+	if r, _ := d.ServedRounds(id); r[0].ConfirmedAt != nil {
+		t.Errorf("a refused confirmation left %+v", r[0])
+	}
+	if err := confirm(1, "h"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := d.ServedRounds(id); r[0].ConfirmedAt == nil || r[0].Manifest != "h" || r[0].Needs != HistoryNeeds {
+		t.Errorf("confirmed: %+v, want the hash, a time and the mark", r[0])
+	}
+	inTx(t, d, func(tx *Tx) error { return tx.ServedUnconfirm(id, 1) })
+	if r, _ := d.ServedRounds(id); r[0].ConfirmedAt != nil || r[0].Needs != HistoryNeeds {
+		t.Errorf("taken back: %+v, want it unconfirmed and still marked", r[0])
 	}
 }

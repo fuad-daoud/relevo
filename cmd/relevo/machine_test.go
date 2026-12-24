@@ -24,6 +24,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/pairing"
 	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/remote/client"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
@@ -101,7 +102,7 @@ func (m machineAt) giveServers(names ...string) {
 	}
 }
 
-// invites makes an invite and answers the join in the place of the daemon. It returns the
+// invites makes an invite and answers in the place of the daemon: the join, and who asks for old rounds. It returns the
 // arguments of the join command.
 func (m machineAt) invites() []string {
 	m.t.Helper()
@@ -121,7 +122,15 @@ func (m machineAt) invites() []string {
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	srv := httptest.NewUnstartedServer(inviter.Handler())
+	mux := http.NewServeMux()
+	mux.Handle("/", inviter.Handler())
+	mux.HandleFunc(remote.HistoryPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(remote.HeaderAudience) != pairing.Audience(d.Machine()) {
+			m.t.Errorf("a request to this machine is signed for %q", r.Header.Get(remote.HeaderAudience))
+		}
+		historyOf(d, root).Handler().ServeHTTP(w, r)
+	})
+	srv := httptest.NewUnstartedServer(mux)
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
 	srv.StartTLS()
 	m.t.Cleanup(srv.Close)
@@ -230,26 +239,32 @@ func TestEveryMachineRefusalNamesWhatToRun(t *testing.T) {
 		code errorCode
 		says string
 	}{
-		"no verb":                  {[]string{"machine"}, codeUsage, "wants list, invite, join, rename, remove or renew"},
-		"a join without its verb":  {append([]string{"machine"}, join...), codeUsage, "wants list"},
-		"list takes nothing":       {[]string{"machine", "list", "x"}, codeUsage, "no argument"},
-		"list has no such flag":    {[]string{"machine", "list", "--yes"}, codeUsage, "yes"},
-		"invite takes nothing":     {[]string{"machine", "invite", "x"}, codeUsage, "no argument"},
-		"invite has no such flag":  {[]string{"machine", "invite", "--yes"}, codeUsage, "yes"},
-		"invite at a wrong place":  {[]string{"machine", "invite", "--listen", "nowhere"}, codeRefused, "--listen is"},
-		"join wants more":          {[]string{"machine", "join", join[0]}, codeUsage, "relevo machine invite"},
-		"join has no such flag":    {[]string{"machine", "join", "--force"}, codeUsage, "force"},
-		"nobody to say yes":        {append([]string{"machine", "join"}, join...), codeUsage, "--yes"},
-		"words in another order":   {[]string{"machine", "join", "--yes", code, join[1], join[0]}, codeRefused, "not a join code"},
-		"another certificate":      {[]string{"machine", "join", "--yes", join[0], "sha256:" + strings.Repeat("0", 64), code}, codeRefused, "certificate"},
-		"nobody is there":          {[]string{"machine", "join", "--yes", "127.0.0.1:1", join[1], code}, codeRemoteUnreachable, "reach the other machine"},
-		"rename wants a name":      {[]string{"machine", "rename"}, codeUsage, "new name"},
-		"rename has no such flag":  {[]string{"machine", "rename", "--yes"}, codeUsage, "yes"},
-		"a name that is none":      {[]string{"machine", "rename", "a b"}, codeRefused, "letters, digits"},
-		"remove wants a name":      {[]string{"machine", "remove"}, codeUsage, "name or the id"},
-		"remove has no such flag":  {[]string{"machine", "remove", "--yes"}, codeUsage, "yes"},
-		"a machine nobody knows":   {[]string{"machine", "remove", "berlin"}, codeRefused, "relevo machine list"},
-		"a machine removes itself": {[]string{"machine", "remove", "laptop"}, codeRefused, "is this machine"},
+		"no verb":                    {[]string{"machine"}, codeUsage, "wants list, invite, join, collect, rename, remove or renew"},
+		"a join without its verb":    {append([]string{"machine"}, join...), codeUsage, "wants list"},
+		"list takes nothing":         {[]string{"machine", "list", "x"}, codeUsage, "no argument"},
+		"list has no such flag":      {[]string{"machine", "list", "--yes"}, codeUsage, "yes"},
+		"invite takes nothing":       {[]string{"machine", "invite", "x"}, codeUsage, "no argument"},
+		"invite has no such flag":    {[]string{"machine", "invite", "--yes"}, codeUsage, "yes"},
+		"invite at a wrong place":    {[]string{"machine", "invite", "--listen", "nowhere"}, codeRefused, "--listen is"},
+		"join wants more":            {[]string{"machine", "join", join[0]}, codeUsage, "relevo machine invite"},
+		"join has no such flag":      {[]string{"machine", "join", "--force"}, codeUsage, "force"},
+		"nobody to say yes":          {append([]string{"machine", "join"}, join...), codeUsage, "--yes"},
+		"words in another order":     {[]string{"machine", "join", "--yes", code, join[1], join[0]}, codeRefused, "not a join code"},
+		"another certificate":        {[]string{"machine", "join", "--yes", join[0], "sha256:" + strings.Repeat("0", 64), code}, codeRefused, "certificate"},
+		"nobody is there":            {[]string{"machine", "join", "--yes", "127.0.0.1:1", join[1], code}, codeRemoteUnreachable, "reach the other machine"},
+		"collect wants a name":       {[]string{"machine", "collect"}, codeUsage, "or --all"},
+		"collect from an empty name": {[]string{"machine", "collect", ""}, codeUsage, "or --all"},
+		"collect wants one name":     {[]string{"machine", "collect", "a", "b"}, codeUsage, "or --all"},
+		"collect of one or all":      {[]string{"machine", "collect", "a", "--all"}, codeUsage, "or --all"},
+		"collect has no such flag":   {[]string{"machine", "collect", "--yes"}, codeUsage, "yes"},
+		"collect from nobody":        {[]string{"machine", "collect", "berlin"}, codeRefused, "relevo machine list"},
+		"rename wants a name":        {[]string{"machine", "rename"}, codeUsage, "new name"},
+		"rename has no such flag":    {[]string{"machine", "rename", "--yes"}, codeUsage, "yes"},
+		"a name that is none":        {[]string{"machine", "rename", "a b"}, codeRefused, "letters, digits"},
+		"remove wants a name":        {[]string{"machine", "remove"}, codeUsage, "name or the id"},
+		"remove has no such flag":    {[]string{"machine", "remove", "--yes"}, codeUsage, "yes"},
+		"a machine nobody knows":     {[]string{"machine", "remove", "berlin"}, codeRefused, "relevo machine list"},
+		"a machine removes itself":   {[]string{"machine", "remove", "laptop"}, codeRefused, "is this machine"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stdout, stderr, err := laptop.try("", c.args...)
@@ -507,6 +522,9 @@ func TestMachineErrorCodes(t *testing.T) {
 			t.Errorf("%s: the cause is lost", name)
 		}
 	}
+	if err := machineError(exitCodeErr{code: 1}); !errors.Is(err, exitCodeErr{code: 1}) {
+		t.Errorf("an exit code alone is %v", err)
+	}
 	if err := machineError(nil); err != nil {
 		t.Errorf("no failure is %v", err)
 	}
@@ -529,7 +547,14 @@ func TestContractMachineDocs(t *testing.T) {
 			Invitation: pairing.Invitation{Address: zen.Address, Fingerprint: "sha256:0f1e", Code: code},
 			ExpiresAt:  time.Date(2026, 9, 29, 12, 10, 0, 0, time.UTC),
 		}, true),
-		"machine-join-json":   machineJoinDocOf(zen),
+		"machine-join-json": machineJoinDocOf(zen),
+		"machine-collect-json": MachineCollectDoc{Sources: []MachineCollected{
+			machineCollectedOf("contabo", relevo.HistoryCollected{
+				Held: 12, Waiting: 3, WaitingFor: []string{"zen"}, Left: map[string]int{"zen takes it": 4},
+				Problems: []store.CollectProblem{{Binding: "api", Round: 2, Reason: "binding \"api\" names no repository here to put the round's commits in"}},
+			}, nil),
+			machineCollectedOf("berlin", relevo.HistoryCollected{}, client.ErrNoHistory),
+		}},
 		"machine-rename-json": MachineRenameDoc{ID: "m_laptop", Name: "laptop", OldName: "arch"},
 		"machine-remove-json": machineRemoveDocOf(pairing.Gone{ID: "m_zen", Name: "zen", Client: "SHA256:2b3c4d5e6f70", Servers: []string{"contabo"}}),
 		"machine-renew-json": machineRenewDocOf(&convert.Renewed{

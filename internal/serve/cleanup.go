@@ -123,8 +123,8 @@ func (s *Server) releaseQuiet(ctx context.Context, rt relevo.Runtime, b store.Bi
 	return err
 }
 
-// heldElsewhere reports whether machines hold all of the binding, and have done so for
-// a while. Each round's manifest is made once more: what was added since the
+// heldElsewhere reports whether the client holds all of the binding, and has done so for a
+// while. Each round's manifest is made once more: what was added since the
 // confirmation, by whatever way, is on this server alone, and that round is waited for
 // again. at is when the binding last changed or was confirmed.
 func heldElsewhere(ctx context.Context, rt relevo.Runtime, recordID string, changed, now time.Time) (confirmed bool, at time.Time, err error) {
@@ -134,7 +134,7 @@ func heldElsewhere(ctx context.Context, rt relevo.Runtime, recordID string, chan
 	}
 	at = changed
 	for _, r := range rounds {
-		if r.ConfirmedAt == nil || len(r.ConfirmedBy) < r.Needs {
+		if r.ConfirmedAt == nil {
 			return false, changed, nil
 		}
 		if r.ConfirmedAt.After(at) {
@@ -164,7 +164,7 @@ func heldElsewhere(ctx context.Context, rt relevo.Runtime, recordID string, chan
 	return confirmed && err == nil, at, err
 }
 
-// purgeRemoved deletes a binding that is off the live list and that machines hold all
+// purgeRemoved deletes a binding that is off the live list and that its client holds all
 // of. Its files are only named less by one, and go when no other binding names them.
 func purgeRemoved(ctx context.Context, rt relevo.Runtime, held store.ArchivedBinding, now time.Time) (gone bool, err error) {
 	if held.Binding.Serve == nil {

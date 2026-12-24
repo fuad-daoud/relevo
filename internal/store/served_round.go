@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,8 @@ type SettledRound struct {
 	Row    *db.Round
 	Events []db.Event
 	Files  []db.RoundFile
+	// Old is what else the conversion kept of a round from before it, nil for any other.
+	Old json.RawMessage
 }
 
 // SettledRound reads one round a server holds for a client, whether the binding is
@@ -71,6 +74,11 @@ func (t *Tx) SettledRound(recordID string, round int) (SettledRound, error) {
 		return SettledRound{}, err
 	}
 	out.Files = slices.DeleteFunc(files, func(f db.RoundFile) bool { return f.Round != round })
+	if served.Needs == db.HistoryNeeds {
+		if out.Old, err = d.OldFacts(recordID, round); err != nil {
+			return SettledRound{}, err
+		}
+	}
 	return out, nil
 }
 
@@ -194,14 +202,14 @@ func (s *Store) streamLeft(b Binding, round int) bool {
 	return err == nil && b.Builder.PID == 0 && time.Since(info.ModTime()) >= staleStreamAfter
 }
 
-// ConfirmRound records which machines hold the round as manifest names it, and how many
-// have to before the round may be deleted.
-func (t *Tx) ConfirmRound(recordID string, round int, manifest string, heldBy []string, needs int, at time.Time) error {
+// ConfirmRound records that the round is held elsewhere as manifest names it, so that it
+// may be deleted here.
+func (t *Tx) ConfirmRound(recordID string, round int, manifest string, at time.Time) error {
 	d, err := t.s.dbForWrite()
 	if err != nil {
 		return err
 	}
-	return d.Tx(func(tx *db.Tx) error { return tx.ServedConfirm(recordID, round, manifest, heldBy, needs, at) })
+	return d.Tx(func(tx *db.Tx) error { return tx.ServedConfirm(recordID, round, manifest, at) })
 }
 
 // UnconfirmRound makes the server wait for the round again.

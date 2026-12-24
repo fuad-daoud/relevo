@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -61,24 +62,33 @@ func (s *Server) sendKeptBundle(w http.ResponseWriter, r *http.Request, rt relev
 		writeErr(w, http.StatusNotFound, remote.CodeNotFound, "round not closed")
 		return
 	}
-	var refs []string
-	if b.Serve.BareRepo != "" {
-		for _, ref := range []string{remote.RoundHeadRef(recordID, round), remote.RoundWorkRef(recordID, round)} {
-			_, ok, err := rt.Git.RefSHA(r.Context(), b.Serve.BareRepo, ref)
-			if err != nil {
-				writeCollectErr(w, err)
-				return
-			}
-			if ok {
-				refs = append(refs, ref)
-			}
-		}
+	refs, err := roundRefs(r.Context(), rt, b, recordID, round)
+	if err != nil {
+		writeCollectErr(w, err)
+		return
 	}
 	if len(refs) == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	sendBundle(w, r, rt, b.Serve.BareRepo, refs)
+}
+
+// roundRefs are the refs that keep one round's commits.
+func roundRefs(ctx context.Context, rt relevo.Runtime, b store.Binding, recordID string, round int) (refs []string, err error) {
+	if b.Serve == nil || b.Serve.BareRepo == "" {
+		return nil, nil
+	}
+	for _, ref := range []string{remote.RoundHeadRef(recordID, round), remote.RoundWorkRef(recordID, round)} {
+		_, ok, err := rt.Git.RefSHA(ctx, b.Serve.BareRepo, ref)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			refs = append(refs, ref)
+		}
+	}
+	return refs, nil
 }
 
 func sendBundle(w http.ResponseWriter, r *http.Request, rt relevo.Runtime, bare string, refs []string) {

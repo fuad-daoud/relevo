@@ -39,7 +39,11 @@ func (c *Client) RoundManifest(ctx context.Context, server, binding string, roun
 
 // RoundContent streams one of the round's files by its hash, from an offset on.
 func (c *Client) RoundContent(ctx context.Context, server, binding string, round int, hash string, from int64) (io.ReadCloser, error) {
-	path := heldRoundPath(binding, round, "content/"+url.PathEscape(hash)) + fmt.Sprintf("?from=%d", from)
+	return c.content(ctx, server, heldRoundPath(binding, round, "content/"+url.PathEscape(hash)), from)
+}
+
+func (c *Client) content(ctx context.Context, server, path string, from int64) (io.ReadCloser, error) {
+	path += fmt.Sprintf("?from=%d", from)
 	return retry(ctx, retryAttempts, retryBase, func(ctx context.Context) (io.ReadCloser, error) {
 		resp, err := c.download(ctx, server, path)
 		if err != nil {
@@ -49,7 +53,7 @@ func (c *Client) RoundContent(ctx context.Context, server, binding string, round
 	})
 }
 
-// ConfirmRound tells the server that the machines in req hold all of the round.
+// ConfirmRound tells the server that it need not keep the round any longer.
 func (c *Client) ConfirmRound(ctx context.Context, server, binding string, round int, req remote.ConfirmRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, manifestDeadline)
 	defer cancel()

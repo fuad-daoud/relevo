@@ -273,7 +273,7 @@ func TestARoundGivenToAMachineWithoutTheRepositoryWaits(t *testing.T) {
 	if n, err := CollectServer(ctx, rt, "zen"); n != 0 || err == nil || !strings.Contains(err.Error(), "no clone") || len(k.confirmed) != 0 {
 		t.Errorf("CollectServer = %d, %v, confirmed %+v", n, err, k.confirmed)
 	}
-	if _, err := rt.Store.Copy(keptID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := rt.Store.Copy(keptHere(t, rt, keptID)); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a binding was made without a repository: %v", err)
 	}
 }

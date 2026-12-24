@@ -21,6 +21,7 @@ import (
 	"github.com/fuad-daoud/relevo/internal/db"
 	"github.com/fuad-daoud/relevo/internal/keys"
 	"github.com/fuad-daoud/relevo/internal/remote"
+	"github.com/fuad-daoud/relevo/internal/remote/client"
 )
 
 // caller sends requests to a listener, signed as it is told, over connections it keeps.
@@ -173,6 +174,47 @@ func TestARemovedMachineIsRefusedOnItsOpenConnection(t *testing.T) {
 				t.Error("it was another connection")
 			}
 		})
+	}
+}
+
+// TestOnlyAPairedMachineReadsHistory pins who comes to the old rounds that are kept here, and
+// that nothing else goes the same way. The paired machine reads them with the client that it
+// asks a server with.
+func TestOnlyAPairedMachineReadsHistory(t *testing.T) {
+	zen, laptop := newHome(t, "zen"), newHome(t, "laptop")
+	var asked []string
+	zen.History = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.RequestURI())
+		_, _ = io.WriteString(w, "{}")
+	})
+	pair(t, zen, laptop)
+	to := zen.offer()
+	path := remote.HistoryRoundPath("01ROUND", 1, "manifest")
+	for who, key := range map[string]keys.Keypair{"nobody": {}, "a stranger": machine(t, "stranger").Key} {
+		if status, body := zen.caller(to, key).send(http.MethodGet, path, nil); status != http.StatusUnauthorized || body != unknownAnswer {
+			t.Errorf("%s = %d %s", who, status, body)
+		}
+	}
+	entry := remote.ServerEntry{URL: "https://" + to.Address, Fingerprint: to.Fingerprint, Audience: Audience(zen.self().ID)}
+	c := client.History{Client: client.New(remote.Servers{"zen": entry}, laptop.self().Key, time.Now)}
+	if _, err := c.RoundManifest(t.Context(), "zen", "01ROUND", 1); err != nil {
+		t.Errorf("the paired machine: %v", err)
+	}
+	if rounds, err := c.Unconfirmed(t.Context(), "zen"); err != nil || len(rounds) != 0 {
+		t.Errorf("the paired machine: %v, %v", rounds, err)
+	}
+	if want := []string{path, remote.HistoryPath + "?after="}; !slices.Equal(asked, want) {
+		t.Errorf("the history is asked %q, want %q", asked, want)
+	}
+	if status, _ := zen.caller(to, laptop.self().Key).send(http.MethodGet, remote.HistoryPath+"s", nil); status != http.StatusNotFound || len(asked) != 2 {
+		t.Errorf("another path = %d, and the history was asked %q", status, asked)
+	}
+	if _, err := zen.Remove(laptop.self().ID); err != nil {
+		t.Fatal(err)
+	}
+	var refused *client.HTTPError
+	if _, err := c.Unconfirmed(t.Context(), "zen"); !errors.As(err, &refused) || refused.Status != http.StatusUnauthorized || len(asked) != 2 {
+		t.Errorf("the removed machine: %v, and the history was asked %q", err, asked)
 	}
 }
 

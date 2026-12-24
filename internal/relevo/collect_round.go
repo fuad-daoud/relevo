@@ -19,14 +19,20 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
-// pairedMachines is how many machines have to hold a round before its server may delete
-// it. This one is the only one.
-const pairedMachines = 1
-
 var (
 	recordIDRe = regexp.MustCompile(`^[0-9A-Za-z]{1,64}$`)
 	commitRe   = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 )
+
+// roundKeeper gives out the rounds it holds, and is told when it need not hold one any
+// longer. A server is one, and so is a machine that was one before its data was converted.
+type roundKeeper interface {
+	Unconfirmed(ctx context.Context, server string) ([]remote.UnconfirmedRound, error)
+	RoundManifest(ctx context.Context, server, binding string, round int) (remote.Manifest, error)
+	RoundContent(ctx context.Context, server, binding string, round int, hash string, from int64) (io.ReadCloser, error)
+	RoundBundle(ctx context.Context, server, binding string, round int, since string) (io.ReadCloser, error)
+	ConfirmRound(ctx context.Context, server, binding string, round int, req remote.ConfirmRequest) error
+}
 
 // roundCollector brings home everything a server still keeps for this machine.
 type roundCollector struct {
@@ -34,6 +40,10 @@ type roundCollector struct {
 	server string
 	// me is this machine's installation id.
 	me string
+	// keeper is who has the rounds.
+	keeper roundKeeper
+	// old is set for the rounds from before the conversion.
+	old *oldRounds
 	// step, when set, runs after each step of a round, and its error ends the round
 	// there, as a crash would.
 	step func(name string) error
@@ -48,14 +58,14 @@ func CollectServer(ctx context.Context, rt Runtime, server string) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	return roundCollector{rt: rt, server: server, me: inst.ID}.run(ctx)
+	return roundCollector{rt: rt, server: server, me: inst.ID, keeper: rt.Remote}.run(ctx)
 }
 
 func (c roundCollector) run(ctx context.Context) (collected int, err error) {
 	if c.rt.Remote == nil {
 		return 0, ErrRemoteUnavailable
 	}
-	waiting, err := c.rt.Remote.Unconfirmed(ctx, c.server)
+	waiting, err := c.keeper.Unconfirmed(ctx, c.server)
 	if errors.Is(err, client.ErrUnknownServer) {
 		// It was taken out of the config, so nobody expects anything of it.
 		return 0, errors.Join(c.rt.Store.SetCollectProblem(c.server, nil), c.rt.Store.SetCollectUnsettled(c.server, nil))
@@ -74,6 +84,8 @@ func (c roundCollector) run(ctx context.Context) (collected int, err error) {
 		case done:
 			collected++
 		case cerr == nil:
+		case errors.As(cerr, new(*waitsFor)):
+			// Nothing is wrong, and `relevo status` shows how the machines stand.
 		case notSettled(cerr):
 			if unsettled == nil {
 				unsettled = c.problemWith(w, cerr)
@@ -122,7 +134,8 @@ func notSettled(err error) bool {
 
 // collect takes in one round and confirms it. done is false without an error for a round
 // that another machine collects, or whose report this machine has not delivered: the
-// report comes before everything else.
+// report comes before everything else. A round that is whole here and waits for another
+// machine is a waitsFor, and is not asked for again until that machine has it.
 func (c roundCollector) collect(ctx context.Context, w remote.UnconfirmedRound) (done bool, err error) {
 	if w.ClientInstallation != "" && w.ClientInstallation != c.me {
 		return false, nil
@@ -153,10 +166,21 @@ func (c roundCollector) ownCopy(w remote.UnconfirmedRound) (store.ArchivedBindin
 		return store.ArchivedBinding{}, fmt.Errorf("%s names a round of no binding", c.server)
 	}
 	id := w.ClientBindingID
+	if id == w.Binding {
+		id = store.KeptID(id, c.me) // it was handed over, see adopt
+	}
 	if id == "" {
-		var err error
-		if id, err = c.rt.Store.RecordID(w.Name); err != nil {
-			return store.ArchivedBinding{}, fmt.Errorf("this machine has no binding %q for what %s keeps: %w", w.Name, c.server, err)
+		// An older client did not say which binding asked, and learned the server's id only.
+		d, err := c.rt.Store.DB()
+		if err != nil {
+			return store.ArchivedBinding{}, err
+		}
+		all, err := d.OwnBindings()
+		if err != nil {
+			return store.ArchivedBinding{}, err
+		}
+		if i := slices.IndexFunc(all, func(b db.OwnBinding) bool { return b.LinkID == w.Binding && b.Machine == d.Machine() }); i >= 0 {
+			id = all[i].ID
 		}
 	}
 	own, err := c.rt.Store.Copy(id)
@@ -182,8 +206,20 @@ func (c roundCollector) reportOwed(own store.ArchivedBinding, round int) bool {
 }
 
 // round does every step of one round. A step leaves the machine able to do it again,
-// and the server is told only after the last of the others.
+// and the server is told only after the last of the others. Nothing is asked for a round
+// that is whole here and only waits for another machine.
 func (c roundCollector) round(ctx context.Context, own store.ArchivedBinding, w remote.UnconfirmedRound) error {
+	take := store.CollectedRound{RecordID: own.RecordID, Round: w.Round}
+	if c.old != nil {
+		take.Old = &store.OldRound{Server: c.server, RecordID: w.Binding}
+	}
+	if here, err := c.rt.Store.HasCollected(take); err != nil {
+		return err
+	} else if here {
+		if err := c.heldByAll(own.RecordID, w.Round); err != nil {
+			return err
+		}
+	}
 	m, err := c.manifest(ctx, w)
 	if err != nil {
 		return err
@@ -192,7 +228,7 @@ func (c roundCollector) round(ctx context.Context, own store.ArchivedBinding, w 
 	if err != nil {
 		return err
 	}
-	take := store.CollectedRound{RecordID: own.RecordID, Round: m.Round, Events: m.Events, Manifest: raw}
+	take.ClosedAt, take.Events, take.Manifest = m.ClosedAt, m.Events, raw
 	for _, f := range m.Files {
 		take.Files = append(take.Files, db.RoundFile{Name: f.Name, Round: m.Round, Hash: f.Hash, Bytes: f.Bytes, MTime: f.MTime})
 	}
@@ -201,8 +237,10 @@ func (c roundCollector) round(ctx context.Context, own store.ArchivedBinding, w 
 		if err := json.Unmarshal(m.Row, take.Row); err != nil {
 			return fmt.Errorf("%s: the round's row: %w", c.server, err)
 		}
-		// It ran on the server, and this is what says so of a row.
-		take.Row.StartKind = nil
+		if c.old == nil || !c.old.here {
+			// It ran on the server, and this is what says so of a row.
+			take.Row.StartKind = nil
+		}
 	}
 	for _, s := range []struct {
 		name string
@@ -213,8 +251,10 @@ func (c roundCollector) round(ctx context.Context, own store.ArchivedBinding, w 
 		{"commits", func() error { return c.commits(ctx, own.Binding, m) }},
 		{"rows", func() error { return c.rt.Store.WithLock(func(tx *store.Tx) error { return tx.TakeRound(take) }) }},
 		{"confirm", func() error {
-			return c.rt.Remote.ConfirmRound(ctx, c.server, m.Binding, m.Round,
-				remote.ConfirmRequest{Manifest: m.Hash(), HeldBy: []string{c.me}, Machines: pairedMachines})
+			if err := c.heldByAll(own.RecordID, m.Round); err != nil {
+				return err
+			}
+			return c.keeper.ConfirmRound(ctx, c.server, m.Binding, m.Round, remote.ConfirmRequest{Manifest: m.Hash()})
 		}},
 	} {
 		if err := s.do(); err != nil {
@@ -233,7 +273,7 @@ func (c roundCollector) round(ctx context.Context, own store.ArchivedBinding, w 
 // manifest asks for the round's manifest and refuses one that could write anywhere but
 // in the round.
 func (c roundCollector) manifest(ctx context.Context, w remote.UnconfirmedRound) (remote.Manifest, error) {
-	m, err := c.rt.Remote.RoundManifest(ctx, c.server, w.Binding, w.Round)
+	m, err := c.keeper.RoundManifest(ctx, c.server, w.Binding, w.Round)
 	if err != nil {
 		return remote.Manifest{}, err
 	}
@@ -305,7 +345,7 @@ func (c roundCollector) fetch(ctx context.Context, w remote.UnconfirmedRound, f 
 }
 
 func (c roundCollector) fetchFrom(ctx context.Context, w remote.UnconfirmedRound, hash string, p io.Writer, from int64) error {
-	body, err := c.rt.Remote.RoundContent(ctx, c.server, w.Binding, w.Round, hash, from)
+	body, err := c.keeper.RoundContent(ctx, c.server, w.Binding, w.Round, hash, from)
 	if err != nil {
 		return err
 	}
@@ -409,7 +449,7 @@ func (c roundCollector) absorb(ctx context.Context, b store.Binding, m remote.Ma
 	}
 	var body io.ReadCloser
 	for _, since := range append(bases, "") {
-		body, err = c.rt.Remote.RoundBundle(ctx, c.server, m.Binding, m.Round, since)
+		body, err = c.keeper.RoundBundle(ctx, c.server, m.Binding, m.Round, since)
 		if !sinceStale(err) {
 			break
 		}

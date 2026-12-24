@@ -284,6 +284,7 @@ func statusLogHead(rt Runtime, b store.Binding, row *view.BindingStatus) ([]stor
 	if err != nil {
 		return nil, err
 	}
+	entries = store.OwnLog(entries)
 	for _, e := range entries {
 		if store.IsPromptKind(e.Kind) && e.Round > row.PlanRound {
 			row.PlanRound = e.Round

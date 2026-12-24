@@ -298,3 +298,24 @@ func (t *Tx) toldByAny(kind entry.Kind, key string) (yes bool, err error) {
 	}
 	return yes, nil
 }
+
+// RoundTold returns the entry of this machine's list that has a round as it is here now. ok is
+// false for a round that has none: nothing was told of it, some news of it is still owed, or
+// this machine tells nothing any more, see ErrKeyLost.
+func (d *DB) RoundTold(bindingID string, number int) (list string, at int64, ok bool, err error) {
+	err = d.sqlDB.QueryRowContext(context.Background(), `SELECT e.list, e.number FROM entry e JOIN list l ON l.id = e.list
+		WHERE e.kind = ? AND e.key = ? AND l.machine = ? AND l.ends_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM round WHERE binding_id = ? AND number = ? AND owes_entry = 1)
+		ORDER BY e.number DESC LIMIT 1`,
+		string(entry.KindRound), roundKey(bindingID, number), d.machine, bindingID, number).Scan(&list, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, fmt.Errorf("db: the entry of round %d of %s: %w", number, bindingID, mapBusy(err))
+	}
+	return list, at, true, nil
+}
+
+// roundKey is the key of a round's entries.
+func roundKey(bindingID string, number int) string { return fmt.Sprintf("%s/%d", bindingID, number) }

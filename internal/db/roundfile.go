@@ -106,6 +106,10 @@ func (d *DB) RoundFilesOf(bindingID string, round int) ([]RoundFile, error) {
 	return roundFiles(context.Background(), d.sqlDB, bindingID, round)
 }
 
+func (t *Tx) RoundFilesOf(bindingID string, round int) ([]RoundFile, error) {
+	return roundFiles(t.ctx, t.conn, bindingID, round)
+}
+
 // roundFilesQuery has its plus for the reason that roundEventsQuery has one.
 const roundFilesQuery = `SELECT ` + roundFileCols + ` FROM round_file WHERE binding_id = ? AND round = ? ORDER BY +name ASC`
 

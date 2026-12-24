@@ -65,7 +65,7 @@ func usedRoot(t *testing.T) string {
 		}))
 	}
 	theirs, err := clients.RecordID("theirs")
-	must(t, err, d.Tx(func(tx *db.Tx) error { return tx.ServedConfirm(theirs, 1, "a-hash", []string{"laptop"}, 1, at) }))
+	must(t, err, d.Tx(func(tx *db.Tx) error { return tx.ServedConfirm(theirs, 1, "a-hash", at) }))
 	for path, body := range map[string]string{
 		filepath.Join(root, "api", "002-draft.md"):             "a draft",
 		filepath.Join(root, ".chains", "shop", "plan-1.md"):    "a plan",

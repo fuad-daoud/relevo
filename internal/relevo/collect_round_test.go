@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/git"
-	"github.com/fuad-daoud/relevo/internal/installation"
 	"github.com/fuad-daoud/relevo/internal/policy"
 	"github.com/fuad-daoud/relevo/internal/remote"
 	"github.com/fuad-daoud/relevo/internal/remote/client"
@@ -179,12 +178,7 @@ func TestCollectTakesAllOfARoundAndConfirmsItsManifest(t *testing.T) {
 	}
 	requireCollected(t, rt, k, b.Repo)
 
-	inst, err := installation.Load(rt.Store.Root())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := remote.ConfirmRequest{Manifest: k.manifest.Hash(), HeldBy: []string{inst.ID}, Machines: 1}
-	if len(k.confirmed) != 1 || k.confirmed[0].Manifest != want.Manifest || !slices.Equal(k.confirmed[0].HeldBy, want.HeldBy) || k.confirmed[0].Machines != 1 {
+	if want := (remote.ConfirmRequest{Manifest: k.manifest.Hash()}); !slices.Equal(k.confirmed, []remote.ConfirmRequest{want}) {
 		t.Errorf("confirmed %+v, want %+v", k.confirmed, want)
 	}
 	// The answer to a confirmation can be lost, and then the server still waits.
@@ -257,7 +251,7 @@ func TestKilledWhileCollectingConfirmsNothing(t *testing.T) {
 		t.Run("after the "+at, func(t *testing.T) {
 			t.Parallel()
 			rt, k, b := keptRound(t)
-			c := roundCollector{rt: rt, server: "zen", me: "laptop", step: func(name string) error {
+			c := roundCollector{rt: rt, server: "zen", me: "laptop", keeper: rt.Remote, step: func(name string) error {
 				if name == at {
 					return errKilled
 				}
@@ -444,11 +438,12 @@ func TestOnlyItsOwnRoundsAreCollected(t *testing.T) {
 		{"a done binding's open round", func(t *testing.T, rt Runtime, _ *keptServer) {
 			changeBinding(t, rt, func(b *store.Binding) { b.Round, b.State = 1, store.StateDone })
 		}, 1, ""},
-		{"a copy the server knows only by name", func(_ *testing.T, _ Runtime, k *keptServer) {
-			k.unconfirmedResp[0].ClientBindingID = ""
-		}, 1, ""},
-		{"a name this machine does not have", func(_ *testing.T, _ Runtime, k *keptServer) {
+		{"a copy that only this machine has linked", func(_ *testing.T, _ Runtime, k *keptServer) {
 			k.unconfirmedResp[0].ClientBindingID, k.unconfirmedResp[0].Name = "", "web"
+		}, 1, ""},
+		{"a copy that neither has linked", func(t *testing.T, rt Runtime, k *keptServer) {
+			k.unconfirmedResp[0].ClientBindingID = ""
+			changeBinding(t, rt, func(b *store.Binding) { b.Link = nil })
 		}, 0, "no binding"},
 		{"a copy this machine does not have", func(_ *testing.T, _ Runtime, k *keptServer) {
 			k.unconfirmedResp[0].ClientBindingID = "01NOBODY"

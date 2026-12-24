@@ -308,6 +308,14 @@ func (r txRounds) hasDone(round int) (bool, error) {
 	return ok, err
 }
 
+func (r txRounds) merged(round int) (*db.Round, error) {
+	files, err := r.tx.RoundFilesOf(r.id, round)
+	if err != nil || !slices.ContainsFunc(files, func(f db.RoundFile) bool { return isManifest(f.Name, round) }) {
+		return nil, err
+	}
+	return rowOfRound(r.tx, r.id, round)
+}
+
 // saveFiles commits the rows of files that were saved already, with the rows of their
 // rounds.
 func (t *Tx) saveFiles(d *db.DB, cur *stored, files []db.RoundFile, pass bool) error {

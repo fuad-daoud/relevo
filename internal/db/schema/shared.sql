@@ -249,8 +249,7 @@ CREATE TABLE served_round (
     closed_at TEXT NOT NULL,
     manifest TEXT NOT NULL,                 -- the manifest's hash; '' when none was made
     confirmed_at TEXT,
-    confirmed_by TEXT,
-    needs INTEGER NOT NULL DEFAULT 1,       -- machines that must hold it
+    needs INTEGER NOT NULL DEFAULT 1,       -- 2 for one from before the conversion, which any client may collect
     PRIMARY KEY (binding_id, number)
 );
 

@@ -107,11 +107,15 @@ type roundSource interface {
 	storedRounds() ([]int, error)
 	// hasDone reports whether round has a done marker.
 	hasDone(round int) (bool, error)
+	// merged returns the row of a round that a server's copy was taken into, nil for any
+	// other.
+	merged(round int) (*db.Round, error)
 }
 
 // rows returns the row of every round whose row the change may move. They are what a
 // computation over the whole log would give, so a save that names one round leaves
-// the others as they are.
+// the others as they are. Of a round that a server's copy was taken into, the log does not
+// tell all: see mergedRow.
 func (c roundChange) rows(from roundSource) ([]db.Round, error) {
 	touched := c.rounds()
 	if len(touched) == 0 && !c.movesBuilders() {
@@ -139,21 +143,60 @@ func (c roundChange) rows(from roundSource) ([]db.Round, error) {
 		if !c.names(log, n) && !slices.Contains(stored, n) {
 			continue
 		}
+		own := slices.DeleteFunc(slices.Clone(log), func(e LogEntry) bool { return e.Round != n })
+		was, err := from.merged(n)
+		if err != nil {
+			return nil, err
+		}
+		if was != nil && len(own) == 0 {
+			continue // all that is known of it came from the server
+		}
 		members, err := c.membersOf(from, log, n)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, RoundRow(c.now, log, n, members))
+		row := RoundRow(c.now, log, n, members)
+		if was != nil {
+			row = c.mergedRow(*was, row, RoundRow(c.unnamed(), own, n, members))
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }
 
+// unnamed is the binding without its builder.
+func (c roundChange) unnamed() Binding {
+	b := c.now
+	b.BuilderCandidate = ""
+	return b
+}
+
+// mergedRow is the row of a round that a server's copy was taken into. What this machine's
+// entries of the round say, own, comes first. Then comes what the row was: a merge filled it,
+// and no entry here may tell that. The builder that the binding or another round would give, as
+// row has it, is the last guess.
+func (c roundChange) mergedRow(was, row, own db.Round) db.Round {
+	was.NeedsOwner = nil
+	out := orElse(own, was)
+	if out.Candidate == nil {
+		out = orElse(out, row)
+	}
+	// The marker of a round that is over may be the server's.
+	over := own.Number < c.now.Round || c.now.State == StateDone
+	if over && own.Outcome != db.OutcomeReported && was.Outcome != db.OutcomeOpen {
+		out.Outcome = was.Outcome
+	}
+	return out
+}
+
+// logOf leaves out what a server said of an old round: the row of one says that already where
+// this machine had no word of its own.
 func (c roundChange) logOf(from roundSource, rounds []int) ([]LogEntry, error) {
 	log, err := from.entriesOf(rounds)
 	if err != nil {
 		return nil, err
 	}
-	return append(log, c.added...), nil
+	return append(OwnLog(log), c.added...), nil
 }
 
 // names reports whether an entry or a saved file is of round n.

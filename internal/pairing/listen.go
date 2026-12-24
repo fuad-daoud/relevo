@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,11 +125,14 @@ func (p *Pairing) handler(fingerprint string) (http.Handler, error) {
 	}
 	join := inviter.Handler()
 	paired := p.onlyPaired(Audience(self.ID), func(peer Peer, w http.ResponseWriter, r *http.Request) {
-		if p.Exchange == nil {
+		switch {
+		case p.History != nil && (r.URL.Path == remote.HistoryPath || strings.HasPrefix(r.URL.Path, remote.HistoryPath+"/")):
+			p.History.ServeHTTP(w, r)
+		case p.Exchange != nil:
+			p.Exchange.Answer(peer.ID, w, r)
+		default:
 			refuse(w, http.StatusNotFound, remote.CodeNotFound, "not found")
-			return
 		}
-		p.Exchange.Answer(peer.ID, w, r)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && (r.URL.Path == HelloPath || r.URL.Path == ProvePath) {

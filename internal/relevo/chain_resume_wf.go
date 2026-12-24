@@ -506,14 +506,7 @@ func memberReportEntry(tx *store.Tx, name string, round int) (store.LogEntry, bo
 	if err != nil {
 		return store.LogEntry{}, false
 	}
-	var found store.LogEntry
-	ok := false
-	for _, e := range entries {
-		if e.Direction == store.DirToMasterMind && e.Kind == store.KindReport && e.Round == round {
-			found, ok = e, true
-		}
-	}
-	return found, ok
+	return lastReportEntry(entries, round)
 }
 
 // chainResumeRunAction performs one action a resume produced. A send re-running

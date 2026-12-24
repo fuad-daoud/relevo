@@ -37,6 +37,7 @@ func stampStale(rt Runtime, tx *store.Tx, b store.Binding) store.Binding {
 	since := b.HaltAt
 	if since.IsZero() {
 		entries, err := tx.ReadLog(b.Name)
+		entries = store.OwnLog(entries)
 		if err != nil || len(entries) == 0 {
 			return b
 		}

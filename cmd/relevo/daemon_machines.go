@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/config"
 	"github.com/fuad-daoud/relevo/internal/db"
+	"github.com/fuad-daoud/relevo/internal/git"
 	"github.com/fuad-daoud/relevo/internal/machinesync"
 	"github.com/fuad-daoud/relevo/internal/pairing"
+	"github.com/fuad-daoud/relevo/internal/serve"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
@@ -23,12 +26,19 @@ func serveMachines(ctx context.Context, h *daemonHandles) (stop func()) {
 		defer close(over)
 		p := pairing.New(h.d, h.root, h.rt.Config)
 		p.Exchange = exchangeOf(h.d, h.rt.Config)
+		p.History = historyOf(h.d, h.root).Handler()
 		p.Run(ctx)
 	}()
 	return func() {
 		cancel()
 		<-over
 	}
+}
+
+// historyOf is what the server on this machine held for its clients before the data was
+// converted, empty on a machine that never was one.
+func historyOf(d *db.DB, root string) *serve.History {
+	return serve.NewHistory(d, filepath.Join(root, "serve"), git.NewClient("git", 0, 0), time.Now)
 }
 
 // exchangeOf is what this machine exchanges with the owner's other ones. It sees the shared

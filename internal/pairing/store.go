@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/changes"
@@ -31,6 +32,8 @@ type Pairing struct {
 	// Exchange is what the paired machines give each other. Without one they are paired and no
 	// more.
 	Exchange Exchange
+	// History answers a paired machine what is below remote.HistoryPath, nil for nothing.
+	History http.Handler
 }
 
 // New takes the state root that d is the database of.

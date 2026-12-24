@@ -64,6 +64,7 @@ func TestManifestHashChangesWithEveryField(t *testing.T) {
 		"Files":       func(m *Manifest) { m.Files = m.Files[:1] },
 		"Commits":     func(m *Manifest) { m.Commits = []string{"c2", "c1"} },
 		"DirtyCommit": func(m *Manifest) { m.DirtyCommit = "" },
+		"Old":         func(m *Manifest) { m.Old = json.RawMessage(`{"old_row":"x"}`) },
 	}
 	fileChanges := map[string]func(*ManifestFile){
 		"Name":  func(f *ManifestFile) { f.Name = "003-other.md" },

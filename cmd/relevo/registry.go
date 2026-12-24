@@ -65,6 +65,7 @@ var verbFlagSets = map[string]func(*flag.FlagSet){
 	"help":               installer(helpFlagSet),
 	"history":            installer(historyFlagSet),
 	"machine":            machineFlagSet,
+	"machine collect":    installer(machineCollectFlagSet),
 	"machine invite":     installer(machineInviteFlagSet),
 	"machine join":       installer(machineJoinFlagSet),
 	"machine list":       installer(machineListFlagSet),

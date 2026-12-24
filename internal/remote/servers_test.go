@@ -93,6 +93,11 @@ func TestAudienceOf(t *testing.T) {
 			want:  "host:zen",
 		},
 		{
+			name:  "a machine",
+			entry: ServerEntry{URL: "https://zen:7433", Fingerprint: fp, Audience: "machine:01ZEN"},
+			want:  "machine:01ZEN",
+		},
+		{
 			name:  "host with port",
 			entry: ServerEntry{URL: "https://zen:7777", CA: "system"},
 			want:  "host:zen",

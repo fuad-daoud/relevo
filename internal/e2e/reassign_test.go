@@ -22,6 +22,16 @@ import (
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
+// keptIn is the id of the binding that rt makes only to keep what a server had.
+func keptIn(t *testing.T, rt relevo.Runtime, served string) string {
+	t.Helper()
+	d, err := rt.Store.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.KeptID(served, d.Machine())
+}
+
 // TestReassignedRoundsAreCollected loses a machine before it collected its two rounds, and
 // gives them to another one, which has a binding of the same name there and here, and here
 // alone one of the name that the server gives them. The other machine gets every file and
@@ -128,7 +138,7 @@ func TestReassignedRoundsAreCollected(t *testing.T) {
 	collectAll(t, other, 2)
 
 	held, ok, err := other.Store.Removed("api-testclient-zen")
-	if err != nil || !ok || held.RecordID != m.Binding || held.Binding.Repo != clone || held.Binding.Feature != "billing" ||
+	if err != nil || !ok || held.RecordID != keptIn(t, other, m.Binding) || held.Binding.Repo != clone || held.Binding.Feature != "billing" ||
 		held.Binding.Builder.Server != "zen" || held.Binding.Owner != "" {
 		t.Fatalf("the other machine's own binding = %+v, %v, %v", held, ok, err)
 	}
@@ -173,5 +183,112 @@ func TestReassignedRoundsAreCollected(t *testing.T) {
 	dir, _ := lost.Dir()
 	if _, err := os.Stat(filepath.Join(root, "repos", dir)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the lost machine's repository is still there: %v", err)
+	}
+}
+
+// TestLaptopDyingBeforeItSyncsLosesNothing wipes a paired machine that has collected a round
+// and has not met the other one since. It could not confirm the round, so the server still has
+// it, and hands it over whole.
+func TestLaptopDyingBeforeItSyncsLosesNothing(t *testing.T) {
+	ctx := context.Background()
+	clock := &fakeClock{now: time.Now()}
+	var machine *db.DB
+	sctx, cancel := context.WithCancel(ctx)
+	srv, url, fp, enroll, srvStore, runner := newServerWithContext(t, sctx, cancel, policy.Policy{}, func(cfg *serve.Config) {
+		cfg.Now, cfg.Interval, machine = clock.Now, time.Hour, cfg.DB
+	})
+	repo := newRepo(t)
+	laptop, laptopKey := newClient(t, url, fp)
+	lost := enroll(keys.MarshalPublic(laptopKey.Public, "laptop"))
+	zen, zenKey := newClient(t, url, fp)
+	zen.Now = clock.Now
+	heir := enroll(keys.MarshalPublic(zenKey.Public, "zen"))
+	clone := t.TempDir()
+	runGit(t, clone, "clone", repo, ".")
+	runGit(t, clone, "config", "user.name", "Test")
+	runGit(t, clone, "config", "user.email", "test@example.com")
+	if _, err := relevo.Add(ctx, zen, relevo.AddOptions{Name: "other", Server: "zen", Repo: clone}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := laptop.Store.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Tx(func(tx *db.Tx) error {
+		return tx.MachinePair(clock.Now(), "01ZEN", "zen", keys.MarshalPublic(zenKey.Public, ""))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Private().Tx(func(tx *db.Tx) error { return tx.PeerPut(db.Peer{Machine: "01ZEN", PairedAt: clock.Now()}) }); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := relevo.Add(ctx, laptop, relevo.AddOptions{Name: "api", Server: "zen", Repo: repo}); err != nil {
+		t.Fatal(err)
+	}
+	plan := filepath.Join(t.TempDir(), "plan.md")
+	if err := os.WriteFile(plan, []byte("# Plan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relevo.Send(ctx, laptop, "api", plan, relevo.SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	st := srvStore(lost)
+	finishRound(t, relevo.Runtime{DiskFree: plentyDisk, Store: st, Git: git.NewClient("git", 10*time.Second, 0), Runner: runner}, "api", 1, "done")
+	if err := srv.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relevo.SyncRemote(ctx, laptop); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := relevo.CollectServer(ctx, laptop, "zen"); err != nil || n != 0 {
+		t.Fatalf("the laptop confirmed %d rounds that nobody else has, %v", n, err)
+	}
+	waiting, err := laptop.Remote.Unconfirmed(ctx, "zen")
+	if err != nil || len(waiting) != 1 {
+		t.Fatalf("the server waits for %+v, %v, want the round", waiting, err)
+	}
+	if here, err := laptop.Store.HasCollected(store.CollectedRound{RecordID: waiting[0].ClientBindingID, Round: 1}); err != nil || !here {
+		t.Fatalf("the laptop did not collect the round: %v", err)
+	}
+	whole, err := laptop.Remote.RoundManifest(ctx, "zen", waiting[0].Binding, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(48 * time.Hour)
+	if err := srv.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(time.Minute - 48*time.Hour) // the clients sign with the real time
+	if err := os.RemoveAll(laptop.Store.Root()); err != nil {
+		t.Fatal(err)
+	}
+
+	clients, err := serve.LoadClients(machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clients.Revoke(lost, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := serve.Reassign(ctx, srv, string(lost), string(heir)); err != nil || res.Rounds != 1 {
+		t.Fatalf("Reassign = %+v, %v", res, err)
+	}
+	collectAll(t, zen, 1)
+	files, err := zen.Store.SavedFiles(keptIn(t, zen, waiting[0].Binding))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(whole.Files) == 0 || len(whole.Commits) == 0 {
+		t.Fatalf("the round had nothing to lose: %+v", whole)
+	}
+	for _, f := range whole.Files {
+		saved, err := zen.Store.HasSaved(f.Hash)
+		if err != nil || !saved || !slices.ContainsFunc(files, func(r db.RoundFile) bool { return r.Round == 1 && r.Hash == f.Hash }) {
+			t.Errorf("%s was lost with the laptop: %v, %v", f.Name, saved, err)
+		}
+	}
+	for _, sha := range whole.Commits {
+		runGit(t, clone, "rev-list", "--objects", "--quiet", sha)
 	}
 }

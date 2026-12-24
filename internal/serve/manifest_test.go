@@ -81,7 +81,7 @@ func confirmBinding(t *testing.T, env *testEnv, name string) string {
 	}
 	settleStreams(t, rt, name)
 	for _, r := range rounds {
-		req := remote.ConfirmRequest{Manifest: askManifest(t, env, name, r.Number).Hash(), HeldBy: []string{"laptop"}, Machines: 1}
+		req := remote.ConfirmRequest{Manifest: askManifest(t, env, name, r.Number).Hash()}
 		if status, code := postConfirm(t, env, name, r.Number, req); status != http.StatusOK {
 			t.Fatalf("confirm round %d of %s = %d %s", r.Number, name, status, code)
 		}
@@ -117,7 +117,7 @@ func closedRound(t *testing.T, env *testEnv, name string) (relevo.Runtime, store
 }
 
 func confirmationOf(hash string) remote.ConfirmRequest {
-	return remote.ConfirmRequest{Manifest: hash, HeldBy: []string{"laptop"}, Machines: 1}
+	return remote.ConfirmRequest{Manifest: hash}
 }
 
 func unconfirmed(t *testing.T, env *testEnv, kp keys.Keypair) []remote.UnconfirmedRound {
@@ -227,16 +227,8 @@ func TestAConfirmationHasToSayAllOfIt(t *testing.T) {
 	env := setupTestEnv(t)
 	closedRound(t, env, "api")
 	hash := askManifest(t, env, "api", 1).Hash()
-	for name, req := range map[string]remote.ConfirmRequest{
-		"no manifest":    {HeldBy: []string{"laptop"}, Machines: 1},
-		"nobody":         {Manifest: hash, Machines: 1},
-		"a blank holder": {Manifest: hash, HeldBy: []string{" "}, Machines: 1},
-		"one twice":      {Manifest: hash, HeldBy: []string{"a", "a"}, Machines: 2},
-		"no machines":    {Manifest: hash, HeldBy: []string{"laptop"}},
-	} {
-		if status, code := postConfirm(t, env, "api", 1, req); status != http.StatusBadRequest || code != remote.CodeInvalid {
-			t.Errorf("%s = %d %s, want 400 %s", name, status, code, remote.CodeInvalid)
-		}
+	if status, code := postConfirm(t, env, "api", 1, remote.ConfirmRequest{}); status != http.StatusBadRequest || code != remote.CodeInvalid {
+		t.Errorf("no manifest = %d %s, want 400 %s", status, code, remote.CodeInvalid)
 	}
 	resp, body := doSigned(t, env.ts, env.kp, "POST", "/v1/bindings/api/rounds/1/ack", []byte("{"), "application/json")
 	requireStatus(t, resp, body, http.StatusBadRequest)
@@ -245,10 +237,6 @@ func TestAConfirmationHasToSayAllOfIt(t *testing.T) {
 	}
 	if status, _ := postConfirm(t, env, "api", 2, confirmationOf(hash)); status != http.StatusNotFound {
 		t.Errorf("a round that is not closed = %d, want 404", status)
-	}
-	// One of two machines holds it, and the server waits for the other.
-	if status, code := postConfirm(t, env, "api", 1, remote.ConfirmRequest{Manifest: hash, HeldBy: []string{"laptop"}, Machines: 2}); status != http.StatusOK {
-		t.Errorf("one of two machines = %d %s, want 200", status, code)
 	}
 	if got := unconfirmed(t, env, env.kp); len(got) != 1 {
 		t.Errorf("the server waits for %+v, want round 1 still", got)

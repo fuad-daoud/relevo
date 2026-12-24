@@ -15,6 +15,7 @@ commands and the instructions of the agents. Pair only machines you own.
 | `relevo machine list [--json]` | This machine and the ones it knows: name, id, address, state and how the exchange stands. |
 | `relevo machine invite [--address A] [--listen L] [--json]` | Lets one machine pair with this one, and prints the command to run there. |
 | `relevo machine join <address>:<port> <fingerprint> [<code>] [--yes] [--json]` | Pairs this machine with the one that printed the command. |
+| `relevo machine collect <server or machine>\|--all [--json]` | Brings home the rounds that it held before its data was converted. |
 | `relevo machine rename <name> [--json]` | Gives this machine another name. |
 | `relevo machine remove <name or id> [--json]` | Stops trusting a machine, and prints what to run on each server. |
 | `relevo machine renew [--yes] [--json]` | Makes this machine a new one, and sets aside what it had. |
@@ -97,6 +98,46 @@ what keeps two machines apart:
 A saved file that is damaged or missing is fetched from a paired machine that has it. relevo
 notes such a file when `relevo doctor` or the other machine asks for it. It looks for 256 of them
 at a time: where more are lost, run `relevo doctor` again for others.
+
+## Rounds from before the conversion
+
+A server that was converted from an older relevo still has the rounds it ran, and so has a
+machine that was one. After the machines are paired and have synced, run this on each:
+
+```
+relevo machine collect --all
+```
+
+It asks the servers in the settings, the machines that this one connects to, and this machine
+itself. `relevo machine collect <name>` asks one. A machine that only connects to this one is
+not asked: run the command there. The machine that sent a round takes it, and only a link
+between the two bindings says which one that is, never a name. A round whose sender is unknown
+goes to the machine that invited the others, as a binding off the live list whose id is the
+server's with `K` and that machine's id behind it. The command says how many it left to another
+machine, and why. When a machine that kept such rounds is removed, another one that invited all the
+rest takes those that the server still has, and makes its own binding for them.
+
+Nothing of either copy is lost:
+
+| The two copies | What is kept |
+| --- | --- |
+| A file only one of them has | That file. |
+| A file with the same contents | One file. |
+| One file is the start of the other, or a part of it | The longer one under the name, the shorter one as `<name>.partial`. |
+| Any other difference | This machine's under the name, the server's as `<name>.server-<server>`. |
+| The log | This machine's, then the entries only the server has. |
+| What is known of the round | This machine's, and the server's where this one has nothing. |
+
+A file that still lies in the directory of a live binding keeps its name, also when it is the
+shorter one.
+
+The server is told that it may delete a round only when each paired machine has it too. So the
+first run usually says that rounds wait for another machine. Run it again after the next sync.
+It can be stopped and run again at any time. It exits 1 when a server could not be asked or a
+round could not be taken, and does the rest. `upgrade relevo there` means that the server or
+machine is too old for the question. A round with commits needs a clone of its repository here
+that relevo has worked in, and the commits of a round that another client sent are not given out:
+the command names such a round and leaves it.
 
 ## When a join is refused
 

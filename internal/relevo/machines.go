@@ -8,11 +8,10 @@ import (
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
-// MachineStatuses is how the exchange with each paired machine stands. One whose join did not
-// finish, or that was taken out, is none.
+// MachineStatuses is how the exchange with each paired machine stands.
 func MachineStatuses(d *db.DB, now time.Time) ([]view.MachineStatus, error) {
-	peers, err := d.Peers()
-	if err != nil || len(peers) == 0 {
+	paired, err := pairedMachines(d)
+	if err != nil || len(paired) == 0 {
 		return nil, err
 	}
 	lacks, err := machinesync.Lacks(d)
@@ -20,13 +19,30 @@ func MachineStatuses(d *db.DB, now time.Time) ([]view.MachineStatus, error) {
 		return nil, err
 	}
 	var out []view.MachineStatus
+	for _, m := range paired {
+		out = append(out, view.MachineStatusOf(m.Peer, m.name, lacks[m.Machine], now))
+	}
+	return out, nil
+}
+
+type pairedMachine struct {
+	db.Peer
+	name string
+}
+
+// pairedMachines leaves out a machine whose join did not finish, and one that was taken out.
+func pairedMachines(d *db.DB) (out []pairedMachine, err error) {
+	peers, err := d.Peers()
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range peers {
 		m, _, err := d.KnownMachine(p.Machine)
 		if err != nil {
 			return nil, err
 		}
 		if m.PublicKey != "" && !m.Removed {
-			out = append(out, view.MachineStatusOf(p, m.Name, lacks[p.Machine], now))
+			out = append(out, pairedMachine{p, m.Name})
 		}
 	}
 	return out, nil

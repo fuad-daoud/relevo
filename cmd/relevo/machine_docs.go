@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/pairing"
+	"github.com/fuad-daoud/relevo/internal/relevo"
 	"github.com/fuad-daoud/relevo/internal/view"
 )
 
@@ -119,4 +121,52 @@ type MachineRemoveDoc struct {
 
 func machineRemoveDocOf(g pairing.Gone) MachineRemoveDoc {
 	return MachineRemoveDoc{ID: g.ID, Name: g.Name, Revoke: serverCommands(g.Servers, "relevo serve revoke "+string(g.Client))}
+}
+
+// MachineCollectDoc is `machine collect --json`, one row for each server or machine asked.
+type MachineCollectDoc struct {
+	Sources []MachineCollected `json:"sources"`
+}
+
+// MachineCollected is what became of the old rounds of one source. Held were given up, so that
+// it may delete them. Waiting are here, and stay there until the machines of waiting_for have
+// them too. Error is why it was not asked to the end.
+type MachineCollected struct {
+	Name       string                  `json:"name"`
+	Held       int                     `json:"held"`
+	Waiting    int                     `json:"waiting"`
+	WaitingFor []string                `json:"waiting_for"`
+	Left       []MachineCollectLeft    `json:"left"`
+	Problems   []MachineCollectProblem `json:"problems"`
+	Error      string                  `json:"error"`
+}
+
+// MachineCollectLeft is how many rounds are not this machine's to take, for one reason.
+type MachineCollectLeft struct {
+	Reason string `json:"reason"`
+	Rounds int    `json:"rounds"`
+}
+
+// MachineCollectProblem is a round that could not be taken.
+type MachineCollectProblem struct {
+	Binding string `json:"binding"`
+	Round   int    `json:"round"`
+	Reason  string `json:"reason"`
+}
+
+func machineCollectedOf(name string, got relevo.HistoryCollected, err error) MachineCollected {
+	out := MachineCollected{
+		Name: name, Held: got.Held, Waiting: got.Waiting, WaitingFor: append([]string{}, got.WaitingFor...),
+		Left: []MachineCollectLeft{}, Problems: []MachineCollectProblem{},
+	}
+	for _, reason := range slices.Sorted(maps.Keys(got.Left)) {
+		out.Left = append(out.Left, MachineCollectLeft{Reason: reason, Rounds: got.Left[reason]})
+	}
+	for _, p := range got.Problems {
+		out.Problems = append(out.Problems, MachineCollectProblem{Binding: p.Binding, Round: p.Round, Reason: p.Reason})
+	}
+	if err != nil {
+		out.Error = err.Error()
+	}
+	return out
 }

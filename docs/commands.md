@@ -192,8 +192,9 @@
   `relevo mastermind list [--json]`; `relevo mastermind rename <id|name> <new-name>`;
   `relevo mastermind forget <id|name>` — register this MasterMind, or list, rename
   or forget its records.
-- `relevo machine list|invite|join|rename|remove|renew` — pair the machines of one owner, list,
-  rename or remove them, or make this one a new one. See [Your machines](machines.md).
+- `relevo machine list|invite|join|collect|rename|remove|renew` — pair the machines of one owner,
+  list, rename or remove them, bring home what a server held before the conversion, or make this
+  one a new one. See [Your machines](machines.md).
 - `relevo doctor` — preflight check: plugin, daemon, harness binaries, roles
   and the database. See [First run on a clean machine](../README.md#first-run-on-a-clean-machine).
 - `relevo convert [--state DIR] [--leave-unsent] [--set-aside] [--json]` — convert an

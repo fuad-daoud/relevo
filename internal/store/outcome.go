@@ -210,17 +210,19 @@ func lastBuilderToken(events []LogEntry, actor string, inRound func(int) bool) s
 // rounds inRound accepts that names the builder actor plays. A consult pick
 // names another actor's builder and is skipped; the switch kind also carries
 // nudges and failed switches, which name no one and must not erase the
-// builder an earlier entry named.
+// builder an earlier entry named. Neither may an entry of an earlier round that stands
+// behind it: a log can have words of an old round added to its end.
 func lastBuilderEntry(events []LogEntry, actor string, inRound func(int) bool) (tok, note string, ok bool) {
+	of := 0
 	for _, e := range events {
-		if !inRound(e.Round) || (e.Kind != KindPick && e.Kind != KindSwitch) {
+		if !inRound(e.Round) || e.Round < of || (e.Kind != KindPick && e.Kind != KindSwitch) {
 			continue
 		}
 		if e.Kind == KindPick && isOtherActorPick(e.Note, actor) {
 			continue
 		}
 		if named := parseBuilderNote(e.Kind, e.Note); named != "" {
-			tok, note, ok = named, e.Note, true
+			tok, note, ok, of = named, e.Note, true, e.Round
 		}
 	}
 	return tok, note, ok

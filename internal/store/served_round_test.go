@@ -18,7 +18,7 @@ import (
 func confirmServed(t *testing.T, s *Store, name string, round int) {
 	t.Helper()
 	if err := s.WithLock(func(tx *Tx) error {
-		return tx.ConfirmRound(bindingRow(t, s, name).ID, round, "hash", []string{"m1"}, 1, time.Now())
+		return tx.ConfirmRound(bindingRow(t, s, name).ID, round, "hash", time.Now())
 	}); err != nil {
 		t.Fatalf("ConfirmRound: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestARemovedBindingsRoundsWaitAndThenGo(t *testing.T) {
 	if err := purge(); !errors.Is(err, db.ErrNotPurgeable) {
 		t.Errorf("purge before the confirmation = %v, want a refusal", err)
 	}
-	confirm := func(tx *Tx) error { return tx.ConfirmRound(id, 1, "h", []string{"m1"}, 1, time.Now()) }
+	confirm := func(tx *Tx) error { return tx.ConfirmRound(id, 1, "h", time.Now()) }
 	if err := s.WithLock(confirm); err != nil {
 		t.Fatal(err)
 	}

@@ -497,6 +497,7 @@ func filledManifest() Manifest {
 		Files: []ManifestFile{{
 			Name: "002-report.md", Hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", MTime: fixedTime,
 		}},
+		Old:         json.RawMessage(`{"old_row":null}`),
 		Commits:     []string{"3333444455556666777788889999000011112222"},
 		DirtyCommit: "4444555566667777888899990000111122223333",
 	}
@@ -557,9 +558,7 @@ var protoCases = []protoTypeCase{
 	{"HandedOver", *filledHandedOver(), func() any { return new(HandedOver) }},
 	{"UnconfirmedRound", filledUnconfirmedRounds().Rounds[0], func() any { return new(UnconfirmedRound) }},
 	{"UnconfirmedRounds", filledUnconfirmedRounds(), func() any { return new(UnconfirmedRounds) }},
-	{"ConfirmRequest", ConfirmRequest{
-		Manifest: filledManifest().Files[0].Hash, HeldBy: []string{"01MACHINE00000000000000000"}, Machines: 1,
-	}, func() any { return new(ConfirmRequest) }},
+	{"ConfirmRequest", ConfirmRequest{Manifest: filledManifest().Files[0].Hash}, func() any { return new(ConfirmRequest) }},
 }
 
 func TestContractProtoShapes(t *testing.T) {

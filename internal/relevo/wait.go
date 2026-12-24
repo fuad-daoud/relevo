@@ -66,11 +66,14 @@ const (
 	WaitTimeout = 124
 )
 
+// lastReportEntry is the newest report of a round. What a server had of it stands behind the
+// binding's own, which names the file here, so it counts only where there is no other.
 func lastReportEntry(entries []store.LogEntry, round int) (store.LogEntry, bool) {
 	var last store.LogEntry
 	found := false
 	for _, e := range entries {
-		if e.Round == round && e.Direction == store.DirToMasterMind && e.Kind == store.KindReport {
+		if e.Round == round && e.Direction == store.DirToMasterMind && e.Kind == store.KindReport &&
+			(!found || e.Route != store.RouteCollected) {
 			last, found = e, true
 		}
 	}

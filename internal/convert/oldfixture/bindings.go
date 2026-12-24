@@ -67,7 +67,7 @@ func (b Binding) Rows(t testing.TB) []Row {
 			"origin": b.Machine, "writer": b.Machine}, b.History))
 		for _, n := range b.Rounds {
 			rows = append(rows, Row{"round", map[string]any{"id": roundID(n), "binding_id": b.HistoryID, "number": n,
-				"started_at": created, "outcome": "done"}})
+				"started_at": created, "outcome": "reported"}})
 		}
 	}
 	live, copied := 0, 0

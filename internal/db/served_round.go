@@ -4,29 +4,31 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 )
 
-// ServedRound is one round a server holds for a client, and who has confirmed it.
+// HistoryNeeds is the Needs of a round that a server held before its data was converted. Any
+// client of the server may collect such a round, see HistoryRounds.
+const HistoryNeeds = 2
+
+// ServedRound is one round a server holds for a client, and whether that has all of it.
 type ServedRound struct {
 	BindingID string
 	Number    int
 	ClosedAt  time.Time
-	// Manifest is the hash the machines in ConfirmedBy confirmed.
+	// Manifest is the hash that was confirmed.
 	Manifest string
-	// ConfirmedAt is when enough machines held all of the round, nil until then, and
-	// nil again when anything of the round changed afterwards.
+	// ConfirmedAt is when a machine said that every machine of its owner holds all of the
+	// round, nil until then, and nil again when anything of the round changed afterwards.
 	ConfirmedAt *time.Time
-	ConfirmedBy []string
-	// Needs is how many machines must hold the round before it may be deleted.
+	// Needs is HistoryNeeds or 1, and counts nothing.
 	Needs int
 }
 
-const servedRoundCols = `s.binding_id, s.number, s.closed_at, s.manifest, s.confirmed_at, s.confirmed_by, s.needs`
+const servedRoundCols = `s.binding_id, s.number, s.closed_at, s.manifest, s.confirmed_at, s.needs`
 
-func (r *ServedRound) targets(by *string) []any {
-	return []any{&r.BindingID, &r.Number, textTime{&r.ClosedAt}, &r.Manifest, textTimePtr{&r.ConfirmedAt}, orEmpty{by}, &r.Needs}
+func (r *ServedRound) targets() []any {
+	return []any{&r.BindingID, &r.Number, textTime{&r.ClosedAt}, &r.Manifest, textTimePtr{&r.ConfirmedAt}, &r.Needs}
 }
 
 // ServedRounds returns the rounds a server holds of one binding, ascending.
@@ -36,21 +38,15 @@ func (d *DB) ServedRounds(bindingID string) ([]ServedRound, error) {
 	if err != nil {
 		return nil, fmt.Errorf("db: served rounds of %s: %w", bindingID, mapBusy(err))
 	}
-	out, err := collectRows(rows, func(s rowScanner) (ServedRound, error) {
-		var r ServedRound
-		var by string
-		err := s.Scan(r.targets(&by)...)
-		r.ConfirmedBy = strings.Fields(by)
-		return r, err
-	})
+	out, err := collectRows(rows, func(s rowScanner) (r ServedRound, err error) { return r, s.Scan(r.targets()...) })
 	if err != nil {
 		return nil, fmt.Errorf("db: served rounds of %s: %w", bindingID, mapBusy(err))
 	}
 	return out, nil
 }
 
-// WaitingRound is a served round not enough machines have confirmed, with what a
-// person and the client need to know of its binding.
+// WaitingRound is a served round that nobody has confirmed, with what a person and the
+// client need to know of its binding.
 type WaitingRound struct {
 	ServedRound
 	Name                string
@@ -64,20 +60,21 @@ type WaitingRound struct {
 // WaitingRounds returns owner's unconfirmed rounds, the one that closed first first,
 // whether their binding is still live or not.
 func (d *DB) WaitingRounds(owner string) ([]WaitingRound, error) {
+	return d.waitingRounds(`b.owner = ? ORDER BY s.closed_at ASC, s.binding_id ASC, s.number ASC`, owner)
+}
+
+func (d *DB) waitingRounds(where string, args ...any) ([]WaitingRound, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(), `SELECT `+servedRoundCols+`,
 			b.name, b.link_machine, b.link_id, b.removed_at IS NOT NULL,
 			(SELECT SUM(bytes) FROM round_file f WHERE f.binding_id = s.binding_id AND f.round = s.number)
 		FROM served_round s JOIN binding b ON b.id = s.binding_id
-		WHERE b.machine = ? AND b.owner = ? AND s.confirmed_at IS NULL
-		ORDER BY s.closed_at ASC, s.binding_id ASC, s.number ASC`, d.machine, owner)
+		WHERE b.machine = ? AND s.confirmed_at IS NULL AND `+where, append([]any{d.machine}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("db: unconfirmed rounds: %w", mapBusy(err))
 	}
 	out, err := collectRows(rows, func(s rowScanner) (WaitingRound, error) {
 		var r WaitingRound
-		var by string
-		err := s.Scan(append(r.targets(&by), &r.Name, &r.LinkMachine, &r.LinkID, &r.Removed, orZero[int64]{&r.Bytes})...)
-		r.ConfirmedBy = strings.Fields(by)
+		err := s.Scan(append(r.targets(), &r.Name, &r.LinkMachine, &r.LinkID, &r.Removed, orZero[int64]{&r.Bytes})...)
 		return r, err
 	})
 	if err != nil {
@@ -93,19 +90,14 @@ func (d *DB) RemovedServed(owner string) ([]Binding, error) {
 		machineScope+` AND owner = ? AND owner <> '' AND removed_at IS NOT NULL ORDER BY removed_at ASC`, d.machine, owner)
 }
 
-// ServedConfirm records which machines hold the round that manifest names, and how
-// many have to. The round counts as confirmed once that many do.
-func (t *Tx) ServedConfirm(bindingID string, number int, manifest string, heldBy []string, needs int, at time.Time) error {
-	var confirmedAt *time.Time
-	if needs < 1 || manifest == "" {
-		return fmt.Errorf("db: confirm round %d of %s: no manifest or nobody to wait for: %w", number, bindingID, ErrInvalid)
+// ServedConfirm records that the client holds the round that manifest names, wherever its
+// owner wants it to be held.
+func (t *Tx) ServedConfirm(bindingID string, number int, manifest string, at time.Time) error {
+	if manifest == "" {
+		return fmt.Errorf("db: confirm round %d of %s: no manifest: %w", number, bindingID, ErrInvalid)
 	}
-	if len(heldBy) >= needs {
-		confirmedAt = &at
-	}
-	res, err := t.exec(`UPDATE served_round SET manifest = ?, confirmed_at = ?, confirmed_by = ?, needs = ?
-		WHERE binding_id = ? AND number = ?`,
-		manifest, timeOrNull(confirmedAt), nullIfEmpty(strings.Join(heldBy, " ")), needs, bindingID, number)
+	res, err := t.exec(`UPDATE served_round SET manifest = ?, confirmed_at = ? WHERE binding_id = ? AND number = ?`,
+		manifest, formatTime(at), bindingID, number)
 	if err != nil {
 		return fmt.Errorf("db: confirm round %d of %s: %w", number, bindingID, mapBusy(err))
 	}
@@ -115,10 +107,10 @@ func (t *Tx) ServedConfirm(bindingID string, number int, manifest string, heldBy
 	return nil
 }
 
-// ServedUnconfirm takes back what machines confirmed of a round that has changed
-// since: what they hold is not the round any more.
+// ServedUnconfirm takes back the confirmation of a round that has changed since: what the
+// client holds is not the round any more.
 func (t *Tx) ServedUnconfirm(bindingID string, number int) error {
-	if _, err := t.exec(`UPDATE served_round SET manifest = '', confirmed_at = NULL, confirmed_by = NULL
+	if _, err := t.exec(`UPDATE served_round SET manifest = '', confirmed_at = NULL
 		WHERE binding_id = ? AND number = ? AND (manifest <> '' OR confirmed_at IS NOT NULL)`, bindingID, number); err != nil {
 		return fmt.Errorf("db: round %d of %s is not confirmed any more: %w", number, bindingID, mapBusy(err))
 	}

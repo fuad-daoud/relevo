@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,11 +22,14 @@ type CollectedRound struct {
 	// RecordID is this machine's own binding, live or not.
 	RecordID string
 	Round    int
+	ClosedAt time.Time
 	// Row is the round as the server's history has it, nil when it has none.
 	Row   *db.Round
 	Files []db.RoundFile
 	// Events are the round's log entries on the server, in order.
 	Events []json.RawMessage
+	// Old is set for a round from before the conversion.
+	Old *OldRound
 	// Manifest is everything the server said of the round. It is kept as a file beside
 	// the others, as this machine's own entries may say less.
 	Manifest []byte
@@ -35,6 +39,28 @@ type CollectedRound struct {
 const collectedManifest = "server-round.json"
 
 var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// HasCollected reports whether everything the server had of a round was taken before. It
+// needs no more of c than says which round that is.
+func (s *Store) HasCollected(c CollectedRound) (bool, error) {
+	files, err := s.SavedFiles(c.RecordID)
+	return slices.ContainsFunc(files, func(f db.RoundFile) bool { return f.Name == c.manifestName() }), err
+}
+
+// manifestName is the file that keeps the manifest. Several records of a server can be of one
+// old round here, and each has its own.
+func (c CollectedRound) manifestName() string {
+	name := fmt.Sprintf("%03d-%s", c.Round, collectedManifest)
+	if c.Old != nil {
+		name = strings.TrimSuffix(name, ".json") + "-" + c.Old.RecordID + ".json"
+	}
+	return name
+}
+
+// isManifest reports whether a file of a round keeps a manifest of it.
+func isManifest(name string, round int) bool {
+	return strings.HasPrefix(name, fmt.Sprintf("%03d-%s", round, strings.TrimSuffix(collectedManifest, ".json")))
+}
 
 // CheckRoundFile refuses a file of another machine's that could lead out of the round
 // or of the files folder by its name or its hash. It takes every name that diskFiles
@@ -89,7 +115,8 @@ func (s *Store) Arriving(hash string, size int64) (*filestore.Partial, error) {
 //
 // This machine's own file of a name stays what it is. One of the server's with other
 // contents is kept beside it. The same goes for its own log: only a binding that is here
-// for nothing but what it collects takes the server's.
+// for nothing but what it collects takes the server's. A round with Old is merged into the
+// one here instead, see mergedFiles and mergedLog, and fills the columns that one has empty.
 func (t *Tx) TakeRound(c CollectedRound) error {
 	d, err := t.s.dbForWrite()
 	if err != nil {
@@ -118,29 +145,30 @@ func (t *Tx) TakeRound(c CollectedRound) error {
 	if err != nil {
 		return err
 	}
-	own := make(map[string]string, len(rows))
+	own := make(map[string]db.RoundFile, len(rows))
 	for _, row := range rows {
-		own[row.Name] = row.Hash
+		own[row.Name] = row
 	}
 	hash, size, err := files.Put(bytes.NewReader(c.Manifest))
 	if err != nil {
 		return err
 	}
-	take := []db.RoundFile{{
-		Name: fmt.Sprintf("%03d-%s", c.Round, collectedManifest), Round: c.Round, Hash: hash, Bytes: size, MTime: time.Now(),
-	}}
-	for _, f := range c.Files {
-		if have, ok := own[f.Name]; ok {
-			if have == f.Hash {
-				continue
-			}
-			f.Name = besideOwn(f.Name)
-		}
-		take = append(take, f)
+	var take []db.RoundFile
+	if name := c.manifestName(); own[name].Hash != hash {
+		take = append(take, db.RoundFile{Name: name, Round: c.Round, Hash: hash, Bytes: size, MTime: time.Now()})
 	}
-	log, err := t.s.adoptedLog(d, held, c)
+	theirs, log, err := t.s.addedBy(d, held, files, own, c)
 	if err != nil {
 		return err
+	}
+	take = append(take, theirs...)
+	row := c.Row
+	if row == nil {
+		if row, err = c.rowOf(held.Binding); err != nil {
+			return err
+		}
+	} else if !db.ValidOutcome(row.Outcome) {
+		return fmt.Errorf("round %d: outcome %q: %w", c.Round, row.Outcome, db.ErrInvalid)
 	}
 	return d.Tx(func(tx *db.Tx) error {
 		if log != nil {
@@ -148,8 +176,52 @@ func (t *Tx) TakeRound(c CollectedRound) error {
 				return err
 			}
 		}
-		return tx.RoundTake(c.RecordID, c.Round, c.Row, take)
+		if err := tx.RoundTake(c.RecordID, c.Round, row, take); err != nil || c.Old == nil || c.Row == nil {
+			return err
+		}
+		own, err := rowOfRound(tx, c.RecordID, c.Round)
+		if err != nil {
+			return err
+		}
+		return tx.BindingSave(db.BindingWrite{Binding: db.Binding{ID: c.RecordID}, Rounds: []db.Round{filledRow(*own, *row)}})
 	})
+}
+
+// rowOfRound returns the row of a round, nil when it has none.
+func rowOfRound(tx *db.Tx, recordID string, round int) (*db.Round, error) {
+	rows, err := tx.Rounds(recordID)
+	if i := slices.IndexFunc(rows, func(r db.Round) bool { return r.Number == round }); i >= 0 {
+		return &rows[i], err
+	}
+	return nil, err
+}
+
+// addedBy returns the server's files under the names they get here, and what its log adds.
+func (s *Store) addedBy(d *db.DB, held ArchivedBinding, files *filestore.Store, own map[string]db.RoundFile, c CollectedRound) ([]db.RoundFile, *db.BindingWrite, error) {
+	if c.Old != nil {
+		onDisk, err := s.diskNames(d, held, c.Round)
+		if err != nil {
+			return nil, nil, err
+		}
+		theirs, err := mergedFiles(files, own, onDisk, c)
+		if err != nil {
+			return nil, nil, err
+		}
+		log, err := s.mergedLog(d, held, c)
+		return theirs, log, err
+	}
+	var theirs []db.RoundFile
+	for _, f := range c.Files {
+		if have, ok := own[f.Name]; ok {
+			if have.Hash == f.Hash {
+				continue
+			}
+			f.Name = besideOwn(f.Name)
+		}
+		theirs = append(theirs, f)
+	}
+	log, err := s.adoptedLog(d, held, c)
+	return theirs, log, err
 }
 
 // adoptedLog is what a round adds to a binding that was made here only to collect it, nil
@@ -159,7 +231,7 @@ func (t *Tx) TakeRound(c CollectedRound) error {
 // rounds need not come in their order.
 func (s *Store) adoptedLog(d *db.DB, held ArchivedBinding, c CollectedRound) (*db.BindingWrite, error) {
 	b := held.Binding
-	if b.Link == nil || b.Link.ID != held.RecordID {
+	if !madeFor(held, d.Machine()) {
 		return nil, nil
 	}
 	b.Round = max(b.Round, c.Round)
