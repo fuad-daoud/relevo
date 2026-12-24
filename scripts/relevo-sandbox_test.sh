@@ -830,7 +830,7 @@ SQL
 	# The folder of a relevo that runs is refused, before anything is made and again after
 	# the copy, and its locks are not touched. One that starts during the copy is a tar that
 	# leaves a reader of the database behind. The copy calls tar more than once, so only the
-	# first one does it.
+	# first one that reads the folder does it: those run one after the other.
 	exec 8<"$old/relevo.db"
 	refuses 'old data in use is refused' 'is in use' \
 		sh "$script" create old2 "$nb" --old-data "$old"
@@ -838,7 +838,9 @@ SQL
 	mkdir "$root/tarbin"
 	cat > "$root/tarbin/tar" <<STUB
 #!/bin/sh
-if mkdir "$root/reader" 2>/dev/null; then
+case " \$* " in *' -cf '*) first=\$([ -e "$root/reader" ] || echo yes) ;; *) first= ;; esac
+if [ -n "\$first" ]; then
+	mkdir "$root/reader"
 	exec 9<"$old/relevo.db"
 	sleep 600 >/dev/null 2>&1 &
 	echo \$! > "$root/reader/pid"
