@@ -341,7 +341,8 @@ waits() {
 }
 # The client's binding is at its fourth round. The first two have rows, and the third is in the
 # log alone.
-cp "$root/one/"relevo*.db "$root/one/installation.json" "$(state one)/"
+cp "$root/one/"relevo*.db "$(state one)/"
+sed 's/"id":"[^"]*"/"id":"m"/' "$root/one/installation.json" >"$(state one)/installation.json"
 sqlite3 -batch -bail "$(state one)/relevo.db" >/dev/null <<SQL
 .dbconfig enable_trigger off
 INSERT INTO binding_record (id, owner, name, state, round, cwd, record_json, created_at, updated_at, writer) VALUES
@@ -374,6 +375,11 @@ waits no 'DELETE FROM binding_event' 'DELETE FROM served_round WHERE number = 3'
 waits no '' "UPDATE served_round SET confirmed_at = '2026-01-05T00:00:00.000Z' WHERE number = 2"
 waits no '' 'UPDATE served_round SET needs = 1 WHERE number = 2'
 waits yes "UPDATE binding_record SET owner = ''" 'DELETE FROM served_round'
+# A round of another server is that one's to offer, and here it only came with cloud sync.
+of_other="UPDATE binding_record SET writer = 'o' WHERE id = 'b1'; UPDATE binding SET writer = 'o' WHERE id = 'h1'"
+waits yes "$of_other" 'DELETE FROM served_round'
+waits yes "$of_other" "UPDATE binding SET machine = 'o'"
+[ "$(cat "$root/served")" = '[]' ] || wrong "it wants the rounds of another server: $(cat "$root/served")"
 # A row can say that its round is open, although the server closed a later one.
 stays() { [ "$(python3 -c 'import json, sys; print(*[r[1] for r in json.load(sys.stdin) if not r[5] and r[3] == "b9"])' <"$root/served")" = "$1" ] || wrong "of the rounds that nothing ended it names not $1: $(cat "$root/served")"; }
 open_2="UPDATE round SET closed_at = NULL, outcome = 'open' WHERE id = 'r2'"

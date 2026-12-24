@@ -665,7 +665,8 @@ def owed(state):
     binding and their number, with its name. Its document says up to which one the server closed
     them. Where it does not, only the one that the binding is at is open. A round whose row does
     not say when it closed, or that has none, is closed when the log says how it ended. The second
-    result are those of which neither does."""
+    result are those of which neither does. What cloud sync brought of another server's rounds
+    is not among them: that server offers them itself."""
     old, self_id = Old(state), self_of(state)
     names = {row['id']: named(row, self_id) for row in old.each('binding', ['id'])}
     rows_of, logged, ended = (collections.defaultdict(kind) for kind in (dict, set, set))
@@ -678,7 +679,7 @@ def owed(state):
                 ended[row['record_id']].add(row['round'])
     out, unsaid = {}, {}
     for row in old.each('binding_record', ['id']):
-        if not row['owner']:
+        if not row['owner'] or (row['writer'] or row['origin'] or self_id) != self_id:
             continue
         doc, has = json.loads(row['record_json']), rows_of[named(row, self_id)]
         last = (doc.get('serve') or {}).get('closed_round') or 0
@@ -691,10 +692,10 @@ def owed(state):
 
 
 def served(state):
-    folder = os.path.join(state, STORES)
+    folder, (old, unsaid) = os.path.join(state, STORES), owed(state)
     names = {(r['binding_id'], r['number']): (r['name'], r['link_id']) for r in rows(stores(folder), """SELECT s.binding_id, s.number,
-        b.name, b.link_id FROM served_round s JOIN binding b ON b.id = s.binding_id WHERE s.needs = 2 AND s.confirmed_at IS NULL""")}
-    old, unsaid = owed(state)
+        b.name, b.link_id FROM served_round s JOIN binding b ON b.id = s.binding_id
+        WHERE s.needs = 2 AND s.confirmed_at IS NULL AND b.machine = ?""", self_of(state))}
     left_out = sorted(old.keys() - names.keys())
     if left_out:
         sys.exit('%d of %d closed rounds of clients do not wait to be collected, such as round %d of %s (%s)'
