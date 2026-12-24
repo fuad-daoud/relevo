@@ -65,6 +65,56 @@ not `shell`:
 relevo status
 ```
 
+## Old data
+
+```
+scripts/relevo-sandbox.sh create rehearse --old-data <dir>
+```
+
+`--old-data` puts a copy of the state folder of relevo v0.27.3 into the sandbox: the
+databases `relevo.db` and `relevo-local.db`, `installation.json`, and the folders of
+bindings, chains and a server. The first command inside the sandbox converts it. It
+needs `sqlite3`.
+
+The folder is only read. `create` refuses it when a process has a file in it open,
+before the copy and again after it, and never takes one of its locks. Copy the folder
+of a relevo that runs somewhere else first, with that relevo stopped.
+
+What the data could open is taken out before anything of relevo opens the copy:
+
+| Taken out or left behind | What it opens |
+| --- | --- |
+| every secret: the client key, the certificate and key of a served machine, the keys of the cloud store | servers, the cloud store |
+| the sections `servers`, `accounts` and `sync`, and what this machine added to them | servers, harness logins, the cloud store |
+| every earlier version of the settings, which holds those sections too | the same, after a revert |
+| the settings files that relevo once imported, the list of servers among them | servers, harness logins |
+| `planners/`, the newer stores, the copy that cloud sync kept, links | logins, and folders outside the sandbox |
+| `.worktrees/`, a server's too | real repositories |
+
+No harness login, no agent definition and none of your settings is copied into such a
+sandbox either, so no harness in it can do work until you log one in.
+
+The bindings still name their repositories and worktrees by the absolute path, and a
+round that was open names its process. Where those are on the same machine, relevo in
+the sandbox can reach them: do not run `done`, `unbind`, `stop` or a daemon there on
+the data of a machine whose worktrees you still need. `pair` starts a daemon that stays,
+so pair such a sandbox only on another machine or as another user.
+
+Two sandboxes made from one folder are the same machine to relevo. Run
+`relevo machine renew --yes` in one of them before you pair them.
+
+## Two machines
+
+```
+scripts/relevo-sandbox.sh create one
+scripts/relevo-sandbox.sh create two
+scripts/relevo-sandbox.sh pair one two
+```
+
+`pair` names the machine of each sandbox after the sandbox, starts a daemon in each,
+and pairs them over a port on 127.0.0.1. It returns when both have the same data.
+`destroy` stops the daemon of a sandbox.
+
 ## The guard line
 
 `RELEVO_SANDBOX` is set iff the exports above are in force, so a script that

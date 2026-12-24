@@ -312,6 +312,10 @@ type Binding struct {
 	// ends all but the halt. They are this machine's work, so no other machine reads them.
 	OwedChain  *OwedChainClose `json:"owed_chain,omitempty"`
 	OwedRepair int             `json:"owed_repair,omitempty"`
+	// OwedVerify is the diff that the reviewer of the previous round is still to be asked
+	// about, "" when none is owed. It is owed as those two are, but a stop leaves it: it
+	// checks work that is done.
+	OwedVerify string `json:"owed_verify,omitempty"`
 
 	RoundSwitches int `json:"round_switches,omitempty"`
 
@@ -481,6 +485,12 @@ func (b Binding) WithoutHalt() Binding {
 	b.HaltAt = time.Time{}
 	b.HaltNotifiedRound = 0
 	b.RemoteHaltKind = ""
+	return b
+}
+
+// WithoutOwedSteps is b owing nothing more of what was to follow its last close.
+func (b Binding) WithoutOwedSteps() Binding {
+	b.OwedChain, b.OwedRepair, b.OwedVerify = nil, 0, ""
 	return b
 }
 

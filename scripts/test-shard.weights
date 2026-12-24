@@ -2,6 +2,8 @@
 # Generated from one leg's logs (ubuntu/stable shards, not macOS).
 # Regenerate with:
 #   scripts/test-shard-weights.sh <shard-0.log> <shard-1.log> <shard-2.log> > scripts/test-shard.weights
+# internal/machinesync and internal/pairing are not from such a log: they are the times of a
+# race run on another machine, scaled by what internal/config took there and takes here.
 cmd/relevo 138
 internal/account 1
 internal/agentsrc 1
@@ -28,9 +30,10 @@ internal/hlc 1
 internal/installation 1
 internal/jsonshape 1
 internal/keys 1
+internal/machinesync 302
 internal/mastermind 6
 internal/mcp 43
-internal/pairing 3
+internal/pairing 141
 internal/patch 1
 internal/pathscope 1
 internal/policy 1

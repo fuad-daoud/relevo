@@ -143,6 +143,7 @@ owed_chain.stopped
 owed_halt.round
 owed_halt.text
 owed_repair
+owed_verify
 owner
 planner.agent_name
 planner.kind

@@ -28,10 +28,12 @@ import (
 const killServed = "served reviewer"
 
 // killChain is a builder whose two rounds a chain sends, and killRegate a builder whose
-// failing check buys it a repair round: their close owes what follows it.
+// failing check buys it a repair round, and killVerify one whose round a reviewer is to
+// check: their close owes what follows it.
 const (
 	killChain  = "chain builder"
 	killRegate = "builder with a repair"
+	killVerify = "builder with a verify"
 )
 
 // The state folder a re-executed test binary works on, the step it dies at, 0 for one that
@@ -47,15 +49,16 @@ const (
 // whole, and the next process must get the round to the same end. A reader's round is
 // another case, because its close changes the working copy of its output after it is saved,
 // and so is a round of a server, because its close holds all that the server tells of it.
-// So are a chain's round and a round whose check fails: their close is saved before the
-// chain moves on or the repair round starts, and the next process must do that once.
+// So are a chain's round, a round whose check fails and one that a reviewer is to check:
+// their close is saved before the chain moves on, the repair round starts or the reviewer
+// does, and the next process must do that once.
 func TestKillAtEveryStepOfSavingARound(t *testing.T) {
 	if dir := os.Getenv(killDirEnv); dir != "" {
 		workUntilKilled(t, dir, os.Getenv(killActorEnv))
 		return
 	}
 	t.Parallel()
-	for _, actor := range []string{"builder", "reviewer", killServed, killChain, killRegate} {
+	for _, actor := range []string{"builder", "reviewer", killServed, killChain, killRegate, killVerify} {
 		t.Run(actor, func(t *testing.T) {
 			t.Parallel()
 			killAtEveryStep(t, actor)
@@ -69,7 +72,7 @@ func killAtEveryStep(t *testing.T, actor string) {
 		t.Fatalf("a child that is not killed did not get to the end: %v", names)
 	}
 	phases := []string{"start", "close", "late"}
-	if actor != "builder" {
+	if actor != "builder" && actor != killVerify {
 		phases = phases[:2] // its round closes when nothing can come late
 	}
 	for _, phase := range phases {
@@ -103,6 +106,8 @@ func killAtEveryStep(t *testing.T, actor string) {
 				w.requireChainDone(t)
 			case killRegate:
 				w.requireRepaired(t)
+			case killVerify:
+				w.requireVerified(t)
 			default:
 				w.requireFinished(t, actor)
 			}
@@ -121,6 +126,10 @@ func killRuntime(t *testing.T, dir, actor string) Runtime {
 		rt.Policy.ArtifactMaxMB, rt.Remote = &mb, stoppedOverTheCap()
 	case killChain:
 		rt.Registry = rolesFileRegistry(t, rt.Candidates, rt.Policy, chainRows())
+	case killVerify:
+		rt.Git = verifyTrees{&fakeGit{headCommitID: "head1"}}
+		rt.Candidates = candidateSet(t, testTwoReviewerJSON)
+		rt.Policy.Order = map[string][]string{"reviewer": {testClaudeRef}}
 	}
 	return rt
 }
@@ -225,11 +234,16 @@ func (w *toldWorld) workThrough(t *testing.T, dir, actor string, phase func(stri
 	if err := os.WriteFile(plan, []byte("do it"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	role, opts := actor, SendOptions{}
+	if actor == killVerify {
+		role, opts.Verify = "builder", ptr(true)
+		w.survivors(t)
+	}
 
 	phase("start")
 	_, err := w.rt.Store.Load("webshop")
 	if errors.Is(err, store.ErrNotFound) {
-		_, err = Bind(ctx, w.rt, BindOptions{Name: "webshop", Role: actor, Candidate: testClaudeRef, MasterMindID: testMasterMindName, CWD: "/repo", NoGate: true})
+		_, err = Bind(ctx, w.rt, BindOptions{Name: "webshop", Role: role, Candidate: testClaudeRef, MasterMindID: testMasterMindName, CWD: "/repo", NoGate: true})
 	}
 	if err != nil {
 		t.Fatalf("Bind: %v", err)
@@ -240,7 +254,7 @@ func (w *toldWorld) workThrough(t *testing.T, dir, actor string, phase func(stri
 	report := reportPathFor(w.rt, first)
 	// Only a runner writes a report, so one that is there says the round was started.
 	if _, err := os.Stat(report); err != nil && b.Round == 1 && b.Builder.PID == 0 {
-		if _, err := Send(ctx, w.rt, "webshop", plan, SendOptions{}); err != nil {
+		if _, err := Send(ctx, w.rt, "webshop", plan, opts); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 		b = w.webshop(t)

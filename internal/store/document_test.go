@@ -34,6 +34,7 @@ var bindingSides = map[string][]string{
 		consults.id consults.actor consults.round consults.state consults.spawned_at consults.nudged_at consults.note`),
 	"local": strings.Fields(`
 		cwd worktree repo planner gate_run check_run abandoned_sessions owed_chain owed_repair
+		owed_verify
 		repo_ref.common_dir serve.bare_repo last_verdict.findings
 		consults.endpoint consults.ask_path consults.findings_path
 		runner.agent_name runner.pane_id runner.session_id runner.pid runner.started_at runner.log_path

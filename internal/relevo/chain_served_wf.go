@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
@@ -73,11 +74,12 @@ func servedChainEngineCreate(ctx context.Context, rt Runtime, plan ServedChainPl
 			return err
 		}
 		saved, err := tx.Chain(row.Name)
-		if err != nil {
-			return err
+		if err == nil {
+			err = chainRunStartActions(ctx, rt, tx, saved, plan.def, start, acts)
 		}
-		if err := chainRunStartActions(ctx, rt, tx, saved, plan.def, start, acts); err != nil {
-			return fmt.Errorf("chain %q started, but plan 1 could not be handed to %s: %w", row.Name, row.Name, err)
+		if err != nil {
+			// No error to the caller, who would take away the worktree of a chain that is saved.
+			slog.Error("served chain not started", "err", chainStartFailedOnceSaved(ctx, rt, tx, row.Name, err))
 		}
 		return nil
 	}); err != nil {

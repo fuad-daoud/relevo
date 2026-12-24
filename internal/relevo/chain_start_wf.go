@@ -382,10 +382,16 @@ type chainPreparedWorkflow struct {
 	remote  bool
 	gate    string
 	unwind  func()
+	// saved is whether the chain is in the store, which then needs all that was made for it.
+	saved bool
+}
+
+func (p chainWFStart) remoteBuilder() bool {
+	return len(p.placements) > 0 && !p.placements[chain.MemberBuilder].Local()
 }
 
 func chainBuildStartMembers(ctx context.Context, rt Runtime, opts ChainOptions, plan chainWFStart) ([]store.Binding, chainBase, func(), bool, error) {
-	remote := len(plan.placements) > 0 && !plan.placements[chain.MemberBuilder].Local()
+	remote := plan.remoteBuilder()
 	if remote {
 		synth := chainStartPlan{
 			settings: plan.settings, repo: plan.repo, ticket: plan.ticket,
@@ -510,7 +516,7 @@ func chainPrepareWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pl
 //
 // The row is saved with its first start marked, and the plans are there before it: a
 // relevo that dies after the save leaves a chain that the next one starts from them.
-func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx, prep chainPreparedWorkflow) (ChainResult, error) {
+func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx, prep *chainPreparedWorkflow) (ChainResult, error) {
 	if err := chainCopyPlans(rt, prep.opts.Name, prep.plan.bodies); err != nil {
 		return ChainResult{}, fmt.Errorf("copy the plans of chain %q: %w", prep.opts.Name, err)
 	}
@@ -518,17 +524,18 @@ func chainPersistAndStartWorkflow(ctx context.Context, rt Runtime, tx *store.Tx,
 		chainRemovePlans(rt, prep.opts.Name, len(prep.plan.bodies))
 		return ChainResult{}, err
 	}
-	if err := chainAppendPickNotes(tx, rt, prep.plan.members, prep.plan.resolutions); err != nil {
-		return ChainResult{}, err
-	}
+	prep.saved = true
 	stored, err := chainStoredMembers(rt, prep.plan.members)
+	if err == nil {
+		err = chainAppendPickNotes(tx, rt, prep.plan.members, prep.plan.resolutions)
+	}
+	if err == nil {
+		err = chainRunStartActions(ctx, rt, tx, prep.row, prep.plan.def, prep.start, prep.acts)
+	}
 	if err != nil {
-		return ChainResult{}, err
+		return ChainResult{}, chainStartFailedOnceSaved(ctx, rt, tx, prep.opts.Name, err)
 	}
-	if err := chainRunStartActions(ctx, rt, tx, prep.row, prep.plan.def, prep.start, prep.acts); err != nil {
-		return ChainResult{}, err
-	}
-	return chainStartResult(tx, prep, prep.row, stored), nil
+	return chainStartResult(tx, *prep, prep.row, stored), nil
 }
 
 func chainCreateWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, plan chainWFStart) (ChainResult, error) {
@@ -536,12 +543,19 @@ func chainCreateWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pla
 	if err != nil {
 		return ChainResult{}, err
 	}
+	release := func() {}
+	if !plan.remoteBuilder() {
+		if release, err = holdCut(ctx, rt); err != nil {
+			return ChainResult{}, err
+		}
+	}
+	defer release()
 	prep, err := chainPrepareWorkflow(ctx, rt, opts, plan)
 	if err != nil {
 		return ChainResult{}, err
 	}
 	defer func() {
-		if prep.unwind != nil {
+		if prep.unwind != nil && !prep.saved {
 			prep.unwind()
 		}
 	}()
@@ -549,15 +563,14 @@ func chainCreateWorkflow(ctx context.Context, rt Runtime, opts ChainOptions, pla
 	var res ChainResult
 	if err := rt.Store.WithLock(func(tx *store.Tx) error {
 		var perr error
-		res, perr = chainPersistAndStartWorkflow(ctx, rt, tx, prep)
+		res, perr = chainPersistAndStartWorkflow(ctx, rt, tx, &prep)
 		return perr
 	}); err != nil {
-		if !prep.remote {
+		if !prep.remote && !prep.saved {
 			chainRollback(ctx, rt, plan.repo, prep.rowBase.worktree, prep.rowBase.branch)
 		}
 		return ChainResult{}, err
 	}
-	prep.unwind = nil
 	if prep.remote {
 		if err := chainSendPending(ctx, rt); err != nil {
 			return ChainResult{}, fmt.Errorf("chain %q started, but its remote member could not be handed its round: %w", prep.opts.Name, err)

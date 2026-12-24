@@ -27,7 +27,7 @@ import (
 // remote_bundle_failures, remote_file_failures, check_run,
 // round_closed_baseline_head, builder_pinned, round_cpus, serve's trimpath,
 // progress's resumed_at, cpu_ticks, cpu_ticks_at, the queue wait and
-// wait_bytes, owed_chain and owed_repair) are fields recordFormat never stamps:
+// wait_bytes, owed_chain, owed_repair and owed_verify) are fields recordFormat never stamps:
 // an older relevo that drops
 // abandoned_sessions loses only pending session deletes, one that drops
 // oom_requeue or round_oom_kills loses only oom-kill tracking for in-flight
@@ -39,7 +39,7 @@ import (
 // only the wait word on a queued row. One that drops owed_chain or owed_repair
 // loses only the chain move or the repair round a close owed when its relevo
 // died: the chain waits and the round is not sent, until a person resumes or
-// sends it.
+// sends it. One that drops owed_verify loses only that round's reviewer.
 // None drops archived, which is only in a row that is never written again.
 // One that drops serve's trimpath builds trimmed. One that drops progress's
 // resumed_at, cpu_ticks or cpu_ticks_at loses only the resumed-idle and

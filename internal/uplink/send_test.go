@@ -1647,7 +1647,7 @@ func TestRecordResetsTheRoundForAChainMember(t *testing.T) {
 	st := storetest.New(t)
 	b := haltedRemoteBinding("zen")
 	b.OwedHalt = &store.OwedHalt{Round: 1, Text: "round 1 needs a hand"}
-	b.OwedChain, b.OwedRepair = &store.OwedChainClose{Round: 1, Outcome: "finished"}, 1
+	b.OwedChain, b.OwedRepair, b.OwedVerify = &store.OwedChainClose{Round: 1, Outcome: "finished"}, 1, "none"
 	if err := st.Save(b); err != nil {
 		t.Fatal(err)
 	}
@@ -1698,8 +1698,8 @@ func TestRecordResetsTheRoundForAChainMember(t *testing.T) {
 	if got.OwedHalt != nil {
 		t.Errorf("OwedHalt = %+v, want nil: the re-send answers the halt the marker is about", got.OwedHalt)
 	}
-	if got.OwedChain != nil || got.OwedRepair != 0 {
-		t.Errorf("the re-send still owes %+v and the repair of round %d, want nothing: it takes their place", got.OwedChain, got.OwedRepair)
+	if got.OwedChain != nil || got.OwedRepair != 0 || got.OwedVerify != "" {
+		t.Errorf("the re-send still owes %+v, the repair of round %d and the reviewer of %q, want nothing: it takes their place", got.OwedChain, got.OwedRepair, got.OwedVerify)
 	}
 }
 

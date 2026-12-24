@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/pathscope"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -134,8 +135,8 @@ func runMarkerGateVerdict(ctx context.Context, rt Runtime, tx *store.Tx, b store
 // report: the normal round end.
 func closeMarkedWithReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, reportPath, note, gateSuffix string, rec *store.GateRecord, verdict pathscope.Verdict) (store.Binding, bool, bool, *store.GateRecord, error) {
 	slog.Info("round closed by marker", "binding", b.Name, "round", b.Round)
-	next, err := queueReport(ctx, rt, tx, b, entries, reportPath,
-		fmt.Sprintf("The runner finished round %d. %s", b.Round, closeClause(rt, b, b.Round))+gateSuffix, joinNotes("", note), rec, nil, nil, nil, "", false, "", verdict)
+	next, err := queueReportWith(ctx, rt, tx, b, entries, reportPath,
+		fmt.Sprintf("The runner finished round %d. %s", b.Round, closeClause(rt, b, b.Round))+gateSuffix, joinNotes("", note), rec, nil, nil, nil, "", false, "", verdict, closeExtra{verify: b.RoundVerify})
 	if err != nil {
 		return b, false, false, nil, fmt.Errorf("close round on marker: %w", err)
 	}
@@ -148,8 +149,8 @@ func closeMarkedWithReport(ctx context.Context, rt Runtime, tx *store.Tx, b stor
 // artefact than an honest gap.
 func closeMarkedWithoutReport(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, reportPath, note, gateSuffix string, rec *store.GateRecord, verdict pathscope.Verdict) (store.Binding, bool, bool, *store.GateRecord, error) {
 	slog.Warn("round closed by marker without a report", "binding", b.Name, "round", b.Round, "note", "noreport")
-	next, err := queueReport(ctx, rt, tx, b, entries, reportPath,
-		fmt.Sprintf("Builder wrote its completion marker for round %d but wrote no %s.", b.Round, text.OutputWord(b.Shape == store.ShapeReader))+gateSuffix, joinNotes("noreport", note), rec, nil, nil, nil, "", false, "", verdict)
+	next, err := queueReportWith(ctx, rt, tx, b, entries, reportPath,
+		fmt.Sprintf("Builder wrote its completion marker for round %d but wrote no %s.", b.Round, text.OutputWord(b.Shape == store.ShapeReader))+gateSuffix, joinNotes("noreport", note), rec, nil, nil, nil, "", false, "", verdict, closeExtra{verify: b.RoundVerify})
 	if err != nil {
 		return b, false, false, nil, fmt.Errorf("close round on marker: %w", err)
 	}
@@ -157,12 +158,16 @@ func closeMarkedWithoutReport(ctx context.Context, rt Runtime, tx *store.Tx, b s
 }
 
 // oweCloseSteps marks on next, which the close saves, what is to follow the close: the
-// move of its chain, and the repair round of a failing gate or the halt for one that the
-// machine failed, which needs no repair budget. Each is done after the save, and a relevo
+// move of its chain, the reviewer of the round, and the repair round of a failing gate or
+// the halt for one that the machine failed, which needs no repair budget. Each is done after the save, and a relevo
 // can die before it; only what is saved with the close is done by a later tick. A remote
 // round's repair and halt are its server's.
 func oweCloseSteps(next, b store.Binding, gate *store.GateRecord, st *queueReportState) store.Binding {
-	next.OwedChain, next.OwedRepair = st.closeWF, 0
+	next = next.WithoutOwedSteps()
+	next.OwedChain = st.closeWF
+	if st.verify {
+		next.OwedVerify = consult.VerifyDiffCommand(b.RoundBaselineTree, next.RoundClosedTree)
+	}
 	if gate == nil || b.Builder.Remote() {
 		return next
 	}
@@ -177,6 +182,9 @@ type closeExtra struct {
 	log []store.LogEntry // saved after the close's own entries
 	// over is the halt of a reader round whose files are over the limit, "" for none.
 	over string
+	// verify is that a reviewer is to check the round, which only a marked close asks for.
+	// A reader's round never does: its send says so.
+	verify bool
 }
 
 // queueReport is queueReportWith for a caller that has nothing to add.
@@ -198,6 +206,7 @@ func queueReportWith(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bind
 		note:        note,
 		payload:     payload,
 		over:        extra.over,
+		verify:      extra.verify,
 	}
 	// The chain this close belongs to, when it belongs to one. It is read
 	// before the round advances, so the event names the round that closed;

@@ -319,7 +319,7 @@ func (s *Server) chainFinishCreate(w http.ResponseWriter, r *http.Request, rt re
 		return
 	}
 
-	if !s.cutChainWorktree(ctx, w, rt.Git, bare, name, outRef, branch, worktree, req.BaseCommit) {
+	if !s.cutChainWorktree(ctx, w, rt, bare, name, outRef, branch, worktree, req.BaseCommit) {
 		return
 	}
 	if chainCreateSeam != nil {
@@ -346,8 +346,10 @@ func (s *Server) chainFinishCreate(w http.ResponseWriter, r *http.Request, rt re
 
 // cutChainWorktree is the create's git half: it cuts the branch at base and
 // checks out the builder's worktree. It writes its own failure and returns
-// false, unwinding what it made.
-func (s *Server) cutChainWorktree(ctx context.Context, w http.ResponseWriter, g relevo.Git, bare, name, outRef, branch, worktree, base string) bool {
+// false, unwinding what it made. The caller's section is what keeps a branch that
+// another create cuts from being taken for one that a dead create left.
+func (s *Server) cutChainWorktree(ctx context.Context, w http.ResponseWriter, rt relevo.Runtime, bare, name, outRef, branch, worktree, base string) bool {
+	g := rt.Git
 	unwind := func(hasWorktree, hasBranch bool) {
 		s.unwindChainCreate(ctx, g, bare, name, worktree, hasWorktree, hasBranch)
 	}
@@ -366,7 +368,7 @@ func (s *Server) cutChainWorktree(ctx context.Context, w http.ResponseWriter, g 
 		unwind(false, false)
 		writeErr(w, http.StatusInternalServerError, "", err.Error())
 		return false
-	} else if exists {
+	} else if exists && !relevo.DropDeadCut(ctx, rt, bare, name, base) {
 		unwind(false, false)
 		writeErr(w, http.StatusConflict, remote.CodeInvalid, "branch "+branch+" already exists")
 		return false

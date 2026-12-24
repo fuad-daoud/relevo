@@ -81,7 +81,11 @@ func chainStartServer(ctx context.Context, rt Runtime, opts ChainOptions, def wo
 	if err != nil {
 		return ChainResult{}, err
 	}
-	return chainServerCreate(ctx, rt, opts, plan)
+	res, err := chainServerCreate(ctx, rt, opts, plan)
+	if err == nil && res.Chain.Status == string(chain.StatusHalted) {
+		return ChainResult{}, fmt.Errorf("chain %s is saved on %s, but halted: %s; `relevo chain --resume --name %s` starts it once the cause is fixed", opts.Name, plan.server, res.Chain.Reason, opts.Name)
+	}
+	return res, err
 }
 
 // chainServerResolve runs every refusal a server-chain start can make without

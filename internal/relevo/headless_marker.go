@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
-	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/housekeep"
 	"github.com/fuad-daoud/relevo/internal/reporttail"
 	"github.com/fuad-daoud/relevo/internal/store"
@@ -145,7 +144,7 @@ func holdReaderOnMarker(ctx context.Context, rt Runtime, b store.Binding) (prese
 // appearing inside one tick is handled by one implementation. closed and
 // gating are the two bools reported: a read with no marker comes back
 // unchanged with both false.
-func markerClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, markerNote string, wantVerify bool) (store.Binding, bool, bool, error) {
+func markerClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, markerNote string) (store.Binding, bool, bool, error) {
 	out, note, closed, gating, done, err := markerCloseReader(ctx, rt, tx, b, entries, markerNote)
 	if err != nil {
 		return b, false, false, err
@@ -159,7 +158,7 @@ func markerClose(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding,
 	if holdWriterOnMarker(ctx, rt, out) {
 		return out, false, false, nil
 	}
-	next, closed, gating, rec, err := markerCloseVerify(ctx, rt, tx, out, entries, note, wantVerify)
+	next, closed, gating, rec, err := markerCloseVerify(ctx, rt, tx, out, entries, note)
 	if err != nil {
 		return next, closed, gating, err
 	}
@@ -204,8 +203,7 @@ func markerCloseReader(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 // sequence: the served-round record, the scope end, the verify consult and
 // the delivery. rec is the gate record the repair below reads; it is nil on
 // the paths that return before the close.
-func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, markerNote string, wantVerify bool) (next store.Binding, closed, gating bool, rec *store.GateRecord, err error) {
-	base := b.RoundBaselineTree
+func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, markerNote string) (next store.Binding, closed, gating bool, rec *store.GateRecord, err error) {
 	next, closed, gating, rec, err = closeOnMarker(ctx, rt, tx, b, entries, markerNote)
 	if err != nil {
 		return b, false, false, nil, err
@@ -228,12 +226,8 @@ func markerCloseVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bi
 	next.StalledSince = time.Time{}
 	// Verify starts after the gate and before the mastermind is told, as the
 	// pane path orders it, so the reviewer sees the gate's output.
-	if wantVerify && next.Shape != store.ShapeReader {
-		gateLogPath := ""
-		if rec != nil {
-			gateLogPath = rec.LogPath
-		}
-		next, err = consult.StartVerify(ctx, consultDeps(rt), tx, next, closedRound, consult.VerifyDiffCommand(base, next.RoundClosedTree), gateLogPath)
+	if next.OwedVerify != "" {
+		next, err = payVerify(ctx, rt, tx, next, closedRound, rec)
 		if err != nil {
 			return next, true, false, nil, err
 		}

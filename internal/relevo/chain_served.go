@@ -173,8 +173,8 @@ func ServedChainPreflight(rt Runtime, req ServedChainRequest) (ServedChainPlan, 
 // actions, so plan 1 is queued for the server's admit. worktree is the
 // builder's served worktree, already cut from the base bundle by the caller.
 //
-// A failing transaction leaves neither the chain row nor any member. A
-// failure after it leaves the chain started, exactly as chainCreate does.
+// A failing transaction leaves neither the chain row nor any member. After it
+// there is no error: a chain whose start failed is halted, as a local one is.
 func ServedChainCreate(ctx context.Context, rt Runtime, plan ServedChainPlan, worktree string) (ChainResult, error) {
 	req := plan.req
 	name := req.Name
@@ -213,10 +213,8 @@ func ServedChainCreate(ctx context.Context, rt Runtime, plan ServedChainPlan, wo
 		return ChainResult{}, err
 	}
 
-	stored, err := chainStoredMembers(rt, plan.members)
-	if err != nil {
-		return ChainResult{}, err
-	}
+	// The chain is saved, so an error would have the caller take its worktree away.
+	stored, _ := chainStoredMembers(rt, plan.members)
 	return ChainResult{Chain: row, Members: stored, Plans: len(planPaths), Check: chain.BuilderCheck(stored, name)}, nil
 }
 

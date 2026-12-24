@@ -148,6 +148,11 @@ func Add(ctx context.Context, rt Runtime, opts AddOptions) (AddResult, error) {
 	if rerr != nil {
 		return AddResult{}, rerr
 	}
+	release, rerr := holdCut(ctx, rt)
+	if rerr != nil {
+		return AddResult{}, rerr
+	}
+	defer release()
 	cut, rerr := addCutTree(ctx, rt, opts)
 	if rerr != nil {
 		return AddResult{}, rerr
@@ -481,8 +486,9 @@ func addPersistBinding(ctx context.Context, rt Runtime, opts AddOptions, rec mas
 // chain's start run, so the two can never drift.
 //
 // A named base that does not resolve and a branch that already exists are
-// refused before anything is created. baseRef is "" when CurrentBranch
-// could not answer.
+// refused before anything is created, except for one that a dead start left.
+// baseRef is "" when CurrentBranch could not answer. The caller holds holdCut
+// until what the worktree is for is saved.
 func cutWorktree(ctx context.Context, rt Runtime, name, repo, base string) (worktree, branch, commit, baseRef string, err error) {
 	if rt.Git == nil {
 		return "", "", "", "", ErrGitRequired
@@ -506,7 +512,7 @@ func cutWorktree(ctx context.Context, rt Runtime, name, repo, base string) (work
 	if err != nil {
 		return "", "", "", "", err
 	}
-	if exists {
+	if exists && !DropDeadCut(ctx, rt, repo, name, commit) {
 		return "", "", "", "", git.ErrBranchExists
 	}
 	worktree = rt.Store.WorktreePath(name)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 
 	"github.com/fuad-daoud/relevo/internal/candidate"
@@ -200,6 +201,10 @@ func StartVerify(ctx context.Context, d Deps, tx *store.Tx, b store.Binding, rou
 	}
 
 	wt := d.Store.VerifyWorktreePath(b.Name, round)
+	if _, err := os.Stat(wt); err == nil {
+		// Left by a relevo that died before it recorded a reviewer in it.
+		removeVerifyWorktree(ctx, d, b, round)
+	}
 	if err := d.Git.AddDetachedWorktree(ctx, b.CWD, wt, head); err != nil {
 		return v.skip("worktree: " + err.Error())
 	}
@@ -207,7 +212,7 @@ func StartVerify(ctx context.Context, d Deps, tx *store.Tx, b store.Binding, rou
 	return v.launch(wt, diff, gateLog)
 }
 
-// launch resolves the reviewer, stages the question and reserves the record.
+// launch resolves the reviewer, stages the question and makes the record.
 // Every failure past the worktree's creation goes through fail, which removes
 // the worktree.
 func (v verifyStart) launch(wt, diff, gateLog string) (store.Binding, error) {
@@ -250,39 +255,23 @@ func (v verifyStart) launch(wt, diff, gateLog string) (store.Binding, error) {
 		AskPath:      askPath,
 		FindingsPath: v.d.Store.FindingsPath(v.b.Name, v.round, id),
 		Endpoint:     store.Endpoint{AgentName: v.b.Name + "-" + VerifyRole + "-" + id, Kind: l.Kind},
-		State:        store.ConsultSpawning,
+		State:        store.ConsultRunning,
 		SpawnedAt:    v.d.Now().UTC(),
 	}
 
-	// Reserve: the spawning record exists before the process does, so a crash
-	// between the two leaves something `relevo reap` can see.
-	b := v.b
-	b.Consults = append(b.Consults, consult)
-	if err := v.tx.Save(b); err != nil {
-		b.Consults = b.Consults[:len(b.Consults)-1]
-		return v.fail("stage consult: " + text.Brief(err))
-	}
-
-	return v.start(b, consult, askPath, prompt, wt, c, role, tier)
+	return v.start(consult, askPath, prompt, wt, c, role, tier)
 }
 
-// start launches the reserved reviewer and records it running, rolling the
-// reservation back before every reported failure.
-func (v verifyStart) start(b store.Binding, consult store.Consult, askPath, prompt, wt string, c candidate.Candidate, role harness.RoleSpec, tier harness.Tier) (store.Binding, error) {
+// start launches the reviewer and records it running. Nothing is saved before that: the
+// launch is recorded for whoever takes the lock after a relevo that dies meanwhile, and a
+// binding saved without its process would no longer owe the reviewer.
+func (v verifyStart) start(consult store.Consult, askPath, prompt, wt string, c candidate.Candidate, role harness.RoleSpec, tier harness.Tier) (store.Binding, error) {
 	streamPath := v.d.Store.ConsultStreamPath(v.b.Name, v.round, consult.ID)
 	if err := v.d.Store.EnsureOutDir(v.b.Name); err != nil {
-		b.Consults = b.Consults[:len(b.Consults)-1]
-		if saveErr := v.tx.Save(b); saveErr != nil {
-			return b, saveErr
-		}
 		return v.fail("ensure out dir: " + text.Brief(err))
 	}
 	argv, err := candidate.HeadlessLaunch(c, role, tier, Timeout, prompt, wt, v.d.Store.OutDir(v.b.Name), "", "")
 	if err != nil {
-		b.Consults = b.Consults[:len(b.Consults)-1]
-		if saveErr := v.tx.Save(b); saveErr != nil {
-			return b, saveErr
-		}
 		return v.fail("spawn failed: " + text.Brief(err))
 	}
 
@@ -294,7 +283,6 @@ func (v verifyStart) start(b store.Binding, consult store.Consult, askPath, prom
 		Mode:      store.ModeHeadless,
 		LogPath:   streamPath,
 	}
-	consult.State = store.ConsultRunning
 	asked := store.LogEntry{
 		TS: v.d.Now().UTC(), Round: v.round,
 		Direction: store.DirToConsult, Kind: store.KindAsk,
@@ -303,12 +291,12 @@ func (v verifyStart) start(b store.Binding, consult store.Consult, askPath, prom
 		Confirmed: true,
 	}
 	running := func(h spawn.ProcHandle) store.Binding {
-		next := b
+		next := v.b
 		c := consult
 		if h.PID != 0 {
 			c.Endpoint.PID, c.Endpoint.StartedAt = h.PID, h.StartedAt.Unix()
 		}
-		next.Consults = append(append([]store.Consult(nil), b.Consults[:len(b.Consults)-1]...), c)
+		next.Consults = append(append([]store.Consult(nil), v.b.Consults...), c)
 		return next
 	}
 
@@ -323,17 +311,13 @@ func (v verifyStart) start(b store.Binding, consult store.Consult, askPath, prom
 		Scope:      v.d.Scope("verify", v.b.Owner, v.b.Name, v.round, consult.ID),
 	}, launch.Intent{Part: store.PartConsult(consult.ID), Binding: running(spawn.ProcHandle{}), Entries: []store.LogEntry{asked}})
 	if err != nil {
-		b.Consults = b.Consults[:len(b.Consults)-1]
-		if saveErr := v.tx.Save(b); saveErr != nil {
-			return b, saveErr
-		}
 		return v.fail("spawn failed: " + text.Brief(err))
 	}
 	// The daemon has now seen the reviewer alive: a later tick never judges it
 	// lost to its own restart.
 	v.d.Seen(handle.PID, handle.StartedAt.Unix())
 
-	b = running(handle)
+	b := running(handle)
 	return b, v.tx.SaveWithLog(b, asked)
 }
 

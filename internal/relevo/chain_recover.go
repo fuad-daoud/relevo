@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -335,6 +336,37 @@ func chainStartAgain(ctx context.Context, rt Runtime, tx *store.Tx, c db.ChainRo
 		}
 	}
 	return chainRunAction(ctx, rt, tx, c, def, st, &next, ev, act)
+}
+
+// chainStartFailedOnceSaved has a chain wait for a human when its first start failed after it
+// was saved, and returns cause with what becomes of the chain. The mark of a round or a run
+// that is there all the same is left to the next tick, which takes it, and so is one of a
+// chain that could not be halted.
+func chainStartFailedOnceSaved(ctx context.Context, rt Runtime, tx *store.Tx, name string, cause error) error {
+	halted, err := chainHaltUnstarted(ctx, rt, tx, name, cause)
+	if err != nil {
+		slog.Error("chain whose start failed not halted", "chain", name, "err", err)
+	}
+	if halted {
+		return fmt.Errorf("chain %s is saved, but could not start: %w; `relevo chain --resume --name %s` starts it once the cause is fixed", name, cause, name)
+	}
+	return fmt.Errorf("chain %s is saved, and the daemon goes on with its start, which failed here: %w", name, cause)
+}
+
+func chainHaltUnstarted(ctx context.Context, rt Runtime, tx *store.Tx, name string, cause error) (bool, error) {
+	c, err := tx.Chain(name)
+	if err != nil {
+		return false, err
+	}
+	st, err := chain.WorkflowState(c)
+	if err != nil || st.Starting == nil || c.Status != string(chain.StatusRunning) {
+		return c.Status == string(chain.StatusHalted), err
+	}
+	if open, err := chainMarkedOpen(tx, c, st); open || err != nil {
+		return false, err
+	}
+	err = chainSweepFlowHalt(ctx, rt, tx, c, fmt.Sprintf("could not start: %v", cause))
+	return err == nil, err
 }
 
 // chainAwaitedClose returns the close of the round or the run that the chain awaits, as it

@@ -27,6 +27,8 @@ github.com/fuad-daoud/relevo/internal/housekeep 75.9
 github.com/fuad-daoud/relevo/internal/installation 76.5
 github.com/fuad-daoud/relevo/internal/jsonshape 89.5
 github.com/fuad-daoud/relevo/internal/keys 93.1
+github.com/fuad-daoud/relevo/internal/launch 97.7
+github.com/fuad-daoud/relevo/internal/machinesync 94.3
 github.com/fuad-daoud/relevo/internal/mastermind 85.3
 github.com/fuad-daoud/relevo/internal/mcp 81.5
 github.com/fuad-daoud/relevo/internal/pairing 99.7

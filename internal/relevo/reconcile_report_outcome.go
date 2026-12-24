@@ -40,6 +40,7 @@ type queueReportState struct {
 	closedTree    string
 	stopRequested bool
 	over          string // closeExtra's
+	verify        bool   // closeExtra's
 	// log is what the close says in the binding's log. It is saved with the binding on
 	// its next round: a close that is half there would be neither an open round, which
 	// the next tick closes, nor a closed one.
@@ -387,8 +388,7 @@ func advanceToNextRound(rt Runtime, b store.Binding, gate *store.GateRecord, ver
 	b.RoundSwitches = 0
 	b.RoundExcluded = nil
 	b.RoundOOMKills = 0
-	// The round's verify flag has been acted on by the close: the
-	// consult, when there is one, is already running.
+	// The close owes the round's reviewer, when it is to have one.
 	b.RoundVerify = false
 	b.RoundTier = ""
 	// A check after the close runs on the round's set, so it survives the

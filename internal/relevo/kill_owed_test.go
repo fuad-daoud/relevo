@@ -3,10 +3,12 @@ package relevo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/store"
 	"github.com/fuad-daoud/relevo/internal/workflow"
 )
@@ -70,6 +72,11 @@ func (w *toldWorld) survivors(t *testing.T) {
 	}
 	if err := w.rt.Store.WithLock(func(*store.Tx) error { return nil }); err != nil {
 		t.Fatalf("WithLock: %v", err)
+	}
+	if b, err := w.rt.Store.Load("webshop"); err == nil {
+		for _, c := range b.Consults {
+			w.fr.script(c.Endpoint.PID, true)
+		}
 	}
 }
 
@@ -180,5 +187,42 @@ func (w *toldWorld) requireRepaired(t *testing.T) {
 	}
 	if rec := gateRecordFor(t, w.rt, "webshop", 1); rec == nil || rec.Result != "fail" {
 		t.Errorf("the check of round 1 is %+v, want it failed", rec)
+	}
+}
+
+// verifyTrees is a git whose throwaway worktrees are folders, so that one a killed relevo
+// left is in the way of the next, as it is for git.
+type verifyTrees struct{ *fakeGit }
+
+func (g verifyTrees) AddDetachedWorktree(_ context.Context, _, path, _ string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		return fmt.Errorf("%q already exists", path)
+	}
+	return nil
+}
+
+func (g verifyTrees) RemoveWorktree(_ context.Context, _, path string, _ bool) error {
+	return os.RemoveAll(path)
+}
+
+// requireVerified checks that round 1 got its reviewer, asked once and running, and that
+// nothing of it is owed.
+func (w *toldWorld) requireVerified(t *testing.T) {
+	t.Helper()
+	b := w.webshop(t)
+	if len(b.Consults) != 1 || b.Consults[0].Role != consult.VerifyRole || b.Consults[0].Round != 1 || b.Consults[0].State != store.ConsultRunning {
+		t.Errorf("the reviewers are %+v, want one of round 1, running", b.Consults)
+	}
+	var asked []string
+	for _, e := range chainLog(t, w.rt, "webshop") {
+		if e.Direction == store.DirToConsult && e.Kind == store.KindAsk {
+			asked = append(asked, e.Note)
+		}
+	}
+	if len(b.Consults) == 1 && (len(asked) != 1 || asked[0] != consult.VerifyRole+" "+b.Consults[0].ID) {
+		t.Errorf("the reviewers were asked as %q, want the one asked once", asked)
 	}
 }

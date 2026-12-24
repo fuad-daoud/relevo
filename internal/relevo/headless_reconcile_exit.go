@@ -36,7 +36,7 @@ func exitScopeAndCode(ctx context.Context, rt Runtime, b store.Binding) string {
 	return codeText
 }
 
-func exitLateMarker(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry, wantVerify bool) (store.Binding, bool, error) {
+func exitLateMarker(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, entries []store.LogEntry) (store.Binding, bool, error) {
 	// The marker can be written between the closeOnMarker read above and this
 	// observation: a builder that writes its marker and exits inside one tick
 	// must close as marked. Re-check the marker now.
@@ -46,7 +46,7 @@ func exitLateMarker(ctx context.Context, rt Runtime, tx *store.Tx, b store.Bindi
 		if escapeCheck(ctx, rt, b, true) == git.EscapeNote {
 			markerNote = git.EscapedNote
 		}
-		next, _, _, err := markerClose(ctx, rt, tx, b, entries, markerNote, wantVerify)
+		next, _, _, err := markerClose(ctx, rt, tx, b, entries, markerNote)
 		if err != nil {
 			return b, true, err
 		}

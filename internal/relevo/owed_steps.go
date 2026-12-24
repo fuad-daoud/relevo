@@ -4,15 +4,16 @@ import (
 	"context"
 
 	"github.com/fuad-daoud/relevo/internal/chain"
+	"github.com/fuad-daoud/relevo/internal/consult"
 	"github.com/fuad-daoud/relevo/internal/store"
 )
 
 // payOwedSteps does the first of what a saved close owes b and returns b as it then is:
-// the move of its chain, then its repair round. paid is false when nothing was owed.
+// the move of its chain, then its reviewer, then its repair round. paid is false when nothing was owed.
 // Each step clears its own mark in the save of what it did, so a later tick does the
 // next one, and none twice.
 func payOwedSteps(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding) (paid bool, next store.Binding, err error) {
-	if b.OwedChain == nil && b.OwedRepair == 0 {
+	if !owesSteps(b) {
 		return false, b, nil
 	}
 	entries, err := tx.ReadLog(b.Name)
@@ -30,18 +31,38 @@ func payOwedSteps(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 		next, err = chainApply(ctx, rt, tx, b, b.OwedChain)
 		return true, next, err
 	}
-	closed := b.OwedRepair
-	// A round that began since is no longer the one the repair would open.
-	if b.Round != closed+1 || open {
-		b.OwedRepair = 0
-		return true, b, nil
+	closed := b.Round - 1
+	// A round that began since is no longer the one the repair would open, and has changed
+	// the tree that the reviewer would read.
+	if open || b.OwedRepair != 0 && b.OwedRepair != closed {
+		return true, b.WithoutOwedSteps(), nil
 	}
 	rec, err := chain.RoundGate(tx, b.Name, closed)
 	if err != nil {
 		return true, b, err
 	}
+	if b.OwedVerify != "" {
+		next, err = payVerify(ctx, rt, tx, b, closed, rec)
+		return true, next, err
+	}
 	next, err = payRepair(ctx, rt, tx, b.Name, closed, b, rec)
 	return true, next, err
+}
+
+// owesSteps reports whether b's last close owes anything that is to follow it.
+func owesSteps(b store.Binding) bool {
+	return b.OwedChain != nil || b.OwedRepair != 0 || b.OwedVerify != ""
+}
+
+// payVerify starts the reviewer that b's closed round owes. The save of the started one
+// is the first that has b without the mark, so a relevo that dies before it leaves the mark.
+func payVerify(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding, closed int, rec *store.GateRecord) (store.Binding, error) {
+	diff, gateLog := b.OwedVerify, ""
+	if rec != nil {
+		gateLog = rec.LogPath
+	}
+	b.OwedVerify = ""
+	return consult.StartVerify(ctx, consultDeps(rt), tx, b, closed, diff, gateLog)
 }
 
 // endOwedSteps forgets what a close of name owed, for a person who ends the binding: it
@@ -49,10 +70,9 @@ func payOwedSteps(ctx context.Context, rt Runtime, tx *store.Tx, b store.Binding
 func endOwedSteps(rt Runtime, name string) error {
 	return rt.Store.WithLock(func(tx *store.Tx) error {
 		b, err := tx.Load(name)
-		if err != nil || b.OwedChain == nil && b.OwedRepair == 0 {
+		if err != nil || !owesSteps(b) {
 			return err
 		}
-		b.OwedChain, b.OwedRepair = nil, 0
-		return tx.Save(b)
+		return tx.Save(b.WithoutOwedSteps())
 	})
 }

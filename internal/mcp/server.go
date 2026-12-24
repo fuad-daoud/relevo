@@ -55,6 +55,8 @@ type Server struct {
 
 	cancelMu    sync.Mutex
 	waitCancels map[string]context.CancelFunc
+	// waits are the goroutines of the wait calls that are on.
+	waits sync.WaitGroup
 
 	logger     *log.Logger
 	loggerOnce sync.Once
@@ -76,9 +78,14 @@ func (s *Server) log() *log.Logger {
 	return s.logger
 }
 
-// Serve reads one JSON object per line from in until EOF or ctx is done, dispatching each per the method table.
+// Serve reads one JSON object per line from in until EOF or ctx is done, dispatching each
+// per the method table. It ends the waits that are still on before it returns.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	s.out = out
+	// A wait goes on beside this loop, on stores that are closed once Serve has returned.
+	defer s.waits.Wait()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	type lineResult struct {
 		line []byte
@@ -286,7 +293,7 @@ func (s *Server) handleWaitCall(ctx context.Context, req Request, params toolCal
 			interval = 30 * time.Second
 		}
 		s.emitProgress(token, 1, "waiting for runner")
-		go func() {
+		s.waits.Go(func() {
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			beat := 1
@@ -299,10 +306,10 @@ func (s *Server) handleWaitCall(ctx context.Context, req Request, params toolCal
 					s.emitProgress(token, beat, "waiting for runner")
 				}
 			}
-		}()
+		})
 	}
 
-	go func() {
+	s.waits.Go(func() {
 		defer func() {
 			cancel()
 			s.clearWaitCancel(reqIDKey)
@@ -320,7 +327,7 @@ func (s *Server) handleWaitCall(ctx context.Context, req Request, params toolCal
 			return
 		}
 		s.writeResponse(Response{JSONRPC: "2.0", ID: req.ID, Result: s.withNotice(out)})
-	}()
+	})
 }
 
 func (s *Server) emitProgress(token any, progress int, msg string) {

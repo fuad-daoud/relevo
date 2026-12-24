@@ -743,6 +743,205 @@ for want in \
 	fi
 done
 
+# --old-data puts a copy of an older relevo's state folder into the sandbox. The fixture is
+# the small one that the real older version wrote, with rows and files beside it of every
+# kind that opens something outside: the marker s3cret in any file of the sandbox is a leak.
+if command -v sqlite3 >/dev/null 2>&1; then
+	old="$root/old state"
+	mkdir -p "$old"
+	cp "$here"/../internal/convert/testdata/old-v0.27.3/*.db "$here"/../internal/convert/testdata/old-v0.27.3/installation.json "$old/"
+	for db in relevo relevo-local; do
+		sqlite3 -batch -bail "$old/$db.db" >/dev/null <<'SQL'
+.dbconfig enable_trigger off
+INSERT INTO secret VALUES ('client.key', 's3cret key', '2026-01-01'), ('serve.tls.key', 's3cret cert', '2026-01-01');
+INSERT INTO config_doc VALUES ('servers', '{"zen":{"url":"https://s3cret.example"}}', '2026-01-01'),
+	('accounts', '[{"name":"work","harness":"claude","config_dir":"/s3cret/login"}]', '2026-01-01'),
+	('sync', '{"url":"libsql://s3cret.example"}', '2026-01-01');
+INSERT INTO config_local VALUES ('accounts/home', '{"config_dir":"/s3cret/home"}', '2026-01-01'),
+	('servers/zen', '{"label":"s3cret"}', '2026-01-01'), ('policy', '{"label":"kept"}', '2026-01-01');
+INSERT INTO config_revision VALUES (99, '2026-01-01', 'cli', 'm', 1, '[]', '{"servers":"s3cret"}');
+INSERT INTO config_import VALUES (99, 'servers.json', '/c/servers.json', '{"zen":{"url":"https://s3cret.example"}}', '2026-01-01');
+SQL
+		# A relevo that was killed leaves its last writes only in the file beside its database.
+		{ sqlite3 -batch -bail "$old/$db.db" >/dev/null <<'SQL' || :; } 2>/dev/null
+.dbconfig enable_trigger off
+PRAGMA journal_mode = WAL;
+PRAGMA wal_autocheckpoint = 0;
+INSERT INTO kv VALUES ('last-write', '"kept"', '2026-01-01');
+INSERT INTO secret VALUES ('last.key', 's3cret last', '2026-01-01');
+.shell kill -9 $PPID
+SQL
+		if ! grep -q last-write "$old/$db.db-wal" || ! grep -q 's3cret last' "$old/$db.db-wal" || grep -q last-write "$old/$db.db"; then
+			echo "FAIL: the last writes of the old $db.db are not only in its -wal file"
+			fail=1
+		fi
+	done
+	mkdir -p "$old/webshop/out" "$old/.chains/shop" "$old/serve/bindings/o/api" "$old/planners/.agy" \
+		"$old/.worktrees/webshop" "$old/serve/bindings/o/.worktrees/api" "$old/.stores"
+	for f in webshop/001-prompt.md .chains/shop/plan-1.md serve/bindings/o/api/001-prompt.md; do
+		echo kept > "$old/$f"
+	done
+	for f in planners/.agy/creds .worktrees/webshop/.git serve/bindings/o/.worktrees/api/.git .stores/private.db relevo-sync.db; do
+		echo s3cret > "$old/$f"
+	done
+	ln -s "$home" "$old/webshop/out/home"
+	ln -s "$home" "$old/linked"
+	echo '{"login":"s3cret"}' > "$home/.claude/.credentials.json"
+	mkdir -p "$home/.codex"
+	echo '{"login":"s3cret"}' > "$home/.codex/auth.json"
+	facts() { (cd "$old" && find . | LC_ALL=C sort && find . -type f -exec cksum '{}' + | LC_ALL=C sort); }
+	was=$(facts)
+	# sqlite3 writes beside a database that it reads, so the old one is compared by a copy.
+	cp -R "$old" "$root/oldcopy"
+
+	allows 'create with old data succeeds' 'is ready' \
+		sh "$script" create old1 "$nb" --old-data "$old"
+	state="$root/old1/state/relevo"
+	if grep -rl s3cret "$root/old1"; then
+		echo "FAIL: the sandbox holds what opens a server, the cloud or a login, in the files above"
+		fail=1
+	fi
+	if [ -n "$(find "$root/old1/state" -type l)" ]; then
+		echo "FAIL: a link of the old folder leads out of the sandbox"
+		fail=1
+	fi
+	for f in installation.json webshop/001-prompt.md .chains/shop/plan-1.md serve/bindings/o/api/001-prompt.md; do
+		if ! cmp -s "$old/$f" "$state/$f"; then
+			echo "FAIL: $f of the old folder is not in the sandbox"
+			fail=1
+		fi
+	done
+	for table in binding_record binding_event round_file chains kv shared_outbox sync_outbox; do
+		for db in relevo relevo-local; do
+			a=$(sqlite3 "$root/oldcopy/$db.db" "SELECT * FROM $table")
+			b=$(sqlite3 "$state/$db.db" "SELECT * FROM $table")
+			if [ "$a" != "$b" ]; then
+				echo "FAIL: $table of $db.db in the sandbox is [$b], want [$a]"
+				fail=1
+			fi
+		done
+	done
+	kept=$(sqlite3 "$state/relevo-local.db" "SELECT group_concat(name) FROM (SELECT name FROM config_doc ORDER BY name); SELECT patch FROM config_local")
+	if [ "$kept" != "$(printf 'actors,candidates,themes\n{"label":"kept"}')" ]; then
+		echo "FAIL: the settings in the sandbox are: $kept"
+		fail=1
+	fi
+
+	# The folder of a relevo that runs is refused, before anything is made and again after
+	# the copy, and its locks are not touched. One that starts during the copy is a tar that
+	# leaves a reader of the database behind. The copy calls tar more than once, so only the
+	# first one does it.
+	exec 8<"$old/relevo.db"
+	refuses 'old data in use is refused' 'is in use' \
+		sh "$script" create old2 "$nb" --old-data "$old"
+	exec 8<&-
+	mkdir "$root/tarbin"
+	cat > "$root/tarbin/tar" <<STUB
+#!/bin/sh
+if mkdir "$root/reader" 2>/dev/null; then
+	exec 9<"$old/relevo.db"
+	sleep 600 >/dev/null 2>&1 &
+	echo \$! > "$root/reader/pid"
+fi
+exec $(command -v tar) "\$@"
+STUB
+	chmod +x "$root/tarbin/tar"
+	refuses 'old data that a relevo opens during the copy is refused' 'is in use' \
+		env PATH="$root/tarbin:$PATH" sh "$script" create old2 "$nb" --old-data "$old"
+	kill "$(cat "$root/reader/pid")" || fail=1
+	refuses 'a folder without old data is refused' 'holds no relevo.db' \
+		sh "$script" create old2 "$nb" --old-data "$home"
+	refuses 'a missing folder is refused' 'is not a folder' \
+		sh "$script" create old2 "$nb" --old-data "$root/nothing"
+	mkdir "$root/linkeddb"
+	ln -s "$old/relevo.db" "$root/linkeddb/relevo.db"
+	refuses 'a linked database is refused' 'is a link' \
+		sh "$script" create old2 "$nb" --old-data "$root/linkeddb"
+	allows 'create with old data can be planned' "$root/old2/state/relevo/relevo.db" \
+		sh "$script" create old2 "$nb" --old-data "$old" --dry-run
+	# A copy that cannot be cleaned still holds the secrets, so nothing of it may stay.
+	mkdir "$root/olddb"
+	sqlite3 "$root/olddb/relevo.db" "CREATE TABLE secret (name, value); INSERT INTO secret VALUES ('client.key', 's3cret')"
+	refuses 'data that cannot be cleaned is refused' 'could not be cleaned' \
+		sh "$script" create old2 "$nb" --old-data "$root/olddb"
+	if [ -e "$root/old2" ]; then
+		echo "FAIL: a create with old data that was refused or planned left $root/old2"
+		fail=1
+	fi
+	if [ "$was" != "$(facts)" ]; then
+		echo "FAIL: the old folder changed from [$was] to [$(facts)]"
+		fail=1
+	fi
+	rm -rf "$home/.claude/.credentials.json" "$home/.codex"
+else
+	echo "skip: the old data tests (no sqlite3 on this machine)"
+fi
+
+# pair does what a person does on two machines. The stub stands in for the binary of both: it
+# writes down who was called with what, its first invite does not get its port, and its
+# machines take some looks until both have sent everything.
+cat > "$root/pair-stub" <<'STUB'
+#!/bin/sh
+log="${SB%/*}/pair.log"
+echo "$RELEVO_SANDBOX $XDG_STATE_HOME $*" >>"$log"
+case $2 in
+invite)
+	up=true
+	[ "$(grep -c ' machine invite ' "$log")" -gt 1 ] || up=false
+	printf '{\n  "command": "relevo machine join %s sha256:abc code-1",\n  "address": "%s",\n  "reachable": %s\n}\n' "$4" "$4" "$up"
+	;;
+list)
+	case $(grep -c ' machine list$' "$log") in
+	1) echo 'one paired connecting' ;;
+	2 | 4) echo 'one  id  127.0.0.1:1  paired  synced 1s ago' ;;
+	3) echo 'two  id  -  paired  synced 1s ago, 3 to send' ;;
+	*) echo 'two  id  -  paired  synced 1s ago' ;;
+	esac
+	;;
+esac
+STUB
+chmod +x "$root/pair-stub"
+for name in one two; do
+	allows "create a sandbox $name to pair" 'is ready' sh "$script" create "$name" "$nb"
+done
+refuses 'pair refuses a sandbox without a binary' 'has no relevo to run' \
+	sh "$script" pair one two
+cp "$root/pair-stub" "$root/one/bin/relevo"
+cp "$root/pair-stub" "$root/two/bin/relevo"
+refuses 'pair refuses a sandbox with itself' 'two different sandboxes' \
+	sh "$script" pair one one
+refuses 'pair refuses one name' 'names of two sandboxes' \
+	sh "$script" pair one
+refuses 'pair refuses a directory with no marker' 'no sandbox marker' \
+	sh "$script" pair one plain
+allows 'pair can be planned' 'machine invite --address 127.0.0.1:' \
+	sh "$script" pair one two --dry-run
+if [ -e "$root/pair.log" ]; then
+	echo "FAIL: a refused or planned pair ran: $(cat "$root/pair.log")"
+	fail=1
+fi
+allows 'pair pairs two sandboxes' 'one and two are paired' \
+	sh "$script" pair one two
+calls=$(sed -e "s| $root/one/state | |" -e "s| $root/two/state | |" -e 's/127\.0\.0\.1:[0-9][0-9]*/LOOPBACK/' "$root/pair.log")
+want='one machine rename one
+two machine rename two
+one machine invite --address LOOPBACK --json
+one machine invite --address LOOPBACK --json
+two machine join LOOPBACK sha256:abc code-1 --yes
+two machine list
+two machine list
+one machine list
+two machine list
+one machine list'
+if [ "$calls" != "$want" ]; then
+	echo "FAIL: pair ran [$calls], want [$want]"
+	fail=1
+fi
+if [ "$(grep -o '127\.0\.0\.1:[0-9]*' "$root/pair.log" | sort -u | wc -l)" -ne 2 ]; then
+	echo "FAIL: the second invite is for the port that the first did not get: $(cat "$root/pair.log")"
+	fail=1
+fi
+
 # The help text states the three things the script never does, so the guarantee
 # is readable without reading the code.
 sb "$script" --help

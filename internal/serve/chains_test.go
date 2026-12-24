@@ -650,7 +650,7 @@ func TestCreateChainCheckoutTimeoutUnwindsWorktreeAndBranch(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	shim := &deadlineCheckoutGit{Git: env.gitClient, t: t}
-	if env.srv.cutChainWorktree(ctx, rec, shim, bare, "shop", "refs/relevo/shop/out", "relevo/shop", worktree, env.headSHA) {
+	if env.srv.cutChainWorktree(ctx, rec, relevo.Runtime{Git: shim}, bare, "shop", "refs/relevo/shop/out", "relevo/shop", worktree, env.headSHA) {
 		t.Fatal("cutChainWorktree with a checkout deadline = true, want false")
 	}
 	if rec.Code != http.StatusRequestTimeout {
@@ -687,7 +687,7 @@ func TestCreateChainBranchCutTimeoutIsCoded(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	shim := &deadlineUpdateRefGit{Git: env.gitClient}
-	if env.srv.cutChainWorktree(ctx, rec, shim, bare, "shop", "refs/relevo/shop/out", "relevo/shop", worktree, env.headSHA) {
+	if env.srv.cutChainWorktree(ctx, rec, relevo.Runtime{Git: shim}, bare, "shop", "refs/relevo/shop/out", "relevo/shop", worktree, env.headSHA) {
 		t.Fatal("cutChainWorktree with a branch-cut deadline = true, want false")
 	}
 	if rec.Code != http.StatusRequestTimeout {
