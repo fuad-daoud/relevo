@@ -129,6 +129,14 @@ sqlite3 "$root/b/.stores/shared.db" "UPDATE binding SET feature = 'other'"
 grep -q "feature None and 'other'" "$root/said" || wrong "it does not say what is different: $(cat "$root/said")"
 sqlite3 "$root/b/.stores/shared.db" "UPDATE binding SET feature = NULL; DELETE FROM round_file"
 ! read_with same "$root/a" "$root/b" 2>/dev/null || wrong 'a missing file of a round is not seen'
+for name in a b; do
+	rm -rf "$root/$name-set" && cp -R "$root/a" "$root/$name-set"
+	sqlite3 "$root/$name-set/.stores/shared.db" "INSERT INTO setting (key, value, stamp, machine, updated_at, position) VALUES ('policy', '1', 5, 'm', '2026-01-01T00:00:00.000Z', 0)"
+done
+sqlite3 "$root/b-set/.stores/shared.db" 'UPDATE setting SET stamp = 6'
+read_with same "$root/a-set" "$root/b-set" >/dev/null || wrong 'one value with two stamps is no difference'
+sqlite3 "$root/b-set/.stores/shared.db" "UPDATE setting SET value = '2'"
+! read_with same "$root/a-set" "$root/b-set" 2>/dev/null || wrong 'a changed setting is not seen'
 
 # Every value that a row lost is named, and so is a row.
 mkdir -p "$root/c"

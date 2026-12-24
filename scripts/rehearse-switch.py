@@ -530,8 +530,9 @@ def paired(*files):
 # What a machine tells no other one of a row, by table and for all tables.
 UNTOLD = {
     '': ('updated_at',),
-    # Both can have written the same value before there was a stamp to tell them apart.
-    'setting': ('position', 'machine'),
+    # Both can have written the same value before there was a stamp to tell them apart, and the
+    # older relevo could give one edit two stamps and keep the other one on each machine.
+    'setting': ('position', 'machine', 'stamp'),
     'binding': ('cwd', 'local_doc', 'old_row'),
     'round': ('owes_entry',),
     # The first four repeat what the entry says.
