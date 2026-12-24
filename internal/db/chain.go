@@ -109,6 +109,11 @@ const chainCols = `id, machine, owner, name, status, reason, phase, step, plan, 
 // not removed.
 const liveChain = machineScope + ` AND owner = ? AND removed_at IS NULL`
 
+// chainByColumnsQuery names its index, because SQLite would choose the one on the names, which has
+// no member and makes it read every chain.
+const chainByColumnsQuery = `SELECT ` + chainCols + ` FROM chain INDEXED BY chain_live_members
+	WHERE ` + liveChain + ` AND (builder = ? OR reviewer = ? OR planner = ? OR security = ?) LIMIT 1`
+
 func scanChain(s rowScanner) (ChainRow, error) {
 	var c ChainRow
 	var planPaths, settings, workflow, state, roundSettings string
@@ -173,10 +178,7 @@ func (d *DB) ChainGetByMember(owner, member string) (ChainRow, bool, error) {
 	if err != nil || ok {
 		return c, ok, err
 	}
-	c, err = scanChain(d.sqlDB.QueryRowContext(context.Background(),
-		`SELECT `+chainCols+` FROM chain
-			WHERE `+liveChain+` AND (builder = ? OR reviewer = ? OR planner = ? OR security = ?)
-			LIMIT 1`,
+	c, err = scanChain(d.sqlDB.QueryRowContext(context.Background(), chainByColumnsQuery,
 		d.machine, owner, member, member, member, member))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChainRow{}, false, nil
@@ -207,8 +209,18 @@ func (d *DB) chainByMemberTable(owner, member string) (ChainRow, bool, error) {
 
 // ChainList returns owner's chains by name.
 func (d *DB) ChainList(owner string) ([]ChainRow, error) {
+	return d.chainList(owner, "")
+}
+
+// ChainListOpen is ChainList without the chains that are done, which stay in the list for good
+// and are most of it.
+func (d *DB) ChainListOpen(owner string) ([]ChainRow, error) {
+	return d.chainList(owner, ` AND status <> 'done'`)
+}
+
+func (d *DB) chainList(owner, which string) ([]ChainRow, error) {
 	rows, err := d.sqlDB.QueryContext(context.Background(),
-		`SELECT `+chainCols+` FROM chain WHERE `+liveChain+` ORDER BY name ASC`,
+		`SELECT `+chainCols+` FROM chain WHERE `+liveChain+which+` ORDER BY name ASC`,
 		d.machine, owner)
 	if err != nil {
 		return nil, fmt.Errorf("db: chain list: %w", mapBusy(err))

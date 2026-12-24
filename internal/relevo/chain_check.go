@@ -222,7 +222,7 @@ func chainAdvanceCheck(ctx context.Context, rt Runtime, tx *store.Tx, c db.Chain
 // per chain: steps run one at a time. A settled check feeds check_closed to
 // the engine in the same critical section.
 func tickChainChecks(ctx context.Context, rt Runtime) {
-	chains, err := rt.Store.Chains()
+	chains, err := rt.Store.OpenChains()
 	if err != nil {
 		slog.Warn("chain check tick: list chains", "err", err)
 		return

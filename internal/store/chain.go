@@ -61,6 +61,9 @@ func (s *Store) Chains() ([]db.ChainRow, error) {
 	return chains, err
 }
 
+// OpenChains are the chains that are not done, for whoever looks every few seconds.
+func (s *Store) OpenChains() ([]db.ChainRow, error) { return s.chainsBy((*db.DB).ChainListOpen) }
+
 func (s *Store) ChainEvents(name string) ([]db.ChainEventRow, error) {
 	var events []db.ChainEventRow
 	err := s.read(name, func(tx *Tx) error {
@@ -368,7 +371,9 @@ func (s *Store) chainByMember(member string) (db.ChainRow, error) {
 	return c, nil
 }
 
-func (s *Store) chains() ([]db.ChainRow, error) {
+func (s *Store) chains() ([]db.ChainRow, error) { return s.chainsBy((*db.DB).ChainList) }
+
+func (s *Store) chainsBy(list func(d *db.DB, owner string) ([]db.ChainRow, error)) ([]db.ChainRow, error) {
 	d, err := s.dbForRead()
 	if err != nil {
 		return nil, err
@@ -376,7 +381,7 @@ func (s *Store) chains() ([]db.ChainRow, error) {
 	if d == nil {
 		return nil, nil
 	}
-	chains, err := d.ChainList(s.owner)
+	chains, err := list(d, s.owner)
 	if err != nil {
 		return nil, fmt.Errorf("read chains: %w", err)
 	}

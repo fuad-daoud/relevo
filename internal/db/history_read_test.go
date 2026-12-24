@@ -191,6 +191,21 @@ func TestARoundIsReadThroughItsIndex(t *testing.T) {
 	}
 }
 
+// TestTheChainOfABindingIsReadThroughItsIndex pins what the daemon asks for each binding every
+// few seconds: the documents of all chains are not read for it.
+func TestTheChainOfABindingIsReadThroughItsIndex(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	var id, parent, unused int
+	var detail string
+	if err := d.sqlDB.QueryRow("EXPLAIN QUERY PLAN "+chainByColumnsQuery, "m", "", "b", "b", "b", "b").Scan(&id, &parent, &unused, &detail); err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	if !strings.Contains(detail, "SEARCH") || !strings.Contains(detail, "chain_live_members") {
+		t.Errorf("plan = %q, want a search of chain_live_members", detail)
+	}
+}
+
 // TestAHistoryReadNamesTheTableThatFailed pins that a table that cannot be read is an
 // error and never a shorter history.
 func TestAHistoryReadNamesTheTableThatFailed(t *testing.T) {

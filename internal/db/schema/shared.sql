@@ -293,6 +293,9 @@ CREATE TABLE chain (
     round_settings TEXT                     -- JSON by actor: what the chain's rounds run with
 );
 CREATE UNIQUE INDEX chain_live_name ON chain(machine, owner, name) WHERE removed_at IS NULL;
+-- The daemon asks for the chain of each binding every few seconds, and this answers without
+-- reading the documents of the chains.
+CREATE INDEX chain_live_members ON chain(machine, owner, builder, reviewer, planner, security) WHERE removed_at IS NULL;
 
 CREATE TABLE chain_member (
     chain_id TEXT NOT NULL REFERENCES chain(id) ON DELETE CASCADE,

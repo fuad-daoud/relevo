@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -187,6 +188,27 @@ func TestChainListIsOwnerScoped(t *testing.T) {
 
 	if _, ok, err := d.ChainGet("", "b"); err != nil || ok {
 		t.Errorf("another owner's chain is visible: (found %v, err %v)", ok, err)
+	}
+}
+
+func TestADoneChainIsNotAmongTheOpenOnes(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	for _, status := range []string{"running", "done", "halted", "stopped"} {
+		c := testChain(status)
+		c.Status = status
+		putChain(t, d, c)
+	}
+	open, err := d.ChainListOpen("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range open {
+		names = append(names, c.Name)
+	}
+	if want := []string{"halted", "running", "stopped"}; !slices.Equal(names, want) {
+		t.Errorf("open chains = %v, want %v", names, want)
 	}
 }
 

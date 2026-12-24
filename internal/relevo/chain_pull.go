@@ -29,7 +29,7 @@ func chainPullServers(ctx context.Context, rt Runtime) error {
 	if rt.Remote == nil {
 		return nil
 	}
-	chains, err := rt.Store.Chains()
+	chains, err := rt.Store.OpenChains()
 	if err != nil {
 		return err
 	}

@@ -19,7 +19,7 @@ import (
 // sweep before it acts on the binding list, because the chain that most needs
 // it is the one whose member records have all gone.
 func tickChains(ctx context.Context, rt Runtime) {
-	chains, err := rt.Store.Chains()
+	chains, err := rt.Store.OpenChains()
 	if err != nil {
 		slog.Warn("chain sweep: list chains", "err", err)
 		return
