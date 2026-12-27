@@ -51,6 +51,15 @@ valid or a machine that connects to this one is paired with it, and stops when n
 so. A daemon that a command started stays up as long as this machine is paired with another
 or has a valid invite.
 
+relevo changes no firewall. Where one is on, let the other machine in to the address and the
+port that `invite` printed. With `ufw`, for a home network:
+
+```
+sudo ufw allow from 192.168.1.0/24 to any port 7433 proto tcp
+```
+
+Without it the join waits for a while and ends with `remote_unreachable`.
+
 | Flag of `invite` | Default | Meaning |
 | --- | --- | --- |
 | `--address <host>[:<port>]` | the first private address, port 7433 | What the other machine connects to. |
