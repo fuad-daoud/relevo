@@ -24,7 +24,9 @@ type collectLoop struct {
 	mu   sync.Mutex
 	busy map[string]bool
 	last map[string]time.Time
-	wg   sync.WaitGroup
+	// failed is what the last pass over a server ended with, if it failed.
+	failed map[string]string
+	wg     sync.WaitGroup
 }
 
 // begin starts a pass over every server that is due. closed are the servers a round has
@@ -54,13 +56,32 @@ func (l *collectLoop) begin(ctx context.Context, rt Runtime, closed map[string]b
 		go func() {
 			defer l.wg.Done()
 			defer l.finished(server)
-			if n, err := pass(ctx, rt, server); err != nil {
+			n, err := pass(ctx, rt, server)
+			switch news := l.news(server, err); {
+			case err != nil && (news || n > 0):
 				slog.Warn("collect rounds", "server", server, "collected", n, "err", err)
-			} else if n > 0 {
+			case err == nil && n > 0:
 				slog.Info("collected rounds", "server", server, "rounds", n)
 			}
 		}()
 	}
+}
+
+// news notes what a pass over server ended with, and reports whether that differs from the
+// pass before. A problem that stays, as of a server that is switched off, would fill the log.
+func (l *collectLoop) news(server string, err error) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	was := l.failed[server]
+	if err == nil {
+		delete(l.failed, server)
+		return was != ""
+	}
+	if l.failed == nil {
+		l.failed = map[string]string{}
+	}
+	l.failed[server] = err.Error()
+	return was != err.Error()
 }
 
 // collectFrom returns every server that ran rounds for this machine, and every configured

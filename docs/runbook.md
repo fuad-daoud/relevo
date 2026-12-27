@@ -123,10 +123,11 @@ The first two are the binaries and the others the copies, which are only read. I
 state directory of the computer it runs on, a directory that is in use, and data whose
 repositories are there, so run it in a container without them.
 
-Three things differ. The script copies the binaries where you run `relevo update`, and starts
-`relevo serve` where you restart the unit. And no v0.27.3 daemon runs on its two machines when
-they convert, while on yours one does: the conversion stops it, as it stops the server in step 4,
-which the script does go through.
+Five things differ. The script copies the binaries where you run `relevo update`, and starts
+`relevo serve` where you deploy to the server. It leaves it to the conversion to stop a server,
+which you stop yourself in step 4. And no v0.27.3 daemon runs on its two machines when they
+convert, while on yours one does: the conversion stops it. All of its computers are on one host,
+so it cannot find a firewall that is in the way.
 
 Between the two sections the script also loses the laptop and pairs a new one in its place, as in
 [Taking a machine out](machines.md#taking-a-machine-out). That is no part of the switch.
@@ -164,7 +165,8 @@ one computer alone.
    relevo machine invite
    ```
 
-   Run the `relevo machine join` command that it prints on the laptop. Both machines have one
+   Run the `relevo machine join` command that it prints on the laptop. zen's firewall has to
+   [let the laptop in](machines.md#where-a-machine-listens). Both machines have one
    key, so zen takes a new one and the join asks to be run once more: do so. Wait until
    `relevo machine list` on both says `synced` with nothing to come or to send.
 3. **Collect what the machines keep.** On the laptop, then on zen:
@@ -176,17 +178,23 @@ one computer alone.
    zen ran a server once and still has the rounds of it. The servers answer `upgrade relevo
    there` or do not know zen's new key yet: that is right at this point.
 4. **Convert each server**, also one that runs no rounds any more: only the server itself offers
-   its old rounds, although cloud sync gave the machines a copy of many. Deploy the release to
-   it as in [Installing and deploying](#installing-and-deploying), and then run there:
+   its old rounds, although cloud sync gave the machines a copy of many.
+
+   Convert before you deploy. The first start of the release converts the data too, but that
+   takes minutes, and the deploy to contabo puts the older binary back when the server does not
+   answer within one. With the verified binary of the release on the server, run there:
 
    ```sh
+   systemctl --user stop relevo-serve relevo
+   install -m 755 <binary> ~/.local/bin/relevo.new
+   mv -f ~/.local/bin/relevo.new ~/.local/bin/relevo
    relevo convert
-   systemctl --user restart relevo-serve
+   systemctl --user start relevo
    ```
 
-   When it answers with a `relevo convert --state` command, run that one: the server has a
-   state directory of its own. The conversion stops the server, and only the restart brings it
-   back.
+   When `relevo convert` answers with a `relevo convert --state` command, run that one before
+   you go on: the server has a state directory of its own. Then deploy the same binary as in
+   [Installing and deploying](#installing-and-deploying), which starts the server.
 5. **Enroll zen's new key.** `relevo machine list` on zen prints a
    `relevo serve enroll --label zen --key` command for each server. Run it there, with the
    same `--state` as above if there was one. Then check on both machines that every server

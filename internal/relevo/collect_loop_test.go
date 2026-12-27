@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -185,6 +186,40 @@ func TestAServerHasOnePassAtATime(t *testing.T) {
 	begin("zen")
 	l.wg.Wait()
 	seen(map[string]int{})
+}
+
+// TestAProblemThatStaysIsLoggedOnce has a server that refuses every pass, as one does whose
+// client this machine is not: the log says so once, and again when the reason is another
+// or the server answered in between.
+func TestAProblemThatStaysIsLoggedOnce(t *testing.T) {
+	rt, _, _ := keptRound(t)
+	now := baseTime
+	rt.Now = func() time.Time { return now }
+	var logged bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(was)
+
+	var l collectLoop
+	for i, step := range []struct {
+		err  error
+		says string
+	}{
+		{errors.New("unknown client"), "unknown client"},
+		{errors.New("unknown client"), ""},
+		{client.ErrUnreachable, client.ErrUnreachable.Error()},
+		{client.ErrUnreachable, ""},
+		{nil, ""},
+		{client.ErrUnreachable, client.ErrUnreachable.Error()},
+	} {
+		logged.Reset()
+		l.begin(context.Background(), rt, nil, func(context.Context, Runtime, string) (int, error) { return 0, step.err })
+		l.wg.Wait()
+		if got := logged.String(); step.says == "" && got != "" || !strings.Contains(got, step.says) {
+			t.Errorf("pass %d logged %q, want %q", i+1, got, step.says)
+		}
+		now = now.Add(collectEvery)
+	}
 }
 
 // TestACloseThatCameHomeHasItsServerAskedAtOnce pins what the daemon's tick leaves for
